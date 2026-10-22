@@ -427,10 +427,22 @@ Layer paths are limited to 32 segments, registrations to 1,024, provider catalog
 For filesystem roots, `SkillRegistry::register_watched(&layers, layer, name, rank,
 options)` registers the source and returns a `SkillWatch` guard. Retain this guard
 for the source's lifetime. `SkillWatchOptions::try_new(interval_ms)` accepts 50–60,000
-ms; the default is 500 ms. At most 64 roots may be watched, and a Tokio runtime with
-time enabled is required. Scans run serially on blocking workers and skip missed
-timer ticks. This is periodic full-file observation, not native filesystem events;
-changes between polls may coalesce, and larger roots increase scan cost.
+ms; the default is 500 ms polling. `SkillWatchOptions::try_native(interval_ms)`
+adds OS filesystem notifications with a fixed 50 ms coalescing window and retains
+the interval as a full-scan fallback. Native mode also queues an initial scan after
+attaching, closing the gap between discovery and registration. At most 64 roots
+may be watched, and a Tokio runtime with time enabled is required. Scans run
+serially on blocking workers and skip missed timer ticks. Changes between scans
+may coalesce, and larger roots increase scan cost.
+
+Native mode uses at most 4,096 nonrecursive directory bindings across roots,
+bundles, references (up to eight nested levels) and existing ancestors. Ancestor
+notifications detect root removal, movement and recreation; changed directory
+identities cause bindings to be replaced. Scripts and assets are not recursively
+watched, and bindings do not follow symlinks. Watcher creation or initial binding
+failure rejects registration. Later binding failures leave periodic scans active
+and are retried on subsequent scans. The CLI's per-step filesystem refresh remains
+independent of this opt-in library observer.
 
 Body, policy, package addition/removal and reference changes invalidate the exact
 registration, clear shared catalogs and notify revision subscribers. The first

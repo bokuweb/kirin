@@ -36,6 +36,9 @@ impl SkillRoot {
         }
         Ok(Self { path, optional })
     }
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
     pub(super) fn directory(&self) -> Result<Option<&Path>> {
         let resolved = if self.optional {
             resolve(&self.path)?

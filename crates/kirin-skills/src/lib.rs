@@ -13,7 +13,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{Arc, RwLock},
 };
-pub use watching::{SkillWatch, SkillWatchOptions, SkillWatchStatus};
+pub use watching::{SkillWatch, SkillWatchBackend, SkillWatchOptions, SkillWatchStatus};
 const SKILL_LIMIT: u64 = 24_000;
 const REFERENCE_LIMIT: u64 = 32_000;
 #[derive(Debug, Deserialize)]

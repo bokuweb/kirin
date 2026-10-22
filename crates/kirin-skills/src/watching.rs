@@ -1,7 +1,9 @@
-//! Bounded periodic filesystem observation tied to one exact registration.
-//! Polling also follows removal/recreation of roots without native watch handles.
+//! Bounded filesystem observation tied to one exact registration.
+//! Native hints and periodic reconciliation share complete-snapshot publication.
+mod native;
 use crate::{SkillLayer, SkillLayers, SkillRegistration, SkillRegistry};
 use kirin_core::{Error, Result};
+use native::Native;
 use std::{sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -10,17 +12,38 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// Filesystem observation backend. Native mode retains periodic reconciliation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillWatchBackend {
+    Polling,
+    Native,
+}
+
 /// Scan interval in milliseconds, admitted before any registration or task starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkillWatchOptions {
     interval_ms: u64,
+    backend: SkillWatchBackend,
 }
 impl SkillWatchOptions {
     pub fn try_new(interval_ms: u64) -> Result<Self> {
         if !(50..=60_000).contains(&interval_ms) {
             return Err(Error::Invalid("skill watch interval".into()));
         }
-        Ok(Self { interval_ms })
+        Ok(Self {
+            interval_ms,
+            backend: SkillWatchBackend::Polling,
+        })
+    }
+    /// Use native notifications with a bounded 50 ms coalescing window. The
+    /// interval still runs full scans and retries missing/failed watch bindings.
+    pub fn try_native(interval_ms: u64) -> Result<Self> {
+        let mut options = Self::try_new(interval_ms)?;
+        options.backend = SkillWatchBackend::Native;
+        Ok(options)
+    }
+    pub fn backend(&self) -> SkillWatchBackend {
+        self.backend
     }
     pub fn interval_ms(&self) -> u64 {
         self.interval_ms
@@ -94,11 +117,13 @@ impl Drop for SkillWatch {
 }
 
 impl SkillRegistry {
-    /// Register this filesystem source and periodically reload it on blocking
+    /// Register this filesystem source and observe/reload it on blocking
     /// workers. At most 64 roots may be observed. A Tokio runtime with time
     /// enabled is required. Admission failures occur before registration.
     /// Required roots must exist during discovery; optional roots may be absent.
     /// Observation follows later removal and recreation of either kind.
+    /// Native watcher creation/initial binding failures reject before registration;
+    /// later binding failures retain periodic scans and are retried on each scan.
     pub fn register_watched(
         &self,
         layers: &SkillLayers,
@@ -112,6 +137,13 @@ impl SkillRegistry {
         }
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| Error::Invalid("skill watch requires Tokio".into()))?;
+        let (native, events) = match options.backend {
+            SkillWatchBackend::Polling => (None, None),
+            SkillWatchBackend::Native => {
+                let (native, events) = Native::try_new(&self.roots)?;
+                (Some(native), Some(events))
+            }
+        };
         let initial = SkillWatchStatus::Healthy {
             revision: self.revision()?,
         };
@@ -128,6 +160,8 @@ impl SkillRegistry {
             requests: receive,
             status,
             last: initial,
+            native,
+            events,
         };
         let task = runtime.spawn(worker.run(options));
         Ok(SkillWatch {
@@ -148,6 +182,8 @@ struct Observer {
     requests: mpsc::Receiver<oneshot::Sender<SkillWatchStatus>>,
     status: watch::Sender<SkillWatchStatus>,
     last: SkillWatchStatus,
+    native: Option<Native>,
+    events: Option<mpsc::Receiver<()>>,
 }
 impl Observer {
     async fn run(mut self, options: SkillWatchOptions) -> Result<()> {
@@ -164,9 +200,30 @@ impl Observer {
                     None => return Ok(()),
                 },
                 _ = timer.tick() => None,
+                _ = next_event(&mut self.events) => {
+                    // Fixed window from the first event prevents a busy writer
+                    // from postponing scans indefinitely. Cancellation stays live.
+                    tokio::select! { biased;
+                        _ = self.cancel.cancelled() => return Ok(()),
+                        _ = self.lifetime.cancelled() => return Ok(()),
+                        _ = tokio::time::sleep(Duration::from_millis(50)) => {},
+                    }
+                    if let Some(events) = &mut self.events {
+                        while events.try_recv().is_ok() {}
+                    }
+                    None
+                },
             };
             let registry = self.registry.clone();
-            let scan = tokio::task::spawn_blocking(move || registry.reload());
+            let mut native = self.native.take();
+            let scan = tokio::task::spawn_blocking(move || {
+                if let Some(native) = &mut native {
+                    // A native failure never prevents periodic reconciliation.
+                    // Failed attachments remain absent and retry on the next scan.
+                    let _ = native.reconcile();
+                }
+                (native, registry.reload())
+            });
             let outcome = tokio::select! {
                 biased;
                 _ = self.cancel.cancelled() => return Ok(()),
@@ -174,8 +231,14 @@ impl Observer {
                 result = scan => result,
             };
             let next = match outcome {
-                Ok(Ok(revision)) => SkillWatchStatus::Healthy { revision },
-                _ => SkillWatchStatus::Unavailable,
+                Ok((native, result)) => {
+                    self.native = native;
+                    match result {
+                        Ok(revision) => SkillWatchStatus::Healthy { revision },
+                        Err(_) => SkillWatchStatus::Unavailable,
+                    }
+                }
+                Err(_) => SkillWatchStatus::Unavailable,
             };
             if self.cancel.is_cancelled() || self.lifetime.is_cancelled() {
                 return Ok(());
@@ -192,4 +255,15 @@ impl Observer {
             }
         }
     }
+}
+
+async fn next_event(events: &mut Option<mpsc::Receiver<()>>) {
+    if let Some(events) = events
+        && events.recv().await.is_some()
+    {
+        return;
+    }
+    // A closed/missing native channel falls back to the periodic timer rather
+    // than busy-looping or silently ending the source registration.
+    std::future::pending::<()>().await;
 }
