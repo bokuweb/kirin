@@ -144,12 +144,35 @@ metadata to the model; the body enters system context only after activation thro
 the invocation's `skills` list or `activate_skill`. `load_skill_reference` requires
 an active skill and a registered relative path.
 
+`disable-model-invocation: true` excludes a skill from model catalogs and activation.
+`user-invocable: false` rejects explicit selection through the invocation's `skills`
+list. Both surfaces are permitted by default, and all four combinations are valid.
+These frontmatter fields accept booleans and case-insensitive `true`/`false`,
+`yes`/`no`, `on`/`off` and `1`/`0` scalar forms. Other values are rejected. Activation
+checks permission before loading the body, and sessions retain the activation origin
+so policy is checked again on resume and before normal or budget-finalizing model
+requests. An explicitly user-activated skill can supply
+instructions to the model even when model-initiated activation is disabled.
+
 Packages have lowercase slug names, descriptions and Markdown instructions.
 `allowed-tools` is an advisory compatibility declaration: every named tool must be
 available, but it does not expand or restrict the host's tool policy. Scripts are
 not executed automatically; expose execution through an explicitly configured tool.
 Package hashes cover instructions and references. Changed active packages require
-explicit reactivation. Restart the process after modifying installed packages.
+explicit reactivation. The registry refreshes at invocation start and before each
+model step, with atomic snapshots shared by its clones; additions, edits and removals
+need no restart. A failed scan preserves the last validated snapshot and fails the
+invocation rather than loading changed content under old metadata. Embedding hosts
+can also call `reload()` and inspect `revision()`.
+Reference reads are bound to the activated package digest, including when another
+session reloads a shared registry during a model request.
+
+To remove an active package, pass `"deactivate_skills":["generic-research"]` in an
+invocation. The same invocation may not also select it in `skills`. After an update,
+this lets a model-only skill be selected again through `activate_skill` without
+discarding the session. Legacy checkpoints without origin records use the model
+origin when resumed.
+
 Symlinks, path traversal and oversized packages/references are rejected. Limits:
 24 KB `SKILL.md`, 16 reference files of 32 KB each, nesting depth 8.
 
@@ -218,6 +241,9 @@ Other properties check pair-preserving compaction and validated constructor/JSON
 equivalence. Use
 `PROPTEST_CASES` / `PROPTEST_RNG_SEED` to extend or reproduce property runs; retain any
 generated regression seeds when fixing a discovered failure.
+Skill registry PBT separately generates 96 histories of 1–47 filesystem/publication
+operations and checks an independent model after every operation, including failed
+refreshes, stale bodies and both invocation surfaces.
 
 The executable smoke demo and protocol tests are offline. Live provider credentials,
 Application-specific MCP tools and production deployment infrastructure are supplied by

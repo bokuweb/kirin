@@ -22,8 +22,8 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach and engine constructor validation | Reload and multi-scope instruction visibility conformance |
 | MCP lifecycle and cancellation | In-flight resource cancellation reaches server; existing execution timeout and cancellation guards | Recovery policy, notifications and interactive protocol outcomes; no blanket claim of support for every MCP extension |
 | Skills discovery/loading | Local `SKILL.md`, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection | Layered providers, deterministic precedence, incomplete provider observations and last-good catalog semantics |
-| Skill invocation policy | Explicit host selection and model activation exist | Separate model/user policy, all four policy combinations, filtered catalogs and wrong-origin activation rejection |
-| Skill reload | Changed active package requires reactivation | Added/removed packages, explicit refresh, watcher/invalidation events, atomic snapshots and history-based tests |
+| Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests | Shared cross-implementation conformance; scoped provider ownership and human command surfaces |
+| Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation | Watcher/invalidation events, incomplete provider observations and recovery/diagnostic semantics; flat files and default discovery roots; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package | Human `/name` invocation, portable path substitutions, arguments and helper script execution through approved adapters |
 | Skill distribution | Host supplies local roots | Remote/embedded providers, installation/update/removal, provenance and trust controls; Hermes installation mechanisms still need a detailed comparison |
 | Models | Chat Completions text/function adapter and local HTTP wire tests | Streaming events, rich content, additional provider protocols, token accounting and cancellation conformance |
@@ -36,13 +36,14 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
 | Memory and observability | Checkpoint state and event sink | Memory providers, telemetry, observer hooks and debugging/export surfaces not yet audited |
 
-The next implementation focus is skill invocation policy and reload, followed by
-MCP dynamic catalogs and recovery. Broader subsystem comparison remains open.
+The next implementation focus is layered skill providers and lifecycle events,
+alongside MCP dynamic catalogs and recovery. Broader subsystem comparison remains open.
 
 ## Behavioral references
 
 - [MCP resources](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-resources/README.md): explicit scoped access, pagination, canonical binary and model projection.
 - [MCP client](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-client/README.md): instructions, transport and lifecycle.
 - [Skill registry](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/skill/skill/README.md): provider resolution, invocation policy, staleness and invalidation.
+- [Filesystem skills](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/skill/skill-filesystem/README.md): invocation boolean grammar, discovery forms, roots and refresh lifecycle.
 - [Harness architecture](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/docs/architecture.md): composition and subsystem inventory.
 - [Hermes skills](https://github.com/NousResearch/hermes-agent/blob/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734/website/docs/developer-guide/creating-skills.md): package portability and skill lifecycle.

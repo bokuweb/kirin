@@ -72,9 +72,18 @@ impl Engine<'_> {
             return Err(Error::Invalid("contradictory approvals".into()));
         }
         let key = input.scope.key()?;
+        if let Some(skills) = self.skills {
+            skills.refresh()?;
+        }
         let _lease = self.store.acquire(&key).await?;
         let mut cp = self.store.load(&key).await?.unwrap_or_default();
         cp.validate()?;
+        let mut cp_data = cp.into_data();
+        for name in &input.deactivate_skills {
+            cp_data.active_skills.remove(name);
+            cp_data.skill_origins.remove(name);
+        }
+        cp = Checkpoint::try_new(cp_data)?;
         let now = Instant::now();
         let deadline = now + Duration::from_millis(self.budget.wall_time_ms);
         let work_deadline = deadline - Duration::from_millis(self.budget.finalization_ms);
@@ -109,8 +118,22 @@ impl Engine<'_> {
         }) {
             return Err(Error::Invalid("reserved tool name".into()));
         }
-        for name in s.cp.active_skills.clone().keys().chain(input.skills.iter()) {
-            let skill = self.activate(name, &catalog)?;
+        let names: BTreeSet<_> =
+            s.cp.active_skills
+                .keys()
+                .chain(input.skills.iter())
+                .cloned()
+                .collect();
+        for name in &names {
+            let origin = if input.skills.contains(name) {
+                SkillOrigin::User
+            } else {
+                s.cp.skill_origins
+                    .get(name)
+                    .copied()
+                    .unwrap_or(SkillOrigin::Model)
+            };
+            let skill = self.activate(name, origin, &catalog)?;
             // Changed packages require fresh explicit activation; never silently resume
             // different instructions under a previously recorded skill digest.
             if let Some(old) = s.cp.active_skills.get(name)
@@ -122,6 +145,7 @@ impl Engine<'_> {
                 ));
             }
             s.active.insert(name.clone(), skill);
+            s.cp.skill_origins.insert(name.clone(), origin);
         }
         self.sync_skills(&mut s);
         if let Some(local) = &input.local_result {
@@ -209,6 +233,7 @@ impl Engine<'_> {
                     .await;
             }
             self.compact(&mut s, &cancel).await?;
+            self.refresh_active_skills(&s)?;
             let mut messages = s.cp.messages.clone();
             let state = json!({"task":s.cp.task,"pending_verifications":s.cp.verifications.len()});
             messages.push(Message::User {
@@ -353,11 +378,35 @@ impl Engine<'_> {
             }
         }
     }
-    fn activate(&self, name: &str, catalog: &[ToolSpec]) -> Result<ActiveSkill> {
+    fn refresh_active_skills(&self, s: &RunState) -> Result<()> {
+        if let Some(skills) = self.skills {
+            skills.refresh()?;
+            for (name, old) in &s.active {
+                let origin =
+                    s.cp.skill_origins
+                        .get(name)
+                        .copied()
+                        .unwrap_or(SkillOrigin::Model);
+                let current = skills.activate_for(name, origin)?;
+                if current.info != old.info {
+                    return Err(Error::Invalid(
+                        "active skill changed; reactivate explicitly".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn activate(
+        &self,
+        name: &str,
+        origin: SkillOrigin,
+        catalog: &[ToolSpec],
+    ) -> Result<ActiveSkill> {
         let skill = self
             .skills
             .ok_or_else(|| Error::Invalid("skills are not configured".into()))?
-            .activate(name)?;
+            .activate_for(name, origin)?;
         if skill.allowed_tools.iter().any(|n| {
             !catalog.iter().any(|t| &t.name == n)
                 && !self.with_controls(&[]).iter().any(|t| &t.name == n)
@@ -396,7 +445,7 @@ impl Engine<'_> {
         if let Some(skills) = self.skills {
             text.push_str(&format!(
                 "Available skill metadata: {}\n",
-                serde_json::to_string(&skills.catalog()).unwrap_or_default()
+                serde_json::to_string(&skills.catalog_for(SkillOrigin::Model)).unwrap_or_default()
             ));
         }
         for skill in s.active.values() {
@@ -727,23 +776,33 @@ impl Engine<'_> {
                     Ok(ToolResult::text("Task state saved"))
                 }),
             "activate_skill" => self
-                .activate(a["name"].as_str().unwrap_or_default(), catalog)
+                .activate(
+                    a["name"].as_str().unwrap_or_default(),
+                    SkillOrigin::Model,
+                    catalog,
+                )
                 .map(|skill| {
+                    s.cp.skill_origins
+                        .insert(skill.info.name.clone(), SkillOrigin::Model);
                     s.active.insert(skill.info.name.clone(), skill);
                     self.sync_skills(s);
                     ToolResult::text("Skill activated")
                 }),
             "load_skill_reference" => {
                 let name = a["skill"].as_str().unwrap_or_default();
-                if !s.active.contains_key(name) {
-                    Err(Error::Invalid("activate skill first".into()))
-                } else {
+                if let Some(active) = s.active.get(name) {
                     self.skills
                         .ok_or_else(|| Error::Invalid("skills unavailable".into()))
                         .and_then(|skills| {
-                            skills.reference(name, a["path"].as_str().unwrap_or_default())
+                            skills.reference_at(
+                                name,
+                                a["path"].as_str().unwrap_or_default(),
+                                &active.info.digest,
+                            )
                         })
                         .map(ToolResult::text)
+                } else {
+                    Err(Error::Invalid("activate skill first".into()))
                 }
             }
             "present_ui" => {
@@ -985,6 +1044,7 @@ impl Engine<'_> {
             && Instant::now() < s.deadline
             && !cancel.is_cancelled()
         {
+            self.refresh_active_skills(&s)?;
             let mut messages = s.cp.messages.clone();
             messages.push(Message::User {text:format!("Execution stopped: {termination:?}. Provide a concise, truthful partial result. Outstanding verification count: {}. Do not claim unfinished work is complete.",s.cp.verifications.len())});
             let request = ModelRequest::try_new(ModelRequestData {

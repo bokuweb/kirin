@@ -52,6 +52,8 @@ pub struct InvocationData {
     pub local_result: Option<LocalResult>,
     #[serde(default)]
     pub skills: Vec<String>,
+    #[serde(default)]
+    pub deactivate_skills: Vec<String>,
 }
 struct Inner {
     host: HostData,
@@ -126,6 +128,7 @@ impl Runtime {
             rejected: data.rejected,
             local_result: data.local_result,
             skills: data.skills,
+            deactivate_skills: data.deactivate_skills,
         })?;
         let cancel = cancel.child_token();
         {

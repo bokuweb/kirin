@@ -1199,6 +1199,7 @@ name = "kirin-skills"
 version = "0.1.0"
 dependencies = [
  "kirin-core",
+ "proptest",
  "serde",
  "serde_json",
  "serde_yaml",

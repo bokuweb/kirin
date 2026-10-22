@@ -81,7 +81,9 @@ fn operational_bounds_and_cross_field_result_invariants_are_validated() {
         SkillInfo::try_new(SkillInfoData {
             name: "../escape".into(),
             description: "x".into(),
-            digest: digest("x")
+            digest: digest("x"),
+            model_invocable: true,
+            user_invocable: true,
         })
         .is_err()
     );
@@ -102,4 +104,37 @@ fn verification_pointers_and_templates_are_validated_before_construction() {
         }
     }
     assert!(serde_json::from_value::<Verification>(json!({"tool":"read","arguments":{"id":{"$args":"/a~1b/~0"}},"expected":{"":1,"/a~1b/~0":2}})).is_ok());
+}
+
+#[test]
+fn invocation_policy_and_checkpoint_origins_are_validated_at_deserialization() {
+    let legacy = json!({"name":"research","description":"Research","digest":digest("one")});
+    let info: SkillInfo = serde_json::from_value(legacy.clone()).unwrap();
+    assert!(info.permits(SkillOrigin::Model));
+    assert!(info.permits(SkillOrigin::User));
+    for field in ["model_invocable", "user_invocable"] {
+        let mut malformed = legacy.clone();
+        malformed[field] = json!("false");
+        assert!(serde_json::from_value::<SkillInfo>(malformed).is_err());
+    }
+    let mut typo = legacy;
+    typo["modelInvocable"] = json!(false);
+    assert!(serde_json::from_value::<SkillInfo>(typo).is_err());
+    let mut cp = CheckpointData::default();
+    cp.skill_origins
+        .insert("research".into(), SkillOrigin::User);
+    assert!(Checkpoint::try_new(cp.clone()).is_err());
+    cp.active_skills.insert("research".into(), digest("one"));
+    let checkpoint = Checkpoint::try_new(cp).unwrap();
+    let mut encoded = serde_json::to_value(checkpoint).unwrap();
+    encoded["skill_origins"]["research"] = json!("administrator");
+    assert!(serde_json::from_value::<Checkpoint>(encoded.clone()).is_err());
+    encoded.as_object_mut().unwrap().remove("skill_origins");
+    // Older histories remain loadable; absent provenance is treated as model origin.
+    assert!(
+        serde_json::from_value::<Checkpoint>(encoded)
+            .unwrap()
+            .skill_origins
+            .is_empty()
+    );
 }

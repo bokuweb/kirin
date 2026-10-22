@@ -6,6 +6,7 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Component, Path, PathBuf},
+    sync::{Arc, RwLock},
 };
 const SKILL_LIMIT: u64 = 24_000;
 const REFERENCE_LIMIT: u64 = 32_000;
@@ -17,6 +18,37 @@ struct Frontmatter {
     compatibility: Option<String>,
     #[serde(default, rename = "allowed-tools")]
     allowed_tools: Option<String>,
+    #[serde(
+        default,
+        rename = "disable-model-invocation",
+        deserialize_with = "invocation_bool"
+    )]
+    disable_model_invocation: bool,
+    #[serde(
+        default = "permit",
+        rename = "user-invocable",
+        deserialize_with = "invocation_bool"
+    )]
+    user_invocable: bool,
+}
+fn permit() -> bool {
+    true
+}
+fn invocation_bool<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<bool, D::Error> {
+    let value = serde_yaml::Value::deserialize(deserializer)?;
+    match value {
+        serde_yaml::Value::Bool(value) => Ok(value),
+        serde_yaml::Value::Number(value) if value.as_i64() == Some(0) => Ok(false),
+        serde_yaml::Value::Number(value) if value.as_i64() == Some(1) => Ok(true),
+        serde_yaml::Value::String(value) => match value.to_ascii_lowercase().as_str() {
+            "true" | "yes" | "on" | "1" => Ok(true),
+            "false" | "no" | "off" | "0" => Ok(false),
+            _ => Err(serde::de::Error::custom("invalid invocation boolean")),
+        },
+        _ => Err(serde::de::Error::custom("invalid invocation boolean")),
+    }
 }
 #[derive(Debug, Clone)]
 pub struct ParsedSkill {
@@ -25,6 +57,8 @@ pub struct ParsedSkill {
     instructions: String,
     compatibility: Option<String>,
     allowed_tools: Vec<String>,
+    model_invocable: bool,
+    user_invocable: bool,
 }
 impl ParsedSkill {
     pub fn try_new(source: &str) -> Result<Self> {
@@ -85,6 +119,8 @@ pub fn parse_skill(source: &str) -> Result<ParsedSkill> {
         instructions: body.trim().into(),
         compatibility: f.compatibility,
         allowed_tools,
+        model_invocable: !f.disable_model_invocation,
+        user_invocable: f.user_invocable,
     })
 }
 #[derive(Clone)]
@@ -99,9 +135,15 @@ struct Entry {
     source_digest: String,
     references: BTreeMap<String, Reference>,
 }
+#[derive(Default)]
+struct RegistryState {
+    entries: BTreeMap<String, Entry>,
+    revision: u64,
+}
 #[derive(Default, Clone)]
 pub struct SkillRegistry {
-    entries: BTreeMap<String, Entry>,
+    roots: Vec<PathBuf>,
+    state: Arc<RwLock<RegistryState>>,
 }
 fn bounded_file(path: &Path, root: &Path, limit: u64) -> Result<String> {
     let meta = fs::symlink_metadata(path)?;
@@ -165,7 +207,18 @@ fn references(
 }
 impl SkillRegistry {
     pub fn discover(roots: &[PathBuf]) -> Result<Self> {
-        let mut registry = Self::default();
+        let registry = Self {
+            roots: roots
+                .iter()
+                .map(fs::canonicalize)
+                .collect::<std::io::Result<_>>()?,
+            ..Self::default()
+        };
+        registry.reload()?;
+        Ok(registry)
+    }
+    fn scan(roots: &[PathBuf]) -> Result<BTreeMap<String, Entry>> {
+        let mut entries = BTreeMap::new();
         for root in roots {
             let root = fs::canonicalize(root)?;
             for entry in fs::read_dir(&root)? {
@@ -196,9 +249,10 @@ impl SkillRegistry {
                     name: parsed.name.clone(),
                     description: parsed.description,
                     digest: package_digest,
+                    model_invocable: parsed.model_invocable,
+                    user_invocable: parsed.user_invocable,
                 })?;
-                if registry
-                    .entries
+                if entries
                     .insert(
                         parsed.name,
                         Entry {
@@ -214,24 +268,61 @@ impl SkillRegistry {
                 }
             }
         }
-        Ok(registry)
+        Ok(entries)
+    }
+    /// Publish a complete validated snapshot; failed scans retain the prior revision.
+    pub fn reload(&self) -> Result<u64> {
+        // Serialize scanning as well as publication so an older concurrent scan
+        // cannot overwrite a newer observation.
+        let mut state = self.state.write().map_err(|_| Error::Integrity)?;
+        let entries = Self::scan(&self.roots)?;
+        let changed = state.entries.len() != entries.len()
+            || entries.iter().any(|(name, e)| {
+                state
+                    .entries
+                    .get(name)
+                    .is_none_or(|old| old.info != e.info || old.directory != e.directory)
+            });
+        if changed {
+            let revision = state.revision.checked_add(1).ok_or(Error::Integrity)?;
+            *state = RegistryState { entries, revision };
+        }
+        Ok(state.revision)
+    }
+    pub fn revision(&self) -> Result<u64> {
+        Ok(self.state.read().map_err(|_| Error::Integrity)?.revision)
+    }
+    fn entry(&self, name: &str) -> Result<Entry> {
+        self.state
+            .read()
+            .map_err(|_| Error::Integrity)?
+            .entries
+            .get(name)
+            .cloned()
+            .ok_or_else(|| Error::Invalid("unknown skill".into()))
     }
 }
 impl SkillSource for SkillRegistry {
+    fn refresh(&self) -> Result<()> {
+        self.reload().map(|_| ())
+    }
     fn catalog(&self) -> Vec<SkillInfo> {
-        self.entries.values().map(|e| e.info.clone()).collect()
+        self.state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .values()
+            .map(|e| e.info.clone())
+            .collect()
     }
     fn activate(&self, name: &str) -> Result<ActiveSkill> {
-        let e = self
-            .entries
-            .get(name)
-            .ok_or_else(|| Error::Invalid("unknown skill".into()))?;
+        let e = self.entry(name)?;
         let source = bounded_file(&e.directory.join("SKILL.md"), &e.directory, SKILL_LIMIT)?;
         if digest(&source) != e.source_digest {
             return Err(Error::Integrity);
         }
         for path in e.references.keys() {
-            self.reference(name, path)?;
+            checked_reference(&e, path)?;
         }
         let parsed = parse_skill(&source)?;
         ActiveSkill::try_new(ActiveSkillData {
@@ -242,36 +333,42 @@ impl SkillSource for SkillRegistry {
         })
     }
     fn reference(&self, skill: &str, path: &str) -> Result<String> {
-        if Path::new(path)
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
-        {
-            return Err(Error::Invalid("reference path traversal".into()));
-        }
-        let e = self
-            .entries
-            .get(skill)
-            .ok_or_else(|| Error::Invalid("unknown skill".into()))?;
-        let reference = e
-            .references
-            .get(path)
-            .ok_or_else(|| Error::Invalid("unregistered reference".into()))?;
-        // Recheck every ancestor so replacing a reference directory with a symlink
-        // cannot redirect a later lazy read outside the registered package.
-        let mut parent = reference.path.parent();
-        while let Some(path) = parent {
-            if path == e.directory {
-                break;
-            }
-            if fs::symlink_metadata(path)?.file_type().is_symlink() {
-                return Err(Error::Invalid("symlinked reference directory".into()));
-            }
-            parent = path.parent();
-        }
-        let source = bounded_file(&reference.path, &e.directory, REFERENCE_LIMIT)?;
-        if digest(&source) != reference.digest {
+        checked_reference(&self.entry(skill)?, path)
+    }
+    fn reference_at(&self, skill: &str, path: &str, expected_digest: &str) -> Result<String> {
+        let entry = self.entry(skill)?;
+        if entry.info.digest != expected_digest {
             return Err(Error::Integrity);
         }
-        Ok(source)
+        checked_reference(&entry, path)
     }
+}
+fn checked_reference(e: &Entry, path: &str) -> Result<String> {
+    if Path::new(path)
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err(Error::Invalid("reference path traversal".into()));
+    }
+    let reference = e
+        .references
+        .get(path)
+        .ok_or_else(|| Error::Invalid("unregistered reference".into()))?;
+    // Recheck every ancestor so replacing a reference directory with a symlink
+    // cannot redirect a later lazy read outside the registered package.
+    let mut parent = reference.path.parent();
+    while let Some(path) = parent {
+        if path == e.directory {
+            break;
+        }
+        if fs::symlink_metadata(path)?.file_type().is_symlink() {
+            return Err(Error::Invalid("symlinked reference directory".into()));
+        }
+        parent = path.parent();
+    }
+    let source = bounded_file(&reference.path, &e.directory, REFERENCE_LIMIT)?;
+    if digest(&source) != reference.digest {
+        return Err(Error::Integrity);
+    }
+    Ok(source)
 }

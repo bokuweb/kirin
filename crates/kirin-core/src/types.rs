@@ -325,6 +325,7 @@ pub struct CheckpointData {
     pub verifications: Vec<PendingVerification>,
     pub task: Option<TaskState>,
     pub active_skills: BTreeMap<String, String>,
+    pub skill_origins: BTreeMap<String, SkillOrigin>,
     pub context_digest: String,
     pub extensions: BTreeMap<String, Value>,
     pub last_input_tokens: u64,
@@ -535,13 +536,35 @@ impl EventSink for NoEvents {
     fn emit(&self, _: Event) {}
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SkillInfoData {
     pub name: String,
     pub description: String,
     pub digest: String,
+    #[serde(default = "permit_invocation")]
+    pub model_invocable: bool,
+    #[serde(default = "permit_invocation")]
+    pub user_invocable: bool,
+}
+fn permit_invocation() -> bool {
+    true
 }
 validated_type!(SkillInfo, SkillInfoData);
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillOrigin {
+    Model,
+    User,
+}
+impl SkillInfo {
+    pub fn permits(&self, origin: SkillOrigin) -> bool {
+        match origin {
+            SkillOrigin::Model => self.model_invocable,
+            SkillOrigin::User => self.user_invocable,
+        }
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActiveSkillData {
     pub info: SkillInfo,
@@ -551,9 +574,46 @@ pub struct ActiveSkillData {
 }
 validated_type!(ActiveSkill, ActiveSkillData);
 pub trait SkillSource: Send + Sync {
+    /// Refresh metadata atomically. Errors must not publish a partial catalog.
+    fn refresh(&self) -> Result<()> {
+        Ok(())
+    }
     fn catalog(&self) -> Vec<SkillInfo>;
+    fn catalog_for(&self, origin: SkillOrigin) -> Vec<SkillInfo> {
+        self.catalog()
+            .into_iter()
+            .filter(|s| s.permits(origin))
+            .collect()
+    }
+    /// Trusted host access; model/user entry points must use `activate_for`.
     fn activate(&self, name: &str) -> Result<ActiveSkill>;
+    fn activate_for(&self, name: &str, origin: SkillOrigin) -> Result<ActiveSkill> {
+        let selected = self
+            .catalog_for(origin)
+            .into_iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| Error::Invalid("skill unavailable for invocation origin".into()))?;
+        let loaded = self.activate(name)?;
+        if loaded.info != selected || !loaded.info.permits(origin) {
+            return Err(Error::Integrity);
+        }
+        Ok(loaded)
+    }
     fn reference(&self, skill: &str, path: &str) -> Result<String>;
+    /// Read a reference belonging to the selected package version. Mutable
+    /// providers must override this to bind lookup and reading to one snapshot.
+    fn reference_at(&self, skill: &str, path: &str, expected_digest: &str) -> Result<String> {
+        let selected = self
+            .catalog()
+            .into_iter()
+            .find(|s| s.name == skill && s.digest == expected_digest)
+            .ok_or(Error::Integrity)?;
+        let content = self.reference(skill, path)?;
+        if !self.catalog().contains(&selected) {
+            return Err(Error::Integrity);
+        }
+        Ok(content)
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -577,6 +637,8 @@ pub struct RunInputData {
     pub local_result: Option<LocalResult>,
     #[serde(default)]
     pub skills: Vec<String>,
+    #[serde(default)]
+    pub deactivate_skills: Vec<String>,
 }
 validated_type!(RunInput, RunInputData);
 impl RunInput {
@@ -588,6 +650,7 @@ impl RunInput {
             rejected: BTreeSet::new(),
             local_result: None,
             skills: vec![],
+            deactivate_skills: vec![],
         })
     }
 }
@@ -781,6 +844,10 @@ impl Validate for CheckpointData {
                     .active_skills
                     .iter()
                     .any(|(name, hash)| !valid_skill_name(name) || !token(hash))
+                || self
+                    .skill_origins
+                    .keys()
+                    .any(|name| !self.active_skills.contains_key(name))
                 || !self.context_digest.is_empty() && !token(&self.context_digest),
             "checkpoint",
         )
@@ -919,7 +986,11 @@ impl Validate for RunInputData {
                     .iter()
                     .any(|i| !token(i) || self.rejected.contains(i))
                 || self.rejected.iter().any(|i| !token(i))
-                || self.skills.iter().any(|n| !valid_skill_name(n)),
+                || self.skills.iter().any(|n| !valid_skill_name(n))
+                || self
+                    .deactivate_skills
+                    .iter()
+                    .any(|n| !valid_skill_name(n) || self.skills.contains(n)),
             "run input",
         )
     }

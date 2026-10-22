@@ -917,6 +917,8 @@ async fn skills_load_progressively_and_changed_active_packages_require_reactivat
                 name: "research".into(),
                 description: "Research resources".into(),
                 digest: digest(self.version.load(Ordering::SeqCst).to_string()),
+                model_invocable: true,
+                user_invocable: true,
             })
             .unwrap()
         }
@@ -1021,5 +1023,342 @@ async fn skills_load_progressively_and_changed_active_packages_require_reactivat
             .unwrap()
             .termination,
         Termination::FinalResponse
+    );
+}
+
+struct PolicySkills {
+    model: std::sync::atomic::AtomicBool,
+    user: std::sync::atomic::AtomicBool,
+    loads: AtomicUsize,
+    refreshes: AtomicUsize,
+    version: AtomicUsize,
+}
+impl PolicySkills {
+    fn new(model: bool, user: bool) -> Self {
+        Self {
+            model: model.into(),
+            user: user.into(),
+            loads: 0.into(),
+            refreshes: 0.into(),
+            version: 0.into(),
+        }
+    }
+    fn info(&self) -> SkillInfo {
+        let model = self.model.load(Ordering::SeqCst);
+        let user = self.user.load(Ordering::SeqCst);
+        let version = self.version.load(Ordering::SeqCst);
+        serde_json::from_value(json!({"name":"research","description":"Research metadata", "digest":digest(format!("{model}/{user}/{version}")),"model_invocable":model,"user_invocable":user})).unwrap()
+    }
+}
+impl SkillSource for PolicySkills {
+    fn refresh(&self) -> Result<()> {
+        self.refreshes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    fn catalog(&self) -> Vec<SkillInfo> {
+        vec![self.info()]
+    }
+    fn activate(&self, _: &str) -> Result<ActiveSkill> {
+        self.loads.fetch_add(1, Ordering::SeqCst);
+        ActiveSkill::try_new(ActiveSkillData {
+            info: self.info(),
+            instructions: "PRIVATE_POLICY_BODY".into(),
+            allowed_tools: vec![],
+            references: vec![],
+        })
+    }
+    fn reference(&self, _: &str, _: &str) -> Result<String> {
+        unreachable!()
+    }
+}
+struct PolicyModel {
+    script: Script,
+    requests: Mutex<Vec<ModelRequest>>,
+}
+#[async_trait]
+impl Model for PolicyModel {
+    async fn complete(
+        &self,
+        request: ModelRequest,
+        cancel: CancellationToken,
+    ) -> Result<ModelResponse> {
+        self.requests.lock().unwrap().push(request.clone());
+        self.script.complete(request, cancel).await
+    }
+}
+#[tokio::test]
+async fn skill_catalog_and_activation_enforce_origin_and_resume_keeps_it() {
+    for model_permitted in [false, true] {
+        for user_permitted in [false, true] {
+            for origin in [SkillOrigin::Model, SkillOrigin::User] {
+                let skills = PolicySkills::new(model_permitted, user_permitted);
+                let permitted = match origin {
+                    SkillOrigin::Model => model_permitted,
+                    SkillOrigin::User => user_permitted,
+                };
+                let model = PolicyModel {
+                    script: Script::new(if origin == SkillOrigin::Model {
+                        vec![
+                            call(
+                                "activate-policy",
+                                "activate_skill",
+                                json!({"name":"research"}),
+                            ),
+                            done(),
+                            done(),
+                        ]
+                    } else {
+                        vec![done(), done()]
+                    }),
+                    requests: Mutex::new(vec![]),
+                };
+                let tools = Tools::default();
+                let store = MemoryStore::default();
+                let engine = Engine::try_new(EngineOptions {
+                    model: &model,
+                    tools: &tools,
+                    store: &store,
+                    skills: Some(&skills),
+                    events: &NoEvents,
+                    budget: Budget::default(),
+                    system: "Help".into(),
+                })
+                .unwrap();
+                let mut input = RunInput::try_prompt(scope(), "Research")
+                    .unwrap()
+                    .into_data();
+                if origin == SkillOrigin::User {
+                    input.skills.push("research".into());
+                }
+                let result = engine
+                    .run(RunInput::try_new(input).unwrap(), CancellationToken::new())
+                    .await;
+                if origin == SkillOrigin::User && !permitted {
+                    assert!(result.is_err());
+                    assert!(model.requests.lock().unwrap().is_empty());
+                } else {
+                    assert_eq!(result.unwrap().termination, Termination::FinalResponse);
+                    let requests = model.requests.lock().unwrap();
+                    if origin == SkillOrigin::Model {
+                        assert_eq!(
+                            requests[0].system.contains("Research metadata"),
+                            model_permitted
+                        );
+                    }
+                    assert_eq!(
+                        requests
+                            .last()
+                            .unwrap()
+                            .system
+                            .contains("PRIVATE_POLICY_BODY"),
+                        permitted
+                    );
+                }
+                if !permitted {
+                    assert_eq!(skills.loads.load(Ordering::SeqCst), 0);
+                    continue;
+                }
+                let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+                assert_eq!(saved.skill_origins.get("research"), Some(&origin));
+                let resume = || {
+                    let mut input = RunInput::try_prompt(scope(), "unused").unwrap().into_data();
+                    input.prompt = None;
+                    RunInput::try_new(input).unwrap()
+                };
+                // The other surface being disabled must not block the recorded origin.
+                assert_eq!(
+                    engine
+                        .run(resume(), CancellationToken::new())
+                        .await
+                        .unwrap()
+                        .termination,
+                    Termination::FinalResponse
+                );
+                match origin {
+                    SkillOrigin::Model => skills.model.store(false, Ordering::SeqCst),
+                    SkillOrigin::User => skills.user.store(false, Ordering::SeqCst),
+                }
+                let before = skills.loads.load(Ordering::SeqCst);
+                assert!(
+                    engine
+                        .run(resume(), CancellationToken::new())
+                        .await
+                        .is_err()
+                );
+                assert_eq!(skills.loads.load(Ordering::SeqCst), before);
+            }
+        }
+    }
+}
+#[tokio::test]
+async fn skill_policy_revoked_between_model_steps_stops_before_the_next_request() {
+    for model_turns in [1, 16] {
+        struct RevokingModel<'a> {
+            skills: &'a PolicySkills,
+            calls: AtomicUsize,
+        }
+        #[async_trait]
+        impl Model for RevokingModel<'_> {
+            async fn complete(
+                &self,
+                _: ModelRequest,
+                _: CancellationToken,
+            ) -> Result<ModelResponse> {
+                assert_eq!(self.calls.fetch_add(1, Ordering::SeqCst), 0);
+                self.skills.user.store(false, Ordering::SeqCst);
+                Ok(call("read-before-policy-change", "read", json!({})))
+            }
+        }
+        let skills = PolicySkills::new(false, true);
+        let model = RevokingModel {
+            skills: &skills,
+            calls: 0.into(),
+        };
+        let tools = Tools::default();
+        let store = MemoryStore::default();
+        let engine = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &tools,
+            store: &store,
+            skills: Some(&skills),
+            events: &NoEvents,
+            budget: Budget::try_new(BudgetData {
+                model_turns,
+                ..Default::default()
+            })
+            .unwrap(),
+            system: "Help".into(),
+        })
+        .unwrap();
+        let mut input = RunInput::try_prompt(scope(), "Research")
+            .unwrap()
+            .into_data();
+        input.skills.push("research".into());
+        assert!(
+            engine
+                .run(RunInput::try_new(input).unwrap(), CancellationToken::new())
+                .await
+                .is_err()
+        );
+        assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+        assert!(skills.refreshes.load(Ordering::SeqCst) >= 3);
+    }
+}
+
+#[tokio::test]
+async fn deactivation_allows_a_model_only_skill_to_be_selected_after_an_update() {
+    let skills = PolicySkills::new(true, false);
+    let model = PolicyModel {
+        script: Script::new(vec![
+            call("first-policy", "activate_skill", json!({"name":"research"})),
+            done(),
+            call(
+                "updated-policy",
+                "activate_skill",
+                json!({"name":"research"}),
+            ),
+            done(),
+        ]),
+        requests: Mutex::new(vec![]),
+    };
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let engine = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &tools,
+        store: &store,
+        skills: Some(&skills),
+        events: &NoEvents,
+        budget: Budget::default(),
+        system: "Help".into(),
+    })
+    .unwrap();
+    engine
+        .run(
+            RunInput::try_prompt(scope(), "Research").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let first = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    skills.version.store(1, Ordering::SeqCst);
+    let mut input = RunInput::try_prompt(scope(), "Use the updated skill")
+        .unwrap()
+        .into_data();
+    assert!(
+        engine
+            .run(
+                RunInput::try_new(input.clone()).unwrap(),
+                CancellationToken::new()
+            )
+            .await
+            .is_err()
+    );
+    input.deactivate_skills.push("research".into());
+    let mut contradictory = input.clone();
+    contradictory.skills.push("research".into());
+    assert!(RunInput::try_new(contradictory).is_err());
+    engine
+        .run(RunInput::try_new(input).unwrap(), CancellationToken::new())
+        .await
+        .unwrap();
+    let final_state = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert_ne!(
+        first.active_skills["research"],
+        final_state.active_skills["research"]
+    );
+    assert_eq!(final_state.skill_origins["research"], SkillOrigin::Model);
+    let requests = model.requests.lock().unwrap();
+    assert!(!requests[2].system.contains("PRIVATE_POLICY_BODY"));
+    assert!(requests[3].system.contains("PRIVATE_POLICY_BODY"));
+}
+
+#[tokio::test]
+async fn reference_dispatch_cannot_switch_to_a_package_updated_during_completion() {
+    struct UpdatingModel<'a>(&'a PolicySkills);
+    #[async_trait]
+    impl Model for UpdatingModel<'_> {
+        async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+            self.0.version.store(1, Ordering::SeqCst);
+            Ok(call(
+                "changed-reference",
+                "load_skill_reference",
+                json!({
+                    "skill":"research", "path":"references/guide.md"
+                }),
+            ))
+        }
+    }
+    let skills = PolicySkills::new(true, true);
+    let model = UpdatingModel(&skills);
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let engine = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &tools,
+        store: &store,
+        skills: Some(&skills),
+        events: &NoEvents,
+        budget: Budget::default(),
+        system: "Help".into(),
+    })
+    .unwrap();
+    let mut input = RunInput::try_prompt(scope(), "Research")
+        .unwrap()
+        .into_data();
+    input.skills.push("research".into());
+    // PolicySkills::reference panics: a stale selection must be rejected before
+    // even entering the body loader, including within the current model step.
+    assert!(
+        engine
+            .run(RunInput::try_new(input).unwrap(), CancellationToken::new())
+            .await
+            .is_err()
+    );
+    let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert!(
+        serde_json::to_string(&saved)
+            .unwrap()
+            .contains("CONTROL_INPUT_INVALID")
     );
 }
