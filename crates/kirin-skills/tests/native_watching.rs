@@ -29,9 +29,10 @@ fn watch(registry: &SkillRegistry, layers: &SkillLayers) -> SkillWatch {
 }
 async fn observed(watch: &SkillWatch, expected: SkillWatchStatus) {
     let mut status = watch.subscribe();
-    // This deadline is far shorter than the 60-second reconciliation interval:
-    // only a native notification can make these tests pass.
-    tokio::time::timeout(Duration::from_secs(5), async {
+    // Stay below the 60-second reconciliation interval so a periodic scan
+    // cannot satisfy the assertion. Concurrent FSEvents stream registration and
+    // rebinding can exceed five seconds on macOS; allow the backend to settle.
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if *status.borrow_and_update() == expected {
                 return;
@@ -350,4 +351,75 @@ async fn native_flat_files_observe_nested_shared_references_and_locator_changes(
     view.refresh().unwrap();
     assert_eq!(view.activate("research").unwrap().instructions, "Body");
     watch.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn stopping_one_native_watch_does_not_lose_another_sources_edits() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), 0);
+    let registry = SkillRegistry::discover(&[root.path().into()]).unwrap();
+    let layers = SkillLayers::try_new(8).unwrap();
+    let active = watch(&registry, &layers);
+    active.rescan().await.unwrap();
+    // Each independent watcher can stop/restart its backend while the active
+    // source has undelivered edits. Observe through notifications only after
+    // writing, with a reconciliation interval longer than the test deadline.
+    for body in 1..=4 {
+        let other_root = tempfile::tempdir().unwrap();
+        write(other_root.path(), 0);
+        let other_registry = SkillRegistry::discover(&[other_root.path().into()]).unwrap();
+        let other_layers = SkillLayers::try_new(8).unwrap();
+        let other = watch(&other_registry, &other_layers);
+        other.rescan().await.unwrap();
+        write(root.path(), body);
+        other.shutdown().await.unwrap();
+        observed(
+            &active,
+            SkillWatchStatus::Healthy {
+                revision: u64::from(body) + 1,
+            },
+        )
+        .await;
+        let view = layers.view(SkillLayer::default());
+        view.refresh().unwrap();
+        assert_eq!(
+            view.activate("research").unwrap().instructions,
+            format!("Body {body}")
+        );
+    }
+    active.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn native_watches_share_root_replacement_and_survive_peer_shutdown() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("skills");
+    write(&root, 0);
+    let first_registry = SkillRegistry::discover(std::slice::from_ref(&root)).unwrap();
+    let second_registry = SkillRegistry::discover(std::slice::from_ref(&root)).unwrap();
+    let first_layers = SkillLayers::try_new(8).unwrap();
+    let second_layers = SkillLayers::try_new(8).unwrap();
+    let first = watch(&first_registry, &first_layers);
+    let second = watch(&second_registry, &second_layers);
+    first.rescan().await.unwrap();
+    second.rescan().await.unwrap();
+
+    // Both bindings must move off the retired inode. Reconfiguring either
+    // observer must not discard the other observer's outstanding hints.
+    fs::rename(&root, parent.path().join("retired")).unwrap();
+    write(&root, 1);
+    observed(&first, SkillWatchStatus::Healthy { revision: 2 }).await;
+    observed(&second, SkillWatchStatus::Healthy { revision: 2 }).await;
+    for layers in [&first_layers, &second_layers] {
+        let view = layers.view(SkillLayer::default());
+        view.refresh().unwrap();
+        assert_eq!(view.activate("research").unwrap().instructions, "Body 1");
+    }
+    write(&root, 2);
+    first.shutdown().await.unwrap();
+    observed(&second, SkillWatchStatus::Healthy { revision: 3 }).await;
+    let view = second_layers.view(SkillLayer::default());
+    view.refresh().unwrap();
+    assert_eq!(view.activate("research").unwrap().instructions, "Body 2");
+    second.shutdown().await.unwrap();
 }
