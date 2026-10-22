@@ -9,6 +9,7 @@ use std::{
 
 /// Unvalidated input. Relative paths are resolved against `cwd`, never against
 /// a later process working directory. Unspecified homes omit their user roots.
+#[derive(Clone)]
 pub struct SkillDiscoveryData {
     pub cwd: PathBuf,
     pub required_roots: Vec<PathBuf>,
@@ -61,6 +62,7 @@ impl SkillDirectory {
 pub struct SkillDiscovery {
     project_root: PathBuf,
     directories: Vec<SkillDirectory>,
+    pub(crate) input: SkillDiscoveryData,
 }
 impl SkillDiscovery {
     pub fn try_new(data: SkillDiscoveryData) -> Result<Self> {
@@ -95,6 +97,17 @@ impl SkillDiscovery {
         let kirin_home = data.kirin_home.as_deref().map(absolute).transpose()?;
         let agents_home = data.agents_home.as_deref().map(absolute).transpose()?;
         let bundled = data.bundled_root.as_deref().map(absolute).transpose()?;
+        // Retain admitted absolute configuration for cwd-aware providers. Only
+        // project selection follows later lookup contexts; host settings do not.
+        let input = SkillDiscoveryData {
+            cwd: cwd.clone(),
+            required_roots: required.clone(),
+            optional_roots: optional.clone(),
+            include_default_roots: data.include_default_roots,
+            kirin_home: kirin_home.clone(),
+            agents_home: agents_home.clone(),
+            bundled_root: bundled.clone(),
+        };
         let default_count = if data.include_default_roots {
             2 + usize::from(kirin_home.is_some()) + usize::from(agents_home.is_some())
         } else {
@@ -168,10 +181,14 @@ impl SkillDiscovery {
         Ok(Self {
             project_root,
             directories,
+            input,
         })
     }
     pub fn project_root(&self) -> &Path {
         &self.project_root
+    }
+    pub fn cwd(&self) -> &Path {
+        &self.input.cwd
     }
     pub fn directories(&self) -> &[SkillDirectory] {
         &self.directories

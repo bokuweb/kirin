@@ -702,3 +702,176 @@ async fn pending_async_body_and_reference_reads_are_cancelled_without_changing_t
         assert_eq!(layers.revision().unwrap(), 1);
     }
 }
+
+#[tokio::test]
+async fn opt_in_revalidation_accepts_only_an_unchanged_selected_candidate() {
+    let (layers, provider, handle) = registry();
+    assert!(
+        layers
+            .view_in(SkillLayer::default(), lookup("kirin-a"))
+            .try_with_revalidation(0)
+            .is_err()
+    );
+    assert!(
+        layers
+            .view_in(SkillLayer::default(), lookup("kirin-a"))
+            .try_with_revalidation(9)
+            .is_err()
+    );
+    let view = layers
+        .view_in(SkillLayer::default(), lookup("kirin-a"))
+        .try_with_revalidation(4)
+        .unwrap();
+    view.refresh_async(CancellationToken::new()).await.unwrap();
+    let catalog = view.catalog();
+    handle.invalidate().unwrap();
+    let active = view
+        .activate_for_async("research", SkillOrigin::User, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(active.info, catalog[0]);
+    assert_eq!(view.catalog(), catalog);
+    provider.changed.store(true, Ordering::SeqCst);
+    handle.invalidate().unwrap();
+    assert!(matches!(
+        view.activate_for_async("research", SkillOrigin::User, CancellationToken::new())
+            .await,
+        Err(Error::Integrity)
+    ));
+    assert_eq!(view.catalog(), catalog);
+    provider.changed.store(false, Ordering::SeqCst);
+    handle.dispose().unwrap();
+    let replacement = layers
+        .register_async_provider(SkillLayer::default(), "remote", provider)
+        .unwrap();
+    assert!(matches!(
+        view.activate_for_async("research", SkillOrigin::User, CancellationToken::new())
+            .await,
+        Err(Error::Integrity)
+    ));
+    drop(replacement);
+}
+
+#[tokio::test]
+async fn opt_in_revalidation_handles_notifications_during_reads_but_rejects_policy_changes() {
+    let (layers, provider, handle) = registry();
+    let view = layers
+        .view_in(SkillLayer::default(), lookup("kirin-a"))
+        .try_with_revalidation(4)
+        .unwrap();
+    view.refresh_async(CancellationToken::new()).await.unwrap();
+    provider.block_load.store(true, Ordering::SeqCst);
+    let load = view.activate_for_async("research", SkillOrigin::User, CancellationToken::new());
+    tokio::pin!(load);
+    tokio::select! { result = &mut load => panic!("unexpected completion: {result:?}"), _ = provider.started.notified() => {} }
+    handle.invalidate().unwrap();
+    provider.release.notify_one();
+    let active = load.await.unwrap();
+    provider.block_reference.store(true, Ordering::SeqCst);
+    let reference = view.reference_at_async(
+        "research",
+        "references/a.md",
+        &active.info.digest,
+        CancellationToken::new(),
+    );
+    tokio::pin!(reference);
+    tokio::select! { result = &mut reference => panic!("unexpected completion: {result:?}"), _ = provider.started.notified() => {} }
+    handle.invalidate().unwrap();
+    provider.release.notify_one();
+    assert!(reference.await.unwrap().ends_with(":references/a.md"));
+    provider.private.store(true, Ordering::SeqCst);
+    handle.invalidate().unwrap();
+    assert!(matches!(
+        view.activate_for_async("research", SkillOrigin::Model, CancellationToken::new())
+            .await,
+        Err(Error::Integrity)
+    ));
+}
+
+#[tokio::test]
+async fn opt_in_revalidation_remains_cancellable_and_bounds_revision_churn() {
+    let (layers, provider, handle) = registry();
+    let view = layers
+        .view_in(SkillLayer::default(), lookup("kirin-a"))
+        .try_with_revalidation(4)
+        .unwrap();
+    view.refresh_async(CancellationToken::new()).await.unwrap();
+    provider.block_list.store(true, Ordering::SeqCst);
+    handle.invalidate().unwrap();
+    let cancel = CancellationToken::new();
+    let load = view.activate_for_async("research", SkillOrigin::User, cancel.clone());
+    tokio::pin!(load);
+    tokio::select! { result = &mut load => panic!("unexpected completion: {result:?}"), _ = provider.started.notified() => {} }
+    cancel.cancel();
+    assert!(matches!(load.await, Err(Error::Cancelled)));
+    provider.block_list.store(false, Ordering::SeqCst);
+    *provider.registration.lock().unwrap() = Some(handle.clone());
+    provider.churn.store(10, Ordering::SeqCst);
+    let before = provider.lists.load(Ordering::SeqCst);
+    assert!(matches!(
+        view.activate_for_async("research", SkillOrigin::User, CancellationToken::new())
+            .await,
+        Err(Error::Transient)
+    ));
+    assert_eq!(provider.lists.load(Ordering::SeqCst) - before, 2);
+}
+
+#[tokio::test]
+async fn opt_in_revalidation_rejects_changed_rank_or_locator_even_with_identical_metadata() {
+    struct Relocating(AtomicUsize);
+    impl SkillProvider for Relocating {
+        fn list(&self) -> Result<SkillObservation> {
+            let version = self.0.load(Ordering::SeqCst);
+            SkillObservation::try_new(
+                vec![SkillCandidate::try_new(
+                    skill("unchanged body", true).info.clone(),
+                    "local".into(),
+                    if version == 1 { 2.0 } else { 1.0 },
+                    if version == 2 {
+                        Value::String("other-source".into())
+                    } else {
+                        Value::Null
+                    },
+                )?],
+                true,
+            )
+        }
+        fn get(&self, _: &SkillCandidate) -> Result<ActiveSkill> {
+            Ok(skill("unchanged body", true))
+        }
+        fn reference(&self, _: &SkillCandidate, _: &str) -> Result<String> {
+            Ok("reference".into())
+        }
+    }
+    let layers = SkillLayers::try_new(0).unwrap();
+    let provider = Arc::new(Relocating(0.into()));
+    let registration = layers
+        .register_provider(SkillLayer::default(), "local", provider.clone())
+        .unwrap();
+    let view = layers
+        .view(SkillLayer::default())
+        .try_with_revalidation(4)
+        .unwrap();
+    view.refresh_async(CancellationToken::new()).await.unwrap();
+    let catalog = view.catalog();
+    for version in [1, 2] {
+        provider.0.store(version, Ordering::SeqCst);
+        registration.invalidate().unwrap();
+        assert!(matches!(
+            view.activate_for_async("research", SkillOrigin::User, CancellationToken::new())
+                .await,
+            Err(Error::Integrity)
+        ));
+        assert!(matches!(
+            view.reference_at_async(
+                "research",
+                "references/a.md",
+                &catalog[0].digest,
+                CancellationToken::new()
+            )
+            .await,
+            Err(Error::Integrity)
+        ));
+        assert_eq!(view.catalog(), catalog);
+    }
+}

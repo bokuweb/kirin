@@ -367,7 +367,7 @@ same skill name appears in different sources:
 | 500 | User agents | `<agents_home>/skills` |
 | 600 | Bundled | `bundled_skill_root` |
 
-The project is the nearest ancestor of the canonical startup cwd with a `.git`
+The project is the nearest ancestor of the canonical lookup cwd with a `.git`
 file or directory; without one, it is that cwd. Symlinked `.git` markers are
 ignored. `kirin_home` and `agents_home` override `KIRIN_HOME` and
 `KIRIN_AGENTS_HOME`, respectively, then default to `~/.kirin` and `~/.agents`.
@@ -379,17 +379,19 @@ assumed otherwise. All default and bundled directories are optional.
 Set `"include_default_skill_roots": false` to use only explicit custom roots and
 an explicitly configured bundle. Project/user discovery and all environment-derived
 roots are then disabled. All paths supplied to discovery reject empty values and
-parent traversal and are resolved against startup cwd. Root selection and these
-settings require restart; file changes do not. `SkillDiscovery::try_new` exposes
-the same validated, at-most-64-root plan to embedding hosts, with independent ranked
-registries for `SkillLayers`. Create a new plan when lookup cwd changes; automatic
-per-request remounting is not implemented.
+parent traversal and are resolved against startup cwd. Configuration changes require
+restart; project boundary and package changes are rechecked at each refresh. The CLI
+uses its startup cwd for lookups. `SkillDiscovery::try_new` exposes the same validated,
+at-most-64-root plan to embedding hosts, with independent ranked registries for
+`SkillLayers`. `SkillFilesystem` automatically resolves a plan for each lookup cwd,
+while keeping admitted custom roots, homes and the bundle fixed.
 
 A selected package's invocation policy never exposes a lower-ranked same-name
 package. Malformed packages in any participating source fail the complete refresh,
 including shadowed sources. The previous complete view remains available, and
-modified bodies cannot load under its older digest. `--watch-skills` retains and
-disposes each source's native watcher; each watcher has the binding limits below.
+modified bodies cannot load under its older digest. `--watch-skills` retains native
+watchers for the current project and ranked sources; each watcher has the binding
+limits below.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`
@@ -470,6 +472,16 @@ budget and cancellation lifetime, including resumed skills. Finalization uses it
 reserved deadline. Legacy `SkillSource` implementations retain synchronous defaults;
 blocking sources should override the async methods or be wrapped in `SkillLayers`.
 
+Async views reject registration revision changes around reads by default. Hosts
+may opt into `view.try_with_revalidation(max_attempts)` with 1–8 attempts. After a
+notification race, this collects a complete current observation and permits the
+read only if the original registration, metadata/digest, rank, locator and precedence
+are identical. Revalidation preserves the published catalog and rejects replacement
+providers, changed sources, partial observations and changed invocation policy.
+Cancellation still interrupts the wait. The CLI enables four attempts to tolerate
+native notifications for an already observed package; sustained churn still fails.
+Provider read errors remain errors; revalidation does not retry those operations.
+
 `SkillLayers::try_new(cache_max_entries)` enables a shared LRU cache of completed
 catalogs per layer, cwd context and registry revision, with a validated limit of 0–1,024 entries.
 The default capacity is zero, preserving polling for sources without change
@@ -482,6 +494,28 @@ and cwd share cached metadata; different cwd contexts remain isolated. Synchrono
 sources own their filesystem roots and can choose to ignore the lookup context.
 Layer paths are limited to 32 segments, registrations to 1,024, provider catalogs to
 2,048 candidates and merged collections to 8,192 candidates.
+
+`SkillFilesystem::try_new(discovery_data, max_projects, watch_options)` admits a
+cwd-aware local filesystem provider. `try_from_discovery` reuses a validated plan.
+Register it with `filesystem.register(&layers, layer, name)` and retain the returned
+`SkillFilesystemRegistration`: it forwards filesystem invalidations to the exact
+outer registration and releases all watches when dropped or explicitly disposed.
+Using the provider directly through the generic registration API requires the host
+to manage invalidation itself.
+
+Each uncached lookup rechecks the nearest `.git` boundary. Successful lookups retain
+project mounts in LRU order, with a validated capacity of 1–64 (the CLI uses eight).
+Eviction releases observation and invalidates cached catalogs; body/reference reads
+remain tied to their original cwd, canonical project, source and digest. Concurrent
+lookups cannot rebind a candidate to another project, and cancellation prevents a
+queued lookup from publishing a mount later. `mounted_projects()` reports retained
+canonical projects, oldest first. Shared home/custom sources have separate watchers
+in each retained project mount.
+
+Use uncached layers when observation is disabled, or invalidate the registration
+after host-owned changes. Native observation forwards package and reference changes;
+changes to `.git` boundaries require an uncached lookup or explicit invalidation even
+with native observation. The CLI always uses uncached layers.
 
 For filesystem roots, `SkillRegistry::register_watched(&layers, layer, name, rank,
 options)` registers the source and returns a `SkillWatch` guard. Retain this guard

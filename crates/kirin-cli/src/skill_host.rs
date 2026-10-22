@@ -1,16 +1,15 @@
 //! CLI-owned filesystem skills and optional native observation.
 use kirin_core::{Result, SkillSource};
 use kirin_skills::{
-    SkillDiscovery, SkillDiscoveryData, SkillLayer, SkillLayers, SkillRegistration, SkillWatch,
-    SkillWatchOptions,
+    SkillDiscovery, SkillDiscoveryData, SkillFilesystem, SkillFilesystemRegistration, SkillLayer,
+    SkillLayers, SkillLookup, SkillWatchOptions,
 };
 use std::{path::PathBuf, sync::Arc};
 
 pub(super) struct SkillHost {
     source: Arc<dyn SkillSource>,
     // The command retains this guard, including while requests are idle.
-    _watches: Vec<SkillWatch>,
-    _registrations: Vec<SkillRegistration>,
+    _filesystem: SkillFilesystemRegistration,
 }
 impl SkillHost {
     pub(super) fn try_from_config(config: &super::ConfigData, watch: bool) -> Result<Self> {
@@ -48,31 +47,18 @@ impl SkillHost {
         // filesystem, even before a native event arrives or after one is lost.
         let layers = SkillLayers::try_new(0)?;
         let layer = SkillLayer::default();
-        let mut watches = vec![];
-        let mut registrations = vec![];
-        for directory in discovery.directories() {
-            let registry = directory.registry().clone();
-            if watch {
-                watches.push(registry.register_watched(
-                    &layers,
-                    layer.clone(),
-                    directory.name(),
-                    directory.rank(),
-                    SkillWatchOptions::try_native(500)?,
-                )?);
-            } else {
-                registrations.push(layers.register_source(
-                    layer.clone(),
-                    directory.name(),
-                    directory.rank(),
-                    Arc::new(registry),
-                )?);
-            }
-        }
+        let context = SkillLookup::try_new(discovery.cwd().into())?;
+        let filesystem = SkillFilesystem::try_from_discovery(
+            discovery,
+            8,
+            watch
+                .then(|| SkillWatchOptions::try_native(500))
+                .transpose()?,
+        )?
+        .register(&layers, layer.clone(), "filesystem")?;
         Ok(Self {
-            source: Arc::new(layers.view(layer)),
-            _watches: watches,
-            _registrations: registrations,
+            source: Arc::new(layers.view_in(layer, context).try_with_revalidation(4)?),
+            _filesystem: filesystem,
         })
     }
 
@@ -84,9 +70,18 @@ impl SkillHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kirin_skills::SkillWatchStatus;
-    use std::{fs, path::Path, time::Duration};
+    use std::{fs, path::Path};
     use tokio_util::sync::CancellationToken;
+
+    async fn activate(source: &dyn SkillSource) -> kirin_core::Result<kirin_core::ActiveSkill> {
+        source
+            .activate_for_async(
+                "research",
+                kirin_core::SkillOrigin::User,
+                CancellationToken::new(),
+            )
+            .await
+    }
 
     fn write(root: &Path, body: &str) {
         fs::create_dir_all(root.join("research")).unwrap();
@@ -108,12 +103,70 @@ mod tests {
         })
     }
 
+    #[tokio::test]
+    async fn host_resolves_changed_project_boundary_on_each_refresh() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("nested");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::write(root.path().join(".git"), "gitdir: elsewhere").unwrap();
+        write(&root.path().join(".kirin/skills"), "parent");
+        write(&cwd.join(".kirin/skills"), "nested");
+        let host = SkillHost::try_new(
+            SkillDiscovery::try_new(SkillDiscoveryData {
+                cwd: cwd.clone(),
+                required_roots: vec![],
+                optional_roots: vec![],
+                include_default_roots: true,
+                kirin_home: None,
+                agents_home: None,
+                bundled_root: None,
+            })
+            .unwrap(),
+            false,
+        )
+        .unwrap();
+        let source = host.source();
+        source
+            .refresh_async(CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            source
+                .activate_for_async(
+                    "research",
+                    kirin_core::SkillOrigin::User,
+                    CancellationToken::new()
+                )
+                .await
+                .unwrap()
+                .instructions,
+            "parent"
+        );
+        fs::write(cwd.join(".git"), "gitdir: elsewhere").unwrap();
+        source
+            .refresh_async(CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            source
+                .activate_for_async(
+                    "research",
+                    kirin_core::SkillOrigin::User,
+                    CancellationToken::new()
+                )
+                .await
+                .unwrap()
+                .instructions,
+            "nested"
+        );
+    }
+
     #[test]
     fn admission_validates_roots_and_runtime_before_returning_a_host() {
         let root = tempfile::tempdir().unwrap();
         assert!(discover(&[root.path().join("missing")], &[]).is_err());
         assert!(SkillHost::try_new(discover(&[root.path().into()], &[]).unwrap(), true).is_err());
-        assert!(SkillHost::try_new(discover(&[root.path().into()], &[]).unwrap(), false).is_ok());
+        assert!(SkillHost::try_new(discover(&[root.path().into()], &[]).unwrap(), false).is_err());
     }
 
     #[tokio::test]
@@ -141,27 +194,33 @@ mod tests {
         })
         .unwrap();
         let host = SkillHost::try_new(discovery, true).unwrap();
-        assert_eq!(host._watches.len(), 3);
+        assert_eq!(host._filesystem.mounted_projects().unwrap().len(), 1);
         let source = host.source();
         source
             .refresh_async(CancellationToken::new())
             .await
             .unwrap();
-        assert_eq!(source.activate("research").unwrap().instructions, "project");
+        assert_eq!(
+            activate(source.as_ref()).await.unwrap().instructions,
+            "project"
+        );
         fs::remove_dir_all(root.path().join("project/.agents/skills")).unwrap();
         source
             .refresh_async(CancellationToken::new())
             .await
             .unwrap();
-        assert_eq!(source.activate("research").unwrap().instructions, "user");
-        for watch in &host._watches {
-            watch.rescan().await.unwrap();
-        }
+        assert_eq!(
+            activate(source.as_ref()).await.unwrap().instructions,
+            "user"
+        );
         source
             .refresh_async(CancellationToken::new())
             .await
             .unwrap();
-        assert_eq!(source.activate("research").unwrap().instructions, "user");
+        assert_eq!(
+            activate(source.as_ref()).await.unwrap().instructions,
+            "user"
+        );
         drop(host);
         source
             .refresh_async(CancellationToken::new())
@@ -180,7 +239,10 @@ mod tests {
             .refresh_async(CancellationToken::new())
             .await
             .unwrap();
-        assert_eq!(source.activate("research").unwrap().instructions, "first");
+        assert_eq!(
+            activate(source.as_ref()).await.unwrap().instructions,
+            "first"
+        );
 
         // These reads do not wait for notifications or reconciliation ticks.
         write(root.path(), "second");
@@ -188,7 +250,10 @@ mod tests {
             .refresh_async(CancellationToken::new())
             .await
             .unwrap();
-        assert_eq!(source.activate("research").unwrap().instructions, "second");
+        assert_eq!(
+            activate(source.as_ref()).await.unwrap().instructions,
+            "second"
+        );
         fs::write(root.path().join("research/SKILL.md"), "broken").unwrap();
         assert!(
             source
@@ -197,29 +262,26 @@ mod tests {
                 .is_err()
         );
         assert_eq!(source.catalog().len(), 1);
-        assert!(source.activate("research").is_err());
+        assert!(activate(source.as_ref()).await.is_err());
         write(root.path(), "second");
         source
             .refresh_async(CancellationToken::new())
             .await
             .unwrap();
-        assert_eq!(source.activate("research").unwrap().instructions, "second");
+        assert_eq!(
+            activate(source.as_ref()).await.unwrap().instructions,
+            "second"
+        );
 
-        let watch = &host._watches[0];
-        let previous = watch.rescan().await.unwrap();
-        let mut changes = watch.subscribe();
         write(root.path(), "third");
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let current = *changes.borrow_and_update();
-                if current != previous && matches!(current, SkillWatchStatus::Healthy { .. }) {
-                    break;
-                }
-                changes.changed().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
+        source
+            .refresh_async(CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            activate(source.as_ref()).await.unwrap().instructions,
+            "third"
+        );
 
         drop(host);
         source
@@ -227,6 +289,6 @@ mod tests {
             .await
             .unwrap();
         assert!(source.catalog().is_empty());
-        assert!(source.activate("research").is_err());
+        assert!(activate(source.as_ref()).await.is_err());
     }
 }

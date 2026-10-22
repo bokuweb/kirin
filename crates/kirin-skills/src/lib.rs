@@ -1,9 +1,11 @@
 //! Agent Skills metadata discovery and explicit, integrity-checked activation.
 mod discovery;
+mod filesystem;
 mod providers;
 mod roots;
 mod watching;
 pub use discovery::{SkillDirectory, SkillDiscovery, SkillDiscoveryData};
+pub use filesystem::{SkillFilesystem, SkillFilesystemRegistration};
 use kirin_core::*;
 pub use providers::*;
 use roots::SkillRoot;

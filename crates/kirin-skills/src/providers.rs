@@ -33,7 +33,7 @@ impl SkillLayer {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SkillCandidate {
     info: SkillInfo,
     provider: String,
@@ -231,6 +231,7 @@ impl SkillLayers {
                 lookup: None,
             },
             last_complete: Arc::new(RwLock::new(None)),
+            revalidation_attempts: 0,
         }
     }
     /// Bind an explicit, lexically normalized working directory to lookups.
@@ -242,6 +243,7 @@ impl SkillLayers {
                 lookup: Some(lookup),
             },
             last_complete: Arc::new(RwLock::new(None)),
+            revalidation_attempts: 0,
         }
     }
     pub fn register_provider(
@@ -458,8 +460,20 @@ pub struct SkillView {
     inner: Arc<Inner>,
     key: LookupKey,
     last_complete: Arc<RwLock<Option<SkillSnapshot>>>,
+    revalidation_attempts: usize,
 }
 impl SkillView {
+    /// Opt into bounded async read revalidation after a notification race.
+    /// Only the identical registration, candidate, source locator and precedence
+    /// may survive revalidation; this never replaces the published catalog.
+    /// The default remains strict revision rejection. Accepts 1..=8 attempts.
+    pub fn try_with_revalidation(mut self, max_attempts: usize) -> Result<Self> {
+        if !(1..=8).contains(&max_attempts) {
+            return Err(Error::Invalid("skill revalidation limit".into()));
+        }
+        self.revalidation_attempts = max_attempts;
+        Ok(self)
+    }
     /// Return the current observation, including partial candidates from
     /// incomplete providers. One revision race retries; another is incomplete.
     pub fn observe(&self) -> Result<SkillSnapshot> {
@@ -562,6 +576,11 @@ impl SkillView {
         Ok(())
     }
     fn selected(&self, name: &str) -> Result<(u64, Selected)> {
+        let (revision, selected) = self.pinned(name)?;
+        self.check_selection(revision, &selected)?;
+        Ok((revision, selected))
+    }
+    fn pinned(&self, name: &str) -> Result<(u64, Selected)> {
         // Release the view lock before reading the registry: publication takes
         // these locks in the opposite direction, and registry writers can wait.
         let (revision, selected) = {
@@ -576,7 +595,6 @@ impl SkillView {
                 .ok_or_else(|| Error::Invalid("unknown skill".into()))?;
             (snapshot.revision, selected)
         };
-        self.check_selection(revision, &selected)?;
         Ok((revision, selected))
     }
     fn check_selection(&self, revision: u64, selected: &Selected) -> Result<()> {

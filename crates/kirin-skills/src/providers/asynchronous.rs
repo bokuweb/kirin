@@ -172,6 +172,39 @@ where
 }
 
 impl SkillView {
+    async fn revalidate_selection(
+        &self,
+        revision: u64,
+        selected: &Selected,
+        cancel: &CancellationToken,
+    ) -> Result<u64> {
+        check_cancel(cancel)?;
+        if self.check_selection(revision, selected).is_ok() {
+            return Ok(revision);
+        }
+        for _ in 0..self.revalidation_attempts {
+            let observed = self.observe_async(cancel.clone()).await?;
+            if !observed.complete {
+                return Err(Error::Transient);
+            }
+            let current = observed
+                .winners
+                .get(&selected.candidate.info.name)
+                .ok_or(Error::Integrity)?;
+            if current.owner != selected.owner
+                || current.candidate != selected.candidate
+                || current.depth != selected.depth
+                || current.local_order != selected.local_order
+            {
+                return Err(Error::Integrity);
+            }
+            if self.check_selection(observed.revision, current).is_ok() {
+                return Ok(observed.revision);
+            }
+            check_cancel(cancel)?;
+        }
+        Err(Error::Integrity)
+    }
     /// Observe using async providers and offload synchronous adapters to blocking
     /// workers. Cancelling a wait cannot preempt an already running sync adapter;
     /// its late result is discarded and never published to the registry.
@@ -212,7 +245,10 @@ impl SkillView {
         cancel: CancellationToken,
     ) -> Result<ActiveSkill> {
         check_cancel(&cancel)?;
-        let (revision, selected) = self.selected(name)?;
+        let (revision, selected) = self.pinned(name)?;
+        let revision = self
+            .revalidate_selection(revision, &selected, &cancel)
+            .await?;
         if !selected.candidate.info.permits(origin) {
             return Err(Error::Invalid("skill invocation is not permitted".into()));
         }
@@ -226,7 +262,8 @@ impl SkillView {
             self.inner.change(selected.owner, false)?;
             return Err(Error::Integrity);
         }
-        self.check_selection(revision, &selected)?;
+        self.revalidate_selection(revision, &selected, &cancel)
+            .await?;
         Ok(loaded)
     }
     pub async fn reference_at_async(
@@ -237,7 +274,10 @@ impl SkillView {
         cancel: CancellationToken,
     ) -> Result<String> {
         check_cancel(&cancel)?;
-        let (revision, selected) = self.selected(skill)?;
+        let (revision, selected) = self.pinned(skill)?;
+        let revision = self
+            .revalidate_selection(revision, &selected, &cancel)
+            .await?;
         if selected.candidate.info.digest != expected_digest {
             return Err(Error::Integrity);
         }
@@ -250,7 +290,8 @@ impl SkillView {
             )
         })
         .await?;
-        self.check_selection(revision, &selected)?;
+        self.revalidate_selection(revision, &selected, &cancel)
+            .await?;
         Ok(content)
     }
 }
