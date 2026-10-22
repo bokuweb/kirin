@@ -5,7 +5,7 @@
  * deepseek-ai/deepseek-harness@687f282e8625c6b8d11ff58211a90524be2e4317,
  * packages/llm/llm-deepseek/src/{serialize,replay}.ts.
  * Boundary: text, ordered signed thinking, object tool calls/results and role merging.
- * This does not prove HTTP/SSE, image, system-update or cross-model conformance.
+ * Includes cross-model/foreign-metadata degradation; excludes HTTP/SSE, images and system updates.
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -44,9 +44,11 @@ for (const test of cases) {
     if (message.role === 'user') return { role: 'user', content: [text(message.text)] };
     if (message.role === 'tool') return { role: 'tool', toolCallId: message.call_id,
       isError: message.result.isError, content: [text(message.result.modelText)] };
-    let content = [text(message.text), ...message.calls.map(call)];
+    let content = [...message.reasoning ? [{ type: 'reasoning', text: message.reasoning.text }] : [],
+      text(message.text), ...message.calls.map(call)];
     let source = { kind: 'model', model: 'test' };
     if (message.replay) {
+      source.model = message.replay.model;
       content = message.replay.blocks.map(block => {
         if (block.type === 'text') return text(block.text);
         if (block.type === 'tool_call') return call(block.call);
@@ -54,17 +56,20 @@ for (const test of cases) {
         return { type: 'reasoning', text: block.text };
       });
       source.replayState = {
-        response: { kind: 'deepseek-messages', version: 1, model: 'test' },
+        response: { kind: message.replay.format === 'messages-v1' ? 'deepseek-messages' : message.replay.format,
+          version: 1, model: message.replay.model },
         blocks: message.replay.blocks.map((block, i) => ({ type: content[i].type,
           ...block.signature === undefined ? {} : { signature: block.signature } })),
       };
     }
     return { role: 'assistant', content, source };
   });
-  const observed = serialize({ model: 'test', system: 'system', maxTokens: 100 },
+  const degradations = [];
+  const observed = serialize({ model: test.model ?? 'test', system: 'system', maxTokens: 100 },
     { models: [{ id: 'test' }], defaults: { thinking: 'enabled', reasoningEffort: 'high' }, maxTokens: 100 },
     history, new Map(), () => { throw new Error('unexpected image access'); },
-    () => { throw new Error('unexpected replay degradation'); });
+    reason => degradations.push(reason));
   assert.deepEqual(observed.messages, test.expected, test.name);
+  assert.equal(degradations.length, test.degradations ?? 0, test.name);
 }
 console.log(`${cases.length} shared Messages projections matched the pinned serializer and replay validator`);

@@ -96,7 +96,7 @@ async fn respond(
 }
 #[tokio::test]
 async fn signed_http_replay_survives_local_handoff_reopen_and_new_turn() {
-    for streaming in [false, true] {
+    for (streaming, migrate) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut first = signed("before");
         first.as_array_mut().unwrap().extend([
             json!({"type":"tool_use","id":"c1","name":"read","input":{"path":"a"}}),
@@ -158,8 +158,16 @@ async fn signed_http_replay_survives_local_handoff_reopen_and_new_turn() {
         drop(engine);
         drop(store);
         let store = FileStore::try_new(root.path()).unwrap();
+        let migrated_model = MessagesModel::try_new(
+            serde_json::from_value(json!({
+                "endpoint":endpoint,"model":"other","stream":streaming,
+                "thinking":{"type":"enabled"},"effort":"high","beta":["test-2026-01-01"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         let engine = Engine::try_new(EngineOptions {
-            model: &model,
+            model: if migrate { &migrated_model } else { &model },
             tools: &Local,
             store: &store,
             skills: None,
@@ -186,6 +194,17 @@ async fn signed_http_replay_survives_local_handoff_reopen_and_new_turn() {
             .unwrap();
         assert_eq!(result.output, "answer-1");
         assert_eq!(result.termination, Termination::FinalResponse);
+        drop(engine);
+        let engine = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &Local,
+            store: &store,
+            skills: None,
+            events: &NoEvents,
+            system: "system".into(),
+            budget: Budget::default(),
+        })
+        .unwrap();
         let result = engine
             .run(
                 RunInput::try_prompt(scope, "second").unwrap(),
@@ -196,9 +215,53 @@ async fn signed_http_replay_survives_local_handoff_reopen_and_new_turn() {
         assert_eq!(result.output, "answer-2");
         let requests = state.requests.lock().unwrap().clone();
         assert_eq!(requests.len(), 3);
-        assert_eq!(requests[1]["messages"][1]["content"], first);
+        let portable = |blocks: &Value| -> Value {
+            Value::Array(
+                blocks
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|b| b["type"] != "redacted_thinking")
+                    .map(|b| {
+                        let mut b = b.clone();
+                        b.as_object_mut().unwrap().remove("signature");
+                        b
+                    })
+                    .collect(),
+            )
+        };
+        assert_eq!(requests[1]["model"], if migrate { "other" } else { "test" });
+        assert_eq!(requests[2]["model"], "test");
+        assert_eq!(
+            requests[1]["messages"][1]["content"],
+            if migrate {
+                portable(&first)
+            } else {
+                first.clone()
+            }
+        );
         assert_eq!(requests[2]["messages"][1]["content"], first);
-        assert_eq!(requests[2]["messages"][3]["content"], signed("answer-1"));
+        assert_eq!(
+            requests[2]["messages"][3]["content"],
+            if migrate {
+                portable(&signed("answer-1"))
+            } else {
+                signed("answer-1")
+            }
+        );
+        let saved = serde_json::to_value(store.load(&key).await.unwrap()).unwrap();
+        assert_eq!(
+            saved["messages"][1]["replay"]["blocks"][0]["signature"],
+            "sig-before"
+        );
+        assert_eq!(
+            saved["messages"][3]["replay"]["model"],
+            if migrate { "other" } else { "test" }
+        );
+        assert_eq!(
+            saved["messages"][3]["replay"]["blocks"][0]["signature"],
+            "sig-answer-1"
+        );
         assert_eq!(
             requests[1]["messages"][2]["content"][0]["tool_use_id"],
             "c1"

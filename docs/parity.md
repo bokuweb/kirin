@@ -19,7 +19,7 @@ function uses a controlled client and registry; this does not execute the upstre
 MCP SDK, transport, schema admission or tool calls. Eleven headless bounds fixtures
 also run against the pinned DeepSeek
 `boundJsonLine` helper and Kirin. This covers JSON value semantics and byte limits,
-not executable host/session conformance. Four Messages history fixtures now also
+not executable host/session conformance. Seven Messages history fixtures now also
 run against the pinned serializer and replay validator, with the scope described
 below. Shared reference execution evidence is limited to the cases identified
 in this ledger.
@@ -37,7 +37,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT; ranked default discovery in library/CLI, independent 96-history six-source PBT and real executable precedence/isolation tests; automatic cwd-aware local filesystem provider with bounded project LRU, registration-owned observation, independent 96-history remount PBT and controlled cancellation/concurrency tests | Shared upstream watcher fixtures and non-macOS execution; richer provider diagnostics; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
 | Skill distribution | Ranked project/user/custom/bundle filesystem discovery; embedded skills and arbitrary provider/source registration APIs | Shipped remote provider adapters, installation/update/removal, provenance and trust controls; Hermes installation mechanisms still need a detailed comparison |
-| Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; real HTTP/FileStore restart and executable authentication tests; four shared Messages history fixtures checked against the pinned serializer/replay validator; independent 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Shared streaming conformance, other provider replay formats, cross-model replay policy, rich content, system/tool-history updates, durable timed records and broader token accounting |
+| Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Shared streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export, independent stateful property tests and concurrent readers/writers | Session listing/filtering/ranked search, live-preferred query projections, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
@@ -59,25 +59,41 @@ unverified. Chat Completions `reasoning_content` settles into validated
 Messages additionally retains ordered text/thinking/tool-use blocks, signatures
 and opaque redacted thinking in `AssistantReplay`. Its checked construction and
 request/checkpoint validation require the replay's semantic projection to match
-assistant text, reasoning and ordered calls. Model/protocol mismatches reject the
-request. The pinned upstream instead drops unusable/cross-model signature metadata;
-Kirin has not implemented that degradation policy.
+assistant text, reasoning and ordered calls. On cross-model or foreign-format
+projection, the adapter preserves semantic blocks and omits signatures and opaque
+redacted thinking. Chat Completions projects the validated semantic fields and
+does not transmit private replay. Neither projection mutates durable metadata;
+returning to the original Messages model restores its native blocks. This follows
+the reference's portable semantic content policy. Kirin still rejects malformed
+or semantically inconsistent durable replay at checked construction, while the
+reference can degrade malformed metadata at read time. Redacted thinking is a
+Kirin extension and is not covered by the shared upstream fixtures.
 
-Four [shared history fixtures](../crates/kirin-model/tests/fixtures/messages_projection.json)
+Seven [shared history fixtures](../crates/kirin-model/tests/fixtures/messages_projection.json)
 cover Unicode text, empty-block omission, adjacent-role merging, multiple tool
-results and ordered signed replay. The [reference executor](../scripts/check_messages_projection_reference.mjs)
+results, ordered signed replay, cross-model signature omission, foreign metadata
+and reasoning without native metadata. The [reference executor](../scripts/check_messages_projection_reference.mjs)
 runs the pinned upstream `serialize.ts` and `replay.ts`, verifies their SHA-256
 hashes and compares the same expected wire messages as Rust. This establishes
 text/history projection within those cases, excluding images, in-history system
-updates, HTTP/SSE and cross-model degradation.
+updates, HTTP/SSE and malformed durable metadata.
 
 Real HTTP tests for both protocols cover JSON and byte-split SSE across local-tool
-suspension, FileStore reopen and a new user turn. Executable CLI tests cover
+suspension, FileStore reopen and a new user turn. Messages tests also switch models
+at the suspended tool handoff, then return to the original model: each request
+contains exactly the signatures portable to that route, while immutable revisions
+and current history retain both models' native metadata. Executable CLI tests cover
 Messages configuration and both API-key/Bearer authentication. The independent
 64-history PBT checks exact reasoning/signature/opaque replay, retry/cancel
 behavior, immutable MemoryStore revisions and validated checkpoint JSON round
 trips after every operation (up to sixteen operations per history). Separate
-128-case framing properties per protocol cover arbitrary byte partitions.
+128-case framing properties per protocol cover arbitrary byte partitions. A
+separate 96-history model runs up to 24 operations mixing append from three model
+identities, native/foreign/absent replay, Messages/Chat route switches, checked JSON
+reopen and rejected orphan results. After every step it checks exact wire messages
+against independent semantic turns and verifies non-mutating projections/rejections.
+Its persistence boundary is checked ModelRequest JSON, not a database; the HTTP
+tests cover real FileStore reopen and engine resume separately.
 Summary prompts exclude reasoning and private replay; retained messages preserve
 native blocks. Finalization preserves complete signed text in history while
 bounding its user-facing output. Thinking/effort options are forwarded only when

@@ -1,4 +1,4 @@
-//! Messages protocol adapter. Signed content remains ordered and bound to its model.
+//! Messages protocol adapter. Native metadata is portable only on its originating route.
 use async_trait::async_trait;
 use kirin_core::*;
 use serde::{Deserialize, Serialize};
@@ -163,24 +163,25 @@ pub fn encode_messages_request(model: &str, request: ModelRequest) -> Result<Val
                 replay,
             } => {
                 let blocks = if let Some(replay) = replay {
-                    if replay.format != "messages-v1" || replay.model != model {
-                        return Err(Error::Adapter(
-                            "incompatible model replay provenance".into(),
-                        ));
-                    }
-                    replay.blocks.iter().filter(|block| !matches!(block, ReplayBlockData::Text { text } if text.is_empty())).map(encode_block).collect()
+                    let native = replay.format == "messages-v1" && replay.model == model;
+                    // Projection validity is checked by ModelRequest. A route
+                    // change removes only provider/model-bound metadata; it
+                    // must not consume or mutate the durable ordered content.
+                    replay
+                        .blocks
+                        .iter()
+                        .filter_map(|block| encode_block(block, native))
+                        .collect()
                 } else {
-                    if reasoning.is_some() {
-                        return Err(Error::Adapter(
-                            "Messages reasoning requires native replay".into(),
-                        ));
-                    }
                     let mut blocks = vec![];
+                    if let Some(reasoning) = reasoning {
+                        blocks.push(json!({"type":"thinking","thinking":reasoning.text}));
+                    }
                     if !text.is_empty() {
                         blocks.push(json!({"type":"text","text":text}));
                     }
-                    blocks.extend(calls.iter().map(|call| {
-                        encode_block(&ReplayBlockData::ToolCall { call: call.clone() })
+                    blocks.extend(calls.iter().filter_map(|call| {
+                        encode_block(&ReplayBlockData::ToolCall { call: call.clone() }, false)
                     }));
                     blocks
                 };
@@ -205,23 +206,25 @@ pub fn encode_messages_request(model: &str, request: ModelRequest) -> Result<Val
     }
     Ok(value)
 }
-fn encode_block(block: &ReplayBlockData) -> Value {
-    match block {
+fn encode_block(block: &ReplayBlockData, native: bool) -> Option<Value> {
+    Some(match block {
+        ReplayBlockData::Text { text } if text.is_empty() => return None,
         ReplayBlockData::Text { text } => json!({"type":"text","text":text}),
         ReplayBlockData::Reasoning { text, signature } => {
             let mut value = json!({"type":"thinking","thinking":text});
-            if let Some(signature) = signature {
+            if let Some(signature) = signature.as_ref().filter(|_| native) {
                 value["signature"] = json!(signature);
             }
             value
         }
+        ReplayBlockData::RedactedReasoning { .. } if !native => return None,
         ReplayBlockData::RedactedReasoning { data } => {
             json!({"type":"redacted_thinking","data":data})
         }
         ReplayBlockData::ToolCall { call } => {
             json!({"type":"tool_use","id":call.id,"name":call.name,"input":call.arguments})
         }
-    }
+    })
 }
 pub fn decode_messages_response(model: &str, value: Value) -> Result<ModelResponse> {
     if value["type"] != "message" || value["role"] != "assistant" {

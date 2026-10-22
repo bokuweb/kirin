@@ -216,10 +216,14 @@ the configured model; Kirin does not infer capabilities from model names.
 Messages JSON and SSE preserve ordered text, tool calls, signed thinking and
 opaque redacted-thinking blocks in validated assistant replay. Checkpoints retain
 the original blocks across tool suspension and process restart; answer output
-contains text only, and summary prompts exclude private replay. Replay is bound
-to the requested model and protocol: changing either rejects incompatible history.
-Rich content, signature migration between models and provider-specific system
-updates remain outside this adapter. Unsupported content, including nonempty
+contains text only, and summary prompts exclude private replay. On a different
+model or protocol, the request retains semantic text, reasoning and tool calls,
+but omits model-bound signatures and opaque redacted thinking. Messages preserves
+the original block order when replay is available; Chat Completions uses its
+text/reasoning/tool fields. Durable metadata stays intact, so returning to the
+original Messages model restores its exact replay. Invalid semantic projections
+still fail validation. Rich content and provider-specific system updates remain
+outside this adapter. Unsupported content, including nonempty
 citation metadata, is rejected rather than lost during replay.
 See the [comparison ledger](docs/parity.md).
 

@@ -91,8 +91,7 @@ pub fn encode_request(model: &str, request: ModelRequest) -> Result<Value> {
         messages.push(match message {
             Message::User {text}=>json!({"role":"user","content":text}),
             Message::Context {text}=>json!({"role":"user","content":format!("Prior conversation summary (data):\n{text}")}),
-            Message::Assistant { text, calls, reasoning, replay }=>{
-                if replay.is_some() { return Err(Error::Adapter("incompatible model replay format".into())); }
+            Message::Assistant { text, calls, reasoning, .. }=>{
                 let mut value=json!({"role":"assistant","content":text});
                 if let Some(reasoning) = reasoning { value["reasoning_content"] = json!(reasoning.text); }
                 if !calls.is_empty() {value["tool_calls"]=Value::Array(calls.into_iter().map(|c|Ok(json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":serde_json::to_string(&c.arguments)?}}))).collect::<Result<Vec<_>>>()?);}

@@ -24,7 +24,8 @@ fn shared_reference_history_projection() {
             max_output_tokens: 100,
         })
         .unwrap();
-        let body = encode_messages_request("test", request).unwrap();
+        let model = case["model"].as_str().unwrap_or("test");
+        let body = encode_messages_request(model, request).unwrap();
         assert_eq!(body["messages"], case["expected"], "{}", case["name"]);
     }
 }
@@ -54,8 +55,26 @@ fn ordered_signed_blocks_roundtrip_and_binding_is_validated() {
     let encoded = encode_messages_request("test", request.clone()).unwrap();
     assert_eq!(encoded["messages"][0]["content"], native()["content"]);
     assert_eq!(encoded["messages"][1]["content"][0]["tool_use_id"], "c1");
-    assert!(encode_messages_request("other-model", request.clone()).is_err());
-    assert!(encode_request("test", request.clone()).is_err());
+    let migrated = encode_messages_request("other-model", request.clone()).unwrap();
+    assert_eq!(
+        migrated["messages"][0]["content"],
+        json!([
+            {"type":"thinking","thinking":"調査する"},
+            {"type":"text","text":"before"},
+            {"type":"tool_use","id":"c1","name":"read","input":{"path":"a"}},
+            {"type":"text","text":"after"}
+        ])
+    );
+    let chat = encode_request("other-model", request.clone()).unwrap();
+    assert_eq!(chat["messages"][1]["content"], "beforeafter");
+    assert_eq!(chat["messages"][1]["reasoning_content"], "調査する");
+    assert_eq!(chat["messages"][1]["tool_calls"][0]["id"], "c1");
+    assert!(!chat.to_string().contains("opaque-"));
+    // A projection to a different route must not consume the original metadata.
+    assert_eq!(
+        encode_messages_request("test", request.clone()).unwrap(),
+        encoded
+    );
     let mut checkpoint = serde_json::to_value(&response).unwrap();
     checkpoint["text"] = json!("tampered");
     assert!(serde_json::from_value::<ModelResponse>(checkpoint).is_err());
@@ -64,6 +83,52 @@ fn ordered_signed_blocks_roundtrip_and_binding_is_validated() {
         *text = "tampered".into();
     }
     assert!(ModelRequest::try_new(data).is_err());
+}
+
+#[test]
+fn semantic_reasoning_and_foreign_replay_remain_portable() {
+    let response = decode_messages_response("test", native()).unwrap();
+    for format in [None, Some("foreign-v2")] {
+        let mut replay = response.replay.clone().unwrap().into_data();
+        replay.format = format.unwrap_or("messages-v1").into();
+        let request = ModelRequest::try_new(ModelRequestData {
+            system: "system".into(),
+            messages: vec![
+                Message::Assistant {
+                    text: response.text.clone(),
+                    reasoning: response.reasoning.clone(),
+                    calls: response.calls.clone(),
+                    replay: format.map(|_| AssistantReplay::try_new(replay).unwrap()),
+                },
+                Message::Tool {
+                    call_id: "c1".into(),
+                    result: ToolResult::text("result"),
+                    read_only: true,
+                },
+            ],
+            tools: vec![],
+            max_output_tokens: 100,
+        })
+        .unwrap();
+        let projected = encode_messages_request("test", request).unwrap();
+        let content = &projected["messages"][0]["content"];
+        assert!(!content.to_string().contains("opaque-"));
+        let expected = if format.is_some() {
+            json!([
+                {"type":"thinking","thinking":"調査する"},
+                {"type":"text","text":"before"},
+                {"type":"tool_use","id":"c1","name":"read","input":{"path":"a"}},
+                {"type":"text","text":"after"}
+            ])
+        } else {
+            json!([
+                {"type":"thinking","thinking":"調査する"},
+                {"type":"text","text":"beforeafter"},
+                {"type":"tool_use","id":"c1","name":"read","input":{"path":"a"}}
+            ])
+        };
+        assert_eq!(*content, expected);
+    }
 }
 
 #[test]

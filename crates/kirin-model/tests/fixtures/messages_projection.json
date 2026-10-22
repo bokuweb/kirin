@@ -339,5 +339,324 @@
         ]
       }
     ]
+  },
+  {
+    "name": "cross_model_removes_signatures_preserving_order",
+    "messages": [
+      {
+        "role": "user",
+        "text": "read"
+      },
+      {
+        "role": "assistant",
+        "text": "beforeafter",
+        "calls": [
+          {
+            "id": "c1",
+            "name": "read",
+            "arguments": {
+              "path": "1.txt"
+            }
+          }
+        ],
+        "reasoning": {
+          "text": "考える"
+        },
+        "replay": {
+          "format": "messages-v1",
+          "model": "test",
+          "blocks": [
+            {
+              "type": "reasoning",
+              "text": "考える",
+              "signature": "sig-🌸"
+            },
+            {
+              "type": "text",
+              "text": "before"
+            },
+            {
+              "type": "tool_call",
+              "call": {
+                "id": "c1",
+                "name": "read",
+                "arguments": {
+                  "path": "1.txt"
+                }
+              }
+            },
+            {
+              "type": "text",
+              "text": "after"
+            }
+          ]
+        }
+      },
+      {
+        "role": "tool",
+        "call_id": "c1",
+        "read_only": true,
+        "result": {
+          "content": [],
+          "modelText": "result-1",
+          "isError": false
+        }
+      }
+    ],
+    "expected": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "read"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "考える"
+          },
+          {
+            "type": "text",
+            "text": "before"
+          },
+          {
+            "type": "tool_use",
+            "id": "c1",
+            "name": "read",
+            "input": {
+              "path": "1.txt"
+            }
+          },
+          {
+            "type": "text",
+            "text": "after"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "c1",
+            "content": [
+              {
+                "type": "text",
+                "text": "result-1"
+              }
+            ],
+            "is_error": false
+          }
+        ]
+      }
+    ],
+    "model": "other"
+  },
+  {
+    "name": "foreign_replay_format_preserves_semantic_blocks",
+    "messages": [
+      {
+        "role": "user",
+        "text": "read"
+      },
+      {
+        "role": "assistant",
+        "text": "beforeafter",
+        "calls": [
+          {
+            "id": "c1",
+            "name": "read",
+            "arguments": {
+              "path": "1.txt"
+            }
+          }
+        ],
+        "reasoning": {
+          "text": "考える"
+        },
+        "replay": {
+          "format": "foreign-v2",
+          "model": "test",
+          "blocks": [
+            {
+              "type": "reasoning",
+              "text": "考える",
+              "signature": "sig-🌸"
+            },
+            {
+              "type": "text",
+              "text": "before"
+            },
+            {
+              "type": "tool_call",
+              "call": {
+                "id": "c1",
+                "name": "read",
+                "arguments": {
+                  "path": "1.txt"
+                }
+              }
+            },
+            {
+              "type": "text",
+              "text": "after"
+            }
+          ]
+        }
+      },
+      {
+        "role": "tool",
+        "call_id": "c1",
+        "read_only": true,
+        "result": {
+          "content": [],
+          "modelText": "result-1",
+          "isError": false
+        }
+      }
+    ],
+    "expected": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "read"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "考える"
+          },
+          {
+            "type": "text",
+            "text": "before"
+          },
+          {
+            "type": "tool_use",
+            "id": "c1",
+            "name": "read",
+            "input": {
+              "path": "1.txt"
+            }
+          },
+          {
+            "type": "text",
+            "text": "after"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "c1",
+            "content": [
+              {
+                "type": "text",
+                "text": "result-1"
+              }
+            ],
+            "is_error": false
+          }
+        ]
+      }
+    ],
+    "model": "test",
+    "degradations": 1
+  },
+  {
+    "name": "unsigned_semantic_reasoning_without_native_metadata",
+    "messages": [
+      {
+        "role": "user",
+        "text": "read"
+      },
+      {
+        "role": "assistant",
+        "text": "beforeafter",
+        "calls": [
+          {
+            "id": "c1",
+            "name": "read",
+            "arguments": {
+              "path": "1.txt"
+            }
+          }
+        ],
+        "reasoning": {
+          "text": "考える"
+        }
+      },
+      {
+        "role": "tool",
+        "call_id": "c1",
+        "read_only": true,
+        "result": {
+          "content": [],
+          "modelText": "result-1",
+          "isError": false
+        }
+      }
+    ],
+    "expected": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "read"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "考える"
+          },
+          {
+            "type": "text",
+            "text": "beforeafter"
+          },
+          {
+            "type": "tool_use",
+            "id": "c1",
+            "name": "read",
+            "input": {
+              "path": "1.txt"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "c1",
+            "content": [
+              {
+                "type": "text",
+                "text": "result-1"
+              }
+            ],
+            "is_error": false
+          }
+        ]
+      }
+    ],
+    "model": "test"
   }
 ]
