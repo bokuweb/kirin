@@ -101,6 +101,36 @@ fn scope() -> Scope {
     })
     .unwrap()
 }
+fn native_replay(reply: &mut ModelResponseData) -> Result<()> {
+    let mut blocks = vec![];
+    if let Some(reasoning) = &reply.reasoning {
+        blocks.push(ReplayBlockData::Reasoning {
+            text: reasoning.text.clone(),
+            signature: Some("PRIVATE_SIGNATURE".into()),
+        });
+    }
+    blocks.push(ReplayBlockData::RedactedReasoning {
+        data: "PRIVATE_OPAQUE_DATA".into(),
+    });
+    if !reply.text.is_empty() {
+        blocks.push(ReplayBlockData::Text {
+            text: reply.text.clone(),
+        });
+    }
+    blocks.extend(
+        reply
+            .calls
+            .iter()
+            .cloned()
+            .map(|call| ReplayBlockData::ToolCall { call }),
+    );
+    reply.replay = Some(AssistantReplay::try_new(AssistantReplayData {
+        format: "messages-v1".into(),
+        model: "test".into(),
+        blocks,
+    })?);
+    Ok(())
+}
 fn call(id: &str, name: &str, args: serde_json::Value) -> ModelResponse {
     ModelResponse::try_new(ModelResponseData {
         calls: vec![ToolCall::try_call(id, name, args).unwrap()],
@@ -170,6 +200,8 @@ async fn adapter_guidance_is_literal_and_compaction_uses_model_projections() {
                 assert!(encoded.contains("Binary resource description"));
                 assert!(!encoded.contains("SECRET_BINARY_PAYLOAD"));
                 assert!(!encoded.contains("REPLAY_ONLY_REASONING"));
+                assert!(!encoded.contains("PRIVATE_SIGNATURE"));
+                assert!(!encoded.contains("PRIVATE_OPAQUE_DATA"));
                 self.summaries.fetch_add(1, Ordering::SeqCst);
                 return ModelResponse::try_new(ModelResponseData {
                     text: "Read resources; continue.".into(),
@@ -186,6 +218,7 @@ async fn adapter_guidance_is_literal_and_compaction_uses_model_projections() {
                 reply.reasoning = Some(ModelReasoning::try_new(ModelReasoningData {
                     text: "REPLAY_ONLY_REASONING".into(),
                 })?);
+                native_replay(&mut reply)?;
                 ModelResponse::try_new(reply)?
             } else {
                 done()
@@ -764,6 +797,10 @@ async fn transient_model_failures_retry_within_budget_and_finalization_has_no_to
                 }
                 .into(),
             })?);
+            if r.tools.is_empty() {
+                reply.text = "終".repeat(16_001);
+            }
+            native_replay(&mut reply)?;
             ModelResponse::try_new(reply)
         }
     }
@@ -791,7 +828,7 @@ async fn transient_model_failures_retry_within_budget_and_finalization_has_no_to
         .unwrap();
     assert_eq!(r.termination, Termination::BudgetExhausted);
     assert_eq!(r.budget_exhausted_by.as_deref(), Some("model_turns"));
-    assert_eq!(r.output, "done");
+    assert_eq!(r.output, "終".repeat(16_000));
     let checkpoint = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
     let thoughts: Vec<_> = checkpoint
         .messages
@@ -804,6 +841,19 @@ async fn transient_model_failures_retry_within_budget_and_finalization_has_no_to
         })
         .collect();
     assert_eq!(thoughts, vec!["tool-thought", "final-thought"]);
+    let Message::Assistant {
+        text,
+        reasoning,
+        replay: Some(replay),
+        calls,
+    } = checkpoint.messages.last().unwrap()
+    else {
+        panic!("native final response missing")
+    };
+    assert_eq!(text, &"終".repeat(16_001));
+    replay
+        .validate_projection(text, reasoning.as_ref(), calls)
+        .unwrap();
     assert_eq!(*tools.calls.lock().unwrap(), vec!["read"]);
 }
 struct FlakyTools {

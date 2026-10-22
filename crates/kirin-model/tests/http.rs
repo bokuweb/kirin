@@ -28,6 +28,7 @@ fn model_projection_keeps_binary_in_canonical_result_only() {
     let mut data = request().into_data();
     data.messages = vec![
         Message::Assistant {
+            replay: None,
             reasoning: None,
             text: String::new(),
             calls: vec![ToolCall::try_call("read", "read", json!({})).unwrap()],

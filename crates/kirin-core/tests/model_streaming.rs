@@ -40,7 +40,7 @@ impl Model for Script {
                 observer.emit(ModelDelta::try_new(ModelDeltaData::Text {
                     text: text.clone(),
                 })?);
-                ModelResponse::try_new(ModelResponseData {
+                settle(ModelResponseData {
                     text,
                     reasoning: Some(ModelReasoning::try_new(ModelReasoningData {
                         text: thought,
@@ -59,7 +59,7 @@ impl Model for Script {
                     name: Some("read".into()),
                     arguments: "{}".into(),
                 })?);
-                ModelResponse::try_new(ModelResponseData {
+                settle(ModelResponseData {
                     calls: vec![ToolCall::try_call(&id, "read", json!({}))?],
                     reasoning: Some(ModelReasoning::try_new(ModelReasoningData {
                         text: thought,
@@ -89,6 +89,40 @@ impl Model for Script {
             }
         }
     }
+}
+fn settle(mut data: ModelResponseData) -> Result<ModelResponse> {
+    let thought = data
+        .reasoning
+        .as_ref()
+        .expect("scripted reasoning")
+        .text
+        .clone();
+    let mut blocks = vec![
+        ReplayBlockData::Reasoning {
+            text: thought.clone(),
+            signature: Some(format!("sig-{thought}")),
+        },
+        ReplayBlockData::RedactedReasoning {
+            data: format!("opaque-{thought}"),
+        },
+    ];
+    if !data.text.is_empty() {
+        blocks.push(ReplayBlockData::Text {
+            text: data.text.clone(),
+        });
+    }
+    blocks.extend(
+        data.calls
+            .iter()
+            .cloned()
+            .map(|call| ReplayBlockData::ToolCall { call }),
+    );
+    data.replay = Some(AssistantReplay::try_new(AssistantReplayData {
+        format: "messages-v1".into(),
+        model: "test".into(),
+        blocks,
+    })?);
+    ModelResponse::try_new(data)
 }
 #[derive(Default)]
 struct Reads(Mutex<Vec<String>>);
@@ -134,10 +168,25 @@ fn projection(checkpoint: &Checkpoint) -> Vec<(String, String)> {
                 text,
                 calls,
                 reasoning,
+                replay,
             } => {
                 let mut parts = vec![("assistant".into(), text.clone())];
                 if let Some(r) = reasoning {
                     parts.push(("reasoning".into(), r.text.clone()));
+                }
+                if let Some(replay) = replay {
+                    for block in &replay.blocks {
+                        match block {
+                            ReplayBlockData::Reasoning {
+                                signature: Some(signature),
+                                ..
+                            } => parts.push(("signature".into(), signature.clone())),
+                            ReplayBlockData::RedactedReasoning { data } => {
+                                parts.push(("redacted".into(), data.clone()))
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 parts.extend(calls.iter().map(|call| ("call".into(), call.id.clone())));
                 parts
@@ -191,7 +240,7 @@ proptest! {
                 let result = engine.run(RunInput::try_prompt(scope.clone(), &prompt).unwrap(),token).await.unwrap();
                 expected.push(("user".into(),prompt));
                 if command==3 {
-                    expected.extend([("assistant".into(),String::new()),("reasoning".into(),format!("reason-{id}")),("call".into(),id.clone()),("tool".into(),id.clone())]);
+                    expected.extend([("assistant".into(),String::new()),("reasoning".into(),format!("reason-{id}")),("signature".into(),format!("sig-reason-{id}")),("redacted".into(),format!("opaque-reason-{id}")),("call".into(),id.clone()),("tool".into(),id.clone())]);
                     executed.push(id);
                 }
                 let (termination, final_text) = match command {
@@ -200,7 +249,7 @@ proptest! {
                     _ => (Termination::FinalResponse,answer),
                 };
                 expected.push(("assistant".into(),final_text.clone()));
-                if termination==Termination::FinalResponse { expected.push(("reasoning".into(),format!("reason-{final_text}"))); }
+                if termination==Termination::FinalResponse { expected.extend([("reasoning".into(),format!("reason-{final_text}")),("signature".into(),format!("sig-reason-{final_text}")),("redacted".into(),format!("opaque-reason-{final_text}"))]); }
                 assert_eq!(result.termination,termination);
                 assert_eq!(result.output,final_text);
                 assert_eq!(result.progress.retries,if command==7 {2} else {u32::from(command==1)});

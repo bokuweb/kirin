@@ -174,7 +174,7 @@ it back without a cache, completes the plan and returns `Verified value: 42` wit
 structured UI extension. All checkpoints are written to disk. Only this synthetic
 demo approves its own mutation; normal runs return the intent for a caller to approve.
 
-Install the executable and configure a Chat Completions compatible endpoint:
+Install the executable and configure a model endpoint:
 
 ```sh
 cargo install --locked --path crates/kirin-cli
@@ -183,7 +183,8 @@ kirin run --config examples/config.json --input examples/invocation.json
 
 Edit `model.endpoint` and `model.model` for your gateway. If authentication is needed,
 add `"api_key_env": "MODEL_API_KEY"` and set that environment variable. The adapter
-supports text and function tools through Chat Completions. Set `model.stream` to
+supports text and function tools through Chat Completions by default
+(`model.protocol: "chat_completions"`). Set `model.stream` to
 `true` for SSE responses; `stream_idle_timeout_ms` defaults to 300000 and accepts
 1 through 3600000 milliseconds. Each wait for headers or the next body chunk has
 this timeout, while the engine's run deadline still bounds the whole request.
@@ -201,6 +202,27 @@ Older assistant messages without reasoning retain their existing serialized form
 Compaction excludes reasoning from the summary prompt; retained assistant/tool
 pairs keep their original reasoning. Final output contains answer text only.
 
+For the Messages protocol, use [messages-config.json](examples/messages-config.json)
+and set `model.protocol` to `"messages"`. `endpoint` is the complete Messages URL;
+Kirin does not append a path. Optional `auth` selects `api_key` (the default,
+`x-api-key`) or `bearer` (`Authorization`); `api_key_env` names the credential
+variable. Requests include `anthropic-version: 2023-06-01`; optional `beta` lists
+header tokens. `thinking` accepts `{"type":"enabled"}`, optionally with
+`budget_tokens`, `{"type":"disabled"}` or `{"type":"adaptive"}`. Optional `effort`
+accepts `low`, `medium`, `high` or `max`. Explicit thinking budgets must be at
+least 1024 and smaller than the request's output budget. Availability depends on
+the configured model; Kirin does not infer capabilities from model names.
+
+Messages JSON and SSE preserve ordered text, tool calls, signed thinking and
+opaque redacted-thinking blocks in validated assistant replay. Checkpoints retain
+the original blocks across tool suspension and process restart; answer output
+contains text only, and summary prompts exclude private replay. Replay is bound
+to the requested model and protocol: changing either rejects incompatible history.
+Rich content, signature migration between models and provider-specific system
+updates remain outside this adapter. Unsupported content, including nonempty
+citation metadata, is rejected rather than lost during replay.
+See the [comparison ledger](docs/parity.md).
+
 Rust hosts receive validated reasoning, text, tool-argument and usage observations through
 `Model::complete_streaming` / `ModelObserver`, or the engine's `EventSink`.
 Engine events group each attempt by `(revision, model_turns, model_attempt)`:
@@ -210,7 +232,8 @@ Observers should enqueue events without blocking. Reasoning, text and tool
 deltas are tentative previews; discard a failed/cancelled attempt's previews
 when retrying. Only a complete,
 validated response enters history or schedules tools, after both a successful
-finish reason and `[DONE]`. Usage reports can arrive before completion, including
+finish reason and `[DONE]` (Chat Completions) or `message_stop` (Messages).
+Usage reports can arrive before completion, including
 on failed attempts. Missing usage remains unknown; an explicit zero is preserved.
 Existing `Model`
 implementations remain compatible through a default method that emits no deltas.

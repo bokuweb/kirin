@@ -483,6 +483,7 @@ impl Engine<'_> {
                     || !s.cp.verifications.is_empty()
                 {
                     s.cp.messages.push(Message::Assistant {
+                        replay: response.replay,
                         reasoning: response.reasoning,
                         text: response.text,
                         calls: vec![],
@@ -493,6 +494,7 @@ impl Engine<'_> {
                     continue;
                 }
                 s.cp.messages.push(Message::Assistant {
+                    replay: response.replay,
                     reasoning: response.reasoning,
                     text: response.text,
                     calls: vec![],
@@ -537,6 +539,7 @@ impl Engine<'_> {
                 );
             }
             s.cp.messages.push(Message::Assistant {
+                replay: response.replay,
                 reasoning: response.reasoning,
                 text: response.text,
                 calls: response.calls,
@@ -1270,6 +1273,7 @@ impl Engine<'_> {
             let record_messages = s.cp.pending.is_empty();
             if record_messages {
                 s.cp.messages.push(Message::Assistant {
+                    replay: None,
                     reasoning: None,
                     text: String::new(),
                     calls: vec![call.clone()],
@@ -1346,7 +1350,11 @@ impl Engine<'_> {
         let mut projected_messages = s.cp.messages.clone();
         for message in &mut projected_messages {
             // Replay-only reasoning must not be converted into summary prompt text.
-            if let Message::Assistant { reasoning, .. } = message {
+            if let Message::Assistant {
+                reasoning, replay, ..
+            } = message
+            {
+                *replay = None;
                 *reasoning = None;
             }
             if let Message::Tool { result, .. } = message {
@@ -1407,6 +1415,8 @@ impl Engine<'_> {
             String::new()
         };
         let mut final_reasoning = None;
+        let mut final_replay = None;
+        let mut final_message_text = None;
         if finalize
             && s.cp.pending.is_empty()
             && Instant::now() < s.deadline
@@ -1464,6 +1474,8 @@ impl Engine<'_> {
                     output = truncate_chars(&r.text, 16_000);
                     if !output.is_empty() {
                         final_reasoning = r.reasoning.clone();
+                        final_replay = r.replay.clone();
+                        final_message_text = Some(r.text.clone());
                     }
                 }
             }
@@ -1490,8 +1502,9 @@ impl Engine<'_> {
         ) && s.cp.pending.is_empty()
         {
             s.cp.messages.push(Message::Assistant {
+                replay: final_replay,
                 reasoning: final_reasoning,
-                text: output.clone(),
+                text: final_message_text.unwrap_or_else(|| output.clone()),
                 calls: vec![],
             });
         }

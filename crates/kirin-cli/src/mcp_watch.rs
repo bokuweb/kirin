@@ -18,7 +18,7 @@ pub(super) struct ConfigFile {
 pub(super) struct LoadedConfig {
     pub(super) config: ConfigData,
     pub(super) mcp: McpConfiguration,
-    pub(super) model: kirin_model::OpenAiModel,
+    pub(super) model: kirin_model::ConfiguredModel,
     key: Value,
 }
 impl ConfigFile {
@@ -47,7 +47,7 @@ impl ConfigFile {
         config.host.validate()?;
         // Validation has no network side effects. Other host settings are only
         // applied at startup, but a malformed full configuration is rejected.
-        let model = kirin_model::OpenAiModel::try_new(config.model.clone())?;
+        let model = kirin_model::ConfiguredModel::try_new(config.model.clone())?;
         let key = serde_json::to_value((&config.mcp, &config.mcp_reconnect, &config.mcp_startup))?;
         let mcp = McpConfiguration::try_with_startup(
             config.mcp.clone(),

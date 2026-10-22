@@ -300,6 +300,7 @@ async fn project_message(message: &Message, writer: &mut (impl AsyncWrite + Unpi
             text,
             reasoning,
             calls,
+            ..
         } => {
             if let Some(reasoning) = reasoning {
                 write(json!({"type":"thinking","text":reasoning.text}), writer).await?;
@@ -355,6 +356,7 @@ mod tests {
         let mut bytes = vec![];
         project_message(
             &Message::Assistant {
+                replay: None,
                 text: "answer".into(),
                 reasoning: Some(
                     ModelReasoning::try_new(ModelReasoningData {

@@ -185,6 +185,8 @@ pub enum Message {
     Assistant {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        replay: Option<AssistantReplay>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning: Option<ModelReasoning>,
         #[serde(default)]
         calls: Vec<ToolCall>,
@@ -451,7 +453,15 @@ pub fn validate_messages(messages: &[Message], allow_pending: bool) -> Result<()
     let mut pending = BTreeSet::new();
     for m in messages {
         match m {
-            Message::Assistant { calls, .. } => {
+            Message::Assistant {
+                text,
+                reasoning,
+                calls,
+                replay,
+            } => {
+                if let Some(replay) = replay {
+                    replay.validate_projection(text, reasoning.as_ref(), calls)?;
+                }
                 if !pending.is_empty() {
                     return Err(Error::Invalid("unsettled tool batch".into()));
                 }
@@ -613,6 +623,8 @@ impl Validate for ModelUsageData {
 pub struct ModelResponseData {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<AssistantReplay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<ModelReasoning>,
     pub calls: Vec<ToolCall>,
     pub input_tokens: u64,
@@ -621,6 +633,89 @@ pub struct ModelResponseData {
     pub usage: Option<ModelUsage>,
 }
 validated_type!(ModelResponse, ModelResponseData);
+/// Ordered model content retained solely for faithful provider replay.
+/// The semantic projection is checked again whenever it enters a request or checkpoint.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistantReplayData {
+    pub format: String,
+    pub model: String,
+    pub blocks: Vec<ReplayBlockData>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReplayBlockData {
+    Text {
+        text: String,
+    },
+    Reasoning {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
+    },
+    RedactedReasoning {
+        data: String,
+    },
+    ToolCall {
+        call: ToolCall,
+    },
+}
+validated_type!(AssistantReplay, AssistantReplayData);
+impl Validate for AssistantReplayData {
+    fn check(&self) -> Result<()> {
+        invalid_if(
+            self.format.is_empty()
+                || self.format.len() > 128
+                || self.format.chars().any(char::is_control)
+                || self.model.trim().is_empty()
+                || self.model.len() > 256
+                || self.model.chars().any(char::is_control)
+                || self.blocks.is_empty()
+                || self.blocks.len() > 1024
+                || serde_json::to_vec(self)?.len() > 4_000_000,
+            "assistant replay",
+        )?;
+        let mut ids = BTreeSet::new();
+        for block in &self.blocks {
+            match block {
+                ReplayBlockData::RedactedReasoning { data } if data.is_empty() => {
+                    return Err(Error::Invalid("empty redacted reasoning".into()));
+                }
+                ReplayBlockData::ToolCall { call } if !ids.insert(&call.id) => {
+                    return Err(Error::Invalid("duplicate replay call".into()));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+impl AssistantReplay {
+    pub fn validate_projection(
+        &self,
+        text: &str,
+        reasoning: Option<&ModelReasoning>,
+        calls: &[ToolCall],
+    ) -> Result<()> {
+        let mut projected_text = String::new();
+        let mut projected_reasoning = String::new();
+        let mut projected_calls = Vec::new();
+        for block in &self.blocks {
+            match block {
+                ReplayBlockData::Text { text } => projected_text.push_str(text),
+                ReplayBlockData::Reasoning { text, .. } => projected_reasoning.push_str(text),
+                ReplayBlockData::ToolCall { call } => projected_calls.push(call.clone()),
+                ReplayBlockData::RedactedReasoning { .. } => {}
+            }
+        }
+        invalid_if(
+            projected_text != text
+                || projected_reasoning != reasoning.map_or("", |r| r.text.as_str())
+                || projected_calls != calls,
+            "assistant replay projection",
+        )
+    }
+}
 /// Presentation-only fragments. A tool fragment is never an executable ToolCall.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -1289,6 +1384,9 @@ impl Validate for ModelRequestData {
 }
 impl Validate for ModelResponseData {
     fn check(&self) -> Result<()> {
+        if let Some(replay) = &self.replay {
+            replay.validate_projection(&self.text, self.reasoning.as_ref(), &self.calls)?;
+        }
         if let Some(usage) = &self.usage {
             invalid_if(
                 usage.input_tokens != self.input_tokens

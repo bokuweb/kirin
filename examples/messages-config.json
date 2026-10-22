@@ -1,0 +1,22 @@
+{
+  "host": {
+    "principal": "local-user",
+    "tenant": "local",
+    "system": "Help the user using verified evidence. Use available tools when needed.",
+    "budget": {"model_turns": 18, "wall_time_ms": 780000}
+  },
+  "model": {
+    "protocol": "messages",
+    "endpoint": "http://127.0.0.1:8000/v1/messages",
+    "model": "your-model",
+    "auth": "api_key",
+    "api_key_env": "MODEL_API_KEY",
+    "stream": true,
+    "thinking": {"type": "enabled"},
+    "effort": "high"
+  },
+  "mcp": [],
+  "include_default_skill_roots": false,
+  "skill_roots": ["examples/skills"],
+  "state_dir": ".kirin/messages-state"
+}

@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use kirin_cli::{HostData, InvocationData, Runtime};
 use kirin_core::*;
 use kirin_mcp::{Connection, McpStartup, ReconnectPolicy, ReloadableMcpTools};
-use kirin_model::OpenAiConfig;
+use kirin_model::ModelConfig;
 use kirin_store::FileStore;
 use mcp_watch::{ConfigFile, McpWatcher};
 use serde::Deserialize;
@@ -102,7 +102,7 @@ enum Command {
 #[serde(deny_unknown_fields)]
 struct ConfigData {
     host: HostData,
-    model: OpenAiConfig,
+    model: ModelConfig,
     #[serde(default)]
     mcp: Vec<Connection>,
     #[serde(default)]
@@ -374,7 +374,7 @@ async fn execute(args: Args) -> Result<std::process::ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kirin_model::OpenAiModel;
+    use kirin_model::ConfiguredModel;
     use kirin_skills::SkillRegistry;
 
     #[test]
@@ -421,7 +421,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(root.join("examples/config.json")).unwrap())
                 .unwrap();
         config.host.validate().unwrap();
-        OpenAiModel::try_new(config.model).unwrap();
+        ConfiguredModel::try_new(config.model).unwrap();
         assert!(config.mcp.is_empty());
         let roots = config
             .skill_roots

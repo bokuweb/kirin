@@ -176,6 +176,7 @@ async fn unfinished_calls_remain_unrepaired_even_under_a_live_run_lease() {
                 .unwrap(),
             ),
             calls: vec![call.clone()],
+            replay: None,
         }],
         pending: [(
             call.id.clone(),

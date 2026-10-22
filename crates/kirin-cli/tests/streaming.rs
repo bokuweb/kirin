@@ -385,7 +385,7 @@ proptest! {
                     assert_eq!(&roundtrip,cp);
                     let actual:Vec<_>=cp.messages.iter().map(|m|match m {
                         Message::User {text}=>("user".to_string(),text.clone()),
-                        Message::Assistant {text,reasoning,calls}=>{assert!(reasoning.is_none());assert!(calls.is_empty());("assistant".into(),text.clone())},
+                        Message::Assistant {text,reasoning,calls,..}=>{assert!(reasoning.is_none());assert!(calls.is_empty());("assistant".into(),text.clone())},
                         _=>panic!("unexpected history at {step}"),
                     }).collect();
                     assert_eq!(actual,expected,"step {step}, command {command}");

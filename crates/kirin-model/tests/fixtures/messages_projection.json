@@ -1,0 +1,343 @@
+[
+  {
+    "name": "plain_unicode",
+    "messages": [
+      {
+        "role": "user",
+        "text": "質問🌸"
+      },
+      {
+        "role": "assistant",
+        "text": "回答",
+        "calls": []
+      }
+    ],
+    "expected": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "質問🌸"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "回答"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "merge_adjacent_and_skip_empty",
+    "messages": [
+      {
+        "role": "user",
+        "text": "a"
+      },
+      {
+        "role": "user",
+        "text": ""
+      },
+      {
+        "role": "user",
+        "text": "b"
+      },
+      {
+        "role": "assistant",
+        "text": "",
+        "calls": []
+      },
+      {
+        "role": "assistant",
+        "text": "x",
+        "calls": []
+      },
+      {
+        "role": "assistant",
+        "text": "y",
+        "calls": []
+      }
+    ],
+    "expected": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "a"
+          },
+          {
+            "type": "text",
+            "text": "b"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "x"
+          },
+          {
+            "type": "text",
+            "text": "y"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "parallel_tools_and_new_user",
+    "messages": [
+      {
+        "role": "user",
+        "text": "read"
+      },
+      {
+        "role": "assistant",
+        "text": "",
+        "calls": [
+          {
+            "id": "c1",
+            "name": "read",
+            "arguments": {
+              "path": "1.txt"
+            }
+          },
+          {
+            "id": "c2",
+            "name": "read",
+            "arguments": {
+              "path": "2.txt"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "call_id": "c2",
+        "read_only": true,
+        "result": {
+          "content": [],
+          "modelText": "result-2",
+          "isError": true
+        }
+      },
+      {
+        "role": "tool",
+        "call_id": "c1",
+        "read_only": true,
+        "result": {
+          "content": [],
+          "modelText": "result-1",
+          "isError": false
+        }
+      },
+      {
+        "role": "user",
+        "text": "next"
+      },
+      {
+        "role": "assistant",
+        "text": "done",
+        "calls": []
+      }
+    ],
+    "expected": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "read"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "c1",
+            "name": "read",
+            "input": {
+              "path": "1.txt"
+            }
+          },
+          {
+            "type": "tool_use",
+            "id": "c2",
+            "name": "read",
+            "input": {
+              "path": "2.txt"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "c2",
+            "content": [
+              {
+                "type": "text",
+                "text": "result-2"
+              }
+            ],
+            "is_error": true
+          },
+          {
+            "type": "tool_result",
+            "tool_use_id": "c1",
+            "content": [
+              {
+                "type": "text",
+                "text": "result-1"
+              }
+            ],
+            "is_error": false
+          },
+          {
+            "type": "text",
+            "text": "next"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "done"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "ordered_signed_replay",
+    "messages": [
+      {
+        "role": "user",
+        "text": "read"
+      },
+      {
+        "role": "assistant",
+        "text": "beforeafter",
+        "calls": [
+          {
+            "id": "c1",
+            "name": "read",
+            "arguments": {
+              "path": "1.txt"
+            }
+          }
+        ],
+        "reasoning": {
+          "text": "考える"
+        },
+        "replay": {
+          "format": "messages-v1",
+          "model": "test",
+          "blocks": [
+            {
+              "type": "reasoning",
+              "text": "考える",
+              "signature": "sig-🌸"
+            },
+            {
+              "type": "text",
+              "text": "before"
+            },
+            {
+              "type": "tool_call",
+              "call": {
+                "id": "c1",
+                "name": "read",
+                "arguments": {
+                  "path": "1.txt"
+                }
+              }
+            },
+            {
+              "type": "text",
+              "text": "after"
+            }
+          ]
+        }
+      },
+      {
+        "role": "tool",
+        "call_id": "c1",
+        "read_only": true,
+        "result": {
+          "content": [],
+          "modelText": "result-1",
+          "isError": false
+        }
+      }
+    ],
+    "expected": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "read"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "考える",
+            "signature": "sig-🌸"
+          },
+          {
+            "type": "text",
+            "text": "before"
+          },
+          {
+            "type": "tool_use",
+            "id": "c1",
+            "name": "read",
+            "input": {
+              "path": "1.txt"
+            }
+          },
+          {
+            "type": "text",
+            "text": "after"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "c1",
+            "content": [
+              {
+                "type": "text",
+                "text": "result-1"
+              }
+            ],
+            "is_error": false
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -377,7 +377,7 @@ proptest! {
                             }
                             let reason = if matches!(command, Command::Complete) {
                                 revision += 1;
-                                messages.push(Message::Assistant { reasoning: None, text: "answer".into(), calls: vec![] });
+                                messages.push(Message::Assistant { replay: None, reasoning: None, text: "answer".into(), calls: vec![] });
                                 "final_response"
                             } else { "fatal_error" };
                             phases.push(json!({"phase":"turn_end","turn":turn,"reason":reason}));

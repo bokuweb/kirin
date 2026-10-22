@@ -435,7 +435,7 @@ proptest! {
                 if let Some(cp) = store.load(&key).await.unwrap() {
                     let actual:Vec<_> = cp.messages.iter().map(|m|match m {
                         Message::User{text}=>("user".to_string(),text.clone()),
-                        Message::Assistant{text,calls,reasoning}=>{
+                        Message::Assistant{text,calls,reasoning,..}=>{
                             assert!(calls.is_empty());
                             assert!(reasoning.is_none());
                             ("assistant".into(),text.clone())

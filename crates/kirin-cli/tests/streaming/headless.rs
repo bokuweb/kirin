@@ -246,7 +246,7 @@ proptest! {
                         assert_eq!(validated,cp);
                         let actual:Vec<_>=cp.messages.iter().map(|m|match m {
                             Message::User{text}=>("user".to_owned(),text.clone()),
-                            Message::Assistant{text,calls,reasoning}=>{assert!(calls.is_empty());assert!(reasoning.is_none());("assistant".into(),text.clone())},
+                            Message::Assistant{text,calls,reasoning,..}=>{assert!(calls.is_empty());assert!(reasoning.is_none());("assistant".into(),text.clone())},
                             _=>panic!("unexpected message at step {step}"),
                         }).collect();
                         assert_eq!(actual,expected[i],"step {step}, command {command:?}");
