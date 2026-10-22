@@ -31,6 +31,7 @@ struct Provider {
     fail: AtomicBool,
     incomplete: AtomicBool,
     loads: AtomicUsize,
+    lists: AtomicUsize,
 }
 impl Provider {
     fn new(name: &str, definitions: Vec<(f64, ActiveSkill)>) -> Arc<Self> {
@@ -40,11 +41,13 @@ impl Provider {
             fail: false.into(),
             incomplete: false.into(),
             loads: 0.into(),
+            lists: 0.into(),
         })
     }
 }
 impl SkillProvider for Provider {
     fn list(&self) -> Result<SkillObservation> {
+        self.lists.fetch_add(1, Ordering::SeqCst);
         if self.fail.load(Ordering::SeqCst) {
             return Err(Error::Transient);
         }
@@ -72,6 +75,270 @@ impl SkillProvider for Provider {
     }
     fn reference(&self, _: &SkillCandidate, _: &str) -> Result<String> {
         unreachable!()
+    }
+}
+
+#[test]
+fn completed_catalog_cache_is_shared_bounded_and_invalidated_but_never_caches_bodies() {
+    assert!(SkillLayers::try_new(1025).is_err());
+    assert!(SkillLayers::try_new(usize::MAX).is_err());
+    assert!(SkillLayers::try_new(1024).is_ok());
+    let registry = SkillLayers::try_new(2).unwrap();
+    let provider = Provider::new("alpha", vec![(1.0, definition("first", true))]);
+    let registration = registry
+        .register_provider(layer(&[]), "alpha", provider.clone())
+        .unwrap();
+    let observe = |path: &[&str]| registry.view(layer(path)).observe().unwrap();
+    observe(&[]);
+    observe(&["agent"]);
+    observe(&[]); // Touch global, making agent the eviction candidate.
+    observe(&["sibling"]);
+    observe(&[]);
+    assert_eq!(provider.lists.load(Ordering::SeqCst), 3);
+    observe(&["agent"]);
+    assert_eq!(provider.lists.load(Ordering::SeqCst), 4);
+
+    let view = registry.view(layer(&[]));
+    view.refresh().unwrap();
+    view.activate("research").unwrap();
+    view.activate("research").unwrap();
+    assert_eq!(provider.loads.load(Ordering::SeqCst), 2);
+    let before = provider.lists.load(Ordering::SeqCst);
+    provider.definitions.write().unwrap()[0].1 = definition("changed", true);
+    assert!(matches!(view.activate("research"), Err(Error::Integrity)));
+    view.refresh().unwrap(); // Failed body validation invalidates cached metadata.
+    assert_eq!(provider.lists.load(Ordering::SeqCst), before + 1);
+    assert_eq!(view.activate("research").unwrap().instructions, "changed");
+    registration.invalidate().unwrap();
+    observe(&[]);
+    assert_eq!(provider.lists.load(Ordering::SeqCst), before + 2);
+    registration.dispose().unwrap();
+    assert!(observe(&[]).catalog().is_empty());
+}
+
+#[test]
+fn cache_does_not_retain_failures_partial_results_or_unstable_revisions() {
+    let registry = SkillLayers::try_new(2).unwrap();
+    let provider = Interleaved::new();
+    let handle = registry
+        .register_provider(layer(&[]), "alpha", provider.clone())
+        .unwrap();
+    *provider.handle.lock().unwrap() = Some(handle.clone());
+    let view = registry.view(layer(&[]));
+    for failed in [true, false] {
+        provider.inner.fail.store(failed, Ordering::SeqCst);
+        provider.inner.incomplete.store(!failed, Ordering::SeqCst);
+        assert!(!view.observe().unwrap().is_complete());
+    }
+    provider.inner.incomplete.store(false, Ordering::SeqCst);
+    provider.churn.store(2, Ordering::SeqCst);
+    assert!(!view.observe().unwrap().is_complete());
+    assert_eq!(provider.lists.load(Ordering::SeqCst), 4);
+    view.refresh().unwrap();
+    assert_eq!(provider.lists.load(Ordering::SeqCst), 5);
+    view.refresh().unwrap();
+    assert_eq!(provider.lists.load(Ordering::SeqCst), 5);
+    handle.dispose().unwrap();
+    // Break the fixture's registration/provider ownership cycle.
+    provider.handle.lock().unwrap().take();
+}
+
+#[test]
+fn default_and_zero_capacity_keep_polling_mutable_providers() {
+    for registry in [SkillLayers::default(), SkillLayers::try_new(0).unwrap()] {
+        let provider = Provider::new("alpha", vec![(1.0, definition("first", true))]);
+        let _registration = registry
+            .register_provider(layer(&[]), "alpha", provider.clone())
+            .unwrap();
+        let view = registry.view(layer(&[]));
+        view.refresh().unwrap();
+        provider.definitions.write().unwrap()[0].1 = definition("changed", true);
+        view.refresh().unwrap();
+        assert_eq!(provider.lists.load(Ordering::SeqCst), 2);
+        assert_eq!(view.activate("research").unwrap().instructions, "changed");
+    }
+}
+
+#[test]
+fn delayed_collector_cannot_overwrite_a_newer_cached_revision() {
+    struct Gated {
+        provider: Arc<Provider>,
+        first: AtomicBool,
+        started: std::sync::mpsc::Sender<()>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl SkillProvider for Gated {
+        fn list(&self) -> Result<SkillObservation> {
+            let observation = self.provider.list()?;
+            if self.first.swap(false, Ordering::SeqCst) {
+                self.started.send(()).map_err(|_| Error::Transient)?;
+                self.release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .map_err(|_| Error::Transient)?;
+            }
+            Ok(observation)
+        }
+        fn get(&self, candidate: &SkillCandidate) -> Result<ActiveSkill> {
+            self.provider.get(candidate)
+        }
+        fn reference(&self, candidate: &SkillCandidate, path: &str) -> Result<String> {
+            self.provider.reference(candidate, path)
+        }
+    }
+    let registry = SkillLayers::try_new(2).unwrap();
+    let provider = Provider::new("alpha", vec![(1.0, definition("old", true))]);
+    let (started, entered) = std::sync::mpsc::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let _registration = registry
+        .register_provider(
+            layer(&[]),
+            "alpha",
+            Arc::new(Gated {
+                provider: provider.clone(),
+                first: true.into(),
+                started,
+                release: std::sync::Mutex::new(gate),
+            }),
+        )
+        .unwrap();
+    let view = registry.view(layer(&[]));
+    let delayed = view.clone();
+    let worker = std::thread::spawn(move || delayed.observe());
+    entered
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("collector did not enter provider");
+    provider.definitions.write().unwrap()[0].1 = definition("new", true);
+    _registration.invalidate().unwrap();
+    let current = view.observe().unwrap();
+    release.send(()).unwrap();
+    let retried = worker.join().unwrap().unwrap();
+    assert!(retried.is_complete());
+    assert_eq!(retried.revision(), current.revision());
+    assert_eq!(retried.catalog(), current.catalog());
+    assert_eq!(retried.catalog()[0].digest, digest("new"));
+    assert_eq!(
+        provider.lists.load(Ordering::SeqCst),
+        2,
+        "retry reuses the new completed catalog"
+    );
+}
+
+mod collection_history {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[derive(Debug, Clone)]
+    enum Command {
+        Change(u8),
+        Register,
+        Dispose,
+        Drop,
+        Invalidate,
+        LateInvalidate,
+        Observe,
+    }
+    fn histories() -> impl Strategy<Value = Vec<(Command, u8)>> {
+        prop::collection::vec(
+            (
+                prop_oneof![
+                    4 => (0u8..3).prop_map(Command::Change),
+                    2 => Just(Command::Register),
+                    1 => Just(Command::Dispose),
+                    1 => Just(Command::Drop),
+                    2 => Just(Command::Invalidate),
+                    1 => Just(Command::LateInvalidate),
+                    3 => Just(Command::Observe),
+                ],
+                0u8..4,
+            ),
+            1..96,
+        )
+    }
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+        #[test]
+        fn cache_observations_and_discovery_counts_match_histories(
+            commands in histories(), capacity in 0usize..5,
+        ) {
+            let registry = SkillLayers::try_new(capacity).unwrap();
+            let provider = Provider::new("alpha", vec![(1.0, definition("body 0", true))]);
+            let mut registration: Option<SkillRegistration> = None;
+            let mut retired = Vec::new();
+            // Independent model: oldest-first scope IDs with their successful
+            // catalog version. It contains no production snapshots or adapters.
+            let mut cached = Vec::<(u8, Option<u32>)>::new();
+            let mut active = false;
+            let mut version = 0u32;
+            let mut status = 0u8; // complete, partial, error
+            let mut revision = 0u64;
+            let mut lists = 0usize;
+            for (step, (command, scope)) in commands.iter().enumerate() {
+                let mut changed = false;
+                match command {
+                    Command::Change(next) => {
+                        version += 1;
+                        status = *next;
+                        provider.definitions.write().unwrap()[0].1 = definition(&format!("body {version}"), true);
+                        provider.incomplete.store(status == 1, Ordering::SeqCst);
+                        provider.fail.store(status == 2, Ordering::SeqCst);
+                    }
+                    Command::Register => {
+                        let result = registry.register_provider(layer(&[]), "alpha", provider.clone());
+                        if active { prop_assert!(matches!(result, Err(Error::Invalid(_)))); }
+                        else { registration = Some(result.unwrap()); active = true; changed = true; }
+                    }
+                    Command::Dispose => {
+                        if let Some(handle) = registration.take() {
+                            prop_assert!(handle.dispose().unwrap());
+                            retired.push(handle);
+                            active = false; changed = true;
+                        }
+                    }
+                    Command::Drop => {
+                        drop(registration.take());
+                        changed = active;
+                        active = false;
+                    }
+                    Command::Invalidate => {
+                        if let Some(handle) = &registration {
+                            prop_assert!(handle.invalidate().unwrap()); changed = true;
+                        }
+                    }
+                    Command::LateInvalidate => {
+                        for handle in &retired { prop_assert!(!handle.invalidate().unwrap()); }
+                    }
+                    Command::Observe => {}
+                }
+                if changed { revision += 1; cached.clear(); }
+                let (complete, expected) = if let Some(index) = cached.iter().position(|(key, _)| key == scope) {
+                    let hit = cached.remove(index);
+                    let expected = hit.1;
+                    cached.push(hit);
+                    (true, expected)
+                } else {
+                    lists += usize::from(active);
+                    let complete = !active || status == 0;
+                    let expected = (active && status != 2).then_some(version);
+                    if complete && capacity != 0 {
+                        cached.push((*scope, expected));
+                        if cached.len() > capacity { cached.remove(0); }
+                    }
+                    (complete, expected)
+                };
+                let path = if *scope == 0 { layer(&[]) } else { layer(&[&format!("scope-{scope}")]) };
+                let observation = registry.view(path).observe().unwrap();
+                prop_assert_eq!(observation.revision(), revision, "step {}: {:?}", step, command);
+                prop_assert_eq!(observation.is_complete(), complete, "step {}: {:?}", step, command);
+                prop_assert_eq!(observation.catalog().len(), usize::from(expected.is_some()), "step {}: {:?}", step, command);
+                if let Some(version) = expected {
+                    prop_assert_eq!(&observation.catalog()[0].digest, &digest(format!("body {version}")), "step {}: {:?}", step, command);
+                }
+                prop_assert_eq!(provider.lists.load(Ordering::SeqCst), lists, "step {}: {:?}", step, command);
+                prop_assert_eq!(provider.loads.load(Ordering::SeqCst), 0);
+            }
+        }
     }
 }
 

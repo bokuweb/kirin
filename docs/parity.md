@@ -21,7 +21,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; independent resource/template pagination graph PBT; malformed pages never publish a partial generation; failed recovery discovery preserves the last complete snapshot | Generated tool pagination graphs and shared cross-implementation scenarios |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh | Connection reload and multi-scope instruction visibility conformance |
 | MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery | Interactive protocol outcomes and shared conformance; no blanket claim of support for every MCP extension |
-| Skills discovery/loading | Local `SKILL.md`, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics | Shared conformance, cwd-aware async provider lookups and completed collection caching |
+| Skills discovery/loading | Local `SKILL.md`, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; optional bounded LRU cache of complete layer/revision catalogs | Shared conformance and cwd-aware async provider lookups |
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests | Shared cross-implementation conformance; human command surfaces; scoped provider ownership has validation and deterministic interleaving coverage |
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT | Filesystem watchers, richer provider diagnostics and cancellation; flat files and default discovery roots; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package | Human `/name` invocation, portable path substitutions, arguments and helper script execution through approved adapters |
@@ -57,7 +57,28 @@ other recovers under the default policy. CLI parsing rejects invalid bounds and
 unknown policy fields; omitted configuration retains legacy defaults.
 
 The next implementation focus is optional background startup and configuration reload, alongside
-async/cwd-aware skill lookup and discovery caching. Broader subsystem comparison remains open.
+async/cwd-aware skill lookup. Broader subsystem comparison remains open.
+
+Skill collection caching is opt-in through a validated 0–1,024-entry capacity.
+Unlike the reference's default of 128, Kirin defaults to zero to retain polling
+for existing sources without invalidation notifications. Complete observations
+are shared by layer and registry revision and evicted in LRU order. Registration,
+disposal and exact-registration invalidation clear them; failures, partial results
+and unstable revisions are not retained. Bodies and references remain uncached.
+Working directories are still bound by source registration rather than per-call
+lookup context, so this does not establish cwd-aware cache parity.
+
+An independent cache model runs 128 histories of 1–95 commands, varying capacities
+0–4 and four view scopes. It mixes complete/partial/failing source changes,
+registration, duplicate registration, disposal, final-handle drop, invalidation,
+late callbacks and observations. After each command it checks visible metadata,
+completion, revision, exact discovery count and absence of body reads. The layered
+precedence property also runs with capacities 0–5. Separate deterministic scenarios
+check LRU hits/eviction, shared views, body staleness, incomplete/failed collections
+and revision changes during provider I/O. A two-thread gate holds an old collection
+until another collector caches the newer revision; the old caller must retry and
+reuse the new cache without overwriting it or issuing another discovery. These are local sequential/model and
+controlled-interleaving tests, not shared implementation conformance tests.
 
 Recovery tests use real local HTTP sessions for uncertain mutation outcomes,
 crash loops, stability reset, failed discovery, disabled recovery and disposal

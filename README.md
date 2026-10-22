@@ -264,7 +264,17 @@ A revision change during collection retries once; repeated changes remain incomp
 Loads reject stale selections before and after provider I/O. `subscribe()` supplies
 unfiltered revision notifications; mutable providers call their registration's
 `invalidate()` when they observe changes. Discovery and body loading are synchronous;
-async cancellation, filesystem watchers and completed discovery caching remain open.
+async cancellation and filesystem watchers remain open.
+
+`SkillLayers::try_new(cache_max_entries)` enables a shared LRU cache of completed
+catalogs per layer and registry revision, with a validated limit of 0–1,024 entries.
+The default capacity is zero, preserving polling for sources without change
+notifications. With caching enabled, every mutable source must invalidate its
+registration when it changes; there is no TTL. Registration, disposal and
+invalidation clear all cached catalogs. Failed, partial and revision-raced
+collections are never cached. Definitions and references always load from their
+provider and retain their digest and revision checks. Hosts with different working
+directories must bind separate sources/layers; cwd-aware lookup remains open.
 Layer paths are limited to 32 segments, registrations to 1,024, provider catalogs to
 2,048 candidates and merged collections to 8,192 candidates.
 
@@ -336,6 +346,11 @@ generated regression seeds when fixing a discovered failure.
 Layered provider PBT generates 96 histories of 1–63 registration, disposal, drop,
 invalidation and observation operations across four scopes, comparing precedence,
 revision changes and both invocation policies with an independent model.
+Collection-cache PBT checks 128 histories of 1–95 source changes, registrations,
+disposals, handle drops, invalidations and observations across four scopes, with
+capacities 0–4. It compares metadata, completion, revisions and exact discovery
+counts after each command. A controlled two-thread test checks that a delayed old
+collection cannot overwrite a cached newer revision.
 Skill registry PBT separately generates 96 histories of 1–47 filesystem/publication
 operations and checks an independent model after every operation, including failed
 refreshes, stale bodies and both invocation surfaces.

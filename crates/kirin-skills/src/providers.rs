@@ -4,7 +4,7 @@ use kirin_core::*;
 use serde_json::Value;
 use std::{
     cmp::Ordering,
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, RwLock, Weak},
 };
 use tokio::sync::watch;
@@ -103,6 +103,8 @@ struct Registry {
     revision: u64,
     next_id: u64,
     records: Vec<Record>,
+    cache_limit: usize,
+    cache: VecDeque<(SkillLayer, SkillSnapshot)>,
 }
 struct Inner {
     state: RwLock<Registry>,
@@ -116,11 +118,13 @@ impl Inner {
         };
         let next = state.revision.checked_add(1).ok_or(Error::Integrity)?;
         let removed = remove.then(|| state.records.remove(index));
+        let cached = std::mem::take(&mut state.cache);
         state.revision = next;
         self.changes.send_replace(next);
         // A provider's destructor can notify or unregister other providers.
         // Never run adapter teardown while holding the registry lock.
         drop(state);
+        drop(cached);
         drop(removed);
         Ok(true)
     }
@@ -162,16 +166,28 @@ pub struct SkillLayers {
 }
 impl Default for SkillLayers {
     fn default() -> Self {
-        let (changes, _) = watch::channel(0);
-        Self {
-            inner: Arc::new(Inner {
-                state: RwLock::new(Registry::default()),
-                changes,
-            }),
-        }
+        Self::try_new(0).expect("zero cache capacity is valid")
     }
 }
 impl SkillLayers {
+    /// Cache at most this many completed layer catalogs, using LRU eviction.
+    /// Zero (the default) polls providers on every observation. With caching,
+    /// mutable providers must call their registration's `invalidate()` on change.
+    pub fn try_new(cache_max_entries: usize) -> Result<Self> {
+        if cache_max_entries > 1024 {
+            return Err(Error::Invalid("skill collection cache limit".into()));
+        }
+        let (changes, _) = watch::channel(0);
+        Ok(Self {
+            inner: Arc::new(Inner {
+                state: RwLock::new(Registry {
+                    cache_limit: cache_max_entries,
+                    ..Registry::default()
+                }),
+                changes,
+            }),
+        })
+    }
     pub fn revision(&self) -> Result<u64> {
         Ok(self
             .inner
@@ -229,9 +245,12 @@ impl SkillLayers {
             name: name.into(),
             provider,
         });
+        let cached = std::mem::take(&mut state.cache);
         state.next_id = id;
         state.revision = revision;
         self.inner.changes.send_replace(revision);
+        drop(state);
+        drop(cached);
         Ok(SkillRegistration(Arc::new(RegistrationLease {
             inner: Arc::downgrade(&self.inner),
             id,
@@ -333,7 +352,17 @@ impl SkillView {
     pub fn observe(&self) -> Result<SkillSnapshot> {
         for attempt in 0..2 {
             let (revision, records) = {
-                let state = self.inner.state.read().map_err(|_| Error::Integrity)?;
+                let mut state = self.inner.state.write().map_err(|_| Error::Integrity)?;
+                if let Some(index) = state
+                    .cache
+                    .iter()
+                    .position(|(layer, _)| *layer == self.layer)
+                {
+                    let entry = state.cache.remove(index).ok_or(Error::Integrity)?;
+                    let snapshot = entry.1.clone();
+                    state.cache.push_back(entry);
+                    return Ok(snapshot);
+                }
                 (
                     state.revision,
                     state
@@ -382,21 +411,39 @@ impl SkillView {
                     }
                 }
             }
-            let current = self
-                .inner
-                .state
-                .read()
-                .map_err(|_| Error::Integrity)?
-                .revision;
+            let mut state = self.inner.state.write().map_err(|_| Error::Integrity)?;
+            let current = state.revision;
             if current != revision && attempt == 0 {
                 continue;
             }
-            return Ok(SkillSnapshot {
+            let snapshot = SkillSnapshot {
                 winners,
                 revision: current,
                 complete: incomplete_providers.is_empty() && current == revision,
                 incomplete_providers,
-            });
+            };
+            let evicted = if snapshot.complete && state.cache_limit != 0 {
+                // Another collector can finish this layer while our provider
+                // I/O runs. Keep a single completed entry for the layer.
+                let replaced = state
+                    .cache
+                    .iter()
+                    .position(|(layer, _)| *layer == self.layer)
+                    .and_then(|index| state.cache.remove(index));
+                state
+                    .cache
+                    .push_back((self.layer.clone(), snapshot.clone()));
+                let oldest = (state.cache.len() > state.cache_limit)
+                    .then(|| state.cache.pop_front())
+                    .flatten();
+                (replaced, oldest)
+            } else {
+                (None, None)
+            };
+            drop(state);
+            // Cached selections own adapters. Their destructors may reenter.
+            drop(evicted);
+            return Ok(snapshot);
         }
         unreachable!("bounded collection always returns on its second observation")
     }

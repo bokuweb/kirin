@@ -122,8 +122,8 @@ fn histories() -> impl Strategy<Value = Vec<Command>> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(96))]
     #[test]
-    fn precedence_policy_and_lifecycle_match_command_histories(commands in histories()) {
-        let registry = SkillLayers::default();
+    fn precedence_policy_and_lifecycle_match_command_histories(commands in histories(), capacity in 0usize..6) {
+        let registry = SkillLayers::try_new(capacity).unwrap();
         let views: Vec<_> = (0..4).map(|scope| registry.view(path(scope))).collect();
         let mut handles: Vec<Option<SkillRegistration>> = (0..6).map(|_| None).collect();
         let mut retired = Vec::<SkillRegistration>::new();
