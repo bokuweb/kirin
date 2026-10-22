@@ -176,6 +176,31 @@ origin when resumed.
 Symlinks, path traversal and oversized packages/references are rejected. Limits:
 24 KB `SKILL.md`, 16 reference files of 32 KB each, nesting depth 8.
 
+Embedding hosts can compose filesystem, remote or plugin-owned sources through
+`kirin_skills::SkillLayers`. Register an existing `SkillSource` using
+`register_source(layer, name, rank, source)`, or implement `SkillProvider` for
+metadata discovery, lazy definitions and digest-bound references. Keep the returned
+`SkillRegistration` alive; final drop or explicit `dispose()` removes that exact
+registration. An old handle cannot invalidate a same-name replacement.
+
+Views merge the global layer with their ancestor chain. The nearest layer wins;
+within a layer, lower finite rank wins, then registration order, then provider-local
+order. Catalogs sort by skill name. Invocation policy filters the winning catalog,
+so a hidden child skill never exposes a shadowed parent. Immutable instruction-only
+skills can use `register_skill` at runtime rank 250; `runtime` is reserved for these
+registrations.
+
+Call `SkillView::refresh()` before using it as the engine's `SkillSource`. An `observe()` skips
+failed providers and retains candidates from explicitly incomplete providers.
+An incomplete refresh preserves the view's last complete catalog and fails.
+A revision change during collection retries once; repeated changes remain incomplete.
+Loads reject stale selections before and after provider I/O. `subscribe()` supplies
+unfiltered revision notifications; mutable providers call their registration's
+`invalidate()` when they observe changes. Discovery and body loading are synchronous;
+async cancellation, filesystem watchers and completed discovery caching remain open.
+Layer paths are limited to 32 segments, registrations to 1,024, provider catalogs to
+2,048 candidates and merged collections to 8,192 candidates.
+
 ## HTTP runtime
 
 ```sh
@@ -241,6 +266,9 @@ Other properties check pair-preserving compaction and validated constructor/JSON
 equivalence. Use
 `PROPTEST_CASES` / `PROPTEST_RNG_SEED` to extend or reproduce property runs; retain any
 generated regression seeds when fixing a discovered failure.
+Layered provider PBT generates 96 histories of 1–63 registration, disposal, drop,
+invalidation and observation operations across four scopes, comparing precedence,
+revision changes and both invocation policies with an independent model.
 Skill registry PBT separately generates 96 histories of 1–47 filesystem/publication
 operations and checks an independent model after every operation, including failed
 refreshes, stale bodies and both invocation surfaces.

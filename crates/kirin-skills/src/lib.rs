@@ -1,5 +1,7 @@
 //! Agent Skills metadata discovery and explicit, integrity-checked activation.
+mod providers;
 use kirin_core::*;
+pub use providers::*;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,

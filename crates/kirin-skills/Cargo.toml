@@ -13,6 +13,7 @@ kirin-core = { path = "../kirin-core" }
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
