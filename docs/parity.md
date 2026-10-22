@@ -36,7 +36,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, independent stateful property tests and concurrent writers | Query/export/branching and reference session lifecycle scenarios not yet audited |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
-| Host interfaces | CLI, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT | CLI live delivery, complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
+| Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests and independent 32-history JSON Lines delivery PBT | Headless committed projection/session adoption/exit conformance; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
 | Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates | Layered profiles, dynamic plugin lifecycle, scoped registries, configuration reload and credentials integration |
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
@@ -84,8 +84,44 @@ checkpoint revisions; a separate 64-history queue model checks exact byte/count
 accounting, closure and absorbing overflow. Boundary tests include both exact
 limits and one over. This is a local host contract, without shared upstream host
 conformance or reconnect replay. Full block lifecycle events, durable stream record
-timing, other provider replay formats, CLI live delivery and complete MCP fragment
+timing, other provider replay formats and complete MCP fragment
 delivery remain open.
+
+CLI `run --stream` and Rust `Runtime::invoke_json_lines` now flush the same ordered
+event/result/error representation as JSON Lines. Validation/admission precedes
+output. This is a local machine-readable delivery contract, not shared CLI
+conformance or an interactive terminal implementation. It reuses the bounded
+observer queue rather than making stdout a synchronous engine observer. On lag or
+I/O failure, observation closes and the caller waits for the detached run owner to
+settle before returning failure. A lag error is terminal for delivery; the durable
+run can still finish successfully. Already joined terminal results/errors are not
+polled again when their write fails. Ctrl-C keeps the existing explicit cancellation
+path, and valid cancellation settlements return a cancelled result. Without the flag,
+the single pretty-printed result is preserved.
+
+The pinned DeepSeek [headless contract](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/bundle/headless/README.md)
+uses a different JSON projection: opening session metadata, committed text/thinking
+and tool records, then a final answer. Its JSON text is emitted on step commit;
+Kirin's stream exposes explicitly tentative attempt events as well. DeepSeek bounds
+nonterminal strings to 8 KiB and lines to 32 KiB, while Kirin retains the existing
+event queue byte bound without that lossy projection. DeepSeek returns nonzero on
+abort and emits JSON errors for invalid requests; Kirin preserves its existing
+successful exit for a settled cancelled result and rejects invalid admission before
+output. Matching the committed projection, metadata, truncation, exit outcomes and
+known-session adoption rules still requires implementation and shared executable
+scenarios. The live delivery tests below do not close those compatibility gaps.
+
+Real executable tests use a gated SSE model to observe Unicode/newline previews
+before settlement, verify exactly one terminal result, reject invalid input before
+output, check broken-pipe completion and reopen FileStore, and exercise real SIGINT
+on Unix without persisting tentative text. SDK writer tests cover buffered flush,
+early write/flush/terminal-write failure, overflow while the model is blocked and
+redacted runtime errors. An independent 32-history PBT generates up to eight
+commands across two sessions: successful/cancelled delivery with open or broken
+writers, and invalid admission. After each operation it compares saved user/assistant
+messages, validated checkpoint round trips, immutable historical MemoryStore
+revisions and model call counts. Sequential histories complement the controlled
+blocked-model/reader tests; they do not prove shared upstream host behavior.
 
 The `kirin_run` server supports optional request-scoped
 [MCP progress](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress).

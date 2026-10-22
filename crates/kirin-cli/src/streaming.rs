@@ -1,4 +1,5 @@
 //! Bounded host observations; losing the reader never abandons the run owner.
+mod json_lines;
 use crate::{InvocationData, Runtime, http_error};
 use axum::{
     Json,

@@ -213,9 +213,37 @@ finish reason and `[DONE]`. Missing usage is reported as zero. Existing `Model`
 implementations remain compatible through a default method that emits no deltas.
 The HTTP host additionally exposes live SSE through `/invocations/stream`, and
 Rust hosts can use `Runtime::try_stream` or `Runtime::invoke_with_events`. MCP
-clients can request coalesced progress as described below. CLI live delivery, rich
-content and other provider replay formats remain open.
+clients can request coalesced progress as described below. CLI users can select
+JSON Lines with `run --stream`. Rich content and other provider replay formats
+remain open.
 Other provider protocols can implement the `Model` trait.
+
+For live CLI output:
+
+```sh
+kirin run --config examples/config.json --input examples/invocation.json --stream
+```
+
+Stdout contains compact JSON Lines, flushed after every record. Records use the
+same tagged representation as `InvocationStreamItem`: `{"type":"event","event":...}`
+followed by one `{"type":"result","result":...}` or
+`{"type":"error","code":"event_lagged"}` (also `cancelled` or `runtime_error`).
+Set `model.stream: true` for live model fragments; models without streaming still
+produce lifecycle events and a final result. Attempt previews remain tentative.
+The ordinary command without `--stream` keeps its single, pretty-printed result.
+The flag also works with direct `--session` / `--skill-command` invocations.
+
+Invalid requests fail before writing any record. Runtime error records contain
+fixed codes; diagnostics go to stderr. Delivery uses the same 64-event / 1,048,576-byte
+observer queue as Rust and HTTP. Overflow writes one `event_lagged` error and stops
+delivery, with no subsequent result record. Broken pipes and overflow do not
+cancel or replay the run: the CLI waits for its durable completion, then exits
+nonzero. Inspect saved state before resuming. Ctrl-C explicitly cancels model work
+while preserving the mutation/read-back owner; an ordinarily settled cancellation
+returns a result with `termination: "cancelled"`. A blocked stdout can delay process
+exit while the detached runtime continues. Rust hosts can use
+`Runtime::invoke_json_lines(invocation, cancel, writer)` for the same behavior with
+an asynchronous writer; caller-owned writer buffering is additional to the queue.
 
 ## Configuration and invocation
 

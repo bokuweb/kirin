@@ -23,6 +23,9 @@ enum Command {
     Run {
         #[arg(long)]
         config: PathBuf,
+        /// Flush live events and one terminal result/error as JSON Lines.
+        #[arg(long)]
+        stream: bool,
         /// Observe MCP connection settings every 500 ms; other settings require restart.
         #[arg(long)]
         watch_mcp: bool,
@@ -150,6 +153,7 @@ async fn execute() -> Result<()> {
         ),
         Command::Run {
             config,
+            stream,
             watch_mcp,
             watch_skills,
             input,
@@ -188,9 +192,21 @@ async fn execute() -> Result<()> {
                 let _ = tokio::signal::ctrl_c().await;
                 signal.cancel();
             });
-            let result = runtime.invoke(input, cancel).await;
+            let result = if stream {
+                runtime
+                    .invoke_json_lines(input, cancel, tokio::io::stdout())
+                    .await
+            } else {
+                match runtime.invoke(input, cancel).await {
+                    Ok(result) => {
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                }
+            };
             handler.abort();
-            println!("{}", serde_json::to_string_pretty(&result?)?);
+            result?;
         }
         Command::Serve {
             config,

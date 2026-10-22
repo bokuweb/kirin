@@ -475,3 +475,6 @@ async fn failures_after_admission_are_redacted_and_release_the_session() {
     );
     server.abort();
 }
+
+#[path = "streaming/json_lines.rs"]
+mod json_lines;
