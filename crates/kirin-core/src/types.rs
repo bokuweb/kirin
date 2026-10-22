@@ -383,6 +383,42 @@ pub struct CheckpointData {
     pub last_input_tokens: u64,
 }
 validated_type!(Checkpoint, CheckpointData);
+
+/// Exact durable-session lookup. None selects the latest committed revision.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionQueryData {
+    pub scope: Scope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+}
+validated_type!(SessionQuery, SessionQueryData);
+impl Validate for SessionQueryData {
+    fn check(&self) -> Result<()> {
+        self.scope.validate()?;
+        invalid_if(self.revision == Some(0), "session revision")
+    }
+}
+
+/// Detached committed checkpoint. It contains no tentative observations and does
+/// not imply that an unfinished tool call has been repaired or is safe to retry.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSnapshotData {
+    pub scope: Scope,
+    pub checkpoint: Checkpoint,
+}
+validated_type!(SessionSnapshot, SessionSnapshotData);
+impl Validate for SessionSnapshotData {
+    fn check(&self) -> Result<()> {
+        self.scope.validate()?;
+        self.checkpoint.validate()?;
+        invalid_if(
+            self.checkpoint.revision == 0,
+            "uncommitted session snapshot",
+        )
+    }
+}
 impl Checkpoint {
     pub fn repair_interrupted(&mut self) -> usize {
         let ids: Vec<_> = self
@@ -730,6 +766,14 @@ pub trait Toolbox: Send + Sync {
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult>;
 }
 pub trait SessionLease: Send + Sync {}
+/// Read-only access to committed checkpoints, independent of model/tool hosts.
+/// Reads never acquire a run lease or repair interrupted state. Missing scopes
+/// and revisions beyond the observed committed head return None; corruption in
+/// an observed head or a requested committed revision must fail explicitly.
+#[async_trait]
+pub trait SessionReader: Send + Sync {
+    async fn read(&self, query: &SessionQuery) -> Result<Option<SessionSnapshot>>;
+}
 #[async_trait]
 pub trait CheckpointStore: Send + Sync {
     /// Held for the entire run so crash repair cannot race a live dispatcher.

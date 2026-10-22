@@ -1,4 +1,5 @@
 mod mcp_watch;
+mod session;
 mod skill_host;
 use clap::{Parser, Subcommand};
 use kirin_cli::{HostData, InvocationData, Runtime};
@@ -19,6 +20,11 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect committed checkpoints without loading a model, MCP or skills.
+    Session {
+        #[command(subcommand)]
+        command: session::SessionCommand,
+    },
     /// Run one task; generate a new session or strictly adopt a saved session.
     Task {
         #[arg(long)]
@@ -198,6 +204,7 @@ async fn main() -> std::process::ExitCode {
 }
 async fn execute(args: Args) -> Result<std::process::ExitCode> {
     match args.command {
+        Command::Session { command } => command.execute().await?,
         Command::Task {
             config,
             task,

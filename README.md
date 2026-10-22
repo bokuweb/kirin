@@ -271,7 +271,35 @@ newline; use JSON when the generated identity is needed for resume. Rust hosts
 can call `Runtime::invoke_task` or `Runtime::invoke_task_json` with `TaskData`.
 Hosts supply a resolved UTF-8 cwd; the portable core treats it as an opaque identity.
 
-This mode flushes an opening `session` record (`sessionId`, `cwd`), then `status`,
+Inspect a saved checkpoint without starting a runtime or loading configuration:
+
+```sh
+kirin session show --state-dir .kirin/state --principal local --tenant workspace \
+  --session-id session-UUID
+kirin session show --state-dir .kirin/state --principal local --tenant workspace \
+  --session-id session-UUID --revision 1 > checkpoint.json
+```
+
+Use the same state directory, principal and tenant as the host that saved the
+session. Output is one JSON object with `scope` and a validated `checkpoint`.
+Omitting `--revision` selects one atomically published head; a positive revision
+selects that immutable checkpoint. Reads work while a run owns the session and
+include only committed state. Unfinished calls retain their original state;
+reading never repairs them, acquires a run lease, creates lock files or changes
+directory permissions. A missing root is never created. Missing sessions/revisions,
+corruption and limit failures exit nonzero before writing stdout.
+
+The read limit is 64,000,000 physical bytes per revision envelope. Override it with
+`--max-snapshot-bytes` (1 through 1,000,000,000); the observed current head is also
+validated when selecting an older revision. Rust hosts can use the portable
+`SessionReader` trait with `FileStoreReader::try_new` / `try_with_limit` and validated
+`SessionQuery` / `SessionSnapshot` values. These are scoped trusted-host reads;
+filesystem permissions control local access. A checkpoint export includes pending
+calls, reasoning and canonical tool results. It is a snapshot of retained state;
+session listing, ranked search, complete event-log/attachment archives and branching
+remain separate work.
+
+`run --json` flushes an opening `session` record (`sessionId`, `cwd`), then `status`,
 `thinking`, `text`, `tool_call` and `tool_result` records from immutable committed
 checkpoints. Only newly appended messages appear; resumed history, pruning and
 compaction replacements are not replayed. Reasoning precedes text and calls;
@@ -902,7 +930,7 @@ the final result. Custom sinks must avoid blocking the runtime.
 | Crate | Responsibility |
 | --- | --- |
 | `kirin-core` | Validated domain types, loop, policy, context, model/tool/store/skill/event traits |
-| `kirin-store` | Memory store and atomic file revisions, CAS and per-session process locks |
+| `kirin-store` | Memory store and atomic file revisions, CAS, per-session process locks and bounded read-only checkpoint queries |
 | `kirin-model` | Chat Completions HTTP adapter and wire validation |
 | `kirin-mcp` | Official Rust MCP SDK transports, allowlist, namespacing and routing |
 | `kirin-skills` | Metadata discovery, explicit activation and integrity-checked references |

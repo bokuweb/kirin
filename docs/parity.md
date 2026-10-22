@@ -37,7 +37,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill distribution | Ranked project/user/custom/bundle filesystem discovery; embedded skills and arbitrary provider/source registration APIs | Shipped remote provider adapters, installation/update/removal, provenance and trust controls; Hermes installation mechanisms still need a detailed comparison |
 | Models | Chat Completions text/function adapter; opt-in bounded SSE with validated reasoning/text/tool/usage deltas and attempt lifecycle events; real HTTP byte-split, interruption and body-disposal tests; independent 64-history retry/cancel/resume PBT and 128-case UTF-8 framing PBT | Shared streaming conformance, Messages protocol, other provider replay formats, rich content, durable timed records and broader token accounting |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
-| Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures, independent stateful property tests and concurrent writers | Query/export/branching and reference session lifecycle scenarios not yet audited |
+| Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export, independent stateful property tests and concurrent readers/writers | Session listing/filtering/ranked search, live-preferred query projections, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
@@ -183,6 +183,49 @@ node --experimental-vm-modules scripts/check_headless_admission_reference.mjs /p
 Cross-process query/lease races and upstream composed-preset, fork/subagent and
 live text/reasoning presentation rules still need corresponding domain support
 and conformance comparison.
+
+The pinned [Session query package](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query/README.md)
+provides detached, consistent observations, exact validated reads and read-only
+cold-log preparation, alongside a broader live-preferred corpus, filters, traces
+and backend search. Kirin now provides the smaller portable `SessionReader` seam
+for committed checkpoint reads. `SessionQuery` validates scope and a positive
+optional revision; `SessionSnapshot` rejects uncommitted revision zero. Both use
+private validated construction and checked deserialization. `FileStoreReader`
+canonicalizes an existing root without creating it or changing permissions. It
+reads one atomically published head, verifies the current revision's envelope,
+digest, scope and domain invariants, and returns either that detached checkpoint
+or a requested immutable prior revision. Historical reads also validate the
+observed head; an unknown scope or a revision beyond that head returns `None`.
+Missing committed files, corrupt envelopes and invalid checkpoint state fail
+explicitly. Unpublished revision files are never discovered by directory scans.
+
+Reads never acquire a run lease, write lock files, balance/repair pending calls,
+advance turns or start model/MCP/skill adapters. A running writer can publish a
+successor while a reader retains its earlier complete cut. Bounded physical reads
+default to 64,000,000 bytes per revision envelope, with a validated host override
+up to 1,000,000,000 bytes; head metadata is bounded to 4096 bytes. The standalone
+`session show` CLI writes validated scope/checkpoint JSON, optionally at
+`--revision`, and completes lookup/validation/serialization before stdout. It
+requires explicit local state directory and principal/tenant/session identity,
+without runtime configuration or credentials. It is trusted local infrastructure
+with filesystem access control, not a remote authorization API.
+
+Local tests cover exact byte limits, missing roots and identities, detached
+results, directory modes and modification times, copies without lock files,
+unrepaired pending calls under a live lease, uncommitted revisions, missing files,
+checksum failures and self-consistent envelopes with invalid scope/revision/domain
+state. Three executable CLI tests cover offline current/historical reads and
+empty stdout on rejected/corrupt queries. An independent 48-history property mixes
+up to 24 save/stale-CAS/latest/exact/missing/corrupt-head operations across two
+sessions, reopening the reader and checking all committed snapshots after every
+operation. Separate thread interleavings race 16 actual atomic publications against
+reads and check that each result is a complete old or new revision. These are local
+contract tests; no shared reference query fixtures have been run. Kirin exposes
+retained checkpoints, not the upstream event log. Live-preferred observations,
+listing/filtering/tracing/search, and the upstream
+[tree/attachment ZIP export](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-log-export/README.md)
+remain open. The CLI's JSON checkpoint export does not establish parity for those
+surfaces or for the query subsystem as a whole.
 
 Core events now carry validated `turn_start`, `step_start`, `step_end` and
 `turn_end` records. The lease-protected checkpoint turn counter survives resume;
