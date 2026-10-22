@@ -325,6 +325,8 @@ impl PendingVerification {
 #[serde(default, deny_unknown_fields)]
 pub struct CheckpointData {
     pub revision: u64,
+    /// Durable invocation counter; old checkpoints start at zero.
+    pub turn: u64,
     pub messages: Vec<Message>,
     pub pending: BTreeMap<String, PendingCall>,
     pub verifications: Vec<PendingVerification>,
@@ -504,6 +506,28 @@ impl Validate for ModelReasoningData {
         )
     }
 }
+/// Provider-reported usage. Optional buckets stay unknown when absent.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelUsageData {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+}
+validated_type!(ModelUsage, ModelUsageData);
+impl Validate for ModelUsageData {
+    fn check(&self) -> Result<()> {
+        // Counts are independent provider buckets; no absent bucket is inferred.
+        Ok(())
+    }
+}
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelResponseData {
     pub text: String,
@@ -512,6 +536,8 @@ pub struct ModelResponseData {
     pub calls: Vec<ToolCall>,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ModelUsage>,
 }
 validated_type!(ModelResponse, ModelResponseData);
 /// Presentation-only fragments. A tool fragment is never an executable ToolCall.
@@ -535,9 +561,60 @@ pub enum ModelDeltaData {
     Usage {
         input_tokens: u64,
         output_tokens: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_read_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_write_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning_tokens: Option<u64>,
     },
 }
 validated_type!(ModelDelta, ModelDeltaData);
+impl ModelDelta {
+    pub fn usage(&self) -> Option<ModelUsage> {
+        match **self {
+            ModelDeltaData::Usage {
+                input_tokens,
+                output_tokens,
+                total_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+                reasoning_tokens,
+            } => Some(
+                ModelUsage::try_new(ModelUsageData {
+                    input_tokens,
+                    output_tokens,
+                    total_tokens,
+                    cache_read_tokens,
+                    cache_write_tokens,
+                    reasoning_tokens,
+                })
+                .expect("validated usage"),
+            ),
+            _ => None,
+        }
+    }
+    pub fn try_usage(usage: ModelUsage) -> Result<Self> {
+        let ModelUsageData {
+            input_tokens,
+            output_tokens,
+            total_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+            reasoning_tokens,
+        } = usage.into_data();
+        Self::try_new(ModelDeltaData::Usage {
+            input_tokens,
+            output_tokens,
+            total_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+            reasoning_tokens,
+        })
+    }
+}
 pub trait ModelObserver: Send + Sync {
     /// Synchronous observation; hosts should enqueue rather than block the model.
     fn emit(&self, delta: ModelDelta);
@@ -617,9 +694,45 @@ pub trait CheckpointStore: Send + Sync {
     async fn save(&self, key: &str, expected: u64, checkpoint: &Checkpoint) -> Result<u64>;
     async fn load_revision(&self, key: &str, revision: u64) -> Result<Checkpoint>;
 }
+/// A run lifecycle is separate from tentative model observations.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RunLifecycleData {
+    TurnStart {
+        turn: u64,
+    },
+    StepStart {
+        turn: u64,
+        step: u32,
+    },
+    StepEnd {
+        turn: u64,
+        step: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<ModelUsage>,
+    },
+    TurnEnd {
+        turn: u64,
+        reason: Termination,
+    },
+}
+validated_type!(RunLifecycle, RunLifecycleData);
+impl Validate for RunLifecycleData {
+    fn check(&self) -> Result<()> {
+        let (turn, step) = match self {
+            Self::TurnStart { turn } | Self::TurnEnd { turn, .. } => (*turn, None),
+            Self::StepStart { turn, step } | Self::StepEnd { turn, step, .. } => {
+                (*turn, Some(*step))
+            }
+        };
+        invalid_if(turn == 0 || step == Some(0), "run lifecycle")
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventData {
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<RunLifecycle>,
     pub revision: u64,
     pub model_turns: u32,
     pub tool_calls: u32,
@@ -1084,6 +1197,13 @@ impl Validate for ModelRequestData {
 }
 impl Validate for ModelResponseData {
     fn check(&self) -> Result<()> {
+        if let Some(usage) = &self.usage {
+            invalid_if(
+                usage.input_tokens != self.input_tokens
+                    || usage.output_tokens != self.output_tokens,
+                "model usage mismatch",
+            )?;
+        }
         let mut ids = BTreeSet::new();
         invalid_if(
             self.calls.len() > 128
@@ -1132,6 +1252,7 @@ impl Validate for EventData {
         );
         invalid_if(
             self.kind.is_empty()
+                || (self.kind == "run_lifecycle") != self.lifecycle.is_some()
                 || (self.kind == "model_delta") != self.model_delta.is_some()
                 || model_event != self.model_attempt.is_some()
                 || (model_event && self.model_turns == 0)

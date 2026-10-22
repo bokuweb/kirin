@@ -197,19 +197,22 @@ unless configured; support and effort mapping depend on the endpoint. Textual
 assistant message and replayed verbatim on subsequent requests, including after
 tool suspension and host restart. This follows DeepSeek's
 [thinking/tool replay contract](https://api-docs.deepseek.com/guides/thinking_mode/).
-Older checkpoints without reasoning retain their existing serialized form.
+Older assistant messages without reasoning retain their existing serialized form.
 Compaction excludes reasoning from the summary prompt; retained assistant/tool
 pairs keep their original reasoning. Final output contains answer text only.
 
-Rust hosts receive validated reasoning, text, tool-argument and final usage observations through
+Rust hosts receive validated reasoning, text, tool-argument and usage observations through
 `Model::complete_streaming` / `ModelObserver`, or the engine's `EventSink`.
 Engine events group each attempt by `(revision, model_turns, model_attempt)`:
 `model_attempt_started`, zero or more `model_delta` events, then
 `model_attempt_completed`, `model_attempt_failed` or `model_attempt_cancelled`.
-Observers should enqueue events without blocking. Deltas are tentative previews;
-discard a failed/cancelled attempt's previews when retrying. Only a complete,
+Observers should enqueue events without blocking. Reasoning, text and tool
+deltas are tentative previews; discard a failed/cancelled attempt's previews
+when retrying. Only a complete,
 validated response enters history or schedules tools, after both a successful
-finish reason and `[DONE]`. Missing usage is reported as zero. Existing `Model`
+finish reason and `[DONE]`. Usage reports can arrive before completion, including
+on failed attempts. Missing usage remains unknown; an explicit zero is preserved.
+Existing `Model`
 implementations remain compatible through a default method that emits no deltas.
 The HTTP host additionally exposes live SSE through `/invocations/stream`, and
 Rust hosts can use `Runtime::try_stream` or `Runtime::invoke_with_events`. MCP
@@ -254,6 +257,19 @@ and each complete line including its newline at 32 KiB. Truncation adds
 `truncated: true`; oversized lines discard structured fields, then fall back to
 `type` and `truncated`. The terminal final answer is lossless and exempt from those
 caps. Checkpoint statuses use `phase: "checkpoint_committed"` and `revision`.
+Core lifecycle statuses use `turn_start`, `step_start`, `step_end` and `turn_end`.
+The positive `turn` counter is saved under the session lease; each invocation
+resets its positive `step` counter. A step includes the model and tool-result
+commits, with retries inside the same step. Finalization uses a separate step.
+`step_end.usage` adds the final usage sample from each attempt, preferring a
+successful response's explicit `usage`. Missing reports or required-counter
+overflow omit the whole total. Optional `totalTokens`, `cacheReadTokens`,
+`cacheWriteTokens` and `reasoningTokens` survive only when every attempt reports
+that bucket and its sum fits `u64`. Required fields are `inputTokens` and
+`outputTokens`; unknown buckets are never inferred. Existing model adapters with
+only legacy budget counters continue to work, with unknown aggregate usage.
+Summary/compaction model requests are outside these step usage records.
+Old checkpoints default to turn zero and start at turn one on their next run.
 
 `--json` and `--stream` are mutually exclusive. In JSON mode, invalid arguments,
 configuration, input and runtime failures produce one bounded `error` record with
@@ -261,7 +277,7 @@ a fixed redacted `code`, no final record, and a nonzero exit. Diagnostics go to
 stderr. An I/O failure may leave a partial line; the writer is not used again.
 Delivery failure waits for durable run settlement before returning. Rust hosts can
 use `Runtime::invoke_headless_json` and map its returned `Termination` to their
-exit policy. Session adoption and the upstream status/usage vocabulary remain
+exit policy. Session adoption and shared executable conformance remain
 comparison work in the [ledger](docs/parity.md).
 
 For `--stream`, the following delivery rules apply.

@@ -26,7 +26,7 @@ pub(crate) struct ChatStream {
     reasoning: String,
     calls: BTreeMap<u32, CallFragments>,
     reason: Option<String>,
-    usage: Option<(u64, u64)>,
+    usage: Option<ModelUsage>,
     response: Option<ModelResponse>,
 }
 
@@ -93,10 +93,6 @@ impl ChatStream {
                 }
                 if data == "[DONE]" {
                     let response = self.assemble()?;
-                    observer.emit(ModelDelta::try_new(ModelDeltaData::Usage {
-                        input_tokens: response.input_tokens,
-                        output_tokens: response.output_tokens,
-                    })?);
                     self.response = Some(response);
                     self.done = true;
                 } else {
@@ -125,14 +121,14 @@ impl ChatStream {
             .filter(|a| a.len() <= 1)
             .ok_or_else(malformed)?;
         let has_usage = value.get("usage").is_some_and(|v| !v.is_null());
-        if let Some(raw) = value.get("usage").filter(|v| !v.is_null()) {
-            let usage = (
-                raw["prompt_tokens"].as_u64().ok_or_else(malformed)?,
-                raw["completion_tokens"].as_u64().ok_or_else(malformed)?,
-            );
-            if self.usage.is_some_and(|prior| prior != usage) {
+        if has_usage {
+            let usage = super::decode_usage(&value)?.ok_or_else(malformed)?;
+            if self.usage.as_ref().is_some_and(|prior| {
+                serde_json::to_value(prior).ok() != serde_json::to_value(&usage).ok()
+            }) {
                 return Err(malformed());
             }
+            observer.emit(ModelDelta::try_usage(usage.clone())?);
             self.usage = Some(usage);
         }
         let Some(choice) = choices.first() else {
@@ -258,10 +254,13 @@ impl ChatStream {
             }
             calls.push(json!({"id":call.id.as_deref().ok_or_else(malformed)?, "type":"function", "function":{"name":call.name,"arguments":call.arguments}}));
         }
-        let (input_tokens, output_tokens) = self.usage.unwrap_or_default();
-        super::decode_response(
-            json!({"choices":[{"finish_reason":reason,"message":{"content":self.text,"reasoning_content":self.reasoning,"tool_calls":calls}}],"usage":{"prompt_tokens":input_tokens,"completion_tokens":output_tokens}}),
-        )
+        let mut response=super::decode_response(
+            json!({"choices":[{"finish_reason":reason,"message":{"content":self.text,"reasoning_content":self.reasoning,"tool_calls":calls}}]}),
+        )?.into_data();
+        response.input_tokens = self.usage.as_ref().map_or(0, |u| u.input_tokens);
+        response.output_tokens = self.usage.as_ref().map_or(0, |u| u.output_tokens);
+        response.usage = self.usage.clone();
+        ModelResponse::try_new(response)
     }
 }
 
@@ -338,7 +337,7 @@ mod tests {
                 offset=end;
             }
             let premature_usage=observer.0.lock().unwrap().iter().any(|delta|matches!(delta.to_data(),ModelDeltaData::Usage {..}));
-            prop_assert!(!premature_usage);
+            prop_assert!(premature_usage);
             // The protocol marker terminates even if the TCP stream stays open.
             parser.feed(b"data: [DONE]\n\nignored bytes after terminal marker",&observer).unwrap();
             prop_assert!(parser.is_done());

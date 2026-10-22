@@ -24,9 +24,13 @@ async fn headless_projects_only_new_committed_text_and_flushes_session_before_co
             serde_json::from_str(&deadline(lines.next_line()).await.unwrap().unwrap()).unwrap();
         assert_eq!(session["type"], "session");
         assert_eq!(session["sessionId"], "committed");
-        let status: Value =
-            serde_json::from_str(&deadline(lines.next_line()).await.unwrap().unwrap()).unwrap();
-        assert_eq!(status["type"], "status");
+        let mut initial = vec![];
+        for _ in 0..3 {
+            let status: Value =
+                serde_json::from_str(&deadline(lines.next_line()).await.unwrap().unwrap()).unwrap();
+            assert_eq!(status["type"], "status");
+            initial.push(status);
+        }
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(10), lines.next_line())
                 .await
@@ -148,6 +152,19 @@ async fn headless_cancellation_has_a_final_record_without_tentative_text() {
         .map(|s| serde_json::from_slice(s).unwrap())
         .collect();
     assert_eq!(records.last().unwrap()["type"], "final");
+    let phases: Vec<_> = records
+        .iter()
+        .filter(|r| r["type"] == "status" && r["phase"] != "checkpoint_committed")
+        .collect();
+    assert_eq!(
+        phases,
+        vec![
+            &json!({"type":"status","phase":"turn_start","turn":1}),
+            &json!({"type":"status","phase":"step_start","turn":1,"step":1}),
+            &json!({"type":"status","phase":"step_end","turn":1,"step":1}),
+            &json!({"type":"status","phase":"turn_end","turn":1,"reason":"cancelled"}),
+        ]
+    );
     assert!(!String::from_utf8(bytes).unwrap().contains("本文"));
 }
 

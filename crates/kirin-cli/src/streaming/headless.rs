@@ -201,15 +201,16 @@ impl Runtime {
             while let Some(item) = stream.recv().await {
                 match item {
                     InvocationStreamItem::Event { event } => {
-                        self.project_revision(&key, event.revision, writer).await?;
+                        if let Some(lifecycle) = &event.lifecycle {
+                            let mut record = serde_json::to_value(lifecycle)?;
+                            record["type"] = json!("status");
+                            write(record, writer).await?;
+                        } else {
+                            self.project_revision(&key, event.revision, writer).await?;
+                        }
                     }
                     InvocationStreamItem::Result { result } => {
                         settled = true;
-                        write(
-                            json!({"type":"status","phase":"turn_end","reason":result.termination}),
-                            writer,
-                        )
-                        .await?;
                         write(json!({"type":"final","text":result.output}), writer).await?;
                         return Ok(result.termination);
                     }

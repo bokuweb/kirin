@@ -66,7 +66,12 @@ impl QueueSink {
 }
 impl EventSink for QueueSink {
     fn emit(&self, event: Event) {
-        if self.committed_only && event.kind != "checkpoint_committed" {
+        if self.committed_only
+            && !matches!(
+                event.kind.as_str(),
+                "checkpoint_committed" | "run_lifecycle"
+            )
+        {
             return;
         }
         if self.tx.is_closed() || self.state.lagged.load(Ordering::Acquire) {
@@ -220,6 +225,7 @@ mod tests {
     use std::collections::VecDeque;
     fn observation(size: usize) -> Event {
         Event::try_new(EventData {
+            lifecycle: None,
             kind: "model_delta".into(),
             revision: 0,
             model_turns: 1,
@@ -277,6 +283,7 @@ mod tests {
         assert_eq!(state.bytes.load(Ordering::Acquire), 0);
         assert!(rx.try_recv().is_err());
         let checkpoint = Event::try_new(EventData {
+            lifecycle: None,
             kind: "checkpoint_committed".into(),
             revision: 1,
             model_turns: 0,

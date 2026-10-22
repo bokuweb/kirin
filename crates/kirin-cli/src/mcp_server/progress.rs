@@ -151,6 +151,7 @@ mod tests {
 
     fn event(text: String) -> Event {
         Event::try_new(EventData {
+            lifecycle: None,
             kind: "model_delta".into(),
             revision: 1,
             model_turns: 1,

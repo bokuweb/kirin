@@ -140,7 +140,8 @@ async fn byte_split_unicode_and_interleaved_calls_settle_only_after_done() {
         events.last().unwrap().to_data(),
         ModelDeltaData::Usage {
             input_tokens: 17,
-            output_tokens: 9
+            output_tokens: 9,
+            ..
         }
     ));
     task.abort();
@@ -242,7 +243,7 @@ async fn cancellation_from_final_usage_observer_wins_over_ready_response() {
     let (model, task) = server(
         vec![
             format!(
-                "{}data: [DONE]\n\n",
+                "{}data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":1,\"completion_tokens\":2}}}}\n\ndata: [DONE]\n\n",
                 chunk(json!({"content":"answer"}), json!("stop"))
             )
             .into_bytes(),
@@ -300,4 +301,50 @@ fn legacy_events_roundtrip_and_stream_event_context_is_validated() {
     ] {
         assert!(serde_json::from_value::<Event>(json!({"kind":kind,"revision":1,"model_turns":turns,"tool_calls":0,"tool":null,"model_attempt":attempt,"model_delta":delta})).is_err());
     }
+}
+
+#[tokio::test]
+async fn failed_stream_keeps_reported_usage_without_committing_a_response() {
+    let wire = format!(
+        "{}data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":3,\"completion_tokens\":4,\"total_tokens\":7}}}}\n\n",
+        chunk(json!({"content":"preview"}), Value::Null)
+    );
+    let (model, task) = server(vec![wire.into_bytes()], false, 1000).await;
+    let observer = Observer::default();
+    assert!(
+        model
+            .complete_streaming(request(), CancellationToken::new(), &observer)
+            .await
+            .is_err()
+    );
+    let events = observer.0.lock().unwrap();
+    let report = events.iter().find_map(ModelDelta::usage).unwrap();
+    assert_eq!(
+        serde_json::to_value(report).unwrap(),
+        json!({"inputTokens":3,"outputTokens":4,"totalTokens":7})
+    );
+    task.abort();
+}
+#[tokio::test]
+async fn successful_stream_without_usage_does_not_manufacture_zero() {
+    let wire = format!(
+        "{}data: [DONE]\n\n",
+        chunk(json!({"content":"answer"}), json!("stop"))
+    );
+    let (model, task) = server(vec![wire.into_bytes()], false, 1000).await;
+    let observer = Observer::default();
+    let response = model
+        .complete_streaming(request(), CancellationToken::new(), &observer)
+        .await
+        .unwrap();
+    assert!(response.usage.is_none());
+    assert!(
+        observer
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|d| d.usage().is_none())
+    );
+    task.abort();
 }

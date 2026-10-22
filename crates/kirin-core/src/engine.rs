@@ -1,4 +1,6 @@
 use crate::*;
+mod lifecycle;
+use lifecycle::StepUsage;
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -55,6 +57,8 @@ struct RunState {
     no_progress: u32,
     active: BTreeMap<String, ActiveSkill>,
     prepared: BTreeMap<String, RenderedSkillInstructions>,
+    steps: u32,
+    step: Option<StepUsage>,
 }
 struct AttemptObserver<'a> {
     sink: &'a dyn EventSink,
@@ -62,11 +66,13 @@ struct AttemptObserver<'a> {
     model_turns: u32,
     tool_calls: u32,
     attempt: u32,
+    usage: std::sync::Mutex<Option<ModelUsage>>,
 }
 impl AttemptObserver<'_> {
     fn event(&self, kind: &str, model_delta: Option<ModelDelta>) {
         self.sink.emit(
             Event::try_new(EventData {
+                lifecycle: None,
                 kind: kind.into(),
                 revision: self.revision,
                 model_turns: self.model_turns,
@@ -84,6 +90,9 @@ impl AttemptObserver<'_> {
 }
 impl ModelObserver for AttemptObserver<'_> {
     fn emit(&self, delta: ModelDelta) {
+        if let Some(usage) = delta.usage() {
+            *self.usage.lock().expect("usage observer") = Some(usage);
+        }
         self.event("model_delta", Some(delta));
     }
 }
@@ -129,6 +138,10 @@ impl Engine<'_> {
         let mut cp = self.store.load(&key).await?.unwrap_or_default();
         cp.validate()?;
         let mut cp_data = cp.into_data();
+        cp_data.turn = cp_data
+            .turn
+            .checked_add(1)
+            .ok_or_else(|| Error::Invalid("turn counter exhausted".into()))?;
         for name in &input.deactivate_skills {
             cp_data.active_skills.remove(name);
             cp_data.skill_origins.remove(name);
@@ -150,6 +163,8 @@ impl Engine<'_> {
             no_progress: 0,
             active: BTreeMap::new(),
             prepared: BTreeMap::new(),
+            steps: 0,
+            step: None,
         };
         let mut catalog = self.current_catalog(s.work_deadline).await?;
         let names: BTreeSet<_> =
@@ -235,7 +250,9 @@ impl Engine<'_> {
             s.prepared.insert(name.clone(), prepared);
         }
         self.commit(&mut s).await?;
+        self.lifecycle(&s, RunLifecycleData::TurnStart { turn: s.cp.turn });
         loop {
+            self.end_step(&mut s);
             if s.progress.model_turns > 0
                 && Instant::now() < s.work_deadline
                 && !cancel.is_cancelled()
@@ -338,6 +355,7 @@ impl Engine<'_> {
                 &tools,
                 &s.cp.active_skills,
             ))?);
+            self.start_step(&mut s)?;
             self.emit(&s, "model_started", None);
             s.progress.model_turns += 1;
             let response = match self
@@ -649,6 +667,7 @@ impl Engine<'_> {
     fn emit(&self, s: &RunState, kind: &str, tool: Option<&str>) {
         self.events.emit(
             Event::try_new(EventData {
+                lifecycle: None,
                 kind: kind.into(),
                 revision: s.cp.revision,
                 model_turns: s.progress.model_turns,
@@ -695,6 +714,7 @@ impl Engine<'_> {
                 model_turns: s.progress.model_turns,
                 tool_calls: s.progress.tool_calls,
                 attempt,
+                usage: std::sync::Mutex::new(None),
             };
             observer.lifecycle("model_attempt_started");
             let future = timeout_at(
@@ -710,6 +730,14 @@ impl Engine<'_> {
             } else {
                 result
             };
+            let usage = result
+                .as_ref()
+                .ok()
+                .and_then(|r| r.usage.clone())
+                .or_else(|| observer.usage.lock().expect("usage observer").clone());
+            if let Some(step) = &mut s.step {
+                step.add(usage);
+            }
             observer.lifecycle(match &result {
                 Ok(_) => "model_attempt_completed",
                 Err(Error::Cancelled) => "model_attempt_cancelled",
@@ -1316,6 +1344,7 @@ impl Engine<'_> {
                 Err(error) => return Err(error),
             };
             if refreshed {
+                self.end_step(&mut s);
                 let mut messages = s.cp.messages.clone();
                 messages.push(Message::User {text:format!("Execution stopped: {termination:?}. Provide a concise, truthful partial result. Outstanding verification count: {}. Do not claim unfinished work is complete.",s.cp.verifications.len())});
                 let request = ModelRequest::try_new(ModelRequestData {
@@ -1324,7 +1353,36 @@ impl Engine<'_> {
                     tools: vec![],
                     max_output_tokens: 2048,
                 })?;
-                let response = tokio::select! {_=cancel.cancelled()=>None,r=timeout_at(s.deadline,self.model.complete(request,cancel.child_token()))=>r.ok().and_then(std::result::Result::ok)};
+                self.start_step(&mut s)?;
+                let observer = AttemptObserver {
+                    sink: self.events,
+                    revision: s.cp.revision,
+                    model_turns: s.steps,
+                    tool_calls: s.progress.tool_calls,
+                    attempt: 0,
+                    usage: std::sync::Mutex::new(None),
+                };
+                observer.lifecycle("model_attempt_started");
+                let response = tokio::select! {_=cancel.cancelled()=>None,r=timeout_at(s.deadline,self.model.complete_streaming(request,cancel.child_token(),&observer))=>r.ok().and_then(std::result::Result::ok)};
+                let response = if cancel.is_cancelled() {
+                    None
+                } else {
+                    response
+                };
+                observer.lifecycle(if cancel.is_cancelled() {
+                    "model_attempt_cancelled"
+                } else if response.is_some() {
+                    "model_attempt_completed"
+                } else {
+                    "model_attempt_failed"
+                });
+                let usage = response
+                    .as_ref()
+                    .and_then(|r| r.usage.clone())
+                    .or_else(|| observer.usage.lock().expect("usage observer").clone());
+                if let Some(step) = &mut s.step {
+                    step.add(usage);
+                }
                 if let Some(r) = response
                     && r.calls.is_empty()
                 {
@@ -1363,6 +1421,14 @@ impl Engine<'_> {
             });
         }
         self.commit(&mut s).await?;
+        self.end_step(&mut s);
+        self.lifecycle(
+            &s,
+            RunLifecycleData::TurnEnd {
+                turn: s.cp.turn,
+                reason: termination,
+            },
+        );
         self.emit(&s, "run_finished", None);
         RunResult::try_new(RunResultData {
             verifications: s.cp.verifications,

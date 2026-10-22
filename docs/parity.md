@@ -39,7 +39,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, independent stateful property tests and concurrent writers | Query/export/branching and reference session lifecycle scenarios not yet audited |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
-| Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures | Headless session adoption, status/usage vocabulary and shared exit conformance; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
+| Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures | Headless session adoption, exceptional-error lifecycle and shared exit conformance; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
 | Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates | Layered profiles, dynamic plugin lifecycle, scoped registries, configuration reload and credentials integration |
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
@@ -135,9 +135,33 @@ it came from a split code point. Truncated-key collisions follow sorted Rust map
 order rather than JavaScript insertion order. Raw invalid tool arguments are
 unrepresentable after Kirin's validated JSON call boundary. These differences are
 not covered by the shared fixtures. Known-session adoption/cwd identity rules,
-turn/step status and usage records, and shared executable exit scenarios remain
+exceptional-error lifecycle balancing and shared executable exit scenarios remain
 open. The existing live stream and default pretty result keep their previous exit
 behavior.
+
+Core events now carry validated `turn_start`, `step_start`, `step_end` and
+`turn_end` records. The lease-protected checkpoint turn counter survives resume;
+steps reset per invocation and end after committed tool results. Retries contribute
+the last usage report of each attempt; an explicit successful response report
+wins its streamed sample. Missing required usage or `u64` overflow omits the whole
+step total; optional buckets require complete, representable sums. Missing and
+explicit zero are distinct. OpenAI-compatible JSON/SSE decoders retain standard
+cached/reasoning token details, and SSE reports usage on arrival even if a later
+stream failure prevents response commitment. Text/tool authority still requires
+`[DONE]`. Finalization is a separate observed step. Normal settlements balance
+lifecycle records; exceptional adapter/store errors may terminate with an error
+before a matching end record and remain a reference-comparison gap. Summary/
+compaction model requests are outside step usage; auxiliary-call accounting still
+needs reference comparison.
+
+An independent 32-history property exercises public headless invocations with
+resumes, rejected prompts, failed retries, unknown/zero/maximal reports and optional
+buckets. A `u128` history oracle checks complete totals, while each operation checks
+saved turn/message counts, validated checkpoint round trips and immutable prior
+revisions. Controlled tests check repeated streamed samples, tool-result-before-
+step-end ordering, and exhausted turn rejection without model execution or writes.
+These are Kirin regression scenarios; shared executable upstream lifecycle/usage
+fixtures still remain work.
 
 Headless tests independently generate 32 histories of up to eight commands across
 two sessions (normal/cancelled runs, open/broken writers, invalid admission). Each

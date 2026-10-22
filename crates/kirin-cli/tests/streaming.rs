@@ -480,3 +480,6 @@ async fn failures_after_admission_are_redacted_and_release_the_session() {
 mod headless;
 #[path = "streaming/json_lines.rs"]
 mod json_lines;
+
+#[path = "streaming/headless_lifecycle.rs"]
+mod headless_lifecycle;

@@ -264,16 +264,20 @@ async fn executable_json_projects_committed_text_and_one_final_answer() {
     let opening: Value =
         serde_json::from_str(&deadline(lines.next_line()).await.unwrap().unwrap()).unwrap();
     assert_eq!(opening["type"], "session");
-    let status: Value =
-        serde_json::from_str(&deadline(lines.next_line()).await.unwrap().unwrap()).unwrap();
-    assert_eq!(status["type"], "status");
+    let mut initial = vec![];
+    for _ in 0..3 {
+        let status: Value =
+            serde_json::from_str(&deadline(lines.next_line()).await.unwrap().unwrap()).unwrap();
+        assert_eq!(status["type"], "status");
+        initial.push(status);
+    }
     assert!(
         tokio::time::timeout(Duration::from_millis(20), lines.next_line())
             .await
             .is_err()
     );
     fixture.release.notify_one();
-    let mut records = vec![];
+    let mut records = initial;
     while let Some(line) = deadline(lines.next_line()).await.unwrap() {
         records.push(serde_json::from_str::<Value>(&line).unwrap());
     }
