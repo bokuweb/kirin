@@ -36,7 +36,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, independent stateful property tests and concurrent writers | Query/export/branching and reference session lifecycle scenarios not yet audited |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
-| Host interfaces | CLI, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership | CLI/MCP live delivery, ACP, interactive terminal and shared connection lifecycle comparison |
+| Host interfaces | CLI, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT | CLI live delivery, complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
 | Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates | Layered profiles, dynamic plugin lifecycle, scoped registries, configuration reload and credentials integration |
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
@@ -84,7 +84,30 @@ checkpoint revisions; a separate 64-history queue model checks exact byte/count
 accounting, closure and absorbing overflow. Boundary tests include both exact
 limits and one over. This is a local host contract, without shared upstream host
 conformance or reconnect replay. Full block lifecycle events, durable stream record
-timing, other provider replay formats and CLI/MCP live delivery remain open.
+timing, other provider replay formats, CLI live delivery and complete MCP fragment
+delivery remain open.
+
+The `kirin_run` server supports optional request-scoped
+[MCP progress](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress).
+It preserves string/integer tokens and publishes strictly increasing, coalesced
+status observations at most once per 100 ms per request. One pending snapshot
+replaces older observations. Namespaced metadata includes the validated engine
+event up to 65,536 serialized bytes; larger events carry an explicit omission
+marker. Notifications are best effort and do not reconstruct a complete response.
+No-token requests remain silent, and completion/error stops new notifications.
+An already queued notification is awaited before returning the final response to
+avoid reordering across the SDK's outgoing channels; the detached run and durable
+commits continue while a reader is blocked. Real duplex tests cover concurrent
+request isolation, cancellation, invalid admission, oversized bodies and blocked
+readers. A real executable stdio test observes progress before a gated model
+finishes. The independent 32-history property generates up to twelve successful,
+cancelled and rejected wire requests with absent/string/integer tokens, comparing
+messages, validated checkpoint round trips and immutable MemoryStore revisions
+after every operation. Byte-boundary tests include UTF-8 and JSON escaping;
+controlled concurrent emission and the exact-f64 counter boundary are separate.
+The pinned DeepSeek [MCP subsystem](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/docs/subsystems/mcp.md)
+describes its client integration, not a matching agent-server progress contract.
+These tests establish Kirin's local MCP behavior, not shared host conformance.
 
 MCP transport configuration is admitted as a complete set before I/O. Validated
 private connection specifications hold names, policies, process bindings and HTTP

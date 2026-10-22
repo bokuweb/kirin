@@ -2,6 +2,9 @@ use crate::{InvocationData, Runtime};
 use kirin_core::{Error, Result};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use serde_json::json;
+mod progress;
+#[cfg(test)]
+mod tests;
 #[derive(Clone)]
 struct AgentServer {
     runtime: Runtime,
@@ -38,9 +41,7 @@ impl ServerHandler for AgentServer {
         let input: InvocationData =
             serde_json::from_value(serde_json::Value::Object(r.arguments.unwrap_or_default()))
                 .map_err(|_| ErrorData::invalid_params("invalid invocation", None))?;
-        let result = self
-            .runtime
-            .invoke(input, context.ct)
+        let result = progress::invoke(&self.runtime, input, context)
             .await
             .map_err(|e| match e {
                 Error::Invalid(_) | Error::Json(_) => {

@@ -212,8 +212,9 @@ validated response enters history or schedules tools, after both a successful
 finish reason and `[DONE]`. Missing usage is reported as zero. Existing `Model`
 implementations remain compatible through a default method that emits no deltas.
 The HTTP host additionally exposes live SSE through `/invocations/stream`, and
-Rust hosts can use `Runtime::try_stream` or `Runtime::invoke_with_events`. CLI and
-MCP live delivery, rich content and other provider replay formats remain open.
+Rust hosts can use `Runtime::try_stream` or `Runtime::invoke_with_events`. MCP
+clients can request coalesced progress as described below. CLI live delivery, rich
+content and other provider replay formats remain open.
 Other provider protocols can implement the `Model` trait.
 
 ## Configuration and invocation
@@ -430,6 +431,31 @@ kirin mcp --config examples/config.json
 The server advertises `kirin_run`; arguments use the invocation JSON above. Results
 contain a structured `RunResult`. Stdout is reserved for MCP messages. Tools used by
 the nested agent may mutate state, so apply the appropriate policy in the outer host.
+
+A `tools/call` request may include `_meta.progressToken` (a string or integer)
+to receive standard [MCP progress notifications](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress):
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kirin_run","arguments":{"session":"demo","prompt":"Hello"},"_meta":{"progressToken":"demo-progress"}}}
+```
+
+Each `notifications/progress` preserves that token, increases `progress` and
+provides a human-readable `message`. No token means no progress notifications.
+Updates are limited to one per 100 ms per request and coalesce into the latest
+observation; skipped progress numbers are expected. They are optional status
+updates, not a complete model-fragment stream or a percentage. Fast calls may
+finish without a notification. The final structured result remains authoritative.
+
+Notification `_meta["io.github.bokuweb/kirin/event"]` contains the validated engine
+event when its JSON is at most 65,536 bytes. Larger events omit their body and set
+`_meta["io.github.bokuweb/kirin/eventOmitted"]` to `true`. Model deltas remain
+tentative and intermediate events may be replaced; use Rust streaming or HTTP SSE
+when ordered fragment delivery is needed. A blocked reader does not stop the run
+or its durable commits. Already queued notifications drain before the final MCP
+response; no new progress is produced after completion. Standard
+`notifications/cancelled` stops request observation and cancels model work while
+the runtime retains any required mutation/read-back ownership. The MCP SDK
+suppresses a final response for a cancelled request.
 
 Add `--watch-skills` to `run`, `serve` or `mcp` for native observation of configured
 skill roots, including optional roots created after startup:
