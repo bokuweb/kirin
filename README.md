@@ -330,7 +330,14 @@ pending entry cancels its work once its generation has no accepted operations.
 
 ## Skills
 
-Set `skill_roots` to directories containing named packages. The examples include
+Set `skill_roots` to directories containing `<name>/SKILL.md` bundles or direct
+`.md` files (including a root-level `SKILL.md`). Flat files take their name from
+frontmatter, independently of the filename; bundle directories must match their
+frontmatter name. Flat skills share their root's `references/` tree, while bundles
+use their own `references/` directory. Discovery does not recurse into arbitrary
+subdirectories or load files with other extensions. Duplicate names across either
+format or configured roots reject the entire scan, as does any malformed direct
+`.md` file. Keep unrelated Markdown outside skill roots. The examples include
 `examples/skills/generic-research/SKILL.md` and a lazy reference. Discovery supplies
 metadata to the model; the body enters system context only after activation through
 the invocation's `skills` list or `activate_skill`. `load_skill_reference` requires
@@ -378,7 +385,7 @@ discarding the session. Legacy checkpoints without origin records use the model
 origin when resumed.
 
 Symlinks, path traversal and oversized packages/references are rejected. Limits:
-24 KB `SKILL.md`, 16 reference files of 32 KB each, nesting depth 8.
+24 KB per instruction file, 16 reference files of 32 KB each, nesting depth 8.
 
 Embedding hosts can compose filesystem, remote or plugin-owned sources through
 `kirin_skills::SkillLayers`. Register an existing `SkillSource` using

@@ -21,9 +21,9 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; independent resource/template pagination graph PBT; malformed pages never publish a partial generation; failed recovery discovery preserves the last complete snapshot | Generated tool pagination graphs and shared cross-implementation scenarios |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh; whole-configuration replacement publishes new guidance and removes retired guidance | Multi-scope instruction visibility conformance |
 | MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery; reload cancellation/drop cannot publish late, queued replacements serialize, accepted tool/resource requests retain their original hub after replacement/close | Interactive protocol outcomes and shared conformance; no blanket claim of support for every MCP extension |
-| Skills discovery/loading | Local `SKILL.md`, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration | Shared conformance, shipped remote providers and richer discovery diagnostics |
+| Skills discovery/loading | Local `SKILL.md` bundles and direct `.md` files, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration | Shared conformance, shipped remote providers and richer discovery diagnostics |
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests | Shared cross-implementation conformance; human command surfaces; scoped provider ownership has validation and deterministic interleaving coverage |
-| Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal | Shared watcher scenarios and non-macOS execution; richer provider diagnostics; flat files and default discovery roots; current-body loading semantics differ because active package hashes require reactivation |
+| Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT | Shared watcher scenarios and non-macOS execution; richer provider diagnostics; default discovery roots; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package | Human `/name` invocation, portable path substitutions, arguments and helper script execution through approved adapters |
 | Skill distribution | Host supplies local roots; embedded skills and arbitrary provider/source registration APIs | Shipped remote provider adapters, installation/update/removal, provenance and trust controls; Hermes installation mechanisms still need a detailed comparison |
 | Models | Chat Completions text/function adapter and local HTTP wire tests | Streaming events, rich content, additional provider protocols, token accounting and cancellation conformance |
@@ -179,8 +179,8 @@ corruption, required/optional root removal, missing-ancestor recreation and repe
 scans against real files. Every step compares watcher status, filesystem/registration
 revisions, both published catalogs and stale activation. A periodic-timer test
 observes a root absent at startup; a spawned CLI stdio test activates newly created,
-edited and recreated packages without restarting the process. Shared reference
-scenarios remain unverified.
+edited and recreated packages without restarting the process. Multiple observers
+sharing a reference tree remain unverified.
 
 Native observation was compared with DeepSeek Harness commit
 `687f282e8625c6b8d11ff58211a90524be2e4317`,
@@ -212,8 +212,35 @@ fallback interval exceeds the five-second observation deadline, so success
 requires native events. Controlled tests cover startup gaps, reference edits,
 missing-ancestor creation, ancestor rename and recreation, symlink rejection and
 directory rebinding, binding-limit admission, and exact-registration disposal.
-These tests execute on macOS; Linux/Windows backends and shared reference watcher
-scenarios remain unverified.
+A controlled flat-file test also checks nested shared reference edits and filename
+changes through native events. These tests execute on macOS; Linux/Windows backends
+and multiple observers sharing reference trees remain unverified.
+
+The same pinned filesystem provider discovers direct `.md` files as well as bundle
+`SKILL.md` files. Kirin supports both layouts with the frontmatter name authoritative
+for flat files and the root as their resource base. Its existing bundle directory/name
+validation remains stricter than the reference. Both layouts pass through one
+fallible entry constructor before publication, with identical UTF-8, boundary,
+size, metadata and reference validation. Duplicate names or malformed eligible
+files fail the complete scan rather than being skipped with warnings. Flat skills
+share only the configured root's `references/` tree; bundle references stay scoped
+to their directory. Changed references require reactivation under a new digest.
+A rename or format migration updates the filesystem revision even when package
+bytes and digest are unchanged, so cached providers can refresh the body locator.
+
+An independent 96-history real-filesystem PBT runs 1–63 mixed operations across two
+flat files and a bundle competing for the same name: body/policy writes, corruption,
+removal, shared reference edits/removal, reloads and observations. After every step
+it checks revisions, complete/last-good catalogs, both activation origins, instructions
+and registered reference contents against a pure locator/definition/reference model.
+The retained regression seed is the minimal flat write followed by reload that
+failed before support was implemented. Focused tests cover format migration, flat
+renaming, duplicate roots, shared/bundle reference isolation, symlink redirection,
+UTF-8 and size/count/depth limits. Dangling bundle instruction/reference links
+are rejected rather than treated as absent, with focused failure/recovery tests. Real CLI stdio tests run flat-file creation,
+edits, removal/recreation, malformed files, stale-session rejection, reactivation
+and deactivation both with and without `--watch-skills`. Default root discovery
+and the reference's warning-and-skip behavior remain differences.
 
 An independent cache model runs 128 histories of 1–95 commands, varying capacities
 0–4 and four view scopes. It mixes complete/partial/failing source changes,

@@ -138,8 +138,43 @@ struct Reference {
 struct Entry {
     info: SkillInfo,
     directory: PathBuf,
+    instruction_file: PathBuf,
     source_digest: String,
     references: BTreeMap<String, Reference>,
+}
+impl Entry {
+    /// Both filesystem layouts cross the same validation boundary before an
+    /// entry can be published. Flat filenames do not determine the skill name.
+    fn try_new(instruction_file: PathBuf, directory: PathBuf, bundled: bool) -> Result<Self> {
+        let source = bounded_file(&instruction_file, &directory, SKILL_LIMIT)?;
+        let parsed = parse_skill(&source)?;
+        if bundled && directory.file_name().and_then(|n| n.to_str()) != Some(&parsed.name) {
+            return Err(Error::Invalid("skill directory must match name".into()));
+        }
+        let mut refs = BTreeMap::new();
+        references(&directory.join("references"), &directory, 0, &mut refs)?;
+        let source_digest = digest(&source);
+        let package_digest = digest(serde_json::to_vec(&(
+            &source_digest,
+            refs.iter()
+                .map(|(n, r)| (n, &r.digest))
+                .collect::<BTreeMap<_, _>>(),
+        ))?);
+        let info = SkillInfo::try_new(SkillInfoData {
+            name: parsed.name,
+            description: parsed.description,
+            digest: package_digest,
+            model_invocable: parsed.model_invocable,
+            user_invocable: parsed.user_invocable,
+        })?;
+        Ok(Self {
+            info,
+            directory,
+            instruction_file,
+            source_digest,
+            references: refs,
+        })
+    }
 }
 #[derive(Default)]
 struct RegistryState {
@@ -173,10 +208,11 @@ fn references(
     depth: usize,
     result: &mut BTreeMap<String, Reference>,
 ) -> Result<()> {
-    if !dir.exists() {
-        return Ok(());
-    }
-    let meta = fs::symlink_metadata(dir)?;
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
     if !meta.is_dir() || meta.file_type().is_symlink() || depth > 8 {
         return Err(Error::Invalid("reference directory".into()));
     }
@@ -212,6 +248,9 @@ fn references(
     Ok(())
 }
 impl SkillRegistry {
+    /// Discover direct `.md` files and `<name>/SKILL.md` bundles. Flat files
+    /// use frontmatter names and the root's references; bundles use their own.
+    /// Every eligible file must validate and names must be unique across roots.
     pub fn discover(roots: &[PathBuf]) -> Result<Self> {
         Self::discover_with_optional(roots, &[])
     }
@@ -239,47 +278,26 @@ impl SkillRegistry {
             };
             for entry in fs::read_dir(root)? {
                 let entry = entry?;
-                let directory = entry.path();
-                let meta = fs::symlink_metadata(&directory)?;
+                let path = entry.path();
+                let meta = fs::symlink_metadata(&path)?;
                 if meta.file_type().is_symlink() {
                     return Err(Error::Invalid("symlinked skill".into()));
                 }
-                if !meta.is_dir() || !directory.join("SKILL.md").exists() {
+                let skill = if meta.is_dir() {
+                    let instruction_file = path.join("SKILL.md");
+                    // `exists` follows links and would silently skip dangling
+                    // links or suppress metadata errors as an absent skill.
+                    match fs::symlink_metadata(&instruction_file) {
+                        Ok(_) => Entry::try_new(instruction_file, path, true)?,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(error) => return Err(error.into()),
+                    }
+                } else if meta.is_file() && path.extension().is_some_and(|ext| ext == "md") {
+                    Entry::try_new(path, root.to_owned(), false)?
+                } else {
                     continue;
-                }
-                let source = bounded_file(&directory.join("SKILL.md"), &directory, SKILL_LIMIT)?;
-                let parsed = parse_skill(&source)?;
-                if directory.file_name().and_then(|n| n.to_str()) != Some(&parsed.name) {
-                    return Err(Error::Invalid("skill directory must match name".into()));
-                }
-                let mut refs = BTreeMap::new();
-                references(&directory.join("references"), &directory, 0, &mut refs)?;
-                let source_digest = digest(&source);
-                let package_digest = digest(serde_json::to_vec(&(
-                    &source_digest,
-                    refs.iter()
-                        .map(|(n, r)| (n, &r.digest))
-                        .collect::<BTreeMap<_, _>>(),
-                ))?);
-                let info = SkillInfo::try_new(SkillInfoData {
-                    name: parsed.name.clone(),
-                    description: parsed.description,
-                    digest: package_digest,
-                    model_invocable: parsed.model_invocable,
-                    user_invocable: parsed.user_invocable,
-                })?;
-                if entries
-                    .insert(
-                        parsed.name,
-                        Entry {
-                            info,
-                            directory,
-                            source_digest,
-                            references: refs,
-                        },
-                    )
-                    .is_some()
-                {
+                };
+                if entries.insert(skill.info.name.clone(), skill).is_some() {
                     return Err(Error::Invalid("duplicate skill name".into()));
                 }
             }
@@ -294,10 +312,11 @@ impl SkillRegistry {
         let entries = Self::scan(&self.roots)?;
         let changed = state.entries.len() != entries.len()
             || entries.iter().any(|(name, e)| {
-                state
-                    .entries
-                    .get(name)
-                    .is_none_or(|old| old.info != e.info || old.directory != e.directory)
+                state.entries.get(name).is_none_or(|old| {
+                    old.info != e.info
+                        || old.directory != e.directory
+                        || old.instruction_file != e.instruction_file
+                })
             });
         if changed {
             let revision = state.revision.checked_add(1).ok_or(Error::Integrity)?;
@@ -333,7 +352,7 @@ impl SkillSource for SkillRegistry {
     }
     fn activate(&self, name: &str) -> Result<ActiveSkill> {
         let e = self.entry(name)?;
-        let source = bounded_file(&e.directory.join("SKILL.md"), &e.directory, SKILL_LIMIT)?;
+        let source = bounded_file(&e.instruction_file, &e.directory, SKILL_LIMIT)?;
         if digest(&source) != e.source_digest {
             return Err(Error::Integrity);
         }

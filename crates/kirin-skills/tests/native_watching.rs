@@ -306,3 +306,48 @@ proptest! {
         })?;
     }
 }
+
+#[tokio::test]
+async fn native_flat_files_observe_nested_shared_references_and_locator_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("one.md");
+    let second = root.path().join("two.md");
+    fs::write(
+        &first,
+        "---\nname: research\ndescription: Research\n---\nBody",
+    )
+    .unwrap();
+    let reference = root.path().join("references/nested/deep/guide.txt");
+    fs::create_dir_all(reference.parent().unwrap()).unwrap();
+    fs::write(&reference, "Initial").unwrap();
+    let registry = SkillRegistry::discover(&[root.path().into()]).unwrap();
+    assert_eq!(registry.catalog().len(), 1);
+    let layers = SkillLayers::try_new(8).unwrap();
+    let watch = watch(&registry, &layers);
+    let view = layers.view(SkillLayer::default());
+    view.refresh().unwrap();
+    let original = view.catalog();
+    fs::write(&reference, "Changed").unwrap();
+    observed(&watch, SkillWatchStatus::Healthy { revision: 2 }).await;
+    view.refresh().unwrap();
+    assert_ne!(view.catalog()[0].digest, original[0].digest);
+    assert_eq!(
+        view.reference("research", "references/nested/deep/guide.txt")
+            .unwrap(),
+        "Changed"
+    );
+    // A second deep edit cannot be covered by the queued startup scan.
+    fs::write(&reference, "Changed again").unwrap();
+    observed(&watch, SkillWatchStatus::Healthy { revision: 3 }).await;
+    view.refresh().unwrap();
+    assert_eq!(
+        view.reference("research", "references/nested/deep/guide.txt")
+            .unwrap(),
+        "Changed again"
+    );
+    fs::rename(first, second).unwrap();
+    observed(&watch, SkillWatchStatus::Healthy { revision: 4 }).await;
+    view.refresh().unwrap();
+    assert_eq!(view.activate("research").unwrap().instructions, "Body");
+    watch.shutdown().await.unwrap();
+}

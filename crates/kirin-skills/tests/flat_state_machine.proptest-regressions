@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c89d2aaf11b01bb60e64479cc5a28899b812eed48e07b171f766fc116b6ca328 # shrinks to commands = [Write(0, Definition { body: 0, model: false, user: false }), Reload]

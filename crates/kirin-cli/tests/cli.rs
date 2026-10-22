@@ -172,15 +172,25 @@ async fn executable_watches_mcp_addition_and_removal_without_restarting_stdio() 
 
 #[tokio::test]
 async fn executable_discovers_optional_skills_created_after_startup() {
-    optional_skills_after_startup(false).await;
+    optional_skills_after_startup(false, false).await;
 }
 
 #[tokio::test]
 async fn executable_watches_skills_without_delaying_invocation_validation() {
-    optional_skills_after_startup(true).await;
+    optional_skills_after_startup(true, false).await;
 }
 
-async fn optional_skills_after_startup(watch_skills: bool) {
+#[tokio::test]
+async fn executable_discovers_flat_skills_created_after_startup() {
+    optional_skills_after_startup(false, true).await;
+}
+
+#[tokio::test]
+async fn executable_watches_flat_skills_without_delaying_invocation_validation() {
+    optional_skills_after_startup(true, true).await;
+}
+
+async fn optional_skills_after_startup(watch_skills: bool, flat: bool) {
     use kirin_core::*;
     use kirin_mcp::*;
     use serde_json::{Value, json};
@@ -203,6 +213,11 @@ async fn optional_skills_after_startup(watch_skills: bool) {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("pending/skills");
+    let file = root.join(if flat {
+        "arbitrary.md"
+    } else {
+        "research/SKILL.md"
+    });
     let config = dir.path().join("config.json");
     std::fs::write(
         &config,
@@ -237,9 +252,9 @@ async fn optional_skills_after_startup(watch_skills: bool) {
         .enumerate()
     {
         if let Some(version) = version {
-            std::fs::create_dir_all(root.join("research")).unwrap();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(
-                root.join("research/SKILL.md"),
+                &file,
                 format!("---\nname: research\ndescription: Research\n---\nskill-body-v{version}"),
             )
             .unwrap();
@@ -266,7 +281,7 @@ async fn optional_skills_after_startup(watch_skills: bool) {
     }
     // No sleeps: observation must not weaken per-invocation validation or allow
     // a stale catalog to authorize edited instructions for an existing session.
-    std::fs::write(root.join("research/SKILL.md"), "invalid frontmatter").unwrap();
+    std::fs::write(&file, "invalid frontmatter").unwrap();
     let invalid = ToolCall::try_call(
         "invalid",
         "agent__kirin_run",
@@ -279,7 +294,7 @@ async fn optional_skills_after_startup(watch_skills: bool) {
             .is_err()
     );
     std::fs::write(
-        root.join("research/SKILL.md"),
+        &file,
         "---\nname: research\ndescription: Research\n---\nskill-body-v2",
     )
     .unwrap();

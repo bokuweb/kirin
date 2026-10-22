@@ -85,6 +85,9 @@ impl Native {
         let mut desired = BTreeMap::new();
         for root in self.roots.iter() {
             if add_directory(&mut desired, root)? {
+                // Flat skills share the root's reference tree. Deep reference
+                // edits need explicit nonrecursive bindings too.
+                add_references(&mut desired, &root.join("references"), 0)?;
                 for child in fs::read_dir(root)? {
                     let path = child?.path();
                     // Watch direct bundle directories even before SKILL.md is
