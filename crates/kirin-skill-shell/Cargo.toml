@@ -1,0 +1,26 @@
+[package]
+name = "kirin-skill-shell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kirin-core = { path = "../kirin-core" }
+async-trait.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[dev-dependencies]
+kirin-skills = { path = "../kirin-skills" }
+kirin-store = { path = "../kirin-store" }
+tempfile.workspace = true
+serde_json.workspace = true
+proptest.workspace = true

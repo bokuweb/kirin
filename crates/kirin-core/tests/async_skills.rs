@@ -16,6 +16,7 @@ struct Skills {
     refreshes: AtomicUsize,
     loads: AtomicUsize,
     references: AtomicUsize,
+    renders: AtomicUsize,
     block: usize,
     started: Notify,
     dropped: AtomicUsize,
@@ -26,6 +27,7 @@ impl Skills {
             refreshes: 0.into(),
             loads: 0.into(),
             references: 0.into(),
+            renders: 0.into(),
             block,
             started: Notify::new(),
             dropped: 0.into(),
@@ -94,6 +96,16 @@ impl SkillSource for Skills {
             allowed_tools: vec![],
             references: vec!["references/a.md".into()],
         })
+    }
+    async fn render_instructions_async(
+        &self,
+        skill: &ActiveSkill,
+        scope: &Scope,
+        _: CancellationToken,
+    ) -> Result<RenderedSkillInstructions> {
+        self.renders.fetch_add(1, Ordering::SeqCst);
+        self.gate(6).await;
+        RenderedSkillInstructions::try_new(format!("{} PREPARED", skill.render_instructions(scope)))
     }
     async fn reference_at_async(
         &self,
@@ -217,9 +229,11 @@ async fn engine_awaits_async_refresh_activation_and_references() {
     assert_eq!(result.termination, Termination::FinalResponse);
     assert!(skills.refreshes.load(Ordering::SeqCst) >= 4);
     assert_eq!(skills.references.load(Ordering::SeqCst), 1);
+    assert_eq!(skills.renders.load(Ordering::SeqCst), 1);
     let requests = model.requests.lock().unwrap();
     assert!(!requests[0].system.contains("ASYNC_BODY"));
-    assert!(requests[1].system.contains("ASYNC_BODY"));
+    assert!(requests[1].system.contains("ASYNC_BODY PREPARED"));
+    assert!(requests[2].system.contains("ASYNC_BODY PREPARED"));
     assert!(
         serde_json::to_string(&requests[2].messages)
             .unwrap()
@@ -228,7 +242,7 @@ async fn engine_awaits_async_refresh_activation_and_references() {
 }
 #[tokio::test]
 async fn async_skill_cancellation_is_observed_at_each_engine_boundary() {
-    for point in 1..=4 {
+    for point in (1..=4).chain([6]) {
         let skills = Skills::new(point);
         let model = model();
         let store = MemoryStore::default();
@@ -260,7 +274,7 @@ async fn async_skill_cancellation_is_observed_at_each_engine_boundary() {
 }
 #[tokio::test]
 async fn async_skill_waits_obey_wall_time_and_initial_timeout_does_not_touch_store() {
-    for point in 1..=4 {
+    for point in (1..=4).chain([6]) {
         let skills = Skills::new(point);
         let model = model();
         let store = MemoryStore::default();
@@ -329,5 +343,35 @@ async fn finalization_skill_waits_use_the_reserved_deadline_and_still_commit_on_
             .unwrap();
         assert!(checkpoint.pending.is_empty());
         assert!(checkpoint.active_skills.contains_key("research"));
+    }
+}
+
+#[tokio::test]
+async fn initial_render_interruption_preserves_checkpoint_and_skips_model() {
+    for cancelled in [false, true] {
+        let skills = Skills::new(6);
+        let model = model();
+        let store = MemoryStore::default();
+        let e = engine(&skills, &model, &store, !cancelled);
+        let mut data = input().into_data();
+        data.skills.push("research".into());
+        let input = RunInput::try_new(data).unwrap();
+        let key = input.scope.key().unwrap();
+        let cancel = CancellationToken::new();
+        let future = e.run(input, cancel.clone());
+        tokio::pin!(future);
+        tokio::select! { result = &mut future => panic!("completed early: {result:?}"), _ = skills.started.notified() => {} }
+        if cancelled {
+            cancel.cancel();
+        }
+        let result = future.await;
+        assert!(if cancelled {
+            matches!(result, Err(Error::Cancelled))
+        } else {
+            matches!(result, Err(Error::Transient))
+        });
+        assert!(store.load(&key).await.unwrap().is_none());
+        assert!(model.requests.lock().unwrap().is_empty());
+        assert_eq!(skills.dropped.load(Ordering::SeqCst), 1);
     }
 }

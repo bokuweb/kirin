@@ -54,6 +54,7 @@ struct RunState {
     consecutive_errors: u32,
     no_progress: u32,
     active: BTreeMap<String, ActiveSkill>,
+    prepared: BTreeMap<String, RenderedSkillInstructions>,
 }
 impl Engine<'_> {
     pub async fn run(&self, input: RunInput, cancel: CancellationToken) -> Result<RunResult> {
@@ -115,6 +116,7 @@ impl Engine<'_> {
             consecutive_errors: 0,
             no_progress: 0,
             active: BTreeMap::new(),
+            prepared: BTreeMap::new(),
         };
         let mut catalog = self.current_catalog(s.work_deadline).await?;
         let names: BTreeSet<_> =
@@ -190,6 +192,14 @@ impl Engine<'_> {
         }
         if s.cp.messages.is_empty() {
             return Err(Error::Invalid("empty conversation".into()));
+        }
+        // Validate every selected package, origin and invocation state before adapters may execute
+        // preprocessing side effects for any one of them.
+        for (name, skill) in &s.active {
+            let prepared = self
+                .prepare(skill, &s.scope, s.work_deadline, &cancel)
+                .await?;
+            s.prepared.insert(name.clone(), prepared);
         }
         self.commit(&mut s).await?;
         loop {
@@ -495,6 +505,19 @@ impl Engine<'_> {
         }
         Ok(skill)
     }
+    async fn prepare(
+        &self,
+        skill: &ActiveSkill,
+        scope: &Scope,
+        until: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<RenderedSkillInstructions> {
+        let skills = self.skills.ok_or(Error::Integrity)?;
+        Self::skill_io(until, cancel, |token| {
+            skills.render_instructions_async(skill, scope, token)
+        })
+        .await
+    }
     fn sync_skills(&self, s: &mut RunState) {
         s.cp.active_skills = s
             .active
@@ -555,7 +578,10 @@ impl Engine<'_> {
             text.push_str(&format!(
                 "\nActive skill {}:\n{}\nAvailable references: {:?}\n",
                 skill.info.name,
-                skill.render_instructions(&s.scope),
+                s.prepared
+                    .get(&skill.info.name)
+                    .ok_or(Error::Integrity)?
+                    .as_str(),
                 skill.references
             ));
         }
@@ -923,22 +949,29 @@ impl Engine<'_> {
                     s.cp.task = Some(task);
                     Ok(ToolResult::text("Task state saved"))
                 }),
-            "activate_skill" => self
-                .activate(
-                    a["name"].as_str().unwrap_or_default(),
-                    SkillOrigin::Model,
-                    catalog,
-                    s.work_deadline,
-                    cancel,
-                )
-                .await
-                .map(|skill| {
+            "activate_skill" => {
+                async {
+                    let skill = self
+                        .activate(
+                            a["name"].as_str().unwrap_or_default(),
+                            SkillOrigin::Model,
+                            catalog,
+                            s.work_deadline,
+                            cancel,
+                        )
+                        .await?;
+                    let prepared = self
+                        .prepare(&skill, &s.scope, s.work_deadline, cancel)
+                        .await?;
+                    s.prepared.insert(skill.info.name.clone(), prepared);
                     s.cp.skill_origins
                         .insert(skill.info.name.clone(), SkillOrigin::Model);
                     s.active.insert(skill.info.name.clone(), skill);
                     self.sync_skills(s);
-                    ToolResult::text("Skill activated")
-                }),
+                    Ok(ToolResult::text("Skill activated"))
+                }
+                .await
+            }
             "load_skill_reference" => {
                 let name = a["skill"].as_str().unwrap_or_default();
                 if let Some(active) = s.active.get(name) {

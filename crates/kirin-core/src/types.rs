@@ -682,6 +682,19 @@ pub trait SkillSource: Send + Sync {
         }
         result
     }
+    /// Prepare transient instructions once per activation per run. The engine
+    /// applies its skill I/O deadline and cancellation to this operation too.
+    async fn render_instructions_async(
+        &self,
+        skill: &ActiveSkill,
+        scope: &Scope,
+        cancel: CancellationToken,
+    ) -> Result<crate::RenderedSkillInstructions> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        crate::RenderedSkillInstructions::try_new(skill.render_instructions(scope))
+    }
     async fn reference_at_async(
         &self,
         skill: &str,

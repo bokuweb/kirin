@@ -11,7 +11,7 @@ Reference snapshots inspected:
 - [Hermes Agent](https://github.com/NousResearch/hermes-agent/tree/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734), commit `dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734`.
 
 Reference behavior comes from upstream documentation and source inspection. Eight
-template fixtures and fourteen command fixtures have also been executed against
+template fixtures, fourteen command fixtures and sixteen inline parser fixtures have also been executed against
 pinned Hermes pure functions and Kirin. This limited comparison does not establish
 harness conformance; the remaining areas have no shared reference execution evidence yet.
 The inventory below is incomplete until the remaining subsystem review is done.
@@ -26,7 +26,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skills discovery/loading | Local `SKILL.md` bundles and direct `.md` files, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration | Shared conformance, shipped remote providers and richer discovery diagnostics |
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests; explicit user commands through CLI, HTTP and MCP with rejection atomicity and independent 48-history filesystem-backed PBT | Shared cross-implementation conformance; interactive terminal integration; scoped provider ownership has validation and deterministic interleaving coverage |
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT; ranked default discovery in library/CLI, independent 96-history six-source PBT and real executable precedence/isolation tests; automatic cwd-aware local filesystem provider with bounded project LRU, registration-owned observation, independent 96-history remount PBT and controlled cancellation/concurrency tests | Shared watcher scenarios and non-macOS execution; richer provider diagnostics; current-body loading semantics differ because active package hashes require reactivation |
-| Skill invocation and portability | Paths and references are scoped to the package; validated stacked commands (five slots), case/underscore aliases, persisted user origins, independent filesystem history PBT and fourteen shared reference fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage | Broader Unicode/display-name slugging and plugin command namespaces, argument substitutions, helper script execution through approved adapters |
+| Skill invocation and portability | Paths and references are scoped to the package; validated stacked commands (five slots), case/underscore aliases, persisted user origins, independent filesystem history PBT and fourteen shared reference fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Broader Unicode/display-name slugging and plugin command namespaces; installation provenance gate, Windows helpers and broader preprocessing conformance |
 | Skill distribution | Ranked project/user/custom/bundle filesystem discovery; embedded skills and arbitrary provider/source registration APIs | Shipped remote provider adapters, installation/update/removal, provenance and trust controls; Hermes installation mechanisms still need a detailed comparison |
 | Models | Chat Completions text/function adapter and local HTTP wire tests | Streaming events, rich content, additional provider protocols, token accounting and cancellation conformance |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
@@ -381,15 +381,16 @@ limit, with a fixture resolver replacing discovery. This comparison covers admit
 Kirin names. System assembly retains its existing name ordering and the original
 user command rather than Hermes's command-builder prompt scaffold; those assembly
 differences are outside the pure-function comparison. Unicode/display-name slugging,
-plugin command namespaces, discovery collisions, argument substitution and inline
-helpers remain acceptance work.
+plugin command namespaces and discovery collisions remain acceptance work. The
+pinned command builder passes user arguments literally; no argument interpolation
+was found in that path, so it is not a demonstrated missing reference feature.
 
 Active skill bodies now expand `${KIRIN_SKILL_DIR}` and `${KIRIN_SESSION_ID}`, with
 the Hermes names supported as aliases. Filesystem sources supply a canonical
 resource base for bundles and direct `.md` files; other sources may omit it.
 Unavailable directory values remain literal. Values come from the verified source
-and current validated session, with no environment lookup, shell execution or
-recursive expansion. The source body and user arguments stay unchanged. Validated
+and current validated session, with no environment lookup or recursive expansion
+in the default renderer. Shell execution requires the separate opt-in adapter below. The source body and user arguments stay unchanged. Validated
 construction and deserialization reject invalid bases and expansion beyond the
 instruction limit, reserving the maximum valid session length. Directory-dependent
 filesystem identities include their base, preventing resume from silently changing
@@ -406,6 +407,56 @@ nested, Unicode and nonrecursive cases with the actual pinned reference function
 verifies the source digest and executes only its pure substitution definitions.
 The same fixture file is exercised by the Rust suite. This is conformance for that
 small function only; it does not cover the rest of preprocessing or either harness.
+
+The separate `kirin-skill-shell` adapter now supplies opt-in Unix inline helpers.
+Validated options require explicit existing trusted roots, bounded per-command time
+and output, and a bounded command count checked before execution. Canonical
+resource directories outside those roots, including moved/symlink-rebound or
+missing directories, retain literal snippets. This is an explicit host execution
+allowlist, not an OS sandbox or an installation provenance database. Template
+substitution precedes single-pass shell expansion; empty whitespace commands are
+removed, stdout/stderr and empty nonzero exits follow the short-output reference
+behavior. Invalid UTF-8 is replaced; retained pipe memory is bounded even for a
+continuous writer. Cancellation, future drop and timeout kill the process group;
+normal exit also cleans up background members before waiting on output pipes.
+Detached processes that leave that group require an external sandbox.
+Unlike the reference's unrestricted literal substitution, a body containing
+helpers rejects referenced directory/session values outside ASCII letters, digits
+and `_./:-` before executing anything. Regression tests cover quote injection,
+template-created snippets and unsafe directory names. This deliberately rejects
+some template contexts instead of interpreting external values as shell syntax;
+`pwd` remains available for arbitrary directory names.
+
+Core `SkillSource::render_instructions_async` defaults to the pure renderer and
+returns immutable, size-validated `RenderedSkillInstructions`. Initial selections,
+package identity and invocation state are validated before any preprocessing.
+Prepared text is retained once per activation per run, including finalization;
+source digests and checkpoint identities remain unchanged. A new run/resume renders
+active skills again, and an explicit model activation prepares them again. This
+transient rendering lifecycle differs from Hermes's persisted command scaffolds.
+
+Tests cover cancellation/drop/timeout/normal-exit child cleanup, directory rebinding,
+closed stdin, UTF-8 output bounds, stderr fallback, command-count rejection and
+initial selection/rejected-resume atomicity. Async engine boundary tests cover
+initial and model activation interruption without rerendering on later turns.
+Real CLI/MCP subprocesses verify the same opt-in configuration, literal user input
+and helper execution counts. The independent 32-history PBT generates nine total
+operations across two sessions (activation, resume, deactivation, source edit,
+cancellation, model activation, conflicting input, untrusted rendering and invalid
+resume). It checks execution counts and reopened persisted state after every
+operation, including rejected ones; a minimized repeated-model-activation seed is
+retained after fixing the test model's reused call IDs.
+
+Sixteen parser fixtures run against Rust and the actual pinned Hermes
+`expand_inline_shell` function with a deterministic helper stub, verified by source
+SHA through `python3 scripts/check_inline_shell_reference.py /path/to/agent/skill_preprocessing.py`.
+They cover delimiters, multiline rejection, Unicode/control whitespace and output
+that contains another snippet. This comparison covers parsing, not arbitrary shell
+commands or complete preprocessing. Deliberate differences include millisecond
+timeout markers, a local truncation marker instead of Hermes's compression marker,
+process-group cleanup and explicit trusted roots instead of Hermes's hub provenance
+gate. Installation/provenance integration, Windows execution and wider shared
+command/lifecycle scenarios remain work; this does not establish full parity.
 
 - [MCP resources](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-resources/README.md): explicit scoped access, pagination, canonical binary and model projection.
 - [MCP client](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-client/README.md): instructions, transport and lifecycle.

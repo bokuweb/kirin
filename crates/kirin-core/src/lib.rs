@@ -9,6 +9,7 @@ pub use context::*;
 pub use engine::*;
 pub use schema::*;
 pub use skill_commands::*;
+pub use skill_templates::RenderedSkillInstructions;
 pub use types::*;
 
 /// Validated instances expose read-only data. Alter a DTO and validate again.

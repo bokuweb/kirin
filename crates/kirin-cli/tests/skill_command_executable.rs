@@ -10,12 +10,26 @@ use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 async fn executable_and_mcp_share_literal_skill_commands_and_policy_checks() {
-    tokio::time::timeout(std::time::Duration::from_secs(30), executable_scenario())
-        .await
-        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        executable_scenario(false),
+    )
+    .await
+    .unwrap();
 }
 
-async fn executable_scenario() {
+#[cfg(unix)]
+#[tokio::test]
+async fn executable_and_mcp_share_opt_in_inline_shell() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        executable_scenario(true),
+    )
+    .await
+    .unwrap();
+}
+
+async fn executable_scenario(shell: bool) {
     let systems = Arc::new(Mutex::new(Vec::<String>::new()));
     let received = systems.clone();
     let app = axum::Router::new().route(
@@ -54,12 +68,13 @@ async fn executable_scenario() {
     let sentinel = dir.path().join("shell-must-not-run");
     fs::create_dir_all(&root).unwrap();
     for (name, user) in [("research", true), ("review", true), ("private", false)] {
-        fs::write(root.join(format!("{name}.md")), format!("---\nname: {name}\ndescription: Research\ndisable-model-invocation: true\nuser-invocable: {user}\n---\n{name}_BODY\nDIR=${{HERMES_SKILL_DIR}}\nSESSION=${{HERMES_SESSION_ID}}\n!`touch {}`", sentinel.display())).unwrap();
+        fs::write(root.join(format!("{name}.md")), format!("---\nname: {name}\ndescription: Research\ndisable-model-invocation: true\nuser-invocable: {user}\n---\n{name}_BODY\nDIR=${{HERMES_SKILL_DIR}}\nSESSION=${{HERMES_SESSION_ID}}\n!`printf x >> '{}'; printf INLINE_READY`", sentinel.display())).unwrap();
     }
     let config = dir.path().join("config.json");
     fs::write(&config, serde_json::to_vec(&json!({
         "host":{"principal":"test","tenant":"local","system":"Help"},
         "model":{"endpoint":format!("http://{address}/chat"),"model":"test"},
+        "skill_inline_shell":shell.then(|| json!({"trusted_roots":[root]})),
         "state_dir":dir.path().join("state"),"skill_roots":[root],"include_default_skill_roots":false
     })).unwrap()).unwrap();
     let text = "/RESEARCH /Review 日本語 \"two words\" $(touch nope)\n/other";
@@ -157,7 +172,19 @@ async fn executable_scenario() {
             "DIR={}",
             fs::canonicalize(&root).unwrap().display()
         )));
-        assert!(system.contains(&format!("!`touch {}`", sentinel.display())));
+        if shell {
+            assert!(system.contains("INLINE_READY"));
+            assert!(!system.contains("!`printf"));
+        } else {
+            assert!(system.contains(&format!(
+                "!`printf x >> '{}'; printf INLINE_READY`",
+                sentinel.display()
+            )));
+        }
     }
-    assert!(!sentinel.exists());
+    if shell {
+        assert_eq!(fs::read(&sentinel).unwrap(), b"xxxx");
+    } else {
+        assert!(!sentinel.exists());
+    }
 }

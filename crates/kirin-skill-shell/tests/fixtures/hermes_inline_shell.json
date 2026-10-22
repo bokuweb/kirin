@@ -1,0 +1,18 @@
+[
+  {"content":"plain 日本語", "expected":"plain 日本語"},
+  {"content":"before !`alpha` after", "expected":"before <alpha> after"},
+  {"content":"!`  alpha\t `", "expected":"<alpha>"},
+  {"content":"!` \t `", "expected":""},
+  {"content":"!``", "expected":"!``"},
+  {"content":"!`unclosed", "expected":"!`unclosed"},
+  {"content":"!`a\nb`", "expected":"!`a\nb`"},
+  {"content":"!`bad\n !`good`", "expected":"!`bad\n <good>"},
+  {"content":"!`a`!`b`", "expected":"<a><b>"},
+  {"content":"!!`日本語`", "expected":"!<日本語>"},
+  {"content":"\\!`alpha`", "expected":"\\<alpha>"},
+  {"content":"!`outer!`inner`", "expected":"<outer!>inner`"},
+  {"content":"!`emit`", "expected":"!`again`"},
+  {"content":"!`a\rb`", "expected":"<a\rb>"},
+  {"content":"!`\u001c`", "expected":""},
+  {"content":"!`'quoted' ${UNKNOWN} $(x)`", "expected":"<'quoted' ${UNKNOWN} $(x)>"}
+]

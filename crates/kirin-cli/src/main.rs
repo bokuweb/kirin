@@ -93,6 +93,8 @@ struct ConfigData {
     agents_home: Option<PathBuf>,
     #[serde(default)]
     bundled_skill_root: Option<PathBuf>,
+    #[serde(default)]
+    skill_inline_shell: Option<kirin_skill_shell::InlineShellOptions>,
     state_dir: PathBuf,
 }
 fn default_skill_roots() -> bool {

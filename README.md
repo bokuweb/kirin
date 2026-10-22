@@ -226,7 +226,7 @@ message, including extra slash tokens, quotes, paths and shell expressions. A ba
 `/name` is valid. Ordinary `prompt` values, including `/name` text, stay literal.
 `--skill-command` requires `--session` and conflicts with `--input`; approval and
 local-tool resumes continue to use invocation JSON without a new prompt or command.
-Argument substitution and helper execution remain separate adapter work.
+User arguments remain literal instruction text; they are not interpolated into skill bodies.
 
 Library hosts can construct `kirin_core::SkillCommand::try_new` (also re-exported
 from `kirin_skills`) and supply it through `RunInputData.skill_command`. Its private
@@ -244,7 +244,8 @@ renders the resource base when the skill is activated. Expansion provides text t
 the model; it does not read a reference or execute a script.
 
 Substitution runs once over the original body. Unknown tokens, unavailable directory
-values, user arguments and shell snippets remain literal. Replacement values are
+values and user arguments remain literal. Shell snippets remain literal unless the host
+explicitly enables the separate adapter below. Replacement values are
 never rescanned. The source body and original user message are preserved. Library
 sources can set `ActiveSkillData.resource_directory` to a validated absolute path,
 or leave it `None`; filesystem sources verify it before loading. Construction and
@@ -252,6 +253,53 @@ deserialization bound the directory to 32,768 bytes and the rendered body to
 1,000,000 bytes for any valid session. Moving a filesystem package that uses a
 directory token changes its identity, so an active checkpoint cannot silently adopt
 a different resource base.
+
+Unix hosts can opt into inline shell preprocessing with validated configuration:
+
+```json
+"skill_inline_shell": {
+  "trusted_roots": ["/opt/kirin/trusted-skills"],
+  "timeout_ms": 10000,
+  "max_output_chars": 4000,
+  "max_commands": 32
+}
+```
+
+Each trusted root must already be a directory. Omission or `null` disables the
+adapter. `run`, `serve` and `mcp` use the same source wrapper. Library hosts can use
+`kirin_skill_shell::InlineShellSource::try_new` with an existing `SkillSource` and
+`InlineShellOptions::try_new`; both configuration deserialization and construction
+validate the options. Shell execution currently requires Unix process groups.
+
+The adapter replaces single-line `` !`command` `` spans after directory/session
+substitution, using `bash -c` with the verified skill directory as cwd and closed
+stdin. Empty spans containing whitespace become empty text; command output is not
+rescanned. stdout wins after trailing LF removal; stderr is the fallback. Nonzero
+exit without output and timeouts produce inline markers. Each pipe is drained with
+bounded retained memory; Unicode output is limited per command and receives an
+explicit truncation marker. Limits admit 1–120,000 ms, 1–16,000 output characters and
+1–128 commands. Excessive command counts are rejected before any command runs.
+When a rendered body contains helpers, referenced session/directory template values
+must contain only ASCII letters, digits and `_./:-`; other values reject the
+render before any helper executes. Literal substitution is not shell escaping.
+Use `pwd` to obtain paths containing spaces or other characters inside a helper.
+
+Only canonical resource directories below an explicitly trusted root execute;
+missing or untrusted directories retain literal snippets. Helpers have the host's
+permissions and environment. The allowlist is not a sandbox or package provenance
+check. Use roots containing only packages whose commands the host authorizes.
+Cancellation, engine deadlines and dropped futures kill the helper's process group;
+normal shell exit also terminates remaining group members. Detached descendants
+that deliberately leave the group require an external sandbox.
+
+The engine validates selections and invocation state before preprocessing, and
+prepares each activation once per run. Later model turns and budget finalization
+reuse that result. A new run, including resume, prepares active skills again; model
+`activate_skill` calls also prepare again. Helpers should tolerate repeated runs.
+Expanded instructions are transient: package hashes, source bodies and the original
+user message remain unchanged. `RenderedSkillInstructions::try_new` and validated
+deserialization enforce the 1,000,000-byte instruction bound. Other sources can
+override the asynchronous renderer without putting process execution in the core.
 
 `RunResult.termination` distinguishes `final_response`, `approval_pending`,
 `local_tool_pending`, `budget_exhausted`, `no_progress`, `cancelled` and `fatal_error`.
@@ -644,6 +692,7 @@ is recovered conservatively at the next invocation, with no automatic mutation r
 | `kirin-model` | Chat Completions HTTP adapter and wire validation |
 | `kirin-mcp` | Official Rust MCP SDK transports, allowlist, namespacing and routing |
 | `kirin-skills` | Metadata discovery, explicit activation and integrity-checked references |
+| `kirin-skill-shell` | Opt-in trusted-root inline helpers, bounded output and process cleanup |
 | `kirin-cli` | CLI, host-bound HTTP/MCP invocation, cancellation and offline demo |
 
 Untrusted `*Data`, configuration structs and message/state transport enums are DTOs,

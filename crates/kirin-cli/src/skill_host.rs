@@ -40,7 +40,14 @@ impl SkillHost {
                 .clone()
                 .or_else(|| from_env("KIRIN_BUNDLED_SKILL_DIR")),
         })?;
-        Self::try_new(discovery, watch)
+        let mut host = Self::try_new(discovery, watch)?;
+        if let Some(options) = &config.skill_inline_shell {
+            host.source = Arc::new(kirin_skill_shell::InlineShellSource::try_new(
+                host.source,
+                options.clone(),
+            )?);
+        }
+        Ok(host)
     }
     fn try_new(discovery: SkillDiscovery, watch: bool) -> Result<Self> {
         // Keep collection caching disabled: every engine refresh validates the

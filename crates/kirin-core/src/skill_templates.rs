@@ -93,3 +93,27 @@ impl ActiveSkill {
         rendered
     }
 }
+
+/// Transient, validated instructions prepared by a skill adapter for one run.
+/// The source package and its digest remain unchanged.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(transparent)]
+pub struct RenderedSkillInstructions(String);
+impl RenderedSkillInstructions {
+    pub fn try_new(text: String) -> crate::Result<Self> {
+        if text.len() > 1_000_000 {
+            return Err(crate::Error::Invalid(
+                "rendered skill instructions too large".into(),
+            ));
+        }
+        Ok(Self(text))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl<'de> serde::Deserialize<'de> for RenderedSkillInstructions {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        Self::try_new(String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
