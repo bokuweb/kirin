@@ -2,6 +2,7 @@
 use super::{decode_messages_response, invalid, string, usage};
 use kirin_core::*;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 struct Block {
     value: Value,
@@ -20,6 +21,7 @@ pub(super) struct MessagesStream {
     bytes: usize,
     message: Option<Value>,
     blocks: Vec<Block>,
+    wire_indices: BTreeMap<u64, usize>,
     stopped: bool,
     response: Option<ModelResponse>,
 }
@@ -38,6 +40,7 @@ impl MessagesStream {
             bytes: 0,
             message: None,
             blocks: vec![],
+            wire_indices: BTreeMap::new(),
             stopped: false,
             response: None,
         })
@@ -133,7 +136,12 @@ impl MessagesStream {
                 self.message = Some(message.clone());
                 return Ok(());
             }
-            _ => {}
+            "content_block_start"
+            | "content_block_delta"
+            | "content_block_stop"
+            | "message_delta"
+            | "message_stop" => {}
+            _ => return Ok(()),
         }
         if self.message.is_none() {
             return Err(invalid());
@@ -154,13 +162,10 @@ impl MessagesStream {
                 .filter(|v| !v.is_null())
                 .map(|v| v.as_str().ok_or_else(invalid))
                 .transpose()?;
-            if let Some(reason) = reason {
-                if !matches!(reason, "end_turn" | "stop_sequence" | "tool_use") {
-                    return Err(Error::Adapter("Messages response did not complete".into()));
-                }
-                if self.stopped || self.blocks.is_empty() || self.blocks.iter().any(|b| !b.closed) {
-                    return Err(invalid());
-                }
+            if let Some(reason) = reason
+                && !matches!(reason, "end_turn" | "stop_sequence" | "tool_use")
+            {
+                return Err(Error::Adapter("Messages response did not complete".into()));
             }
             let message = self.message.as_mut().ok_or_else(invalid)?;
             if let Some(raw) = value.get("usage") {
@@ -190,15 +195,16 @@ impl MessagesStream {
             }
             return Ok(());
         }
-        if self.stopped {
-            return Err(invalid());
-        }
-        let index = value["index"]
+        // Wire indices identify blocks; arrival order determines replay/tool ordinals.
+        let wire_index = value["index"]
             .as_u64()
-            .filter(|n| *n < 1024)
-            .ok_or_else(invalid)? as usize;
+            .filter(|n| *n <= 9_007_199_254_740_991)
+            .ok_or_else(invalid)?;
         if event == "content_block_start" {
-            if index != self.blocks.len() {
+            if self.stopped
+                || self.blocks.len() >= 1024
+                || self.wire_indices.contains_key(&wire_index)
+            {
                 return Err(invalid());
             }
             let block = value["content_block"].clone();
@@ -234,16 +240,14 @@ impl MessagesStream {
                         index: ordinal,
                         id: Some(call.id.clone()),
                         name: Some(call.name.clone()),
-                        arguments: if call.arguments == json!({}) {
-                            String::new()
-                        } else {
-                            call.arguments.to_string()
-                        },
+                        // Initial input is tentative: nonempty JSON deltas replace it.
+                        arguments: String::new(),
                     })?);
                     Some(ordinal)
                 }
                 _ => return Err(invalid()),
             };
+            self.wire_indices.insert(wire_index, self.blocks.len());
             self.blocks.push(Block {
                 value: block,
                 json: String::new(),
@@ -253,6 +257,7 @@ impl MessagesStream {
             });
             return Ok(());
         }
+        let index = *self.wire_indices.get(&wire_index).ok_or_else(invalid)?;
         let block = self
             .blocks
             .get_mut(index)
@@ -266,12 +271,12 @@ impl MessagesStream {
                     if !block.value["input"].is_object() {
                         return Err(invalid());
                     }
-                } else if block.value["input"] == json!({}) {
+                } else {
                     observer.emit(ModelDelta::try_new(ModelDeltaData::ToolCall {
                         index: ordinal,
                         id: None,
                         name: None,
-                        arguments: "{}".into(),
+                        arguments: block.value["input"].to_string(),
                     })?);
                 }
             }
@@ -297,9 +302,6 @@ impl MessagesStream {
                 ("signature", string(delta, "signature")?)
             }
             (Some("tool_use"), Some("input_json_delta")) => {
-                if block.value["input"] != json!({}) {
-                    return Err(invalid());
-                }
                 let fragment = string(delta, "partial_json")?;
                 if fragment.is_empty() {
                     return Ok(());
@@ -359,11 +361,99 @@ mod tests {
             json!({"type":"message_stop"}),
         ]
     }
+    #[derive(Default)]
+    struct Capture(std::sync::Mutex<std::collections::BTreeMap<u32, String>>);
+    impl ModelObserver for Capture {
+        fn emit(&self, delta: ModelDelta) {
+            if let ModelDeltaData::ToolCall {
+                index, arguments, ..
+            } = &*delta
+            {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .entry(*index)
+                    .or_default()
+                    .push_str(arguments);
+            }
+        }
+    }
+    #[test]
+    fn shared_reference_streams_preserve_settled_content_and_errors() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../tests/fixtures/messages_stream.json"))
+                .unwrap();
+        for case in cases {
+            let wire = case["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .cloned()
+                .map(event)
+                .collect::<String>();
+            for width in [1, 7, 64] {
+                let mut stream = MessagesStream::try_new("test".into()).unwrap();
+                let capture = Capture::default();
+                let result = wire
+                    .as_bytes()
+                    .chunks(width)
+                    .try_for_each(|chunk| stream.feed(chunk, &capture))
+                    .and_then(|()| stream.finish());
+                let label = format!("{} / {width}", case["name"]);
+                if let Some(code) = case["error"].as_str() {
+                    assert!(
+                        matches!(
+                            (&result, code),
+                            (Err(Error::Transient), "EMPTY_RESPONSE" | "STREAM_CLOSED")
+                                | (Err(Error::Adapter(_)), "MALFORMED_RESPONSE")
+                        ),
+                        "{label}: {result:?}"
+                    );
+                    continue;
+                }
+                let response = result.unwrap_or_else(|error| panic!("{label}: {error}"));
+                assert_eq!(
+                    serde_json::to_value(&response.replay.as_ref().unwrap().blocks).unwrap(),
+                    case["expected"]["blocks"],
+                    "{label}"
+                );
+                let usage = response.usage.as_ref().unwrap();
+                assert_eq!(
+                    json!({"input_tokens":usage.input_tokens,"output_tokens":usage.output_tokens,
+                    "cache_read_tokens":usage.cache_read_tokens,"cache_write_tokens":usage.cache_write_tokens}),
+                    case["expected"]["usage"],
+                    "{label}"
+                );
+                let arguments = capture.0.lock().unwrap();
+                for (index, call) in response.calls.iter().enumerate() {
+                    assert_eq!(
+                        serde_json::from_str::<Value>(&arguments[&(index as u32)]).unwrap(),
+                        call.arguments,
+                        "{label}"
+                    );
+                }
+            }
+        }
+    }
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(128))]
         #[test]
-        fn arbitrary_transport_partitions_preserve_signed_response(sizes in prop::collection::vec(1usize..64,1..24)) {
-            let wire=format!("\u{feff}: heartbeat\r\n\r\n{}",events().into_iter().map(event).collect::<String>());
+        fn arbitrary_transport_partitions_preserve_signed_response(
+            sizes in prop::collection::vec(1usize..64,1..24),
+            indices in prop::collection::btree_set(0u64..=9_007_199_254_740_991, 2),
+            early_reason in any::<bool>(), initial in any::<bool>(), extension in any::<bool>()
+        ) {
+            let indices: Vec<_> = indices.into_iter().rev().collect();
+            let mut values = events();
+            for value in &mut values {
+                if let Some(index) = value.get("index").and_then(Value::as_u64) {
+                    value["index"] = json!(indices[index as usize]);
+                }
+            }
+            if initial { values[5]["content_block"]["input"] = json!({"old":true}); }
+            if early_reason { let reason = values.remove(9); values.insert(6, reason); }
+            if extension { values.insert(0, json!({"type":"future_notice","index":42})); }
+            let wire=format!("\u{feff}: heartbeat\r\n\r\n{}",values.into_iter().map(event).collect::<String>());
             let mut stream=MessagesStream::try_new("test".into()).unwrap();
             let mut offset=0; let mut i=0;
             while offset<wire.len() {
@@ -376,6 +466,44 @@ mod tests {
             prop_assert_eq!(response.usage.as_ref().unwrap().cache_read_tokens,Some(2));
             let replay=serde_json::to_value(&response.replay).unwrap();
             prop_assert_eq!(&replay["blocks"][0]["signature"],"opaque");
+        }
+    }
+    #[test]
+    fn wire_identity_and_block_count_have_separate_bounds() {
+        let mut stream = MessagesStream::try_new("test".into()).unwrap();
+        stream
+            .feed(event(events()[0].clone()).as_bytes(), &NoModelObserver)
+            .unwrap();
+        for index in 0..1024 {
+            let start = json!({"type":"content_block_start","index":9_007_199_254_740_991u64 - index,
+                "content_block":{"type":"text","text":"a"}});
+            stream
+                .feed(event(start).as_bytes(), &NoModelObserver)
+                .unwrap();
+        }
+        assert!(matches!(
+            stream.feed(
+                event(json!({"type":"content_block_start","index":0,
+            "content_block":{"type":"text","text":"excess"}}))
+                .as_bytes(),
+                &NoModelObserver
+            ),
+            Err(Error::Adapter(_))
+        ));
+        for index in [json!(-1), json!(1.5), json!(9_007_199_254_740_992u64)] {
+            let mut stream = MessagesStream::try_new("test".into()).unwrap();
+            stream
+                .feed(event(events()[0].clone()).as_bytes(), &NoModelObserver)
+                .unwrap();
+            assert!(matches!(
+                stream.feed(
+                    event(json!({"type":"content_block_start","index":index,
+                "content_block":{"type":"text","text":"bad"}}))
+                    .as_bytes(),
+                    &NoModelObserver
+                ),
+                Err(Error::Adapter(_))
+            ));
         }
     }
     #[test]

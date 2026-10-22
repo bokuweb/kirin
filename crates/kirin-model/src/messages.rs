@@ -232,7 +232,7 @@ pub fn decode_messages_response(model: &str, value: Value) -> Result<ModelRespon
     }
     let content = value["content"]
         .as_array()
-        .filter(|v| !v.is_empty() && v.len() <= 1024)
+        .filter(|v| v.len() <= 1024)
         .ok_or_else(invalid)?;
     let mut blocks = vec![];
     let mut text = String::new();

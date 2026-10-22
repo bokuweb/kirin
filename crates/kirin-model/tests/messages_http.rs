@@ -439,3 +439,71 @@ async fn transport_failures_timeouts_and_cancellation_never_publish_partial_resp
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn shared_stream_fixtures_cross_real_http_adapter() {
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/messages_stream.json")).unwrap();
+    for case in cases {
+        let wire = case["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .cloned()
+            .map(sse)
+            .collect::<String>();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1/messages", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/messages",
+            post(move || {
+                let wire = wire.clone();
+                async move {
+                    let chunks = wire
+                        .into_bytes()
+                        .into_iter()
+                        .map(|byte| Ok::<_, Infallible>(vec![byte]));
+                    (
+                        [("content-type", "text/event-stream")],
+                        Body::from_stream(futures::stream::iter(chunks)),
+                    )
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let model = MessagesModel::try_new(
+            serde_json::from_value(json!({
+                "endpoint":endpoint,"model":"test","stream":true
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let result = model.complete(request(), CancellationToken::new()).await;
+        server.abort();
+        let label = &case["name"];
+        if let Some(code) = case["error"].as_str() {
+            assert!(
+                matches!(
+                    (&result, code),
+                    (Err(Error::Transient), "EMPTY_RESPONSE" | "STREAM_CLOSED")
+                        | (Err(Error::Adapter(_)), "MALFORMED_RESPONSE")
+                ),
+                "{label}: {result:?}"
+            );
+        } else {
+            let response = result.unwrap_or_else(|error| panic!("{label}: {error}"));
+            assert_eq!(
+                serde_json::to_value(&response.replay.as_ref().unwrap().blocks).unwrap(),
+                case["expected"]["blocks"],
+                "{label}"
+            );
+            let usage = response.usage.as_ref().unwrap();
+            assert_eq!(
+                json!({"input_tokens":usage.input_tokens,"output_tokens":usage.output_tokens,
+                "cache_read_tokens":usage.cache_read_tokens,"cache_write_tokens":usage.cache_write_tokens}),
+                case["expected"]["usage"],
+                "{label}"
+            );
+        }
+    }
+}
