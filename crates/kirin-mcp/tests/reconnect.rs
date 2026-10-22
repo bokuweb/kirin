@@ -46,7 +46,10 @@ struct Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::default();
-        info.capabilities = ServerCapabilities::builder().enable_tools().build();
+        info.capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .build();
         info.instructions = Some(format!("guidance-{}", self.generation));
         info
     }
@@ -80,6 +83,46 @@ impl ServerHandler for Server {
     ) -> Result<CallToolResponse, ErrorData> {
         Ok(CallToolResult::structured(json!({"value":self.generation})).into())
     }
+    async fn list_resources(
+        &self,
+        params: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        Ok(serde_json::from_value(self.resource_page(params, false)?).unwrap())
+    }
+    async fn list_resource_templates(
+        &self,
+        params: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        Ok(serde_json::from_value(self.resource_page(params, true)?).unwrap())
+    }
+}
+impl Server {
+    fn resource_page(
+        &self,
+        params: Option<PaginatedRequestParams>,
+        templates: bool,
+    ) -> Result<serde_json::Value, ErrorData> {
+        let cursor = params.and_then(|params| params.cursor);
+        let next = format!("generation-{}-next", self.generation);
+        if cursor.as_ref().is_some_and(|cursor| cursor != &next) {
+            return Err(ErrorData::invalid_params(
+                "cursor belongs to another session",
+                None,
+            ));
+        }
+        let name = format!("generation-{}", self.generation);
+        let mut data = if templates {
+            json!({"resourceTemplates":[{"uriTemplate":"note://{id}","name":name}]})
+        } else {
+            json!({"resources":[{"uri":"note://item","name":name}]})
+        };
+        if cursor.is_none() {
+            data["nextCursor"] = json!(next);
+        }
+        Ok(data)
+    }
 }
 struct Fixture {
     url: String,
@@ -101,6 +144,8 @@ struct Pause {
     release: tokio::sync::Notify,
     initializes: AtomicUsize,
     body: AtomicBool,
+    cursor_only: AtomicBool,
+    resource_requests: AtomicUsize,
 }
 impl Fixture {
     async fn start() -> Self {
@@ -152,14 +197,25 @@ impl Fixture {
                             }
                             let (parts, body) = request.into_parts();
                             let bytes = axum::body::to_bytes(body, 1_000_000).await.unwrap();
-                            let method = serde_json::from_slice::<serde_json::Value>(&bytes)
-                                .ok()
+                            let message = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+                            let method = message
+                                .as_ref()
                                 .and_then(|value| value["method"].as_str().map(str::to_owned));
+                            if matches!(
+                                method.as_deref(),
+                                Some("resources/list" | "resources/templates/list")
+                            ) {
+                                pause.resource_requests.fetch_add(1, Ordering::SeqCst);
+                            }
                             if method.as_deref() == Some("initialize") {
                                 pause.initializes.fetch_add(1, Ordering::SeqCst);
                             }
                             let paused = method.is_some()
-                                && *pause.method.lock().unwrap() == method.as_deref();
+                                && *pause.method.lock().unwrap() == method.as_deref()
+                                && (!pause.cursor_only.load(Ordering::SeqCst)
+                                    || message.as_ref().is_some_and(|value| {
+                                        value["params"]["cursor"].is_string()
+                                    }));
                             if paused {
                                 pause.entered.notify_one();
                                 if pause.body.load(Ordering::SeqCst) {
@@ -333,6 +389,60 @@ async fn server_policy_override_is_isolated_and_unspecified_servers_keep_default
     assert_eq!(fixed.calls.load(Ordering::SeqCst), 1);
     assert_eq!(recovering.calls.load(Ordering::SeqCst), 1);
     hub.close().await;
+}
+
+#[tokio::test]
+async fn interrupted_resource_pagination_never_continues_on_a_replacement_session() {
+    for (tool, method, key) in [
+        ("list_mcp_resources", "resources/list", "resources"),
+        (
+            "list_mcp_resource_templates",
+            "resources/templates/list",
+            "resourceTemplates",
+        ),
+    ] {
+        let fixture = Fixture::start().await;
+        let hub = McpTools::connect_with_policy(
+            vec![fixture.connection()],
+            ReconnectPolicy::try_new(true, 1, 100, 3).unwrap(),
+        )
+        .await
+        .unwrap();
+        *fixture.pause.method.lock().unwrap() = Some(method);
+        fixture.pause.cursor_only.store(true, Ordering::SeqCst);
+        let query = ToolCall::try_call("resources", tool, json!({"server":"server"})).unwrap();
+        let interrupt = async {
+            tokio::time::timeout(Duration::from_secs(5), fixture.pause.entered.notified())
+                .await
+                .expect("second resource page did not reach the gate");
+            fail_call(&hub, &fixture).await;
+            await_generation(&hub, 2).await;
+            *fixture.pause.method.lock().unwrap() = None;
+            fixture.pause.release.notify_one();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(hub.execute(&query, CancellationToken::new()), interrupt)
+        })
+        .await
+        .expect("interrupted pagination stalled");
+        assert!(result.is_err(), "partial old-session pages became success");
+        assert_eq!(
+            fixture.pause.resource_requests.load(Ordering::SeqCst),
+            2,
+            "an interrupted request continued or replayed on a fresh session"
+        );
+        let fresh = hub
+            .execute(&query, CancellationToken::new())
+            .await
+            .unwrap()
+            .data();
+        let items = fresh[key].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|item| item["name"] == "generation-2"));
+        assert!(fresh.get("nextCursor").is_none());
+        assert_eq!(fixture.pause.resource_requests.load(Ordering::SeqCst), 4);
+        hub.close().await;
+    }
 }
 
 #[tokio::test]

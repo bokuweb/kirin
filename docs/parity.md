@@ -17,8 +17,8 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Area | Current evidence | Remaining acceptance work |
 | --- | --- | --- |
 | MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI | Optional background startup, configuration reload and shared cross-implementation scenarios |
-| MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection | Shared cross-implementation scenarios; resource and template pagination boundary coverage; transport disconnect scenarios |
-| MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; malformed pages never publish a partial generation; failed recovery discovery preserves the last complete snapshot | Generated pagination graphs and shared cross-implementation scenarios |
+| MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection; exact resource/template page and aggregate item boundaries; interrupted HTTP pagination fails without replay across sessions | Shared cross-implementation scenarios and remaining read/disconnect interleavings |
+| MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; independent resource/template pagination graph PBT; malformed pages never publish a partial generation; failed recovery discovery preserves the last complete snapshot | Generated tool pagination graphs and shared cross-implementation scenarios |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh | Connection reload and multi-scope instruction visibility conformance |
 | MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery | Interactive protocol outcomes and shared conformance; no blanket claim of support for every MCP extension |
 | Skills discovery/loading | Local `SKILL.md`, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics | Shared conformance, cwd-aware async provider lookups and completed collection caching |
@@ -71,6 +71,18 @@ without opening a replacement when closure is unconfirmed. An independent retry
 budget property checks 128 histories of 1–127 failed/brief/stable outcomes after
 every command, including disabled and terminal states. This property exercises the
 supervisor's budget component; it does not claim end-to-end process lifecycle PBT.
+
+Resource pagination has a separate independent graph model, exercised against
+real duplex MCP servers for both resources and URI templates. It generates 96
+graphs of 1–70 nodes with opaque Unicode cursors, termination, cycles, broken or
+missing pages, empty pages and explicit single-page requests. The model compares
+the exact wire traversal, item order, continuation cursor and success/failure;
+failed traversals cannot return partial success. Deterministic cases cover 63/64/65
+pages and 2048/2049 aggregate items. Real HTTP tests pause the second page, force
+connection recovery, and prove that the interrupted request fails without replay
+or cursor forwarding to the replacement session. A subsequent explicit request
+collects only the new session's pages. These are adapter-specific scenarios, not
+shared cross-implementation conformance tests.
 
 MCP names retain Kirin's existing clean `namespace__tool` spelling for persisted-call
 compatibility. Lossy normalization adds a hash of the JSON identity pair; the
