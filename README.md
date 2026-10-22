@@ -219,11 +219,28 @@ paths, additional slash tokens and shell expressions remain literal text. A bare
 `/name` is valid. Ordinary `prompt` values, including `/name` text, stay literal.
 `--skill-command` requires `--session` and conflicts with `--input`; approval and
 local-tool resumes continue to use invocation JSON without a new prompt or command.
-Portable substitutions, stacked command aliases and helper execution are not provided
-by this command parser.
+Stacked commands, aliases and helper execution are not provided by this command parser.
 Library hosts can parse with `kirin_skills::SkillCommand::try_new`: its private
 fields admit only commands within 1,000,000 bytes with a valid skill slug. Read-only
 accessors expose the name, literal arguments and original input.
+
+Active skill bodies can use `${KIRIN_SKILL_DIR}` and `${KIRIN_SESSION_ID}`;
+`${HERMES_SKILL_DIR}` and `${HERMES_SESSION_ID}` are equivalent aliases. The directory
+is the verified canonical bundle directory, or the containing directory for a direct
+`.md` file. The session comes from the current validated scope, including on resume
+and budget finalization. For example, `Read ${KIRIN_SKILL_DIR}/references/guide.md`
+renders the resource base when the skill is activated. Expansion provides text to
+the model; it does not read a reference or execute a script.
+
+Substitution runs once over the original body. Unknown tokens, unavailable directory
+values, user arguments and shell snippets remain literal. Replacement values are
+never rescanned. The source body and original user message are preserved. Library
+sources can set `ActiveSkillData.resource_directory` to a validated absolute path,
+or leave it `None`; filesystem sources verify it before loading. Construction and
+deserialization bound the directory to 32,768 bytes and the rendered body to
+1,000,000 bytes for any valid session. Moving a filesystem package that uses a
+directory token changes its identity, so an active checkpoint cannot silently adopt
+a different resource base.
 
 `RunResult.termination` distinguishes `final_response`, `approval_pending`,
 `local_tool_pending`, `budget_exhausted`, `no_progress`, `cancelled` and `fatal_error`.

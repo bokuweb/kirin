@@ -930,6 +930,7 @@ async fn skills_load_progressively_and_changed_active_packages_require_reactivat
         fn activate(&self, name: &str) -> Result<ActiveSkill> {
             assert_eq!(name, "research");
             ActiveSkill::try_new(ActiveSkillData {
+                resource_directory: None,
                 info: self.info(),
                 instructions: "PRIVATE_SKILL_BODY".into(),
                 allowed_tools: vec!["read".into()],
@@ -1061,6 +1062,7 @@ impl SkillSource for PolicySkills {
     fn activate(&self, _: &str) -> Result<ActiveSkill> {
         self.loads.fetch_add(1, Ordering::SeqCst);
         ActiveSkill::try_new(ActiveSkillData {
+            resource_directory: None,
             info: self.info(),
             instructions: "PRIVATE_POLICY_BODY".into(),
             allowed_tools: vec![],

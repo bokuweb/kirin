@@ -33,10 +33,13 @@ struct Fixture {
 }
 impl Fixture {
     fn new(model_invocable: bool, user_invocable: bool) -> Self {
+        Self::with_body(model_invocable, user_invocable, "RESEARCH_BODY")
+    }
+    fn with_body(model_invocable: bool, user_invocable: bool, body: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("skills");
         fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("research.md"), format!("---\nname: research\ndescription: Research\ndisable-model-invocation: {}\nuser-invocable: {user_invocable}\n---\nRESEARCH_BODY", !model_invocable)).unwrap();
+        fs::write(root.join("research.md"), format!("---\nname: research\ndescription: Research\ndisable-model-invocation: {}\nuser-invocable: {user_invocable}\n---\n{body}", !model_invocable)).unwrap();
         let skills = Arc::new(SkillRegistry::discover(&[root]).unwrap());
         let store = Arc::new(FileStore::try_new(directory.path().join("state")).unwrap());
         let model = Arc::new(RecordingModel::default());
@@ -198,6 +201,52 @@ async fn http_accepts_commands_and_rejects_ambiguous_input() {
             .contains("RESEARCH_BODY")
     );
     task.abort();
+}
+
+#[tokio::test]
+async fn templates_follow_the_current_session_across_activation_and_resume() {
+    let body = "DIR=${KIRIN_SKILL_DIR}|${HERMES_SKILL_DIR}\nSESSION=${KIRIN_SESSION_ID}|${HERMES_SESSION_ID}\n$ARGUMENTS !`touch sentinel`";
+    let f = Fixture::with_body(false, true, body);
+    let root = fs::canonicalize(f._directory.path().join("skills")).unwrap();
+    let mut identities = vec![];
+    let mut contexts = vec![];
+    for (session, activate) in [("first", true), ("second", true), ("first", false)] {
+        let fields = if activate {
+            json!({"session":session,"skill_command":"/research ${KIRIN_SESSION_ID}"})
+        } else {
+            json!({"session":session})
+        };
+        f.runtime
+            .invoke(
+                serde_json::from_value(fields).unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let key = Scope::try_new(ScopeData {
+            principal: "alice".into(),
+            tenant: "team".into(),
+            session: session.into(),
+        })
+        .unwrap()
+        .key()
+        .unwrap();
+        let cp = f.store.load(&key).await.unwrap().unwrap();
+        identities.push(cp.active_skills["research"].clone());
+        contexts.push(cp.context_digest.clone());
+        assert!(
+            matches!(&cp.messages[0], Message::User { text } if text == "/research ${KIRIN_SESSION_ID}")
+        );
+        assert_eq!(cp.skill_origins["research"], SkillOrigin::User);
+        let requests = f.model.0.lock().unwrap();
+        let system = &requests.last().unwrap().system;
+        assert!(system.contains(&format!("DIR={0}|{0}", root.display())));
+        assert!(system.contains(&format!("SESSION={session}|{session}")));
+        assert!(system.contains("$ARGUMENTS !`touch sentinel`"));
+    }
+    assert!(identities.windows(2).all(|pair| pair[0] == pair[1]));
+    assert_ne!(contexts[0], contexts[1]);
+    assert_eq!(contexts[0], contexts[2]);
 }
 
 proptest! {

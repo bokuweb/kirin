@@ -1,7 +1,11 @@
 use kirin_core::*;
 use kirin_mcp::{Connection, McpTools};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs};
+use std::{
+    collections::BTreeMap,
+    fs,
+    sync::{Arc, Mutex},
+};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
@@ -12,23 +16,34 @@ async fn executable_and_mcp_share_literal_skill_commands_and_policy_checks() {
 }
 
 async fn executable_scenario() {
+    let systems = Arc::new(Mutex::new(Vec::<String>::new()));
+    let received = systems.clone();
     let app = axum::Router::new().route(
         "/chat",
-        axum::routing::post(|axum::Json(request): axum::Json<Value>| async move {
-            assert!(
-                request["messages"][0]["content"]
-                    .as_str()
+        axum::routing::post(move |axum::Json(request): axum::Json<Value>| {
+            let received = received.clone();
+            async move {
+                received.lock().unwrap().push(
+                    request["messages"][0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                );
+                assert!(
+                    request["messages"][0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("RESEARCH_BODY")
+                );
+                let prompt = request["messages"]
+                    .as_array()
                     .unwrap()
-                    .contains("RESEARCH_BODY")
-            );
-            let prompt = request["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|message| message["role"] == "user")
-                .unwrap()["content"]
-                .clone();
-            axum::Json(json!({"choices":[{"message":{"content":prompt}}]}))
+                    .iter()
+                    .find(|message| message["role"] == "user")
+                    .unwrap()["content"]
+                    .clone();
+                axum::Json(json!({"choices":[{"message":{"content":prompt}}]}))
+            }
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -36,9 +51,10 @@ async fn executable_scenario() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("skills");
+    let sentinel = dir.path().join("shell-must-not-run");
     fs::create_dir_all(&root).unwrap();
     for (name, user) in [("research", true), ("private", false)] {
-        fs::write(root.join(format!("{name}.md")), format!("---\nname: {name}\ndescription: Research\ndisable-model-invocation: true\nuser-invocable: {user}\n---\nRESEARCH_BODY")).unwrap();
+        fs::write(root.join(format!("{name}.md")), format!("---\nname: {name}\ndescription: Research\ndisable-model-invocation: true\nuser-invocable: {user}\n---\nRESEARCH_BODY\nDIR=${{HERMES_SKILL_DIR}}\nSESSION=${{HERMES_SESSION_ID}}\n!`touch {}`", sentinel.display())).unwrap();
     }
     let config = dir.path().join("config.json");
     fs::write(&config, serde_json::to_vec(&json!({
@@ -130,4 +146,16 @@ async fn executable_scenario() {
     }
     hub.close().await;
     server.abort();
+    let systems = systems.lock().unwrap();
+    assert_eq!(systems.len(), 2);
+    assert!(systems[0].contains("SESSION=cli"));
+    assert!(systems[1].contains("SESSION=mcp"));
+    for system in systems.iter() {
+        assert!(system.contains(&format!(
+            "DIR={}",
+            fs::canonicalize(&root).unwrap().display()
+        )));
+        assert!(system.contains(&format!("!`touch {}`", sentinel.display())));
+    }
+    assert!(!sentinel.exists());
 }

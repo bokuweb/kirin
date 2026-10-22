@@ -66,6 +66,7 @@ fn path(scope: u8) -> SkillLayer {
 fn definition(order: u64, model: bool, user: bool) -> ActiveSkill {
     let body = format!("body {order}");
     ActiveSkill::try_new(ActiveSkillData {
+        resource_directory: None,
         info: SkillInfo::try_new(SkillInfoData {
             name: "research".into(),
             description: "Research".into(),

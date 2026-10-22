@@ -88,6 +88,7 @@ impl SkillSource for Skills {
         self.loads.fetch_add(1, Ordering::SeqCst);
         self.gate(3).await;
         ActiveSkill::try_new(ActiveSkillData {
+            resource_directory: None,
             info: self.info(),
             instructions: "ASYNC_BODY".into(),
             allowed_tools: vec![],

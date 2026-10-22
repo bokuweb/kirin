@@ -11,6 +11,7 @@ fn layer(path: &[&str]) -> SkillLayer {
 }
 fn definition(body: &str, model: bool) -> ActiveSkill {
     ActiveSkill::try_new(ActiveSkillData {
+        resource_directory: None,
         info: SkillInfo::try_new(SkillInfoData {
             name: "research".into(),
             description: "Research".into(),

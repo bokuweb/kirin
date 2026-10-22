@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 fn skill(body: &str, model: bool) -> ActiveSkill {
     ActiveSkill::try_new(ActiveSkillData {
+        resource_directory: None,
         info: SkillInfo::try_new(SkillInfoData {
             name: "research".into(),
             description: "Research".into(),

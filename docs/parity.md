@@ -10,8 +10,10 @@ Reference snapshots inspected:
 - [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/tree/687f282e8625c6b8d11ff58211a90524be2e4317), commit `687f282e8625c6b8d11ff58211a90524be2e4317`.
 - [Hermes Agent](https://github.com/NousResearch/hermes-agent/tree/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734), commit `dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734`.
 
-Reference behavior comes from upstream documentation and source inspection. No
-reference implementation was executed against a shared conformance suite yet.
+Reference behavior comes from upstream documentation and source inspection. Eight
+shared fixtures have also been executed against the pinned Hermes pure template
+substitution function and Kirin. This limited comparison does not establish harness
+conformance; the remaining areas have no shared reference execution evidence yet.
 The inventory below is incomplete until the remaining subsystem review is done.
 
 | Area | Current evidence | Remaining acceptance work |
@@ -24,7 +26,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skills discovery/loading | Local `SKILL.md` bundles and direct `.md` files, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration | Shared conformance, shipped remote providers and richer discovery diagnostics |
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests; explicit user commands through CLI, HTTP and MCP with rejection atomicity and independent 48-history filesystem-backed PBT | Shared cross-implementation conformance; interactive terminal integration; scoped provider ownership has validation and deterministic interleaving coverage |
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT; ranked default discovery in library/CLI, independent 96-history six-source PBT and real executable precedence/isolation tests; automatic cwd-aware local filesystem provider with bounded project LRU, registration-owned observation, independent 96-history remount PBT and controlled cancellation/concurrency tests | Shared watcher scenarios and non-macOS execution; richer provider diagnostics; current-body loading semantics differ because active package hashes require reactivation |
-| Skill invocation and portability | Paths and references are scoped to the package; validated exact `/name` commands with literal arguments, persisted user origins and executable CLI/MCP tests | Stacked commands and aliases, portable path/argument substitutions, helper script execution through approved adapters |
+| Skill invocation and portability | Paths and references are scoped to the package; validated exact `/name` commands with literal arguments, persisted user origins and executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, independent token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage | Stacked commands and aliases, argument substitutions, helper script execution through approved adapters |
 | Skill distribution | Ranked project/user/custom/bundle filesystem discovery; embedded skills and arbitrary provider/source registration APIs | Shipped remote provider adapters, installation/update/removal, provenance and trust controls; Hermes installation mechanisms still need a detailed comparison |
 | Models | Chat Completions text/function adapter and local HTTP wire tests | Streaming events, rich content, additional provider protocols, token accounting and cancellation conformance |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
@@ -359,7 +361,30 @@ outside this invocation-state oracle; the discovered repeated-command seed is re
 HTTP and executable CLI/MCP tests
 exercise the shipped boundaries, including MCP schema advertisement. This is not
 shared reference conformance: Hermes command slugging, aliases, stacked skill loads,
-preprocessing and directory/script guidance remain separate acceptance work.
+argument substitution and inline helpers remain separate acceptance work.
+
+Active skill bodies now expand `${KIRIN_SKILL_DIR}` and `${KIRIN_SESSION_ID}`, with
+the Hermes names supported as aliases. Filesystem sources supply a canonical
+resource base for bundles and direct `.md` files; other sources may omit it.
+Unavailable directory values remain literal. Values come from the verified source
+and current validated session, with no environment lookup, shell execution or
+recursive expansion. The source body and user arguments stay unchanged. Validated
+construction and deserialization reject invalid bases and expansion beyond the
+instruction limit, reserving the maximum valid session length. Directory-dependent
+filesystem identities include their base, preventing resume from silently changing
+the rendered path after relocation; location-independent packages retain their
+existing identity.
+
+The token-stream PBT uses an independent concatenation oracle. Host tests check
+session isolation and filesystem-backed resume, while engine tests cover model
+activation and budget finalization. Executable CLI/MCP tests observe rendered model
+requests and check that inline shell text creates no file. Eight fixtures for the
+shared Hermes variable names additionally compare literal, unavailable, repeated,
+nested, Unicode and nonrecursive cases with the actual pinned reference function.
+`python3 scripts/check_skill_template_reference.py /path/to/agent/skill_preprocessing.py`
+verifies the source digest and executes only its pure substitution definitions.
+The same fixture file is exercised by the Rust suite. This is conformance for that
+small function only; it does not cover the rest of preprocessing or either harness.
 
 - [MCP resources](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-resources/README.md): explicit scoped access, pagination, canonical binary and model projection.
 - [MCP client](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-client/README.md): instructions, transport and lifecycle.
@@ -369,3 +394,4 @@ preprocessing and directory/script guidance remain separate acceptance work.
 - [Harness architecture](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/docs/architecture.md): composition and subsystem inventory.
 - [Hermes skills](https://github.com/NousResearch/hermes-agent/blob/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734/website/docs/developer-guide/creating-skills.md): package portability and skill lifecycle.
 - [Hermes skill commands](https://github.com/NousResearch/hermes-agent/blob/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734/agent/skill_commands.py): explicit user invocation, literal instruction payloads, stacked commands and preprocessing boundary.
+- [Hermes skill preprocessing](https://github.com/NousResearch/hermes-agent/blob/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734/agent/skill_preprocessing.py): literal directory/session substitution and separately gated inline helpers.

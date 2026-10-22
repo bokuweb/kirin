@@ -1,0 +1,10 @@
+[
+  {"content":"Path ${HERMES_SKILL_DIR}/scripts/run.py","directory":"/skills/research","session":"run-1","expected":"Path /skills/research/scripts/run.py"},
+  {"content":"Session ${HERMES_SESSION_ID}","directory":null,"session":"run-2","expected":"Session run-2"},
+  {"content":"Missing ${HERMES_SKILL_DIR}; known ${HERMES_SESSION_ID}","directory":null,"session":"run-3","expected":"Missing ${HERMES_SKILL_DIR}; known run-3"},
+  {"content":"${HERMES_SKILL_DIR}|${HERMES_SKILL_DIR}|${HERMES_SESSION_ID}","directory":"/skills/日本語 spaces","session":"会話-4","expected":"/skills/日本語 spaces|/skills/日本語 spaces|会話-4"},
+  {"content":"${HOME} $ARGUMENTS !`touch sentinel` ${HERMES_SESSION_ID","directory":"/skills/research","session":"run-5","expected":"${HOME} $ARGUMENTS !`touch sentinel` ${HERMES_SESSION_ID"},
+  {"content":"${HERMES_SKILL_DIR}|${HERMES_SESSION_ID}","directory":"/skills/${HERMES_SESSION_ID}","session":"${HERMES_SKILL_DIR}","expected":"/skills/${HERMES_SESSION_ID}|${HERMES_SKILL_DIR}"},
+  {"content":"${unknown${HERMES_SESSION_ID}}","directory":null,"session":"run-7","expected":"${unknownrun-7}"},
+  {"content":"$$${HERMES_SESSION_ID}\n${HERMES_SKILL_DIR}\n${UNKNOWN}","directory":"/skills/research","session":"run-8","expected":"$$run-8\n/skills/research\n${UNKNOWN}"}
+]

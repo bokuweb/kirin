@@ -606,6 +606,9 @@ impl SkillInfo {
 pub struct ActiveSkillData {
     pub info: SkillInfo,
     pub instructions: String,
+    /// Verified absolute resource base supplied by the source, absent for remote/embedded skills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_directory: Option<String>,
     pub allowed_tools: Vec<String>,
     pub references: Vec<String>,
 }
@@ -1031,6 +1034,7 @@ impl Validate for SkillInfoData {
 impl Validate for ActiveSkillData {
     fn check(&self) -> Result<()> {
         self.info.validate()?;
+        crate::skill_templates::validate(self)?;
         invalid_if(
             self.instructions.trim().is_empty()
                 || self

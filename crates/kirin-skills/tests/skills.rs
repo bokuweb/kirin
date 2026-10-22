@@ -234,6 +234,7 @@ fn wrong_surface_is_rejected_before_the_body_loader_and_stale_selection_fails() 
                 info.name = "other".into();
             }
             ActiveSkill::try_new(ActiveSkillData {
+                resource_directory: None,
                 info: SkillInfo::try_new(info)?,
                 instructions: "Body".into(),
                 allowed_tools: vec![],

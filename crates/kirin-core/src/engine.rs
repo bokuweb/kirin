@@ -41,6 +41,7 @@ impl<'a> Engine<'a> {
 
 struct RunState {
     cp: CheckpointData,
+    scope: Scope,
     key: String,
     progress: ProgressData,
     deadline: Instant,
@@ -85,6 +86,7 @@ impl Engine<'_> {
         cp = Checkpoint::try_new(cp_data)?;
         let mut s = RunState {
             cp: std::mem::take(&mut cp).into_data(),
+            scope: input.scope.clone(),
             key,
             progress: ProgressData::default(),
             deadline,
@@ -536,7 +538,9 @@ impl Engine<'_> {
         for skill in s.active.values() {
             text.push_str(&format!(
                 "\nActive skill {}:\n{}\nAvailable references: {:?}\n",
-                skill.info.name, skill.instructions, skill.references
+                skill.info.name,
+                skill.render_instructions(&s.scope),
+                skill.references
             ));
         }
         Ok(text)

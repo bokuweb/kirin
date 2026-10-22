@@ -2,6 +2,7 @@
 mod context;
 mod engine;
 mod schema;
+mod skill_templates;
 mod types;
 pub use context::*;
 pub use engine::*;

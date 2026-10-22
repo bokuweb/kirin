@@ -160,12 +160,19 @@ impl Entry {
         let mut refs = BTreeMap::new();
         references(&directory.join("references"), &directory, 0, &mut refs)?;
         let source_digest = digest(&source);
-        let package_digest = digest(serde_json::to_vec(&(
+        let mut package_digest = digest(serde_json::to_vec(&(
             &source_digest,
             refs.iter()
                 .map(|(n, r)| (n, &r.digest))
                 .collect::<BTreeMap<_, _>>(),
         ))?);
+        // Resource-base expansion changes the effective body when a package moves.
+        // Keep source-only identity for packages that do not observe their location.
+        if parsed.instructions.contains("${KIRIN_SKILL_DIR}")
+            || parsed.instructions.contains("${HERMES_SKILL_DIR}")
+        {
+            package_digest = digest(serde_json::to_vec(&(&package_digest, &directory))?);
+        }
         let info = SkillInfo::try_new(SkillInfoData {
             name: parsed.name,
             description: parsed.description,
@@ -383,6 +390,12 @@ impl SkillSource for SkillRegistry {
         ActiveSkill::try_new(ActiveSkillData {
             info: e.info.clone(),
             instructions: parsed.instructions,
+            resource_directory: Some(
+                e.directory
+                    .to_str()
+                    .ok_or_else(|| Error::Invalid("skill directory UTF-8".into()))?
+                    .to_owned(),
+            ),
             allowed_tools: parsed.allowed_tools,
             references: e.references.keys().cloned().collect(),
         })
