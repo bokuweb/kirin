@@ -17,7 +17,7 @@ impl ServerHandler for AgentServer {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> std::result::Result<ListToolsResult, ErrorData> {
-        let schema = json!({"type":"object","properties":{"session":{"type":"string"},"prompt":{"type":["string","null"]},"skill_command":{"type":["string","null"],"description":"Explicit /name invocation with literal arguments; mutually exclusive with prompt."},"approved":{"type":"array","items":{"type":"string"}},"rejected":{"type":"array","items":{"type":"string"}},"skills":{"type":"array","items":{"type":"string"}},"deactivate_skills":{"type":"array","items":{"type":"string"}},"local_result":{"type":["object","null"]}},"required":["session"],"additionalProperties":false});
+        let schema = json!({"type":"object","properties":{"session":{"type":"string"},"prompt":{"type":["string","null"]},"skill_command":{"type":["string","null"],"description":"Up to five leading skill commands with case/underscore aliases and literal instructions; mutually exclusive with prompt."},"approved":{"type":"array","items":{"type":"string"}},"rejected":{"type":"array","items":{"type":"string"}},"skills":{"type":"array","items":{"type":"string"}},"deactivate_skills":{"type":"array","items":{"type":"string"}},"local_result":{"type":["object","null"]}},"required":["session"],"additionalProperties":false});
         Ok(ListToolsResult {
             tools: vec![Tool::new(
                 "kirin_run",

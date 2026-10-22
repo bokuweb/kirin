@@ -33,7 +33,7 @@ async fn executable_scenario() {
                     request["messages"][0]["content"]
                         .as_str()
                         .unwrap()
-                        .contains("RESEARCH_BODY")
+                        .contains("research_BODY")
                 );
                 let prompt = request["messages"]
                     .as_array()
@@ -53,8 +53,8 @@ async fn executable_scenario() {
     let root = dir.path().join("skills");
     let sentinel = dir.path().join("shell-must-not-run");
     fs::create_dir_all(&root).unwrap();
-    for (name, user) in [("research", true), ("private", false)] {
-        fs::write(root.join(format!("{name}.md")), format!("---\nname: {name}\ndescription: Research\ndisable-model-invocation: true\nuser-invocable: {user}\n---\nRESEARCH_BODY\nDIR=${{HERMES_SKILL_DIR}}\nSESSION=${{HERMES_SESSION_ID}}\n!`touch {}`", sentinel.display())).unwrap();
+    for (name, user) in [("research", true), ("review", true), ("private", false)] {
+        fs::write(root.join(format!("{name}.md")), format!("---\nname: {name}\ndescription: Research\ndisable-model-invocation: true\nuser-invocable: {user}\n---\n{name}_BODY\nDIR=${{HERMES_SKILL_DIR}}\nSESSION=${{HERMES_SESSION_ID}}\n!`touch {}`", sentinel.display())).unwrap();
     }
     let config = dir.path().join("config.json");
     fs::write(&config, serde_json::to_vec(&json!({
@@ -62,7 +62,7 @@ async fn executable_scenario() {
         "model":{"endpoint":format!("http://{address}/chat"),"model":"test"},
         "state_dir":dir.path().join("state"),"skill_roots":[root],"include_default_skill_roots":false
     })).unwrap()).unwrap();
-    let text = "/research 日本語 \"two words\" $(touch nope)\n/other";
+    let text = "/RESEARCH /Review 日本語 \"two words\" $(touch nope)\n/other";
     let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"))
         .args(["run", "--config"])
         .arg(&config)
@@ -151,6 +151,8 @@ async fn executable_scenario() {
     assert!(systems[0].contains("SESSION=cli"));
     assert!(systems[1].contains("SESSION=mcp"));
     for system in systems.iter() {
+        assert!(system.contains("review_BODY"));
+        assert!(!system.contains("private_BODY"));
         assert!(system.contains(&format!(
             "DIR={}",
             fs::canonicalize(&root).unwrap().display()

@@ -1,0 +1,114 @@
+[
+  {
+    "text": "/RESEARCH /Write_Notes 日本語",
+    "names": [
+      "research",
+      "write-notes"
+    ],
+    "instruction": "日本語"
+  },
+  {
+    "text": "/research /review /review tail",
+    "names": [
+      "research",
+      "review"
+    ],
+    "instruction": "/review tail"
+  },
+  {
+    "text": "/research /missing /review tail",
+    "names": [
+      "research"
+    ],
+    "instruction": "/missing /review tail"
+  },
+  {
+    "text": "/research /private /review",
+    "names": [
+      "research"
+    ],
+    "instruction": "/private /review"
+  },
+  {
+    "text": "/research /research /review tail",
+    "names": [
+      "research",
+      "review"
+    ],
+    "instruction": "tail"
+  },
+  {
+    "text": "/research //REVIEW tail",
+    "names": [
+      "research",
+      "review"
+    ],
+    "instruction": "tail"
+  },
+  {
+    "text": "/research /review /write-notes /four /five /six tail",
+    "names": [
+      "research",
+      "review",
+      "write-notes",
+      "four",
+      "five"
+    ],
+    "instruction": "/six tail"
+  },
+  {
+    "text": "/research /research /review /four /five /six",
+    "names": [
+      "research",
+      "review",
+      "four",
+      "five"
+    ],
+    "instruction": "/six"
+  },
+  {
+    "text": "/research\n /review\t !`touch sentinel` $ARGUMENTS  ",
+    "names": [
+      "research",
+      "review"
+    ],
+    "instruction": "!`touch sentinel` $ARGUMENTS"
+  },
+  {
+    "text": "/research   ",
+    "names": [
+      "research"
+    ],
+    "instruction": ""
+  },
+  {
+    "text": "/research literal /review",
+    "names": [
+      "research"
+    ],
+    "instruction": "literal /review"
+  },
+  {
+    "text": "/research /",
+    "names": [
+      "research"
+    ],
+    "instruction": "/"
+  },
+  {
+    "text": "/research /review /REVIEW /six",
+    "names": [
+      "research",
+      "review"
+    ],
+    "instruction": "/REVIEW /six"
+  },
+  {
+    "text": "/research\u001c/review\u001f tail\u001e",
+    "names": [
+      "research",
+      "review"
+    ],
+    "instruction": "tail"
+  }
+]

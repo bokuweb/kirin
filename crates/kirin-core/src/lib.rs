@@ -2,11 +2,13 @@
 mod context;
 mod engine;
 mod schema;
+mod skill_commands;
 mod skill_templates;
 mod types;
 pub use context::*;
 pub use engine::*;
 pub use schema::*;
+pub use skill_commands::*;
 pub use types::*;
 
 /// Validated instances expose read-only data. Alter a DTO and validate again.

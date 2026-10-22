@@ -713,6 +713,9 @@ pub struct RunInputData {
     pub scope: Scope,
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Explicit user command, resolved against refreshed metadata before persistence.
+    #[serde(default)]
+    pub skill_command: Option<crate::SkillCommand>,
     #[serde(default)]
     pub approved: BTreeSet<String>,
     #[serde(default)]
@@ -730,6 +733,7 @@ impl RunInput {
         Self::try_new(RunInputData {
             scope,
             prompt: Some(prompt.into()),
+            skill_command: None,
             approved: BTreeSet::new(),
             rejected: BTreeSet::new(),
             local_result: None,
@@ -1063,9 +1067,11 @@ impl Validate for RunInputData {
     fn check(&self) -> Result<()> {
         self.scope.validate()?;
         invalid_if(
-            self.prompt
-                .as_ref()
-                .is_some_and(|p| p.trim().is_empty() || p.len() > 1_000_000)
+            (self.prompt.is_some() && self.skill_command.is_some())
+                || self
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|p| p.trim().is_empty() || p.len() > 1_000_000)
                 || self
                     .approved
                     .iter()

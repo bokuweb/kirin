@@ -34,7 +34,7 @@ enum Command {
         /// Session for a direct skill command.
         #[arg(long, requires = "skill_command")]
         session: Option<String>,
-        /// Invoke /name with literal arguments instead of reading invocation JSON.
+        /// Invoke up to five leading /name commands with literal instructions.
         #[arg(long, requires = "session")]
         skill_command: Option<String>,
     },

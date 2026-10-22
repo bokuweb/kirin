@@ -211,18 +211,29 @@ kirin run --config examples/config.json --session research-1 \
 ```
 
 CLI JSON, authenticated HTTP and the `kirin_run` MCP tool share this boundary.
-`skill_command` selects one exact lowercase skill name with user invocation permission,
-alongside any names in `skills`. Unknown or forbidden skills, selection/deactivation
-conflicts and simultaneous `prompt` input are rejected before checkpoint writes.
-The command and its arguments are stored verbatim as the user message; quotes,
-paths, additional slash tokens and shell expressions remain literal text. A bare
+`skill_command` selects up to five leading known skill commands with user invocation
+permission, alongside any names in `skills`. Command names accept ASCII case aliases
+and `_` for `-`: `/RESEARCH /write_notes Summarize this issue.` selects `research`
+and `write-notes`. Resolution uses the refreshed catalog inside the engine, under
+the run's existing deadline and cancellation boundary.
+
+An unknown or forbidden first command is rejected. Unknown, forbidden or repeated
+extra commands end the stack and leave the rest as the instruction. A repeat of the
+first command can consume one extra slot, but each skill body is selected once.
+Selection/deactivation conflicts and simultaneous `prompt` input are rejected before
+session storage is accessed. The original command is stored verbatim as the user
+message, including extra slash tokens, quotes, paths and shell expressions. A bare
 `/name` is valid. Ordinary `prompt` values, including `/name` text, stay literal.
 `--skill-command` requires `--session` and conflicts with `--input`; approval and
 local-tool resumes continue to use invocation JSON without a new prompt or command.
-Stacked commands, aliases and helper execution are not provided by this command parser.
-Library hosts can parse with `kirin_skills::SkillCommand::try_new`: its private
-fields admit only commands within 1,000,000 bytes with a valid skill slug. Read-only
-accessors expose the name, literal arguments and original input.
+Argument substitution and helper execution remain separate adapter work.
+
+Library hosts can construct `kirin_core::SkillCommand::try_new` (also re-exported
+from `kirin_skills`) and supply it through `RunInputData.skill_command`. Its private
+fields admit only commands within 1,000,000 bytes with a valid canonical skill slug;
+deserialization uses the same validation. `resolve` returns a read-only selection
+and remaining instruction without loading bodies or running helpers. The engine
+reuses the user-origin activation path to verify policy and package identity.
 
 Active skill bodies can use `${KIRIN_SKILL_DIR}` and `${KIRIN_SESSION_ID}`;
 `${HERMES_SKILL_DIR}` and `${HERMES_SESSION_ID}` are equivalent aliases. The directory

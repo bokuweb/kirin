@@ -75,6 +75,22 @@ impl Engine<'_> {
         if let Some(skills) = self.skills {
             Self::skill_io(work_deadline, &cancel, |token| skills.refresh_async(token)).await?;
         }
+        let mut data = input.into_data();
+        if let Some(command) = data.skill_command.take() {
+            let skills = self
+                .skills
+                .ok_or_else(|| Error::Invalid("no skill source".into()))?;
+            let selected = command.resolve(&skills.catalog_for(SkillOrigin::User))?;
+            for name in selected.names() {
+                if !data.skills.contains(name) {
+                    data.skills.push(name.clone());
+                }
+            }
+            data.prompt = Some(command.as_str().to_owned());
+        }
+        // Resolution may introduce a selection/deactivation conflict. Validate the
+        // complete input again before acquiring a lease or reading/writing state.
+        let input = RunInput::try_new(data)?;
         let _lease = self.store.acquire(&key).await?;
         let mut cp = self.store.load(&key).await?.unwrap_or_default();
         cp.validate()?;

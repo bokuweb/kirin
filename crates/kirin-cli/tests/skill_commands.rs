@@ -36,10 +36,15 @@ impl Fixture {
         Self::with_body(model_invocable, user_invocable, "RESEARCH_BODY")
     }
     fn with_body(model_invocable: bool, user_invocable: bool, body: &str) -> Self {
+        Self::with_skills(&[("research", model_invocable, user_invocable, body)])
+    }
+    fn with_skills(definitions: &[(&str, bool, bool, &str)]) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("skills");
         fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("research.md"), format!("---\nname: research\ndescription: Research\ndisable-model-invocation: {}\nuser-invocable: {user_invocable}\n---\n{body}", !model_invocable)).unwrap();
+        for (name, model_invocable, user_invocable, body) in definitions {
+            fs::write(root.join(format!("{name}.md")), format!("---\nname: {name}\ndescription: Research\ndisable-model-invocation: {}\nuser-invocable: {user_invocable}\n---\n{body}", !model_invocable)).unwrap();
+        }
         let skills = Arc::new(SkillRegistry::discover(&[root]).unwrap());
         let store = Arc::new(FileStore::try_new(directory.path().join("state")).unwrap());
         let model = Arc::new(RecordingModel::default());
@@ -170,7 +175,10 @@ async fn conflicting_unknown_or_malformed_commands_leave_checkpoints_unchanged()
 
 #[tokio::test]
 async fn http_accepts_commands_and_rejects_ambiguous_input() {
-    let f = Fixture::new(false, true);
+    let f = Fixture::with_skills(&[
+        ("research", false, true, "RESEARCH_BODY"),
+        ("write-notes", false, true, "NOTES_BODY"),
+    ]);
     let app = f.runtime.router("test-secret".into()).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -178,7 +186,7 @@ async fn http_accepts_commands_and_rejects_ambiguous_input() {
     let client = reqwest::Client::new();
     for (fields, status) in [
         (
-            json!({"session":"commands","skill_command":"/research via HTTP"}),
+            json!({"session":"commands","skill_command":"/RESEARCH /write_notes via HTTP"}),
             200,
         ),
         (
@@ -200,6 +208,7 @@ async fn http_accepts_commands_and_rejects_ambiguous_input() {
             .system
             .contains("RESEARCH_BODY")
     );
+    assert!(f.model.0.lock().unwrap()[0].system.contains("NOTES_BODY"));
     task.abort();
 }
 
@@ -250,7 +259,11 @@ async fn templates_follow_the_current_session_across_activation_and_resume() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(ProptestConfig {
+        cases: 48,
+        failure_persistence: Some(Box::new(proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions"))),
+        ..ProptestConfig::default()
+    })]
     #[test]
     fn command_histories_preserve_origins_and_rejections(
         user_allowed in any::<bool>(),
@@ -283,6 +296,114 @@ proptest! {
                     let requests = f.model.0.lock().unwrap();
                     prop_assert_eq!(requests.len(), calls + 1);
                     prop_assert_eq!(requests.last().unwrap().system.contains("RESEARCH_BODY"), active);
+                } else {
+                    prop_assert!(matches!(result, Err(Error::Invalid(_))));
+                    prop_assert_eq!(f.checkpoint().await, before);
+                    prop_assert_eq!(f.model.0.lock().unwrap().len(), calls);
+                }
+            }
+            Ok(())
+        })?;
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum StackOperation {
+    Aliases,
+    PolicyTail,
+    PolicyFirst,
+    RepeatExtra,
+    Limit,
+    RepeatFirst,
+    Conflict,
+    UnknownTail,
+    Deactivate,
+    Resume,
+    UnknownFirst,
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 48,
+        failure_persistence: Some(Box::new(proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions"))),
+        ..ProptestConfig::default()
+    })]
+    #[test]
+    fn stacked_command_histories_match_independent_activation_sets(
+        review_allowed in any::<bool>(),
+        operations in prop::collection::vec(prop::sample::select(vec![
+            StackOperation::Aliases, StackOperation::PolicyTail, StackOperation::PolicyFirst,
+            StackOperation::RepeatExtra, StackOperation::Limit, StackOperation::RepeatFirst,
+            StackOperation::Conflict, StackOperation::UnknownTail, StackOperation::Deactivate,
+            StackOperation::Resume, StackOperation::UnknownFirst,
+        ]), 1..24)
+    ) {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let definitions = [
+                ("research", false, true, "BODY_RESEARCH"),
+                ("review", false, review_allowed, "BODY_REVIEW"),
+                ("write-notes", false, true, "BODY_NOTES"),
+                ("four", false, true, "BODY_FOUR"),
+                ("five", false, true, "BODY_FIVE"),
+                ("six", false, true, "BODY_SIX"),
+            ];
+            let f = Fixture::with_skills(&definitions);
+            let mut active = std::collections::BTreeSet::<&str>::new();
+            let mut conversation = false;
+            let mut identities = std::collections::BTreeMap::new();
+            for operation in operations {
+                let before = f.checkpoint().await;
+                let calls = f.model.0.lock().unwrap().len();
+                // These expected transitions are explicit, independent of the parser.
+                let (fields, permitted, add, remove) = match operation {
+                    StackOperation::Aliases => (json!({"skill_command":"/RESEARCH /WRITE_NOTES tail"}), true, vec!["research", "write-notes"], vec![]),
+                    StackOperation::PolicyTail => (json!({"skill_command":"/research /review /six tail"}), true, if review_allowed { vec!["research", "review", "six"] } else { vec!["research"] }, vec![]),
+                    StackOperation::PolicyFirst => (json!({"skill_command":"/REVIEW /six"}), review_allowed, vec!["review", "six"], vec![]),
+                    StackOperation::RepeatExtra => (json!({"skill_command":"/research /write_notes /write-notes /six"}), true, vec!["research", "write-notes"], vec![]),
+                    StackOperation::Limit => (json!({"skill_command":"/research /write-notes /four /five /six /review"}), true, vec!["research", "write-notes", "four", "five", "six"], vec![]),
+                    StackOperation::RepeatFirst => (json!({"skill_command":"/research /research /four /five /six /write-notes"}), true, vec!["research", "four", "five", "six"], vec![]),
+                    StackOperation::Conflict => (json!({"skill_command":"/research /write-notes", "deactivate_skills":["write-notes"]}), false, vec![], vec![]),
+                    StackOperation::UnknownTail => (json!({"skill_command":"/research /unknown /six", "skills":["five"]}), true, vec!["research", "five"], vec![]),
+                    StackOperation::Deactivate => (json!({"prompt":"/review /six literal", "deactivate_skills":["research", "six"]}), true, vec![], vec!["research", "six"]),
+                    StackOperation::Resume => (json!({}), conversation, vec![], vec![]),
+                    StackOperation::UnknownFirst => (json!({"skill_command":"/missing /research"}), false, vec![], vec![]),
+                };
+                let raw_prompt = fields.get("skill_command").or_else(|| fields.get("prompt")).and_then(Value::as_str).map(str::to_owned);
+                let result = f.invoke(fields).await;
+                prop_assert_eq!(result.is_ok(), permitted, "operation {:?}", operation);
+                if permitted {
+                    for name in remove { active.remove(name); }
+                    active.extend(add);
+                    conversation = true;
+                    let cp = f.store.load(&f.key).await.unwrap().unwrap();
+                    prop_assert_eq!(cp.active_skills.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), active.clone());
+                    prop_assert_eq!(cp.skill_origins.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), active.clone());
+                    for name in &active {
+                        prop_assert_eq!(cp.skill_origins[*name], SkillOrigin::User);
+                        let identity = cp.active_skills[*name].clone();
+                        if let Some(previous) = identities.insert(*name, identity.clone()) {
+                            prop_assert_eq!(previous, identity);
+                        }
+                    }
+                    let requests = f.model.0.lock().unwrap();
+                    prop_assert_eq!(requests.len(), calls + 1);
+                    let request = requests.last().unwrap();
+                    for (name, _, _, body) in &definitions {
+                        prop_assert_eq!(request.system.contains(body), active.contains(name), "body {}", name);
+                    }
+                    if let Some(raw) = raw_prompt {
+                        let latest = cp.messages.iter().rev().find_map(|message| match message {
+                            Message::User { text } => Some(text.as_str()),
+                            _ => None,
+                        });
+                        prop_assert_eq!(latest, Some(raw.as_str()), "latest persisted user message must preserve the raw command");
+                        // The completed checkpoint adds the model's answer; the request
+                        // instead appends transient harness state to this same conversation.
+                        prop_assert!(matches!(cp.messages.last(), Some(Message::Assistant { .. })), "completed turn must end with the model answer");
+                        let conversation_len = cp.messages.len() - 1;
+                        prop_assert_eq!(request.messages.len(), conversation_len + 1);
+                        prop_assert_eq!(&request.messages[..conversation_len], &cp.messages[..conversation_len]);
+                    }
                 } else {
                     prop_assert!(matches!(result, Err(Error::Invalid(_))));
                     prop_assert_eq!(f.checkpoint().await, before);

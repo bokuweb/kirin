@@ -26,7 +26,6 @@ fn invalid_names_and_oversized_commands_never_become_instances() {
         "/",
         "research",
         " /research",
-        "/Research",
         "/-bad",
         "/bad-",
         "/bad--name",
