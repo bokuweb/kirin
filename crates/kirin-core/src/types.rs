@@ -603,6 +603,7 @@ pub struct ActiveSkillData {
     pub references: Vec<String>,
 }
 validated_type!(ActiveSkill, ActiveSkillData);
+#[async_trait]
 pub trait SkillSource: Send + Sync {
     /// Refresh metadata atomically. Errors must not publish a partial catalog.
     fn refresh(&self) -> Result<()> {
@@ -643,6 +644,49 @@ pub trait SkillSource: Send + Sync {
             return Err(Error::Integrity);
         }
         Ok(content)
+    }
+    /// Async entry points used by the engine. Legacy defaults invoke synchronous
+    /// adapters inline; sources performing blocking I/O should override these.
+    async fn refresh_async(&self, cancel: CancellationToken) -> Result<()> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let result = self.refresh();
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        result
+    }
+    async fn activate_for_async(
+        &self,
+        name: &str,
+        origin: SkillOrigin,
+        cancel: CancellationToken,
+    ) -> Result<ActiveSkill> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let result = self.activate_for(name, origin);
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        result
+    }
+    async fn reference_at_async(
+        &self,
+        skill: &str,
+        path: &str,
+        expected_digest: &str,
+        cancel: CancellationToken,
+    ) -> Result<String> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let result = self.reference_at(skill, path, expected_digest);
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        result
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]

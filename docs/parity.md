@@ -21,9 +21,9 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; independent resource/template pagination graph PBT; malformed pages never publish a partial generation; failed recovery discovery preserves the last complete snapshot | Generated tool pagination graphs and shared cross-implementation scenarios |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh | Connection reload and multi-scope instruction visibility conformance |
 | MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery | Interactive protocol outcomes and shared conformance; no blanket claim of support for every MCP extension |
-| Skills discovery/loading | Local `SKILL.md`, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; optional bounded LRU cache of complete layer/revision catalogs | Shared conformance and cwd-aware async provider lookups |
+| Skills discovery/loading | Local `SKILL.md`, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration | Shared conformance, shipped remote providers and richer discovery diagnostics |
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests | Shared cross-implementation conformance; human command surfaces; scoped provider ownership has validation and deterministic interleaving coverage |
-| Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT | Filesystem watchers, richer provider diagnostics and cancellation; flat files and default discovery roots; current-body loading semantics differ because active package hashes require reactivation |
+| Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings | Filesystem watchers and richer provider diagnostics; flat files and default discovery roots; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package | Human `/name` invocation, portable path substitutions, arguments and helper script execution through approved adapters |
 | Skill distribution | Host supplies local roots; embedded skills and arbitrary provider/source registration APIs | Shipped remote provider adapters, installation/update/removal, provenance and trust controls; Hermes installation mechanisms still need a detailed comparison |
 | Models | Chat Completions text/function adapter and local HTTP wire tests | Streaming events, rich content, additional provider protocols, token accounting and cancellation conformance |
@@ -56,8 +56,23 @@ that disabling recovery for one server preserves its failed catalog while the
 other recovers under the default policy. CLI parsing rejects invalid bounds and
 unknown policy fields; omitted configuration retains legacy defaults.
 
-The next implementation focus is optional background startup and configuration reload, alongside
-async/cwd-aware skill lookup. Broader subsystem comparison remains open.
+The next implementation focus is optional background MCP startup and configuration
+reload, alongside skill filesystem watchers and shipped async providers. Broader
+subsystem comparison remains open.
+
+Async skill lookups use an explicit validated lexical cwd; no process-global cwd is
+read or changed. Cache identity includes cwd, scope and registry revision. Async
+provider futures are dropped on caller cancellation, operation drop or registration
+disposal, and their operation token is cancelled for adapter-owned background work.
+Sync adapters in a `SkillView` run on blocking workers whose already-started work
+cannot be forcibly stopped; late results never publish. Legacy direct `SkillSource`
+implementations use inline sync defaults unless they override the new async methods.
+The engine uses the async trait boundary for discovery, activation, resume checks
+and references, with cancellation and bounded work/finalization waits. The 128-history
+model checks exact provider I/O, complete-cache behavior and last-good publication
+after every operation across three cwd contexts; concurrent schedules remain
+separate controlled tests. These tests establish local contracts, not shared
+cross-implementation conformance.
 
 Skill collection caching is opt-in through a validated 0–1,024-entry capacity.
 Unlike the reference's default of 128, Kirin defaults to zero to retain polling

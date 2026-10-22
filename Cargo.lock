@@ -1202,6 +1202,7 @@ dependencies = [
 name = "kirin-skills"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "kirin-core",
  "proptest",
  "serde",
@@ -1209,6 +1210,7 @@ dependencies = [
  "serde_yaml",
  "tempfile",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

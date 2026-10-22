@@ -257,24 +257,48 @@ so a hidden child skill never exposes a shadowed parent. Immutable instruction-o
 skills can use `register_skill` at runtime rank 250; `runtime` is reserved for these
 registrations.
 
-Call `SkillView::refresh()` before using it as the engine's `SkillSource`. An `observe()` skips
+The engine refreshes its `SkillSource` automatically. Embedding callers can use
+`refresh()` for synchronous providers or `refresh_async(cancel)` for either kind.
+An `observe()` skips
 failed providers and retains candidates from explicitly incomplete providers.
 An incomplete refresh preserves the view's last complete catalog and fails.
 A revision change during collection retries once; repeated changes remain incomplete.
 Loads reject stale selections before and after provider I/O. `subscribe()` supplies
 unfiltered revision notifications; mutable providers call their registration's
-`invalidate()` when they observe changes. Discovery and body loading are synchronous;
-async cancellation and filesystem watchers remain open.
+`invalidate()` when they observe changes. Filesystem watchers remain open.
+
+For remote or other asynchronous sources, implement `AsyncSkillProvider` and use
+`register_async_provider(layer, name, provider)`. Bind a validated absolute cwd with
+`layers.view_in(layer, SkillLookup::try_new(cwd)?)`. The context is normalized
+lexically without filesystem access; parent traversal, NUL, non-UTF-8 paths and paths
+longer than 4,096 bytes are rejected. Symlink aliases retain distinct identities.
+Async providers receive the context and a cancellation token for metadata, body and
+reference operations. Synchronous access to a visible async provider, or async
+access without its cwd, fails before any provider I/O, including on cache hits.
+
+`observe_async`, `refresh_async`, `activate_for_async` and `reference_at_async` check
+cancellation before cache/body access and discard interrupted results. Dropping an
+operation or disposing its registration interrupts the provider future and cancels
+its operation token; adapters owning detached work must observe that token. A
+cancelled or incomplete refresh preserves the last complete view. Origin policy and
+expected digests are checked before loading, and registration revisions after it.
+Synchronous providers used through these APIs run on Tokio blocking workers; an
+already running blocking call cannot be preempted, but its late result is discarded.
+The engine awaits async refresh, activation and reference reads within its work
+budget and cancellation lifetime, including resumed skills. Finalization uses its
+reserved deadline. Legacy `SkillSource` implementations retain synchronous defaults;
+blocking sources should override the async methods or be wrapped in `SkillLayers`.
 
 `SkillLayers::try_new(cache_max_entries)` enables a shared LRU cache of completed
-catalogs per layer and registry revision, with a validated limit of 0–1,024 entries.
+catalogs per layer, cwd context and registry revision, with a validated limit of 0–1,024 entries.
 The default capacity is zero, preserving polling for sources without change
 notifications. With caching enabled, every mutable source must invalidate its
 registration when it changes; there is no TTL. Registration, disposal and
 invalidation clear all cached catalogs. Failed, partial and revision-raced
 collections are never cached. Definitions and references always load from their
-provider and retain their digest and revision checks. Hosts with different working
-directories must bind separate sources/layers; cwd-aware lookup remains open.
+provider and retain their digest and revision checks. Views using the same layer
+and cwd share cached metadata; different cwd contexts remain isolated. Synchronous
+sources own their filesystem roots and can choose to ignore the lookup context.
 Layer paths are limited to 32 segments, registrations to 1,024, provider catalogs to
 2,048 candidates and merged collections to 8,192 candidates.
 
@@ -351,6 +375,14 @@ disposals, handle drops, invalidations and observations across four scopes, with
 capacities 0–4. It compares metadata, completion, revisions and exact discovery
 counts after each command. A controlled two-thread test checks that a delayed old
 collection cannot overwrite a cached newer revision.
+Async-provider PBT independently checks 128 histories of 1–95 operations across three
+cwd contexts and cache capacities 0–4, mixing source/policy changes, failures,
+invalidation, disposal/re-registration, observation, publication, activation,
+references and cancellation. Assertions cover every view, revision and provider I/O
+count after each command. Controlled interleavings separately cover delayed old
+collectors, cancellation, future drops and disposal during pending discovery/reads.
+Engine tests check async-only sources and cancellation/timeouts at each skill I/O
+boundary, including preservation of untouched storage during initial discovery.
 Skill registry PBT separately generates 96 histories of 1–47 filesystem/publication
 operations and checks an independent model after every operation, including failed
 refreshes, stale bodies and both invocation surfaces.

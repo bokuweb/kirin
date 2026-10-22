@@ -8,6 +8,15 @@ use std::{
     sync::{Arc, RwLock, Weak},
 };
 use tokio::sync::watch;
+mod asynchronous;
+use asynchronous::ProviderDispatch;
+pub use asynchronous::{AsyncSkillProvider, SkillLookup};
+
+#[derive(Clone, PartialEq, Eq)]
+struct LookupKey {
+    layer: SkillLayer,
+    lookup: Option<SkillLookup>,
+}
 
 /// A path from the global layer to an agent's nearest composition layer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -96,7 +105,8 @@ struct Record {
     id: u64,
     layer: SkillLayer,
     name: String,
-    provider: Arc<dyn SkillProvider>,
+    provider: Arc<ProviderDispatch>,
+    lifetime: tokio_util::sync::CancellationToken,
 }
 #[derive(Default)]
 struct Registry {
@@ -104,7 +114,7 @@ struct Registry {
     next_id: u64,
     records: Vec<Record>,
     cache_limit: usize,
-    cache: VecDeque<(SkillLayer, SkillSnapshot)>,
+    cache: VecDeque<(LookupKey, SkillSnapshot)>,
 }
 struct Inner {
     state: RwLock<Registry>,
@@ -125,6 +135,9 @@ impl Inner {
         // Never run adapter teardown while holding the registry lock.
         drop(state);
         drop(cached);
+        if let Some(record) = &removed {
+            record.lifetime.cancel();
+        }
         drop(removed);
         Ok(true)
     }
@@ -203,7 +216,21 @@ impl SkillLayers {
     pub fn view(&self, layer: SkillLayer) -> SkillView {
         SkillView {
             inner: self.inner.clone(),
-            layer,
+            key: LookupKey {
+                layer,
+                lookup: None,
+            },
+            last_complete: Arc::new(RwLock::new(None)),
+        }
+    }
+    /// Bind an explicit, lexically normalized working directory to lookups.
+    pub fn view_in(&self, layer: SkillLayer, lookup: SkillLookup) -> SkillView {
+        SkillView {
+            inner: self.inner.clone(),
+            key: LookupKey {
+                layer,
+                lookup: Some(lookup),
+            },
             last_complete: Arc::new(RwLock::new(None)),
         }
     }
@@ -213,13 +240,31 @@ impl SkillLayers {
         name: &str,
         provider: Arc<dyn SkillProvider>,
     ) -> Result<SkillRegistration> {
-        self.register(layer, name, provider, false)
+        self.register(
+            layer,
+            name,
+            Arc::new(ProviderDispatch::Sync(provider)),
+            false,
+        )
+    }
+    pub fn register_async_provider(
+        &self,
+        layer: SkillLayer,
+        name: &str,
+        provider: Arc<dyn AsyncSkillProvider>,
+    ) -> Result<SkillRegistration> {
+        self.register(
+            layer,
+            name,
+            Arc::new(ProviderDispatch::Async(provider)),
+            false,
+        )
     }
     fn register(
         &self,
         layer: SkillLayer,
         name: &str,
-        provider: Arc<dyn SkillProvider>,
+        provider: Arc<ProviderDispatch>,
         runtime: bool,
     ) -> Result<SkillRegistration> {
         if !valid_skill_name(name) || (name == "runtime") != runtime {
@@ -244,6 +289,7 @@ impl SkillLayers {
             layer,
             name: name.into(),
             provider,
+            lifetime: tokio_util::sync::CancellationToken::new(),
         });
         let cached = std::mem::take(&mut state.cache);
         state.next_id = id;
@@ -288,7 +334,12 @@ impl SkillLayers {
                 "embedded skill references require a provider".into(),
             ));
         }
-        self.register(layer, "runtime", Arc::new(EmbeddedProvider(skill)), true)
+        self.register(
+            layer,
+            "runtime",
+            Arc::new(ProviderDispatch::Sync(Arc::new(EmbeddedProvider(skill)))),
+            true,
+        )
     }
 }
 
@@ -298,7 +349,8 @@ struct Selected {
     owner: u64,
     depth: usize,
     local_order: usize,
-    provider: Arc<dyn SkillProvider>,
+    provider: Arc<ProviderDispatch>,
+    lifetime: tokio_util::sync::CancellationToken,
 }
 impl Selected {
     fn priority(&self, other: &Self) -> Ordering {
@@ -340,10 +392,61 @@ impl SkillSnapshot {
     }
 }
 
+enum CollectionStart {
+    Cached(SkillSnapshot),
+    Fresh { revision: u64, records: Vec<Record> },
+}
+#[derive(Default)]
+struct Collection {
+    winners: BTreeMap<String, Selected>,
+    incomplete_providers: Vec<String>,
+    candidate_count: usize,
+}
+impl Collection {
+    fn add(&mut self, record: Record, observation: Result<SkillObservation>) -> Result<()> {
+        let observation = match observation {
+            Ok(value) => value,
+            Err(_) => {
+                self.incomplete_providers.push(record.name);
+                return Ok(());
+            }
+        };
+        if !observation.complete {
+            self.incomplete_providers.push(record.name.clone());
+        }
+        self.candidate_count += observation.candidates.len();
+        if self.candidate_count > 8192 {
+            return Err(Error::Invalid("merged skill catalog limit".into()));
+        }
+        for (local_order, candidate) in observation.candidates.into_iter().enumerate() {
+            if candidate.provider != record.name {
+                return Err(Error::Invalid("skill provider ownership".into()));
+            }
+            let name = candidate.info.name.clone();
+            let selected = Selected {
+                candidate,
+                owner: record.id,
+                depth: record.layer.0.len(),
+                local_order,
+                provider: record.provider.clone(),
+                lifetime: record.lifetime.clone(),
+            };
+            if self
+                .winners
+                .get(&name)
+                .is_none_or(|old| selected.priority(old).is_lt())
+            {
+                self.winners.insert(name, selected);
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct SkillView {
     inner: Arc<Inner>,
-    layer: SkillLayer,
+    key: LookupKey,
     last_complete: Arc<RwLock<Option<SkillSnapshot>>>,
 }
 impl SkillView {
@@ -351,101 +454,102 @@ impl SkillView {
     /// incomplete providers. One revision race retries; another is incomplete.
     pub fn observe(&self) -> Result<SkillSnapshot> {
         for attempt in 0..2 {
-            let (revision, records) = {
-                let mut state = self.inner.state.write().map_err(|_| Error::Integrity)?;
-                if let Some(index) = state
-                    .cache
-                    .iter()
-                    .position(|(layer, _)| *layer == self.layer)
-                {
-                    let entry = state.cache.remove(index).ok_or(Error::Integrity)?;
-                    let snapshot = entry.1.clone();
-                    state.cache.push_back(entry);
-                    return Ok(snapshot);
-                }
-                (
-                    state.revision,
-                    state
-                        .records
-                        .iter()
-                        .filter(|r| self.layer.0.starts_with(&r.layer.0))
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                )
+            let (revision, records) = match self.start_collection(false)? {
+                CollectionStart::Cached(snapshot) => return Ok(snapshot),
+                CollectionStart::Fresh { revision, records } => (revision, records),
             };
-            let mut winners = BTreeMap::<String, Selected>::new();
-            let mut incomplete_providers = vec![];
-            let mut candidate_count = 0usize;
+            let mut collection = Collection::default();
             for record in records {
-                let observation = match record.provider.list() {
-                    Ok(value) => value,
-                    Err(_) => {
-                        incomplete_providers.push(record.name);
-                        continue;
-                    }
-                };
-                if !observation.complete {
-                    incomplete_providers.push(record.name.clone());
-                }
-                candidate_count += observation.candidates.len();
-                if candidate_count > 8192 {
-                    return Err(Error::Invalid("merged skill catalog limit".into()));
-                }
-                for (local_order, candidate) in observation.candidates.into_iter().enumerate() {
-                    if candidate.provider != record.name {
-                        return Err(Error::Invalid("skill provider ownership".into()));
-                    }
-                    let name = candidate.info.name.clone();
-                    let selected = Selected {
-                        candidate,
-                        owner: record.id,
-                        depth: record.layer.0.len(),
-                        local_order,
-                        provider: record.provider.clone(),
-                    };
-                    if winners
-                        .get(&name)
-                        .is_none_or(|old| selected.priority(old).is_lt())
-                    {
-                        winners.insert(name, selected);
-                    }
-                }
+                let observation = record.provider.list();
+                collection.add(record, observation)?;
             }
-            let mut state = self.inner.state.write().map_err(|_| Error::Integrity)?;
-            let current = state.revision;
-            if current != revision && attempt == 0 {
-                continue;
+            if let Some(snapshot) = self.finish_collection(revision, collection, attempt)? {
+                return Ok(snapshot);
             }
-            let snapshot = SkillSnapshot {
-                winners,
-                revision: current,
-                complete: incomplete_providers.is_empty() && current == revision,
-                incomplete_providers,
-            };
-            let evicted = if snapshot.complete && state.cache_limit != 0 {
-                // Another collector can finish this layer while our provider
-                // I/O runs. Keep a single completed entry for the layer.
-                let replaced = state
-                    .cache
-                    .iter()
-                    .position(|(layer, _)| *layer == self.layer)
-                    .and_then(|index| state.cache.remove(index));
-                state
-                    .cache
-                    .push_back((self.layer.clone(), snapshot.clone()));
-                let oldest = (state.cache.len() > state.cache_limit)
-                    .then(|| state.cache.pop_front())
-                    .flatten();
-                (replaced, oldest)
-            } else {
-                (None, None)
-            };
-            drop(state);
-            // Cached selections own adapters. Their destructors may reenter.
-            drop(evicted);
-            return Ok(snapshot);
         }
-        unreachable!("bounded collection always returns on its second observation")
+        unreachable!("bounded collection returns on its second observation")
+    }
+    fn start_collection(&self, asynchronous: bool) -> Result<CollectionStart> {
+        let mut state = self.inner.state.write().map_err(|_| Error::Integrity)?;
+        // Validate the entire visible set before cache access or adapter I/O.
+        if state.records.iter().any(|r| {
+            self.key.layer.0.starts_with(&r.layer.0)
+                && r.provider.is_async()
+                && (!asynchronous || self.key.lookup.is_none())
+        }) {
+            return Err(Error::Invalid(
+                "async skill providers require an async lookup with cwd".into(),
+            ));
+        }
+        if let Some(index) = state.cache.iter().position(|(key, _)| *key == self.key) {
+            let entry = state.cache.remove(index).ok_or(Error::Integrity)?;
+            let snapshot = entry.1.clone();
+            state.cache.push_back(entry);
+            return Ok(CollectionStart::Cached(snapshot));
+        }
+        Ok(CollectionStart::Fresh {
+            revision: state.revision,
+            records: state
+                .records
+                .iter()
+                .filter(|r| self.key.layer.0.starts_with(&r.layer.0))
+                .cloned()
+                .collect(),
+        })
+    }
+    fn finish_collection(
+        &self,
+        revision: u64,
+        collection: Collection,
+        attempt: usize,
+    ) -> Result<Option<SkillSnapshot>> {
+        let mut state = self.inner.state.write().map_err(|_| Error::Integrity)?;
+        let current = state.revision;
+        if current != revision && attempt == 0 {
+            // Collection owns adapters; release the lock before dropping it.
+            drop(state);
+            return Ok(None);
+        }
+        let snapshot = SkillSnapshot {
+            winners: collection.winners,
+            revision: current,
+            complete: collection.incomplete_providers.is_empty() && current == revision,
+            incomplete_providers: collection.incomplete_providers,
+        };
+        let evicted = if snapshot.complete && state.cache_limit != 0 {
+            let replaced = state
+                .cache
+                .iter()
+                .position(|(key, _)| *key == self.key)
+                .and_then(|index| state.cache.remove(index));
+            state.cache.push_back((self.key.clone(), snapshot.clone()));
+            let oldest = (state.cache.len() > state.cache_limit)
+                .then(|| state.cache.pop_front())
+                .flatten();
+            (replaced, oldest)
+        } else {
+            (None, None)
+        };
+        drop(state);
+        drop(evicted);
+        Ok(Some(snapshot))
+    }
+    fn publish(&self, observation: SkillSnapshot) -> Result<()> {
+        if !observation.complete {
+            return Err(Error::Transient);
+        }
+        let state = self.inner.state.read().map_err(|_| Error::Integrity)?;
+        if state.revision != observation.revision {
+            return Err(Error::Transient);
+        }
+        let previous = self
+            .last_complete
+            .write()
+            .map_err(|_| Error::Integrity)?
+            .replace(observation);
+        drop(state);
+        drop(previous);
+        Ok(())
     }
     fn selected(&self, name: &str) -> Result<(u64, Selected)> {
         // Release the view lock before reading the registry: publication takes
@@ -473,26 +577,30 @@ impl SkillView {
         Ok(())
     }
 }
+#[async_trait::async_trait]
 impl SkillSource for SkillView {
+    async fn refresh_async(&self, cancel: tokio_util::sync::CancellationToken) -> Result<()> {
+        SkillView::refresh_async(self, cancel).await
+    }
+    async fn activate_for_async(
+        &self,
+        name: &str,
+        origin: SkillOrigin,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<ActiveSkill> {
+        SkillView::activate_for_async(self, name, origin, cancel).await
+    }
+    async fn reference_at_async(
+        &self,
+        skill: &str,
+        path: &str,
+        expected_digest: &str,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<String> {
+        SkillView::reference_at_async(self, skill, path, expected_digest, cancel).await
+    }
     fn refresh(&self) -> Result<()> {
-        let observation = self.observe()?;
-        if !observation.complete {
-            return Err(Error::Transient);
-        }
-        let state = self.inner.state.read().map_err(|_| Error::Integrity)?;
-        if state.revision != observation.revision {
-            return Err(Error::Transient);
-        }
-        let previous = self
-            .last_complete
-            .write()
-            .map_err(|_| Error::Integrity)?
-            .replace(observation);
-        // Replacing a snapshot can release its last reference to a disposed
-        // provider. Adapter destructors must run outside both locks as well.
-        drop(state);
-        drop(previous);
-        Ok(())
+        self.publish(self.observe()?)
     }
     fn catalog(&self) -> Vec<SkillInfo> {
         self.last_complete

@@ -68,8 +68,11 @@ impl Engine<'_> {
             return Err(Error::Invalid("contradictory approvals".into()));
         }
         let key = input.scope.key()?;
+        let now = Instant::now();
+        let deadline = now + Duration::from_millis(self.budget.wall_time_ms);
+        let work_deadline = deadline - Duration::from_millis(self.budget.finalization_ms);
         if let Some(skills) = self.skills {
-            skills.refresh()?;
+            Self::skill_io(work_deadline, &cancel, |token| skills.refresh_async(token)).await?;
         }
         let _lease = self.store.acquire(&key).await?;
         let mut cp = self.store.load(&key).await?.unwrap_or_default();
@@ -80,9 +83,6 @@ impl Engine<'_> {
             cp_data.skill_origins.remove(name);
         }
         cp = Checkpoint::try_new(cp_data)?;
-        let now = Instant::now();
-        let deadline = now + Duration::from_millis(self.budget.wall_time_ms);
-        let work_deadline = deadline - Duration::from_millis(self.budget.finalization_ms);
         let mut s = RunState {
             cp: std::mem::take(&mut cp).into_data(),
             key,
@@ -114,7 +114,9 @@ impl Engine<'_> {
                     .copied()
                     .unwrap_or(SkillOrigin::Model)
             };
-            let skill = self.activate(name, origin, &catalog)?;
+            let skill = self
+                .activate(name, origin, &catalog, s.work_deadline, &cancel)
+                .await?;
             // Changed packages require fresh explicit activation; never silently resume
             // different instructions under a previously recorded skill digest.
             if let Some(old) = s.cp.active_skills.get(name)
@@ -224,7 +226,29 @@ impl Engine<'_> {
                     .await;
             }
             self.compact(&mut s, &cancel).await?;
-            self.refresh_active_skills(&s)?;
+            match self
+                .refresh_active_skills(&s, s.work_deadline, &cancel)
+                .await
+            {
+                Ok(()) => {}
+                Err(Error::Cancelled) => {
+                    return self
+                        .finish(s, Termination::Cancelled, None, false, &cancel)
+                        .await;
+                }
+                Err(Error::Transient) if Instant::now() >= s.work_deadline => {
+                    return self
+                        .finish(
+                            s,
+                            Termination::BudgetExhausted,
+                            Some("wall_time".into()),
+                            true,
+                            &cancel,
+                        )
+                        .await;
+                }
+                Err(error) => return Err(error),
+            }
             // Resumed calls, checkpoint hooks and skill refresh can change tools
             // after the catalog used to settle pending work was obtained.
             let current = self.current_catalog(s.work_deadline).await?;
@@ -376,16 +400,51 @@ impl Engine<'_> {
             }
         }
     }
-    fn refresh_active_skills(&self, s: &RunState) -> Result<()> {
+    async fn skill_io<T, F, Fut>(
+        until: Instant,
+        cancel: &CancellationToken,
+        operation: F,
+    ) -> Result<T>
+    where
+        F: FnOnce(CancellationToken) -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if Instant::now() >= until {
+            return Err(Error::Transient);
+        }
+        let token = cancel.child_token();
+        let _guard = token.clone().drop_guard();
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(Error::Cancelled),
+            result = timeout_at(until, operation(token)) => result.unwrap_or(Err(Error::Transient)),
+        };
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        result
+    }
+    async fn refresh_active_skills(
+        &self,
+        s: &RunState,
+        until: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
         if let Some(skills) = self.skills {
-            skills.refresh()?;
+            Self::skill_io(until, cancel, |token| skills.refresh_async(token)).await?;
             for (name, old) in &s.active {
                 let origin =
                     s.cp.skill_origins
                         .get(name)
                         .copied()
                         .unwrap_or(SkillOrigin::Model);
-                let current = skills.activate_for(name, origin)?;
+                let current = Self::skill_io(until, cancel, |token| {
+                    skills.activate_for_async(name, origin, token)
+                })
+                .await?;
                 if current.info != old.info {
                     return Err(Error::Invalid(
                         "active skill changed; reactivate explicitly".into(),
@@ -395,16 +454,21 @@ impl Engine<'_> {
         }
         Ok(())
     }
-    fn activate(
+    async fn activate(
         &self,
         name: &str,
         origin: SkillOrigin,
         catalog: &[ToolSpec],
+        until: Instant,
+        cancel: &CancellationToken,
     ) -> Result<ActiveSkill> {
-        let skill = self
+        let skills = self
             .skills
-            .ok_or_else(|| Error::Invalid("skills are not configured".into()))?
-            .activate_for(name, origin)?;
+            .ok_or_else(|| Error::Invalid("skills are not configured".into()))?;
+        let skill = Self::skill_io(until, cancel, |token| {
+            skills.activate_for_async(name, origin, token)
+        })
+        .await?;
         if skill.allowed_tools.iter().any(|n| {
             !catalog.iter().any(|t| &t.name == n)
                 && !self.with_controls(&[]).iter().any(|t| &t.name == n)
@@ -621,7 +685,21 @@ impl Engine<'_> {
                 self.commit(s).await?;
                 continue;
             }
-            if let Some(result) = self.control(s, &call, catalog)? {
+            let controlled = match self.control(s, &call, catalog, cancel).await {
+                Ok(result) => result,
+                Err(Error::Cancelled) => {
+                    Self::repair(&mut s.cp)?;
+                    self.commit(s).await?;
+                    return Ok(Some(Termination::Cancelled));
+                }
+                Err(Error::Transient) if Instant::now() >= s.work_deadline => {
+                    Self::repair(&mut s.cp)?;
+                    self.commit(s).await?;
+                    return Ok(Some(Termination::BudgetExhausted));
+                }
+                Err(error) => return Err(error),
+            };
+            if let Some(result) = controlled {
                 s.progress.tool_calls += 1;
                 self.settle(s, &id, result, true);
                 self.commit(s).await?;
@@ -805,11 +883,12 @@ impl Engine<'_> {
         }
         Ok(None)
     }
-    fn control(
+    async fn control(
         &self,
         s: &mut RunState,
         call: &ToolCall,
         catalog: &[ToolSpec],
+        cancel: &CancellationToken,
     ) -> Result<Option<ToolResult>> {
         let a = &call.arguments;
         let result: Result<ToolResult> = match call.name.as_str() {
@@ -825,7 +904,10 @@ impl Engine<'_> {
                     a["name"].as_str().unwrap_or_default(),
                     SkillOrigin::Model,
                     catalog,
+                    s.work_deadline,
+                    cancel,
                 )
+                .await
                 .map(|skill| {
                     s.cp.skill_origins
                         .insert(skill.info.name.clone(), SkillOrigin::Model);
@@ -836,16 +918,21 @@ impl Engine<'_> {
             "load_skill_reference" => {
                 let name = a["skill"].as_str().unwrap_or_default();
                 if let Some(active) = s.active.get(name) {
-                    self.skills
-                        .ok_or_else(|| Error::Invalid("skills unavailable".into()))
-                        .and_then(|skills| {
-                            skills.reference_at(
-                                name,
-                                a["path"].as_str().unwrap_or_default(),
-                                &active.info.digest,
-                            )
-                        })
-                        .map(ToolResult::text)
+                    match self.skills {
+                        Some(skills) => {
+                            Self::skill_io(s.work_deadline, cancel, |token| {
+                                skills.reference_at_async(
+                                    name,
+                                    a["path"].as_str().unwrap_or_default(),
+                                    &active.info.digest,
+                                    token,
+                                )
+                            })
+                            .await
+                        }
+                        None => Err(Error::Invalid("skills unavailable".into())),
+                    }
+                    .map(ToolResult::text)
                 } else {
                     Err(Error::Invalid("activate skill first".into()))
                 }
@@ -861,6 +948,11 @@ impl Engine<'_> {
             }
             _ => return Ok(None),
         };
+        if matches!(result, Err(Error::Cancelled))
+            || matches!(result, Err(Error::Transient)) && Instant::now() >= s.work_deadline
+        {
+            return result.map(Some);
+        }
         Ok(Some(result.unwrap_or_else(|_| {
             ToolResult::error("CONTROL_INPUT_INVALID")
         })))
@@ -1093,20 +1185,27 @@ impl Engine<'_> {
             && Instant::now() < s.deadline
             && !cancel.is_cancelled()
         {
-            self.refresh_active_skills(&s)?;
-            let mut messages = s.cp.messages.clone();
-            messages.push(Message::User {text:format!("Execution stopped: {termination:?}. Provide a concise, truthful partial result. Outstanding verification count: {}. Do not claim unfinished work is complete.",s.cp.verifications.len())});
-            let request = ModelRequest::try_new(ModelRequestData {
-                system: self.system_context(&s)?,
-                messages,
-                tools: vec![],
-                max_output_tokens: 2048,
-            })?;
-            let response = tokio::select! {_=cancel.cancelled()=>None,r=timeout_at(s.deadline,self.model.complete(request,cancel.child_token()))=>r.ok().and_then(std::result::Result::ok)};
-            if let Some(r) = response
-                && r.calls.is_empty()
-            {
-                output = truncate_chars(&r.text, 16_000);
+            let refreshed = match self.refresh_active_skills(&s, s.deadline, cancel).await {
+                Ok(()) => true,
+                Err(Error::Cancelled) => false,
+                Err(Error::Transient) if Instant::now() >= s.deadline => false,
+                Err(error) => return Err(error),
+            };
+            if refreshed {
+                let mut messages = s.cp.messages.clone();
+                messages.push(Message::User {text:format!("Execution stopped: {termination:?}. Provide a concise, truthful partial result. Outstanding verification count: {}. Do not claim unfinished work is complete.",s.cp.verifications.len())});
+                let request = ModelRequest::try_new(ModelRequestData {
+                    system: self.system_context(&s)?,
+                    messages,
+                    tools: vec![],
+                    max_output_tokens: 2048,
+                })?;
+                let response = tokio::select! {_=cancel.cancelled()=>None,r=timeout_at(s.deadline,self.model.complete(request,cancel.child_token()))=>r.ok().and_then(std::result::Result::ok)};
+                if let Some(r) = response
+                    && r.calls.is_empty()
+                {
+                    output = truncate_chars(&r.text, 16_000);
+                }
             }
         }
         if output.is_empty() {
