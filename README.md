@@ -189,7 +189,19 @@ supports text and function tools through Chat Completions. Set `model.stream` to
 this timeout, while the engine's run deadline still bounds the whole request.
 Paths are relative to the process working directory.
 
-Rust hosts receive validated text, tool-argument and final usage observations through
+For DeepSeek thinking mode, optional `model.thinking` accepts
+`{"type":"enabled"}` or `{"type":"disabled"}` and `model.reasoning_effort` accepts
+`minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. These fields are omitted
+unless configured; support and effort mapping depend on the endpoint. Textual
+`reasoning_content` is validated separately from answer text, saved with each
+assistant message and replayed verbatim on subsequent requests, including after
+tool suspension and host restart. This follows DeepSeek's
+[thinking/tool replay contract](https://api-docs.deepseek.com/guides/thinking_mode/).
+Older checkpoints without reasoning retain their existing serialized form.
+Compaction excludes reasoning from the summary prompt; retained assistant/tool
+pairs keep their original reasoning. Final output contains answer text only.
+
+Rust hosts receive validated reasoning, text, tool-argument and final usage observations through
 `Model::complete_streaming` / `ModelObserver`, or the engine's `EventSink`.
 Engine events group each attempt by `(revision, model_turns, model_attempt)`:
 `model_attempt_started`, zero or more `model_delta` events, then
@@ -200,7 +212,7 @@ validated response enters history or schedules tools, after both a successful
 finish reason and `[DONE]`. Missing usage is reported as zero. Existing `Model`
 implementations remain compatible through a default method that emits no deltas.
 The CLI, HTTP and MCP hosts still return their existing final responses; live
-downstream streaming endpoints, rich content and provider reasoning/replay state
+downstream streaming endpoints, rich content and other provider replay formats
 remain open. Other provider protocols can implement the `Model` trait.
 
 ## Configuration and invocation

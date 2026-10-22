@@ -387,6 +387,7 @@ impl Engine<'_> {
                     || !s.cp.verifications.is_empty()
                 {
                     s.cp.messages.push(Message::Assistant {
+                        reasoning: response.reasoning,
                         text: response.text,
                         calls: vec![],
                     });
@@ -396,6 +397,7 @@ impl Engine<'_> {
                     continue;
                 }
                 s.cp.messages.push(Message::Assistant {
+                    reasoning: response.reasoning,
                     text: response.text,
                     calls: vec![],
                 });
@@ -439,6 +441,7 @@ impl Engine<'_> {
                 );
             }
             s.cp.messages.push(Message::Assistant {
+                reasoning: response.reasoning,
                 text: response.text,
                 calls: response.calls,
             });
@@ -1164,6 +1167,7 @@ impl Engine<'_> {
             let record_messages = s.cp.pending.is_empty();
             if record_messages {
                 s.cp.messages.push(Message::Assistant {
+                    reasoning: None,
                     text: String::new(),
                     calls: vec![call.clone()],
                 });
@@ -1238,6 +1242,10 @@ impl Engine<'_> {
         self.emit(s, "compacting", None);
         let mut projected_messages = s.cp.messages.clone();
         for message in &mut projected_messages {
+            // Replay-only reasoning must not be converted into summary prompt text.
+            if let Message::Assistant { reasoning, .. } = message {
+                *reasoning = None;
+            }
             if let Message::Tool { result, .. } = message {
                 *result = ToolResult::text(result.model_content()?);
             }
@@ -1286,13 +1294,16 @@ impl Engine<'_> {
                 .iter()
                 .rev()
                 .find_map(|m| match m {
-                    Message::Assistant { text, calls } if calls.is_empty() => Some(text.clone()),
+                    Message::Assistant { text, calls, .. } if calls.is_empty() => {
+                        Some(text.clone())
+                    }
                     _ => None,
                 })
                 .unwrap_or_default()
         } else {
             String::new()
         };
+        let mut final_reasoning = None;
         if finalize
             && s.cp.pending.is_empty()
             && Instant::now() < s.deadline
@@ -1318,6 +1329,9 @@ impl Engine<'_> {
                     && r.calls.is_empty()
                 {
                     output = truncate_chars(&r.text, 16_000);
+                    if !output.is_empty() {
+                        final_reasoning = r.reasoning.clone();
+                    }
                 }
             }
         }
@@ -1343,6 +1357,7 @@ impl Engine<'_> {
         ) && s.cp.pending.is_empty()
         {
             s.cp.messages.push(Message::Assistant {
+                reasoning: final_reasoning,
                 text: output.clone(),
                 calls: vec![],
             });

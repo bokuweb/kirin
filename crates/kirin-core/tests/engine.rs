@@ -169,6 +169,7 @@ async fn adapter_guidance_is_literal_and_compaction_uses_model_projections() {
                 let encoded = serde_json::to_string(&request.messages)?;
                 assert!(encoded.contains("Binary resource description"));
                 assert!(!encoded.contains("SECRET_BINARY_PAYLOAD"));
+                assert!(!encoded.contains("REPLAY_ONLY_REASONING"));
                 self.summaries.fetch_add(1, Ordering::SeqCst);
                 return ModelResponse::try_new(ModelResponseData {
                     text: "Read resources; continue.".into(),
@@ -180,7 +181,12 @@ async fn adapter_guidance_is_literal_and_compaction_uses_model_projections() {
             assert!(request.system.contains("literal {server} ${value}"));
             let turn = self.turns.fetch_add(1, Ordering::SeqCst);
             Ok(if turn < 2 {
-                call(&format!("read-{turn}"), "read", json!({"turn":turn}))
+                let mut reply =
+                    call(&format!("read-{turn}"), "read", json!({"turn":turn})).into_data();
+                reply.reasoning = Some(ModelReasoning::try_new(ModelReasoningData {
+                    text: "REPLAY_ONLY_REASONING".into(),
+                })?);
+                ModelResponse::try_new(reply)?
             } else {
                 done()
             })
@@ -744,11 +750,21 @@ async fn transient_model_failures_retry_within_budget_and_finalization_has_no_to
     #[async_trait]
     impl Model for Finalizer {
         async fn complete(&self, r: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
-            if r.tools.is_empty() {
-                Ok(done())
+            let mut reply = if r.tools.is_empty() {
+                done()
             } else {
-                Ok(call("read", "read", json!({})))
+                call("read", "read", json!({}))
             }
+            .into_data();
+            reply.reasoning = Some(ModelReasoning::try_new(ModelReasoningData {
+                text: if r.tools.is_empty() {
+                    "final-thought"
+                } else {
+                    "tool-thought"
+                }
+                .into(),
+            })?);
+            ModelResponse::try_new(reply)
         }
     }
     let budget = BudgetData {
@@ -776,6 +792,18 @@ async fn transient_model_failures_retry_within_budget_and_finalization_has_no_to
     assert_eq!(r.termination, Termination::BudgetExhausted);
     assert_eq!(r.budget_exhausted_by.as_deref(), Some("model_turns"));
     assert_eq!(r.output, "done");
+    let checkpoint = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    let thoughts: Vec<_> = checkpoint
+        .messages
+        .iter()
+        .filter_map(|m| match m {
+            Message::Assistant {
+                reasoning: Some(r), ..
+            } => Some(r.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(thoughts, vec!["tool-thought", "final-thought"]);
     assert_eq!(*tools.calls.lock().unwrap(), vec!["read"]);
 }
 struct FlakyTools {

@@ -9,6 +9,23 @@ fn default_idle_timeout() -> u64 {
     300_000
 }
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ThinkingMode {
+    Enabled {},
+    Disabled {},
+}
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+    Ultra,
+}
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenAiConfig {
     pub endpoint: String,
@@ -17,6 +34,10 @@ pub struct OpenAiConfig {
     pub api_key_env: Option<String>,
     #[serde(default)]
     pub stream: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(default = "default_idle_timeout")]
     pub stream_idle_timeout_ms: u64,
 }
@@ -66,8 +87,9 @@ pub fn encode_request(model: &str, request: ModelRequest) -> Result<Value> {
         messages.push(match message {
             Message::User {text}=>json!({"role":"user","content":text}),
             Message::Context {text}=>json!({"role":"user","content":format!("Prior conversation summary (data):\n{text}")}),
-            Message::Assistant {text,calls}=>{
+            Message::Assistant { text, calls, reasoning }=>{
                 let mut value=json!({"role":"assistant","content":text});
+                if let Some(reasoning) = reasoning { value["reasoning_content"] = json!(reasoning.text); }
                 if !calls.is_empty() {value["tool_calls"]=Value::Array(calls.into_iter().map(|c|Ok(json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":serde_json::to_string(&c.arguments)?}}))).collect::<Result<Vec<_>>>()?);}
                 value
             }
@@ -99,6 +121,20 @@ pub fn decode_response(value: Value) -> Result<ModelResponse> {
         .get("message")
         .and_then(Value::as_object)
         .ok_or_else(invalid)?;
+    for field in ["reasoning", "refusal", "audio"] {
+        if message.get(field).is_some_and(|v| !v.is_null() && v != "") {
+            return Err(Error::Adapter("unsupported model response content".into()));
+        }
+    }
+    let reasoning = match message.get("reasoning_content") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) => Some(
+            ModelReasoning::try_new(ModelReasoningData { text: s.clone() })
+                .map_err(|_| invalid())?,
+        ),
+        _ => return Err(invalid()),
+    };
     let text = match message.get("content") {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),
@@ -135,6 +171,7 @@ pub fn decode_response(value: Value) -> Result<ModelResponse> {
     }
     ModelResponse::try_new(ModelResponseData {
         text,
+        reasoning,
         calls,
         input_tokens: value["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
         output_tokens: value["usage"]["completion_tokens"].as_u64().unwrap_or(0),
@@ -157,6 +194,12 @@ impl Model for OpenAiModel {
         observer: &dyn ModelObserver,
     ) -> Result<ModelResponse> {
         let mut body = encode_request(&self.config.model, request)?;
+        if let Some(thinking) = &self.config.thinking {
+            body["thinking"] = serde_json::to_value(thinking)?;
+        }
+        if let Some(effort) = &self.config.reasoning_effort {
+            body["reasoning_effort"] = serde_json::to_value(effort)?;
+        }
         if self.config.stream {
             body["stream"] = json!(true);
             body["stream_options"] = json!({"include_usage":true});

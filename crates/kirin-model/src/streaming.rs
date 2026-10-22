@@ -23,6 +23,7 @@ pub(crate) struct ChatStream {
     bytes: usize,
     done: bool,
     text: String,
+    reasoning: String,
     calls: BTreeMap<u32, CallFragments>,
     reason: Option<String>,
     usage: Option<(u64, u64)>,
@@ -39,6 +40,7 @@ impl ChatStream {
             bytes: 0,
             done: false,
             text: String::new(),
+            reasoning: String::new(),
             calls: BTreeMap::new(),
             reason: None,
             usage: None,
@@ -146,12 +148,23 @@ impl ChatStream {
         if delta.get("role").is_some_and(|v| v != "assistant") {
             return Err(malformed());
         }
-        // These require durable provider replay state or rich message support;
-        // silently dropping them would make subsequent tool turns incorrect.
-        for field in ["refusal", "reasoning_content", "reasoning", "audio"] {
+        // Unsupported rich/replay formats cannot be silently dropped.
+        for field in ["refusal", "reasoning", "audio"] {
             if delta.get(field).is_some_and(|v| !v.is_null() && v != "") {
                 return Err(Error::Adapter("unsupported model stream content".into()));
             }
+        }
+        match delta.get("reasoning_content") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(text)) => {
+                if !text.is_empty() {
+                    self.reasoning.push_str(text);
+                    observer.emit(ModelDelta::try_new(ModelDeltaData::Reasoning {
+                        text: text.clone(),
+                    })?);
+                }
+            }
+            _ => return Err(malformed()),
         }
         match delta.get("content") {
             None | Some(Value::Null) => {}
@@ -247,7 +260,7 @@ impl ChatStream {
         }
         let (input_tokens, output_tokens) = self.usage.unwrap_or_default();
         super::decode_response(
-            json!({"choices":[{"finish_reason":reason,"message":{"content":self.text,"tool_calls":calls}}],"usage":{"prompt_tokens":input_tokens,"completion_tokens":output_tokens}}),
+            json!({"choices":[{"finish_reason":reason,"message":{"content":self.text,"reasoning_content":self.reasoning,"tool_calls":calls}}],"usage":{"prompt_tokens":input_tokens,"completion_tokens":output_tokens}}),
         )
     }
 }
@@ -283,10 +296,18 @@ mod tests {
         fn arbitrary_utf8_transport_partitions_preserve_response(
             fragments in prop::collection::vec(prop::collection::vec(any::<char>(),0..16),1..8),
             sizes in prop::collection::vec(1usize..97,1..32),
+            thoughts in prop::collection::vec(prop::collection::vec(any::<char>(),0..16),1..8),
             argument in prop::collection::vec(any::<char>(),0..24),
         ) {
             let mut wire = "\u{feff}: initial\n\n".to_string();
             let mut expected = "本文".to_string();
+            let mut expected_reasoning = "計画".to_string();
+            wire.push_str(&event(json!({"reasoning_content":"計画"}),Value::Null));
+            for fragment in thoughts {
+                let text:String=fragment.into_iter().collect();
+                expected_reasoning.push_str(&text);
+                wire.push_str(&event(json!({"reasoning_content":text}),Value::Null));
+            }
             wire.push_str(&event(json!({"content":"本文"}),Value::Null));
             for fragment in fragments {
                 let text:String=fragment.into_iter().collect();
@@ -323,6 +344,7 @@ mod tests {
             prop_assert!(parser.is_done());
             let result=parser.finish().unwrap();
             prop_assert_eq!(result.text.as_str(),expected.as_str());
+            prop_assert_eq!(result.reasoning.as_ref().unwrap().text.as_str(),expected_reasoning.as_str());
             prop_assert_eq!(result.calls.len(),2);
             prop_assert_eq!(result.calls[0].id.as_str(),"a");
             prop_assert_eq!(result.calls[0].name.as_str(),"read");
@@ -331,6 +353,8 @@ mod tests {
             prop_assert_eq!((result.input_tokens,result.output_tokens),(31,7));
             let preview:String=observer.0.lock().unwrap().iter().filter_map(|d|match d.to_data() {ModelDeltaData::Text {text}=>Some(text),_=>None}).collect();
             prop_assert_eq!(preview,expected);
+            let reasoning_preview:String=observer.0.lock().unwrap().iter().filter_map(|d|match d.to_data() {ModelDeltaData::Reasoning {text}=>Some(text),_=>None}).collect();
+            prop_assert_eq!(reasoning_preview,expected_reasoning);
         }
     }
     #[test]
@@ -355,7 +379,10 @@ mod tests {
     #[test]
     fn unsupported_replay_and_ambiguous_calls_are_rejected() {
         let cases = [
-            event(json!({"reasoning_content":"private thinking"}), Value::Null),
+            event(
+                json!({"reasoning_content":{"private":"thinking"}}),
+                Value::Null,
+            ),
             event(json!({"content":[{"type":"image"}]}), Value::Null),
             format!(
                 "{}{}",

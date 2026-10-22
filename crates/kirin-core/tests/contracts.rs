@@ -55,6 +55,7 @@ fn repair_distinguishes_started_and_unstarted_without_dispatch() {
     let a = ToolCall::try_call("a", "write", json!({})).unwrap();
     let b = ToolCall::try_call("b", "read", json!({})).unwrap();
     cp.messages.push(Message::Assistant {
+        reasoning: None,
         text: String::new(),
         calls: vec![a.clone(), b.clone()],
     });
@@ -89,7 +90,7 @@ proptest! {
         let mut messages = vec![Message::User { text:"goal".into() }];
         for i in 0..groups {
             let id = i.to_string();
-            messages.push(Message::Assistant { text:String::new(), calls:vec![ToolCall::try_call(&id,"read",json!({})).unwrap()] });
+            messages.push(Message::Assistant { reasoning: None, text:String::new(), calls:vec![ToolCall::try_call(&id,"read",json!({})).unwrap()] });
             messages.push(Message::Tool { call_id:id, result:ToolResult::text("data"), read_only:true });
         }
         compact_messages(&mut messages, keep, "verified summary");
@@ -104,6 +105,7 @@ fn pruning_requires_useful_savings_and_preserves_recent_and_mutation_results() {
     }];
     for i in 0..4 {
         messages.push(Message::Assistant {
+            reasoning: None,
             text: String::new(),
             calls: vec![ToolCall::try_call(&i.to_string(), "read", json!({})).unwrap()],
         });

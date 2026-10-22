@@ -1224,10 +1224,12 @@ dependencies = [
  "axum",
  "futures",
  "kirin-core",
+ "kirin-store",
  "proptest",
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-util",
 ]

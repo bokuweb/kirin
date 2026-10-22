@@ -28,6 +28,7 @@ fn model_projection_keeps_binary_in_canonical_result_only() {
     let mut data = request().into_data();
     data.messages = vec![
         Message::Assistant {
+            reasoning: None,
             text: String::new(),
             calls: vec![ToolCall::try_call("read", "read", json!({})).unwrap()],
         },
@@ -58,6 +59,8 @@ async fn wire_contract_and_response_usage() {
         model: "test".into(),
         api_key_env: None,
         stream: false,
+        thinking: None,
+        reasoning_effort: None,
         stream_idle_timeout_ms: 300_000,
     })
     .unwrap();
@@ -89,6 +92,8 @@ async fn retryable_status_is_classified_and_secrets_are_not_reported() {
         model: "test".into(),
         api_key_env: None,
         stream: false,
+        thinking: None,
+        reasoning_effort: None,
         stream_idle_timeout_ms: 300_000,
     })
     .unwrap();

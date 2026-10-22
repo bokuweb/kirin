@@ -33,15 +33,26 @@ impl Model for Script {
             .expect("script exhausted");
         match reply {
             Reply::Text(text) => {
+                let thought = format!("reason-{text}");
+                observer.emit(ModelDelta::try_new(ModelDeltaData::Reasoning {
+                    text: thought.clone(),
+                })?);
                 observer.emit(ModelDelta::try_new(ModelDeltaData::Text {
                     text: text.clone(),
                 })?);
                 ModelResponse::try_new(ModelResponseData {
                     text,
+                    reasoning: Some(ModelReasoning::try_new(ModelReasoningData {
+                        text: thought,
+                    })?),
                     ..Default::default()
                 })
             }
             Reply::Tool(id) => {
+                let thought = format!("reason-{id}");
+                observer.emit(ModelDelta::try_new(ModelDeltaData::Reasoning {
+                    text: thought.clone(),
+                })?);
                 observer.emit(ModelDelta::try_new(ModelDeltaData::ToolCall {
                     index: 0,
                     id: Some(id.clone()),
@@ -50,10 +61,16 @@ impl Model for Script {
                 })?);
                 ModelResponse::try_new(ModelResponseData {
                     calls: vec![ToolCall::try_call(&id, "read", json!({}))?],
+                    reasoning: Some(ModelReasoning::try_new(ModelReasoningData {
+                        text: thought,
+                    })?),
                     ..Default::default()
                 })
             }
             failure => {
+                observer.emit(ModelDelta::try_new(ModelDeltaData::Reasoning {
+                    text: "UNCOMMITTED".into(),
+                })?);
                 observer.emit(ModelDelta::try_new(ModelDeltaData::Text {
                     text: "UNCOMMITTED".into(),
                 })?);
@@ -113,8 +130,15 @@ fn projection(checkpoint: &Checkpoint) -> Vec<(String, String)> {
         .iter()
         .flat_map(|message| match message {
             Message::User { text } => vec![("user".into(), text.clone())],
-            Message::Assistant { text, calls } => {
+            Message::Assistant {
+                text,
+                calls,
+                reasoning,
+            } => {
                 let mut parts = vec![("assistant".into(), text.clone())];
+                if let Some(r) = reasoning {
+                    parts.push(("reasoning".into(), r.text.clone()));
+                }
                 parts.extend(calls.iter().map(|call| ("call".into(), call.id.clone())));
                 parts
             }
@@ -140,7 +164,8 @@ proptest! {
             let mut previous:Option<(u64,Vec<(String,String)>)> = None;
             for (step, command) in commands.into_iter().enumerate() {
                 if command == 5 {
-                    // Invalid wire deltas are rejected before any run or persistence.
+                    // Invalid wire reasoning/deltas are rejected before any run or persistence.
+                    assert!(serde_json::from_value::<ModelReasoning>(json!({"text":""})).is_err());
                     assert!(serde_json::from_value::<ModelDelta>(json!({"type":"tool_call","index":128,"arguments":"{}"})).is_err());
                     assert_eq!(store.load(&key).await.unwrap().map_or(0, |cp| cp.revision), revision);
                     assert_eq!(*tools.0.lock().unwrap(), executed);
@@ -166,7 +191,7 @@ proptest! {
                 let result = engine.run(RunInput::try_prompt(scope.clone(), &prompt).unwrap(),token).await.unwrap();
                 expected.push(("user".into(),prompt));
                 if command==3 {
-                    expected.extend([("assistant".into(),String::new()),("call".into(),id.clone()),("tool".into(),id.clone())]);
+                    expected.extend([("assistant".into(),String::new()),("reasoning".into(),format!("reason-{id}")),("call".into(),id.clone()),("tool".into(),id.clone())]);
                     executed.push(id);
                 }
                 let (termination, final_text) = match command {
@@ -175,6 +200,7 @@ proptest! {
                     _ => (Termination::FinalResponse,answer),
                 };
                 expected.push(("assistant".into(),final_text.clone()));
+                if termination==Termination::FinalResponse { expected.push(("reasoning".into(),format!("reason-{final_text}"))); }
                 assert_eq!(result.termination,termination);
                 assert_eq!(result.output,final_text);
                 assert_eq!(result.progress.retries,if command==7 {2} else {u32::from(command==1)});

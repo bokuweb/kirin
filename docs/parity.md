@@ -32,7 +32,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT; ranked default discovery in library/CLI, independent 96-history six-source PBT and real executable precedence/isolation tests; automatic cwd-aware local filesystem provider with bounded project LRU, registration-owned observation, independent 96-history remount PBT and controlled cancellation/concurrency tests | Shared watcher scenarios and non-macOS execution; richer provider diagnostics; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
 | Skill distribution | Ranked project/user/custom/bundle filesystem discovery; embedded skills and arbitrary provider/source registration APIs | Shipped remote provider adapters, installation/update/removal, provenance and trust controls; Hermes installation mechanisms still need a detailed comparison |
-| Models | Chat Completions text/function adapter; opt-in bounded SSE with validated text/tool/usage deltas and attempt lifecycle events; real HTTP byte-split, interruption and body-disposal tests; independent 64-history retry/cancel/resume PBT and 128-case UTF-8 framing PBT | Shared streaming conformance, Messages protocol, reasoning/replay state, rich content, durable timed records and broader token accounting |
+| Models | Chat Completions text/function adapter; opt-in bounded SSE with validated reasoning/text/tool/usage deltas and attempt lifecycle events; real HTTP byte-split, interruption and body-disposal tests; independent 64-history retry/cancel/resume PBT and 128-case UTF-8 framing PBT | Shared streaming conformance, Messages protocol, other provider replay formats, rich content, durable timed records and broader token accounting |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, independent stateful property tests and concurrent writers | Query/export/branching and reference session lifecycle scenarios not yet audited |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
@@ -50,8 +50,19 @@ including retryable empty output and terminal cancellation. Kirin's SSE wire for
 uses [Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/),
 whereas the inspected upstream translator uses the Messages protocol. This is a
 behavioral implementation with local wire tests, not shared provider conformance.
-Nonempty reasoning, refusal and audio deltas fail explicitly because replay state
-and rich messages are not yet modeled. Text and interleaved tool arguments settle
+Chat Completions `reasoning_content` now settles into validated `ModelReasoning`
+and is durably paired with assistant text/calls, following DeepSeek's
+[thinking/tool replay specification](https://api-docs.deepseek.com/guides/thinking_mode/).
+It is returned verbatim on subsequent requests, including final-answer turns when
+tools remain configured. Real HTTP tests cover both JSON and byte-split SSE across
+local-tool suspension, FileStore reopen and a new user turn. The 64-history PBT
+also checks reasoning retention, failed/cancelled preview exclusion, immutable
+revisions and validated checkpoint round trips after every operation. The UTF-8
+framing PBT compares independent expected reasoning and answer channels. Summary
+prompts exclude replay-only reasoning; retained assistant/tool pairs preserve it.
+Optional thinking/effort configuration is forwarded only when supplied. Signed,
+opaque or alternate reasoning formats, refusal and audio remain explicitly
+unsupported. Text and interleaved tool arguments settle
 only after a successful finish reason and `[DONE]`; usage arriving after the finish
 reason is included. EOF without that marker is transient. Wire input is bounded
 to 4000000 bytes, with at most 128 contiguous tool indexes and independently
@@ -63,7 +74,7 @@ remain immutable across mixed successful, failed, cancelled and resumed runs.
 Idle timeouts apply while awaiting headers/body chunks, not while the synchronous
 observer is processing a fragment. Explicit cancellation wins a ready response.
 Full block lifecycle events, observer backpressure, durable stream record timing,
-thinking replay and downstream streaming host APIs remain open.
+other provider replay formats and downstream streaming host APIs remain open.
 
 MCP transport configuration is admitted as a complete set before I/O. Validated
 private connection specifications hold names, policies, process bindings and HTTP

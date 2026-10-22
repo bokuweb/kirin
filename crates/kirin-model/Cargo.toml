@@ -18,6 +18,8 @@ reqwest.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+kirin-store = { path = "../kirin-store" }
+tempfile.workspace = true
 axum.workspace = true
 futures.workspace = true
 proptest.workspace = true

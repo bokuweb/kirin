@@ -184,6 +184,8 @@ pub enum Message {
     },
     Assistant {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning: Option<ModelReasoning>,
         #[serde(default)]
         calls: Vec<ToolCall>,
     },
@@ -487,9 +489,26 @@ pub struct ModelRequestData {
     pub max_output_tokens: u32,
 }
 validated_type!(ModelRequest, ModelRequestData);
+/// Settled textual reasoning kept separate from answer text for faithful model replay.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelReasoningData {
+    pub text: String,
+}
+validated_type!(ModelReasoning, ModelReasoningData);
+impl Validate for ModelReasoningData {
+    fn check(&self) -> Result<()> {
+        invalid_if(
+            self.text.is_empty() || self.text.len() > 4_000_000,
+            "model reasoning",
+        )
+    }
+}
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelResponseData {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<ModelReasoning>,
     pub calls: Vec<ToolCall>,
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -499,6 +518,9 @@ validated_type!(ModelResponse, ModelResponseData);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ModelDeltaData {
+    Reasoning {
+        text: String,
+    },
     Text {
         text: String,
     },
@@ -1074,7 +1096,9 @@ impl Validate for ModelResponseData {
 impl Validate for ModelDeltaData {
     fn check(&self) -> Result<()> {
         let invalid = match self {
-            Self::Text { text } => text.is_empty() || text.len() > 4_000_000,
+            Self::Text { text } | Self::Reasoning { text } => {
+                text.is_empty() || text.len() > 4_000_000
+            }
             Self::ToolCall {
                 index,
                 id,
