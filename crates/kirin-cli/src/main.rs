@@ -1,0 +1,171 @@
+use clap::{Parser, Subcommand};
+use kirin_cli::{HostData, InvocationData, Runtime};
+use kirin_core::*;
+use kirin_mcp::{Connection, McpTools};
+use kirin_model::{OpenAiConfig, OpenAiModel};
+use kirin_skills::SkillRegistry;
+use kirin_store::FileStore;
+use serde::Deserialize;
+use std::{path::PathBuf, sync::Arc};
+use tokio_util::sync::CancellationToken;
+#[derive(Parser)]
+#[command(version, about = "Document-independent Rust agent harness")]
+struct Args {
+    #[command(subcommand)]
+    command: Command,
+}
+#[derive(Subcommand)]
+enum Command {
+    /// Invoke or resume; request is InvocationData JSON (use '-' for stdin).
+    Run {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long, default_value = "-")]
+        input: PathBuf,
+    },
+    /// Serve authenticated /invocations, /cancel and /ping endpoints.
+    Serve {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        bind: std::net::SocketAddr,
+        #[arg(long, default_value = "KIRIN_HTTP_TOKEN")]
+        token_env: String,
+    },
+    /// Expose the configured agent as an MCP stdio service.
+    Mcp {
+        #[arg(long)]
+        config: PathBuf,
+    },
+    /// Run an offline approval, mutation, verification and persistence smoke workflow.
+    Demo {
+        #[arg(long, default_value = ".kirin/demo")]
+        state_dir: PathBuf,
+    },
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfigData {
+    host: HostData,
+    model: OpenAiConfig,
+    #[serde(default)]
+    mcp: Vec<Connection>,
+    #[serde(default)]
+    skill_roots: Vec<PathBuf>,
+    state_dir: PathBuf,
+}
+
+async fn runtime(path: PathBuf) -> Result<Runtime> {
+    let text = tokio::fs::read(path).await?;
+    let config: ConfigData = serde_json::from_slice(&text)?;
+    config.host.validate()?;
+    let model = OpenAiModel::try_new(config.model)?;
+    let skills = SkillRegistry::discover(&config.skill_roots)?;
+    let tools = McpTools::connect(config.mcp).await?;
+    tools.catalog().await?;
+    Runtime::try_new(
+        config.host,
+        Arc::new(model),
+        Arc::new(tools),
+        Arc::new(FileStore::try_new(config.state_dir)?),
+        Some(Arc::new(skills)),
+    )
+}
+#[tokio::main]
+async fn main() {
+    if let Err(error) = execute().await {
+        eprintln!("kirin: {error}");
+        std::process::exit(1);
+    }
+}
+async fn execute() -> Result<()> {
+    match Args::parse().command {
+        Command::Demo { state_dir } => println!(
+            "{}",
+            serde_json::to_string_pretty(&kirin_cli::demo(&state_dir).await?)?
+        ),
+        Command::Run { config, input } => {
+            let runtime = runtime(config).await?;
+            let bytes = if input.as_os_str() == "-" {
+                use tokio::io::AsyncReadExt;
+                let mut bytes = vec![];
+                tokio::io::stdin()
+                    .take(1_000_001)
+                    .read_to_end(&mut bytes)
+                    .await?;
+                bytes
+            } else {
+                tokio::fs::read(input).await?
+            };
+            if bytes.len() > 1_000_000 {
+                return Err(Error::Invalid("request too large".into()));
+            }
+            let input: InvocationData = serde_json::from_slice(&bytes)?;
+            let cancel = CancellationToken::new();
+            let signal = cancel.clone();
+            let handler = tokio::spawn(async move {
+                let _ = tokio::signal::ctrl_c().await;
+                signal.cancel();
+            });
+            let result = runtime.invoke(input, cancel).await;
+            handler.abort();
+            println!("{}", serde_json::to_string_pretty(&result?)?);
+        }
+        Command::Serve {
+            config,
+            bind,
+            token_env,
+        } => {
+            let bearer = std::env::var(token_env)
+                .map_err(|_| Error::Invalid("HTTP token environment variable is missing".into()))?;
+            let app = runtime(config).await?.router(bearer)?;
+            let listener = tokio::net::TcpListener::bind(bind).await?;
+            eprintln!("kirin listening on {}", listener.local_addr()?);
+            axum::serve(listener, app).await?;
+        }
+        Command::Mcp { config } => kirin_cli::serve_mcp(runtime(config).await?).await?,
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shipped_examples_validate_and_activate_the_document_independent_skill() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let config: ConfigData =
+            serde_json::from_slice(&std::fs::read(root.join("examples/config.json")).unwrap())
+                .unwrap();
+        config.host.validate().unwrap();
+        OpenAiModel::try_new(config.model).unwrap();
+        assert!(config.mcp.is_empty());
+        let roots = config
+            .skill_roots
+            .iter()
+            .map(|path| root.join(path))
+            .collect::<Vec<_>>();
+        let skills = SkillRegistry::discover(&roots).unwrap();
+        let invocation: InvocationData =
+            serde_json::from_slice(&std::fs::read(root.join("examples/invocation.json")).unwrap())
+                .unwrap();
+        let scope = Scope::try_new(ScopeData {
+            principal: config.host.principal,
+            tenant: config.host.tenant,
+            session: invocation.session,
+        })
+        .unwrap();
+        RunInput::try_prompt(scope, invocation.prompt.unwrap()).unwrap();
+        for name in invocation.skills {
+            let active = skills.activate(&name).unwrap();
+            assert!(!active.instructions.is_empty());
+            assert!(
+                !skills
+                    .reference(&name, "references/evidence.md")
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+}

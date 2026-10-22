@@ -1,0 +1,1021 @@
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use tokio_util::sync::CancellationToken;
+
+/// Raw `*Data` values are untrusted DTOs. Domain instances can only be built
+/// through `try_new`/`TryFrom` or validated deserialization, and expose no mutation.
+macro_rules! validated_type {
+    ($name:ident, $raw:ident) => {
+        #[derive(Debug, Clone, Serialize)]
+        #[serde(transparent)]
+        pub struct $name {
+            data: $raw,
+        }
+        impl $name {
+            pub fn try_new(data: $raw) -> Result<Self> {
+                Validate::check(&data)?;
+                Ok(Self { data })
+            }
+            pub fn validate(&self) -> Result<()> {
+                Validate::check(&self.data)
+            }
+            pub fn into_data(self) -> $raw {
+                self.data
+            }
+            pub fn to_data(&self) -> $raw {
+                self.data.clone()
+            }
+        }
+        impl std::ops::Deref for $name {
+            type Target = $raw;
+            fn deref(&self) -> &$raw {
+                &self.data
+            }
+        }
+        impl TryFrom<$raw> for $name {
+            type Error = Error;
+            fn try_from(data: $raw) -> Result<Self> {
+                Self::try_new(data)
+            }
+        }
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> std::result::Result<Self, D::Error> {
+                Self::try_new($raw::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+            }
+        }
+        impl PartialEq for $name {
+            fn eq(&self, other: &Self) -> bool {
+                serde_json::to_value(self).expect("serializable")
+                    == serde_json::to_value(other).expect("serializable")
+            }
+        }
+    };
+}
+trait Validate {
+    fn check(&self) -> Result<()>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("invalid input: {0}")]
+    Invalid(String),
+    #[error("checkpoint conflict")]
+    Conflict,
+    #[error("checkpoint integrity failure")]
+    Integrity,
+    #[error("I/O: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("adapter: {0}")]
+    Adapter(String),
+    #[error("transient adapter failure")]
+    Transient,
+    #[error("cancelled")]
+    Cancelled,
+}
+pub type Result<T> = std::result::Result<T, Error>;
+pub fn digest(bytes: impl AsRef<[u8]>) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+pub fn fingerprint(name: &str, args: &Value) -> String {
+    digest(serde_json::to_vec(&(name, args)).expect("JSON values serialize"))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ScopeData {
+    pub principal: String,
+    pub tenant: String,
+    pub session: String,
+}
+validated_type!(Scope, ScopeData);
+impl Scope {
+    pub fn key(&self) -> Result<String> {
+        if [&self.principal, &self.tenant, &self.session]
+            .iter()
+            .any(|s| s.is_empty() || s.len() > 512)
+        {
+            return Err(Error::Invalid("scope".into()));
+        }
+        Ok(digest(serde_json::to_vec(self)?))
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ToolCallData {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+}
+validated_type!(ToolCall, ToolCallData);
+impl ToolCall {
+    pub fn try_call(id: &str, name: &str, arguments: Value) -> Result<Self> {
+        Self::try_new(ToolCallData {
+            id: id.into(),
+            name: name.into(),
+            arguments,
+        })
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolResultData {
+    #[serde(default)]
+    pub content: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_content: Option<Value>,
+    #[serde(default)]
+    pub is_error: bool,
+}
+validated_type!(ToolResult, ToolResultData);
+impl ToolResult {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::try_new(ToolResultData {
+            content: vec![json!({"type":"text","text":text.into()})],
+            structured_content: None,
+            is_error: false,
+        })
+        .expect("text is valid content")
+    }
+    pub fn error(text: impl Into<String>) -> Self {
+        Self::try_new(ToolResultData {
+            is_error: true,
+            ..Self::text(text).into_data()
+        })
+        .expect("error is valid content")
+    }
+    pub fn text_content(&self) -> String {
+        self.content
+            .iter()
+            .filter_map(|v| v.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    pub fn data(&self) -> Value {
+        self.structured_content
+            .clone()
+            .unwrap_or_else(|| json!({"text":self.text_content()}))
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "role", rename_all = "snake_case")]
+pub enum Message {
+    User {
+        text: String,
+    },
+    Assistant {
+        text: String,
+        #[serde(default)]
+        calls: Vec<ToolCall>,
+    },
+    Tool {
+        call_id: String,
+        result: ToolResult,
+        read_only: bool,
+    },
+    Context {
+        text: String,
+    },
+}
+/// Host-authored verification, never inferred from an untrusted tool annotation.
+/// Values containing {"$args":"/pointer"} or {"$result":"/pointer"} are bound at dispatch.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VerificationData {
+    pub tool: String,
+    pub arguments: Value,
+    /// JSON pointer -> expected value in structured read-back content.
+    pub expected: BTreeMap<String, Value>,
+}
+validated_type!(Verification, VerificationData);
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ToolPolicy {
+    ReadOnly {
+        #[serde(default)]
+        poll: bool,
+    },
+    Mutation {
+        #[serde(default = "yes")]
+        approval: bool,
+        verification: Verification,
+    },
+}
+fn yes() -> bool {
+    true
+}
+impl ToolPolicy {
+    pub fn read_only(&self) -> bool {
+        matches!(self, Self::ReadOnly { .. })
+    }
+    pub fn poll(&self) -> bool {
+        matches!(self, Self::ReadOnly { poll: true })
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ToolSpecData {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub input_schema: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
+    pub policy: ToolPolicy,
+    #[serde(default)]
+    pub local: bool,
+}
+validated_type!(ToolSpec, ToolSpecData);
+impl ToolSpec {
+    pub fn try_read(name: &str, input_schema: Value) -> Result<Self> {
+        Self::try_new(ToolSpecData {
+            name: name.into(),
+            description: String::new(),
+            input_schema,
+            output_schema: None,
+            policy: ToolPolicy::ReadOnly { poll: false },
+            local: false,
+        })
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TaskStepData {
+    pub description: String,
+    pub status: StepStatus,
+}
+validated_type!(TaskStep, TaskStepData);
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TaskStateData {
+    pub goal: String,
+    pub steps: Vec<TaskStep>,
+}
+validated_type!(TaskState, TaskStateData);
+impl TaskState {
+    pub fn complete(&self) -> bool {
+        self.steps.iter().all(|s| s.status == StepStatus::Completed)
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PendingState {
+    Unstarted,
+    Started,
+    Approval { intent: String },
+    Local { token: String },
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PendingCallData {
+    pub call: ToolCall,
+    pub state: PendingState,
+}
+validated_type!(PendingCall, PendingCallData);
+impl PendingCall {
+    pub fn try_with_state(&self, state: PendingState) -> Result<Self> {
+        let mut data = self.to_data();
+        data.state = state;
+        Self::try_new(data)
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PendingVerificationData {
+    pub mutation_id: String,
+    pub verification: Verification,
+    pub arguments: Value,
+    pub result: Option<Value>,
+}
+validated_type!(PendingVerification, PendingVerificationData);
+impl PendingVerification {
+    pub fn try_with_result(&self, result: Value) -> Result<Self> {
+        let mut data = self.to_data();
+        data.result = Some(result);
+        Self::try_new(data)
+    }
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CheckpointData {
+    pub revision: u64,
+    pub messages: Vec<Message>,
+    pub pending: BTreeMap<String, PendingCall>,
+    pub verifications: Vec<PendingVerification>,
+    pub task: Option<TaskState>,
+    pub active_skills: BTreeMap<String, String>,
+    pub context_digest: String,
+    pub extensions: BTreeMap<String, Value>,
+    pub last_input_tokens: u64,
+}
+validated_type!(Checkpoint, CheckpointData);
+impl Checkpoint {
+    pub fn repair_interrupted(&mut self) -> usize {
+        let ids: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| matches!(p.state, PendingState::Started | PendingState::Unstarted))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut data = self.to_data();
+        for id in &ids {
+            let p = data.pending.remove(id).expect("existing pending");
+            let code = if matches!(p.state, PendingState::Started) {
+                "TOOL_OUTCOME_UNKNOWN: verify external state before retrying"
+            } else {
+                "TOOL_NOT_STARTED: safe to reconsider"
+            };
+            data.messages.push(Message::Tool {
+                call_id: id.clone(),
+                result: ToolResult::error(code),
+                read_only: false,
+            });
+        }
+        *self = Self::try_new(data).expect("repair preserves checkpoint invariants");
+        ids.len()
+    }
+}
+/// Tool batches must be fully settled before the next user/assistant message.
+pub fn validate_messages(messages: &[Message], allow_pending: bool) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    let mut pending = BTreeSet::new();
+    for m in messages {
+        match m {
+            Message::Assistant { calls, .. } => {
+                if !pending.is_empty() {
+                    return Err(Error::Invalid("unsettled tool batch".into()));
+                }
+                for c in calls {
+                    if c.id.is_empty() || c.id.len() > 256 || !seen.insert(c.id.clone()) {
+                        return Err(Error::Invalid("duplicate or empty call id".into()));
+                    }
+                    pending.insert(c.id.clone());
+                }
+            }
+            Message::Tool { call_id, .. } => {
+                if !pending.remove(call_id) {
+                    return Err(Error::Invalid("orphan tool result".into()));
+                }
+            }
+            _ if !pending.is_empty() => {
+                return Err(Error::Invalid("interrupted tool batch".into()));
+            }
+            _ => {}
+        }
+    }
+    if !allow_pending && !pending.is_empty() {
+        return Err(Error::Invalid("unresolved tool call".into()));
+    }
+    Ok(())
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BudgetData {
+    pub model_turns: u32,
+    pub tool_calls: u32,
+    pub mutations: u32,
+    pub same_call: u32,
+    pub consecutive_errors: u32,
+    pub no_progress: u32,
+    pub read_calls_per_tool: u32,
+    pub read_retries: u32,
+    pub model_retries: u32,
+    pub tool_timeout_ms: u64,
+    pub wall_time_ms: u64,
+    pub finalization_ms: u64,
+    pub history_messages: usize,
+    pub context_tokens: u64,
+    pub summary_chars: usize,
+    pub tool_result_chars: usize,
+    pub prune_threshold: usize,
+    pub prune_head: usize,
+    pub prune_tail: usize,
+    pub prune_min_reclaim: usize,
+}
+validated_type!(Budget, BudgetData);
+impl Default for BudgetData {
+    fn default() -> Self {
+        Self {
+            model_turns: 18,
+            tool_calls: 128,
+            mutations: 50,
+            same_call: 4,
+            consecutive_errors: 5,
+            no_progress: 2,
+            read_calls_per_tool: 50,
+            read_retries: 2,
+            model_retries: 2,
+            tool_timeout_ms: 60_000,
+            wall_time_ms: 780_000,
+            finalization_ms: 30_000,
+            history_messages: 24,
+            context_tokens: 120_000,
+            summary_chars: 4000,
+            tool_result_chars: 120_000,
+            prune_threshold: 8192,
+            prune_head: 4096,
+            prune_tail: 1024,
+            prune_min_reclaim: 16384,
+        }
+    }
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProgressData {
+    pub model_turns: u32,
+    pub tool_calls: u32,
+    pub mutations: u32,
+    pub retries: u32,
+    pub cache_hits: u32,
+    pub compactions: u32,
+}
+validated_type!(Progress, ProgressData);
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Termination {
+    FinalResponse,
+    NoProgress,
+    ApprovalPending,
+    LocalToolPending,
+    BudgetExhausted,
+    Cancelled,
+    FatalError,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunResultData {
+    #[serde(default)]
+    pub verifications: Vec<PendingVerification>,
+    pub output: String,
+    pub termination: Termination,
+    pub budget_exhausted_by: Option<String>,
+    pub revision: u64,
+    pub progress: Progress,
+    pub pending: Vec<PendingCall>,
+    pub task: Option<TaskState>,
+    pub extensions: BTreeMap<String, Value>,
+}
+validated_type!(RunResult, RunResultData);
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelRequestData {
+    pub system: String,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolSpec>,
+    pub max_output_tokens: u32,
+}
+validated_type!(ModelRequest, ModelRequestData);
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModelResponseData {
+    pub text: String,
+    pub calls: Vec<ToolCall>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+validated_type!(ModelResponse, ModelResponseData);
+#[async_trait]
+pub trait Model: Send + Sync {
+    async fn complete(
+        &self,
+        request: ModelRequest,
+        cancel: CancellationToken,
+    ) -> Result<ModelResponse>;
+}
+#[async_trait]
+pub trait Toolbox: Send + Sync {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>>;
+    async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult>;
+}
+pub trait SessionLease: Send + Sync {}
+#[async_trait]
+pub trait CheckpointStore: Send + Sync {
+    /// Held for the entire run so crash repair cannot race a live dispatcher.
+    async fn acquire(&self, key: &str) -> Result<Box<dyn SessionLease>>;
+    async fn load(&self, key: &str) -> Result<Option<Checkpoint>>;
+    /// Atomically commits expected+1; rejects stale writers and preserves historical revisions.
+    async fn save(&self, key: &str, expected: u64, checkpoint: &Checkpoint) -> Result<u64>;
+    async fn load_revision(&self, key: &str, revision: u64) -> Result<Checkpoint>;
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventData {
+    pub kind: String,
+    pub revision: u64,
+    pub model_turns: u32,
+    pub tool_calls: u32,
+    pub tool: Option<String>,
+}
+validated_type!(Event, EventData);
+pub trait EventSink: Send + Sync {
+    fn emit(&self, event: Event);
+}
+pub struct NoEvents;
+impl EventSink for NoEvents {
+    fn emit(&self, _: Event) {}
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillInfoData {
+    pub name: String,
+    pub description: String,
+    pub digest: String,
+}
+validated_type!(SkillInfo, SkillInfoData);
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveSkillData {
+    pub info: SkillInfo,
+    pub instructions: String,
+    pub allowed_tools: Vec<String>,
+    pub references: Vec<String>,
+}
+validated_type!(ActiveSkill, ActiveSkillData);
+pub trait SkillSource: Send + Sync {
+    fn catalog(&self) -> Vec<SkillInfo>;
+    fn activate(&self, name: &str) -> Result<ActiveSkill>;
+    fn reference(&self, skill: &str, path: &str) -> Result<String>;
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalResultData {
+    pub call_id: String,
+    pub token: String,
+    pub result: ToolResult,
+}
+validated_type!(LocalResult, LocalResultData);
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunInputData {
+    pub scope: Scope,
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub approved: BTreeSet<String>,
+    #[serde(default)]
+    pub rejected: BTreeSet<String>,
+    #[serde(default)]
+    pub local_result: Option<LocalResult>,
+    #[serde(default)]
+    pub skills: Vec<String>,
+}
+validated_type!(RunInput, RunInputData);
+impl RunInput {
+    pub fn try_prompt(scope: Scope, prompt: impl Into<String>) -> Result<Self> {
+        Self::try_new(RunInputData {
+            scope,
+            prompt: Some(prompt.into()),
+            approved: BTreeSet::new(),
+            rejected: BTreeSet::new(),
+            local_result: None,
+            skills: vec![],
+        })
+    }
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self::try_new(BudgetData::default()).expect("valid default")
+    }
+}
+
+impl Default for Checkpoint {
+    fn default() -> Self {
+        Self::try_new(CheckpointData::default()).expect("valid default")
+    }
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self::try_new(ProgressData::default()).expect("valid default")
+    }
+}
+
+impl Default for ModelResponse {
+    fn default() -> Self {
+        Self::try_new(ModelResponseData::default()).expect("valid default")
+    }
+}
+
+impl Eq for Scope {}
+impl Eq for TaskStep {}
+impl Eq for TaskState {}
+fn invalid_if(condition: bool, field: &str) -> Result<()> {
+    if condition {
+        Err(Error::Invalid(field.into()))
+    } else {
+        Ok(())
+    }
+}
+pub fn valid_skill_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+fn token(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+impl Validate for ScopeData {
+    fn check(&self) -> Result<()> {
+        invalid_if(
+            [&self.principal, &self.tenant, &self.session]
+                .iter()
+                .any(|s| s.trim().is_empty() || s.len() > 512),
+            "scope",
+        )
+    }
+}
+impl Validate for ToolCallData {
+    fn check(&self) -> Result<()> {
+        invalid_if(
+            self.id.is_empty()
+                || self.id.len() > 256
+                || !crate::valid_tool_name(&self.name)
+                || !self.arguments.is_object()
+                || serde_json::to_vec(&self.arguments)?.len() > 1_000_000,
+            "tool call",
+        )
+    }
+}
+impl Validate for ToolResultData {
+    fn check(&self) -> Result<()> {
+        invalid_if(
+            self.content.iter().any(|v| {
+                v.get("type").and_then(Value::as_str).is_none()
+                    || v.get("type") == Some(&json!("text"))
+                        && v.get("text").and_then(Value::as_str).is_none()
+            }) || self
+                .structured_content
+                .as_ref()
+                .is_some_and(|v| !v.is_object()),
+            "tool result",
+        )
+    }
+}
+impl Validate for VerificationData {
+    fn check(&self) -> Result<()> {
+        invalid_if(
+            !crate::valid_tool_name(&self.tool)
+                || !self.arguments.is_object()
+                || self.expected.is_empty()
+                || self.expected.keys().any(|p| !valid_pointer(p))
+                || !valid_bindings(&self.arguments)
+                || self.expected.values().any(|v| !valid_bindings(v)),
+            "verification",
+        )
+    }
+}
+fn valid_pointer(pointer: &str) -> bool {
+    if !pointer.is_empty() && !pointer.starts_with('/') {
+        return false;
+    }
+    let mut bytes = pointer.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'~' && !matches!(bytes.next(), Some(b'0' | b'1')) {
+            return false;
+        }
+    }
+    true
+}
+fn valid_bindings(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => {
+            if fields.len() == 1 {
+                for key in ["$args", "$result"] {
+                    if let Some(pointer) = fields.get(key) {
+                        return pointer.as_str().is_some_and(valid_pointer);
+                    }
+                }
+            }
+            fields.values().all(valid_bindings)
+        }
+        Value::Array(values) => values.iter().all(valid_bindings),
+        _ => true,
+    }
+}
+impl Validate for ToolSpecData {
+    fn check(&self) -> Result<()> {
+        crate::validate_spec_data(self)
+    }
+}
+impl Validate for TaskStepData {
+    fn check(&self) -> Result<()> {
+        invalid_if(
+            self.description.trim().is_empty() || self.description.chars().count() > 300,
+            "task step",
+        )
+    }
+}
+impl Validate for TaskStateData {
+    fn check(&self) -> Result<()> {
+        self.validate_data()
+    }
+}
+impl Validate for PendingCallData {
+    fn check(&self) -> Result<()> {
+        self.call.validate()?;
+        invalid_if(
+            match &self.state {
+                PendingState::Approval { intent } => !token(intent),
+                PendingState::Local { token: t } => !token(t),
+                _ => false,
+            },
+            "pending state",
+        )
+    }
+}
+impl Validate for PendingVerificationData {
+    fn check(&self) -> Result<()> {
+        self.verification.validate()?;
+        invalid_if(
+            self.mutation_id.is_empty()
+                || self.mutation_id.len() > 256
+                || !self.arguments.is_object(),
+            "pending verification",
+        )
+    }
+}
+impl Validate for CheckpointData {
+    fn check(&self) -> Result<()> {
+        self.validate_data()?;
+        for pending in self.pending.values() {
+            pending.validate()?;
+        }
+        for pending in &self.verifications {
+            pending.validate()?;
+        }
+        let mut ids = BTreeSet::new();
+        invalid_if(
+            self.verifications
+                .iter()
+                .any(|v| !ids.insert(&v.mutation_id))
+                || self
+                    .active_skills
+                    .iter()
+                    .any(|(name, hash)| !valid_skill_name(name) || !token(hash))
+                || !self.context_digest.is_empty() && !token(&self.context_digest),
+            "checkpoint",
+        )
+    }
+}
+impl Validate for BudgetData {
+    fn check(&self) -> Result<()> {
+        self.validate_data()
+    }
+}
+impl Validate for ProgressData {
+    fn check(&self) -> Result<()> {
+        Ok(())
+    }
+}
+impl Validate for RunResultData {
+    fn check(&self) -> Result<()> {
+        for p in &self.pending {
+            p.validate()?;
+        }
+        if let Some(task) = &self.task {
+            task.validate()?;
+        }
+        let mut ids = BTreeSet::new();
+        invalid_if(
+            self.pending.iter().any(|p| !ids.insert(&p.call.id))
+                || match self.termination {
+                    Termination::FinalResponse => {
+                        !self.pending.is_empty()
+                            || !self.verifications.is_empty()
+                            || self.task.as_ref().is_some_and(|t| !t.complete())
+                    }
+                    Termination::ApprovalPending => !self
+                        .pending
+                        .iter()
+                        .any(|p| matches!(p.state, PendingState::Approval { .. })),
+                    Termination::LocalToolPending => !self
+                        .pending
+                        .iter()
+                        .any(|p| matches!(p.state, PendingState::Local { .. })),
+                    Termination::BudgetExhausted => self
+                        .budget_exhausted_by
+                        .as_ref()
+                        .is_none_or(|s| s.is_empty()),
+                    _ => false,
+                },
+            "run result",
+        )
+    }
+}
+impl Validate for ModelRequestData {
+    fn check(&self) -> Result<()> {
+        validate_messages(&self.messages, false)?;
+        let mut names = BTreeSet::new();
+        invalid_if(
+            self.system.trim().is_empty()
+                || self.system.len() > 1_000_000
+                || self.messages.is_empty()
+                || self.tools.iter().any(|t| !names.insert(&t.name))
+                || self.max_output_tokens == 0
+                || self.max_output_tokens > 1_000_000,
+            "model output budget",
+        )
+    }
+}
+impl Validate for ModelResponseData {
+    fn check(&self) -> Result<()> {
+        let mut ids = BTreeSet::new();
+        invalid_if(
+            self.calls.len() > 128
+                || self.calls.iter().any(|c| !ids.insert(&c.id))
+                || self.text.len() > 4_000_000,
+            "model response",
+        )
+    }
+}
+impl Validate for EventData {
+    fn check(&self) -> Result<()> {
+        invalid_if(
+            self.kind.is_empty()
+                || self
+                    .tool
+                    .as_ref()
+                    .is_some_and(|s| !crate::valid_tool_name(s)),
+            "event",
+        )
+    }
+}
+impl Validate for SkillInfoData {
+    fn check(&self) -> Result<()> {
+        invalid_if(
+            !valid_skill_name(&self.name)
+                || self.description.trim().is_empty()
+                || self.description.chars().count() > 1024
+                || !token(&self.digest),
+            "skill metadata",
+        )
+    }
+}
+impl Validate for ActiveSkillData {
+    fn check(&self) -> Result<()> {
+        self.info.validate()?;
+        invalid_if(
+            self.instructions.trim().is_empty()
+                || self
+                    .allowed_tools
+                    .iter()
+                    .any(|n| !crate::valid_tool_name(n))
+                || self.references.iter().any(|p| {
+                    p.is_empty()
+                        || std::path::Path::new(p)
+                            .components()
+                            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+                }),
+            "active skill",
+        )
+    }
+}
+impl Validate for LocalResultData {
+    fn check(&self) -> Result<()> {
+        invalid_if(
+            self.call_id.is_empty() || self.call_id.len() > 256 || !token(&self.token),
+            "local result",
+        )
+    }
+}
+impl Validate for RunInputData {
+    fn check(&self) -> Result<()> {
+        self.scope.validate()?;
+        invalid_if(
+            self.prompt
+                .as_ref()
+                .is_some_and(|p| p.trim().is_empty() || p.len() > 1_000_000)
+                || self
+                    .approved
+                    .iter()
+                    .any(|i| !token(i) || self.rejected.contains(i))
+                || self.rejected.iter().any(|i| !token(i))
+                || self.skills.iter().any(|n| !valid_skill_name(n)),
+            "run input",
+        )
+    }
+}
+
+impl TaskStateData {
+    fn validate_data(&self) -> Result<()> {
+        if self.goal.trim().is_empty()
+            || self.goal.chars().count() > 1000
+            || self.steps.is_empty()
+            || self.steps.len() > 12
+            || self
+                .steps
+                .iter()
+                .any(|s| s.description.trim().is_empty() || s.description.chars().count() > 300)
+            || self
+                .steps
+                .iter()
+                .filter(|s| s.status == StepStatus::InProgress)
+                .count()
+                > 1
+        {
+            return Err(Error::Invalid("task state".into()));
+        }
+        Ok(())
+    }
+}
+
+impl CheckpointData {
+    fn validate_data(&self) -> Result<()> {
+        validate_messages(&self.messages, true)?;
+        if let Some(task) = &self.task {
+            task.validate()?;
+        }
+        let unresolved: BTreeMap<_, _> = self
+            .messages
+            .iter()
+            .flat_map(|m| match m {
+                Message::Assistant { calls, .. } => calls.clone(),
+                _ => vec![],
+            })
+            .filter(|c| {
+                !self
+                    .messages
+                    .iter()
+                    .any(|m| matches!(m, Message::Tool { call_id,.. } if call_id==&c.id))
+            })
+            .map(|c| (c.id.clone(), c))
+            .collect();
+        if unresolved.len() != self.pending.len()
+            || self
+                .pending
+                .iter()
+                .any(|(id, p)| id != &p.call.id || unresolved.get(id) != Some(&p.call))
+        {
+            return Err(Error::Invalid("pending call mismatch".into()));
+        }
+        Ok(())
+    }
+}
+
+impl BudgetData {
+    fn validate_data(&self) -> Result<()> {
+        if [
+            self.model_turns,
+            self.tool_calls,
+            self.same_call,
+            self.consecutive_errors,
+            self.no_progress,
+            self.read_calls_per_tool,
+        ]
+        .contains(&0)
+            || self.wall_time_ms == 0
+            || self.wall_time_ms > 86_400_000
+            || self.finalization_ms >= self.wall_time_ms
+            || self.tool_timeout_ms == 0
+            || self.tool_timeout_ms > 86_400_000
+            || self.model_turns > 10_000
+            || [
+                self.tool_calls,
+                self.mutations,
+                self.same_call,
+                self.consecutive_errors,
+                self.no_progress,
+                self.read_calls_per_tool,
+            ]
+            .iter()
+            .any(|n| *n > 100_000)
+            || self.history_messages > 10_000
+            || self.context_tokens > 1_000_000_000
+            || self.summary_chars > 1_000_000
+            || self.tool_result_chars > 4_000_000
+            || [
+                self.prune_threshold,
+                self.prune_head,
+                self.prune_tail,
+                self.prune_min_reclaim,
+            ]
+            .iter()
+            .any(|n| *n > 4_000_000)
+            || self.history_messages < 3
+            || self.context_tokens == 0
+            || self.summary_chars == 0
+            || self.tool_result_chars == 0
+            || self.prune_threshold
+                <= self
+                    .prune_head
+                    .saturating_add(self.prune_tail)
+                    .saturating_add(64)
+            || self.read_retries > 10
+            || self.model_retries > 10
+        {
+            return Err(Error::Invalid("budget".into()));
+        }
+        Ok(())
+    }
+}

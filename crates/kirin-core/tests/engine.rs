@@ -1,0 +1,770 @@
+use async_trait::async_trait;
+use kirin_core::*;
+use kirin_store::MemoryStore;
+use serde_json::json;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+use tokio_util::sync::CancellationToken;
+
+struct Script {
+    responses: Mutex<VecDeque<ModelResponse>>,
+}
+impl Script {
+    fn new(responses: Vec<ModelResponse>) -> Self {
+        Self {
+            responses: Mutex::new(responses.into()),
+        }
+    }
+}
+#[async_trait]
+impl Model for Script {
+    async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+        self.responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| Error::Adapter("script exhausted".into()))
+    }
+}
+struct Tools {
+    calls: Mutex<Vec<String>>,
+    value: AtomicUsize,
+}
+impl Default for Tools {
+    fn default() -> Self {
+        Self {
+            calls: Mutex::new(vec![]),
+            value: AtomicUsize::new(0),
+        }
+    }
+}
+#[async_trait]
+impl Toolbox for Tools {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        let read = ToolSpec::try_read("read", json!({"type":"object"})).unwrap();
+        let mut write = ToolSpec::try_read(
+            "write",
+            json!({"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}),
+        )
+        .unwrap()
+        .into_data();
+        write.policy = ToolPolicy::Mutation {
+            approval: true,
+            verification: Verification::try_new(VerificationData {
+                tool: "read".into(),
+                arguments: json!({}),
+                expected: BTreeMap::from([("/value".into(), json!({"$args":"/value"}))]),
+            })
+            .unwrap(),
+        };
+        let mut poll = ToolSpec::try_read("poll", json!({"type":"object"}))
+            .unwrap()
+            .into_data();
+        poll.policy = ToolPolicy::ReadOnly { poll: true };
+        let mut local = ToolSpec::try_read("local", json!({"type":"object"}))
+            .unwrap()
+            .into_data();
+        local.local = true;
+        Ok(vec![
+            read,
+            ToolSpec::try_new(write)?,
+            ToolSpec::try_new(poll)?,
+            ToolSpec::try_new(local)?,
+        ])
+    }
+    async fn execute(&self, c: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+        self.calls.lock().unwrap().push(c.name.clone());
+        if c.name == "write" {
+            self.value.store(
+                c.arguments["value"].as_u64().unwrap() as usize,
+                Ordering::SeqCst,
+            );
+        }
+        Ok(ToolResult::try_new(ToolResultData {
+            structured_content: Some(json!({"value":self.value.load(Ordering::SeqCst)})),
+            ..ToolResult::text("ok").into_data()
+        })
+        .unwrap())
+    }
+}
+fn scope() -> Scope {
+    Scope::try_new(ScopeData {
+        principal: "user".into(),
+        tenant: "team".into(),
+        session: "test".into(),
+    })
+    .unwrap()
+}
+fn call(id: &str, name: &str, args: serde_json::Value) -> ModelResponse {
+    ModelResponse::try_new(ModelResponseData {
+        calls: vec![ToolCall::try_call(id, name, args).unwrap()],
+        ..Default::default()
+    })
+    .unwrap()
+}
+fn done() -> ModelResponse {
+    ModelResponse::try_new(ModelResponseData {
+        text: "done".into(),
+        ..Default::default()
+    })
+    .unwrap()
+}
+fn engine<'a>(
+    model: &'a dyn Model,
+    tools: &'a dyn Toolbox,
+    store: &'a dyn CheckpointStore,
+) -> Engine<'a> {
+    Engine::try_new(EngineOptions {
+        model,
+        tools,
+        store,
+        skills: None,
+        events: &NoEvents,
+        budget: Budget::default(),
+        system: "Be useful".into(),
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn approvals_are_bound_and_resume_the_original_call_then_verify() {
+    let model = Script::new(vec![call("1", "write", json!({"value":7})), done()]);
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let e = engine(&model, &tools, &store);
+    let pending = e
+        .run(
+            RunInput::try_prompt(scope(), "change").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending.termination, Termination::ApprovalPending);
+    assert!(tools.calls.lock().unwrap().is_empty());
+    let intent = match &pending.pending[0].state {
+        PendingState::Approval { intent } => intent.clone(),
+        _ => panic!(),
+    };
+    let mut wrong = RunInput::try_prompt(scope(), "placeholder")
+        .unwrap()
+        .into_data();
+    wrong.prompt = None;
+    wrong.approved.insert(digest("unrelated-intent"));
+    let still_pending = e
+        .run(RunInput::try_new(wrong).unwrap(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(still_pending.termination, Termination::ApprovalPending);
+    assert!(tools.calls.lock().unwrap().is_empty());
+    let mut resume = RunInput::try_prompt(scope(), "placeholder")
+        .unwrap()
+        .into_data();
+    resume.prompt = None;
+    resume.approved.insert(intent);
+    let result = e
+        .run(RunInput::try_new(resume).unwrap(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(*tools.calls.lock().unwrap(), vec!["write", "read"]);
+    assert!(
+        store
+            .load(&scope().key().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .verifications
+            .is_empty()
+    );
+}
+#[tokio::test]
+async fn cached_reads_are_invalidated_by_mutations_and_pollers_are_fresh() {
+    let model = Script::new(vec![
+        call("1", "read", json!({})),
+        call("2", "read", json!({})),
+        call("3", "poll", json!({})),
+        call("4", "poll", json!({})),
+        done(),
+    ]);
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let r = engine(&model, &tools, &store)
+        .run(
+            RunInput::try_prompt(scope(), "read").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.termination, Termination::FinalResponse);
+    assert_eq!(r.progress.cache_hits, 1);
+    assert_eq!(*tools.calls.lock().unwrap(), vec!["read", "poll", "poll"]);
+}
+#[tokio::test]
+async fn local_result_requires_matching_token_and_can_only_settle_once() {
+    let model = Script::new(vec![call("1", "local", json!({})), done()]);
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let e = engine(&model, &tools, &store);
+    let r = e
+        .run(
+            RunInput::try_prompt(scope(), "local").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.termination, Termination::LocalToolPending);
+    let token = match &r.pending[0].state {
+        PendingState::Local { token } => token.clone(),
+        _ => panic!(),
+    };
+    let mut resume = RunInput::try_prompt(scope(), "placeholder")
+        .unwrap()
+        .into_data();
+    resume.prompt = None;
+    resume.local_result = Some(
+        LocalResult::try_new(LocalResultData {
+            call_id: "1".into(),
+            token: digest("wrong"),
+            result: ToolResult::text("ok"),
+        })
+        .unwrap(),
+    );
+    assert!(
+        e.run(
+            RunInput::try_new(resume.clone()).unwrap(),
+            CancellationToken::new()
+        )
+        .await
+        .is_err()
+    );
+    let mut local = resume.local_result.take().unwrap().into_data();
+    local.token = token;
+    resume.local_result = Some(LocalResult::try_new(local).unwrap());
+    assert_eq!(
+        e.run(
+            RunInput::try_new(resume.clone()).unwrap(),
+            CancellationToken::new()
+        )
+        .await
+        .unwrap()
+        .termination,
+        Termination::FinalResponse
+    );
+    assert!(
+        e.run(RunInput::try_new(resume).unwrap(), CancellationToken::new())
+            .await
+            .is_err()
+    );
+}
+#[tokio::test]
+async fn cancellation_before_execution_dispatches_nothing() {
+    let model = Script::new(vec![done()]);
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let r = engine(&model, &tools, &store)
+        .run(RunInput::try_prompt(scope(), "hello").unwrap(), cancel)
+        .await
+        .unwrap();
+    assert_eq!(r.termination, Termination::Cancelled);
+    assert!(tools.calls.lock().unwrap().is_empty());
+}
+#[tokio::test]
+async fn unknown_tool_never_dispatches() {
+    let model = Script::new(vec![call("1", "unknown", json!({})), done()]);
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let r = engine(&model, &tools, &store)
+        .run(
+            RunInput::try_prompt(scope(), "go").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.termination, Termination::FinalResponse);
+    assert!(tools.calls.lock().unwrap().is_empty());
+}
+struct FailingStore;
+struct TestLease;
+impl SessionLease for TestLease {}
+#[async_trait]
+impl CheckpointStore for FailingStore {
+    async fn acquire(&self, _: &str) -> Result<Box<dyn SessionLease>> {
+        Ok(Box::new(TestLease))
+    }
+    async fn load(&self, _: &str) -> Result<Option<Checkpoint>> {
+        Ok(None)
+    }
+    async fn save(&self, _: &str, _: u64, _: &Checkpoint) -> Result<u64> {
+        Err(Error::Adapter("storage unavailable".into()))
+    }
+    async fn load_revision(&self, _: &str, _: u64) -> Result<Checkpoint> {
+        Err(Error::Integrity)
+    }
+}
+#[tokio::test]
+async fn failed_durable_save_prevents_any_tool_dispatch() {
+    let model = Script::new(vec![call("1", "read", json!({}))]);
+    let tools = Tools::default();
+    assert!(
+        engine(&model, &tools, &FailingStore)
+            .run(
+                RunInput::try_prompt(scope(), "go").unwrap(),
+                CancellationToken::new()
+            )
+            .await
+            .is_err()
+    );
+    assert!(tools.calls.lock().unwrap().is_empty());
+}
+struct PolicyTools {
+    inner: Tools,
+    local_write: bool,
+}
+#[async_trait]
+impl Toolbox for PolicyTools {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        let mut out = vec![];
+        for t in self.inner.catalog().await? {
+            let mut d = t.into_data();
+            if d.name == "write" {
+                if let ToolPolicy::Mutation { approval, .. } = &mut d.policy {
+                    *approval = false;
+                }
+                d.local = self.local_write;
+            }
+            out.push(ToolSpec::try_new(d)?);
+        }
+        Ok(out)
+    }
+    async fn execute(&self, c: &ToolCall, t: CancellationToken) -> Result<ToolResult> {
+        self.inner.execute(c, t).await
+    }
+}
+#[tokio::test]
+async fn mutation_invalidates_cached_reads_and_local_mutations_are_counted() {
+    let model = Script::new(vec![
+        call("1", "read", json!({})),
+        call("2", "write", json!({"value":7})),
+        call("3", "read", json!({})),
+        done(),
+    ]);
+    let tools = PolicyTools {
+        inner: Tools::default(),
+        local_write: false,
+    };
+    let store = MemoryStore::default();
+    let r = engine(&model, &tools, &store)
+        .run(
+            RunInput::try_prompt(scope(), "go").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.progress.mutations, 1);
+    assert_eq!(r.progress.cache_hits, 0);
+    assert_eq!(
+        *tools.inner.calls.lock().unwrap(),
+        vec!["read", "write", "read", "read"]
+    );
+    let model = Script::new(vec![call("1", "write", json!({"value":7}))]);
+    let tools = PolicyTools {
+        inner: Tools::default(),
+        local_write: true,
+    };
+    let store = MemoryStore::default();
+    let r = engine(&model, &tools, &store)
+        .run(
+            RunInput::try_prompt(scope(), "go").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.termination, Termination::LocalToolPending);
+    assert_eq!(r.progress.mutations, 1);
+    assert_eq!(r.progress.tool_calls, 1);
+}
+struct SlowMutation {
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    calls: Mutex<Vec<String>>,
+}
+#[async_trait]
+impl Toolbox for SlowMutation {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        PolicyTools {
+            inner: Tools::default(),
+            local_write: false,
+        }
+        .catalog()
+        .await
+    }
+    async fn execute(&self, c: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+        self.calls.lock().unwrap().push(c.name.clone());
+        if c.name == "write" {
+            self.started.notify_one();
+            self.release.notified().await;
+        }
+        ToolResult::try_new(ToolResultData {
+            structured_content: Some(json!({"value":7})),
+            ..ToolResult::text("ok").into_data()
+        })
+    }
+}
+#[tokio::test]
+async fn cancellation_during_mutation_waits_for_readback_and_cannot_run_concurrently() {
+    let model = Script::new(vec![call("1", "write", json!({"value":7})), done()]);
+    let tools = SlowMutation {
+        started: Default::default(),
+        release: Default::default(),
+        calls: Default::default(),
+    };
+    let store = MemoryStore::default();
+    let cancel = CancellationToken::new();
+    let e = engine(&model, &tools, &store);
+    let running = e.run(RunInput::try_prompt(scope(), "go").unwrap(), cancel.clone());
+    let control = async {
+        tools.started.notified().await;
+        assert!(matches!(
+            e.run(
+                RunInput::try_prompt(scope(), "race").unwrap(),
+                CancellationToken::new()
+            )
+            .await,
+            Err(Error::Conflict)
+        ));
+        cancel.cancel();
+        tools.release.notify_one();
+    };
+    let (result, _) = tokio::join!(running, control);
+    let result = result.unwrap();
+    assert_eq!(result.termination, Termination::Cancelled);
+    assert_eq!(*tools.calls.lock().unwrap(), vec!["write", "read"]);
+    assert!(
+        store
+            .load(&scope().key().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .verifications
+            .is_empty()
+    );
+}
+struct RetryModel {
+    attempts: AtomicUsize,
+}
+#[async_trait]
+impl Model for RetryModel {
+    async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+        if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            Err(Error::Transient)
+        } else {
+            Ok(done())
+        }
+    }
+}
+#[tokio::test]
+async fn transient_model_failures_retry_within_budget_and_finalization_has_no_tools() {
+    let model = RetryModel {
+        attempts: AtomicUsize::new(0),
+    };
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let r = engine(&model, &tools, &store)
+        .run(
+            RunInput::try_prompt(scope(), "go").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.termination, Termination::FinalResponse);
+    assert_eq!(r.progress.retries, 1);
+    struct Finalizer;
+    #[async_trait]
+    impl Model for Finalizer {
+        async fn complete(&self, r: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+            if r.tools.is_empty() {
+                Ok(done())
+            } else {
+                Ok(call("read", "read", json!({})))
+            }
+        }
+    }
+    let budget = BudgetData {
+        model_turns: 1,
+        ..Default::default()
+    };
+    let store = MemoryStore::default();
+    let e = Engine::try_new(EngineOptions {
+        model: &Finalizer,
+        tools: &tools,
+        store: &store,
+        skills: None,
+        events: &NoEvents,
+        budget: Budget::try_new(budget).unwrap(),
+        system: "Help".into(),
+    })
+    .unwrap();
+    let r = e
+        .run(
+            RunInput::try_prompt(scope(), "go").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.termination, Termination::BudgetExhausted);
+    assert_eq!(r.budget_exhausted_by.as_deref(), Some("model_turns"));
+    assert_eq!(r.output, "done");
+    assert_eq!(*tools.calls.lock().unwrap(), vec!["read"]);
+}
+struct FlakyTools {
+    reads: AtomicUsize,
+    writes: AtomicUsize,
+}
+#[async_trait]
+impl Toolbox for FlakyTools {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        PolicyTools {
+            inner: Tools::default(),
+            local_write: false,
+        }
+        .catalog()
+        .await
+    }
+    async fn execute(&self, c: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+        if c.name == "write" {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            return Err(Error::Transient);
+        }
+        if self.reads.fetch_add(1, Ordering::SeqCst) < 2 {
+            return Err(Error::Transient);
+        }
+        ToolResult::try_new(ToolResultData {
+            structured_content: Some(json!({"value":7})),
+            ..ToolResult::text("ok").into_data()
+        })
+    }
+}
+#[tokio::test]
+async fn only_reads_retry_and_a_transport_failed_mutation_still_requires_external_verification() {
+    let model = Script::new(vec![
+        call("1", "read", json!({})),
+        call("2", "write", json!({"value":7})),
+        done(),
+    ]);
+    let tools = FlakyTools {
+        reads: AtomicUsize::new(0),
+        writes: AtomicUsize::new(0),
+    };
+    let store = MemoryStore::default();
+    let r = engine(&model, &tools, &store)
+        .run(
+            RunInput::try_prompt(scope(), "go").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.progress.retries, 2);
+    assert_eq!(tools.reads.load(Ordering::SeqCst), 4);
+    assert_eq!(tools.writes.load(Ordering::SeqCst), 1);
+    assert_eq!(r.termination, Termination::FinalResponse);
+}
+
+#[tokio::test]
+async fn failed_semantic_compaction_preserves_the_original_request() {
+    struct CompactModel {
+        turns: AtomicUsize,
+    }
+    #[async_trait]
+    impl Model for CompactModel {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            if request.system.starts_with("Summarize") {
+                return Err(Error::Adapter("offline".into()));
+            }
+            let n = self.turns.fetch_add(1, Ordering::SeqCst);
+            if n < 2 {
+                return Ok(call(&n.to_string(), "read", json!({})));
+            }
+            assert!(
+                serde_json::to_string(&request.messages)
+                    .unwrap()
+                    .contains("ORIGINAL_REQUEST")
+            );
+            Ok(done())
+        }
+    }
+    let model = CompactModel {
+        turns: AtomicUsize::new(0),
+    };
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let e = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &tools,
+        store: &store,
+        skills: None,
+        events: &NoEvents,
+        budget: Budget::try_new(BudgetData {
+            history_messages: 4,
+            ..Default::default()
+        })
+        .unwrap(),
+        system: "Help".into(),
+    })
+    .unwrap();
+    let result = e
+        .run(
+            RunInput::try_prompt(scope(), "ORIGINAL_REQUEST").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.compactions, 1);
+}
+
+#[test]
+fn rejected_state_transition_preserves_the_original_valid_instance() {
+    let pending = PendingCall::try_new(PendingCallData {
+        call: ToolCall::try_call("1", "read", json!({})).unwrap(),
+        state: PendingState::Unstarted,
+    })
+    .unwrap();
+    assert!(
+        pending
+            .try_with_state(PendingState::Approval {
+                intent: "invalid".into()
+            })
+            .is_err()
+    );
+    assert!(matches!(pending.state, PendingState::Unstarted));
+    pending.validate().unwrap();
+}
+
+#[tokio::test]
+async fn skills_load_progressively_and_changed_active_packages_require_reactivation() {
+    struct Skills {
+        version: AtomicUsize,
+    }
+    impl Skills {
+        fn info(&self) -> SkillInfo {
+            SkillInfo::try_new(SkillInfoData {
+                name: "research".into(),
+                description: "Research resources".into(),
+                digest: digest(self.version.load(Ordering::SeqCst).to_string()),
+            })
+            .unwrap()
+        }
+    }
+    impl SkillSource for Skills {
+        fn catalog(&self) -> Vec<SkillInfo> {
+            vec![self.info()]
+        }
+        fn activate(&self, name: &str) -> Result<ActiveSkill> {
+            assert_eq!(name, "research");
+            ActiveSkill::try_new(ActiveSkillData {
+                info: self.info(),
+                instructions: "PRIVATE_SKILL_BODY".into(),
+                allowed_tools: vec!["read".into()],
+                references: vec!["references/guide.md".into()],
+            })
+        }
+        fn reference(&self, skill: &str, path: &str) -> Result<String> {
+            assert_eq!((skill, path), ("research", "references/guide.md"));
+            Ok("REFERENCE_EVIDENCE".into())
+        }
+    }
+    struct RecordingModel {
+        script: Script,
+        requests: Mutex<Vec<ModelRequest>>,
+    }
+    #[async_trait]
+    impl Model for RecordingModel {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            cancel: CancellationToken,
+        ) -> Result<ModelResponse> {
+            self.requests.lock().unwrap().push(request.clone());
+            self.script.complete(request, cancel).await
+        }
+    }
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("activate", "activate_skill", json!({"name":"research"})),
+            call(
+                "reference",
+                "load_skill_reference",
+                json!({"skill":"research","path":"references/guide.md"}),
+            ),
+            done(),
+            done(),
+        ]),
+        requests: Mutex::new(vec![]),
+    };
+    let skills = Skills {
+        version: AtomicUsize::new(0),
+    };
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let e = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &tools,
+        store: &store,
+        skills: Some(&skills),
+        events: &NoEvents,
+        budget: Budget::default(),
+        system: "Help".into(),
+    })
+    .unwrap();
+    let result = e
+        .run(
+            RunInput::try_prompt(scope(), "research").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    {
+        let requests = model.requests.lock().unwrap();
+        assert!(requests[0].system.contains("Research resources"));
+        assert!(!requests[0].system.contains("PRIVATE_SKILL_BODY"));
+        assert!(requests[1].system.contains("PRIVATE_SKILL_BODY"));
+        assert!(
+            serde_json::to_string(&requests[2].messages)
+                .unwrap()
+                .contains("REFERENCE_EVIDENCE")
+        );
+    }
+    skills.version.store(1, Ordering::SeqCst);
+    let mut resume = RunInput::try_prompt(scope(), "placeholder")
+        .unwrap()
+        .into_data();
+    resume.prompt = None;
+    assert!(matches!(
+        e.run(
+            RunInput::try_new(resume.clone()).unwrap(),
+            CancellationToken::new()
+        )
+        .await,
+        Err(Error::Invalid(_))
+    ));
+    resume.skills.push("research".into());
+    assert_eq!(
+        e.run(RunInput::try_new(resume).unwrap(), CancellationToken::new())
+            .await
+            .unwrap()
+            .termination,
+        Termination::FinalResponse
+    );
+}

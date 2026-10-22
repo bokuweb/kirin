@@ -1,0 +1,252 @@
+use async_trait::async_trait;
+use kirin_cli::{HostData, InvocationData, Runtime};
+use kirin_core::*;
+use kirin_mcp::McpTools;
+use kirin_store::MemoryStore;
+use serde_json::json;
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+struct Echo;
+#[async_trait]
+impl Model for Echo {
+    async fn complete(&self, r: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+        ModelResponse::try_new(ModelResponseData {
+            text: r
+                .messages
+                .iter()
+                .find_map(|m| {
+                    if let Message::User { text } = m {
+                        Some(text.clone())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default(),
+            ..Default::default()
+        })
+    }
+}
+fn runtime() -> Runtime {
+    Runtime::try_new(
+        HostData {
+            principal: "alice".into(),
+            tenant: "team".into(),
+            system: "Help".into(),
+            budget: Budget::default(),
+        },
+        Arc::new(Echo),
+        Arc::new(McpTools::default()),
+        Arc::new(MemoryStore::default()),
+        None,
+    )
+    .unwrap()
+}
+#[tokio::test]
+async fn runtime_binds_identity_and_rejects_invalid_input_before_persistence() {
+    let runtime = runtime();
+    assert!(
+        runtime
+            .invoke(
+                InvocationData {
+                    session: "".into(),
+                    prompt: Some("hello".into()),
+                    ..Default::default()
+                },
+                CancellationToken::new()
+            )
+            .await
+            .is_err()
+    );
+    let response = runtime
+        .invoke(
+            InvocationData {
+                session: "a".into(),
+                prompt: Some("hello".into()),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.output, "hello");
+    assert!(
+        serde_json::from_value::<InvocationData>(
+            json!({"session":"a","principal":"mallory","prompt":"x"})
+        )
+        .is_err()
+    );
+}
+#[tokio::test]
+async fn http_authentication_and_invocation_contract() {
+    let app = runtime().router("test-secret".into()).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::new();
+    let url = format!("http://{address}/invocations");
+    assert_eq!(
+        client
+            .post(&url)
+            .json(&json!({"session":"a","prompt":"hello"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let response = client
+        .post(&url)
+        .bearer_auth("test-secret")
+        .json(&json!({"session":"a","prompt":"hello"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    let r: RunResult = response.json().await.unwrap();
+    assert_eq!(r.output, "hello");
+    assert_eq!(
+        client
+            .post(&url)
+            .bearer_auth("test-secret")
+            .json(&json!({"session":"a","prompt":"x","tenant":"other"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        422
+    );
+    task.abort();
+}
+#[test]
+fn invalid_host_never_becomes_runtime() {
+    assert!(
+        Runtime::try_new(
+            HostData {
+                principal: "".into(),
+                tenant: "team".into(),
+                system: "Help".into(),
+                budget: Budget::default()
+            },
+            Arc::new(Echo),
+            Arc::new(McpTools::default()),
+            Arc::new(MemoryStore::default()),
+            None
+        )
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn dropping_an_invocation_waiter_preserves_mutation_and_durable_readback() {
+    use std::{
+        collections::{BTreeMap, VecDeque},
+        sync::Mutex,
+    };
+    struct Script(Mutex<VecDeque<ModelResponse>>);
+    #[async_trait]
+    impl Model for Script {
+        async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("script exhausted"))
+        }
+    }
+    #[derive(Default)]
+    struct Tools {
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        calls: Mutex<Vec<String>>,
+    }
+    #[async_trait]
+    impl Toolbox for Tools {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            let read = ToolSpec::try_read("read", json!({"type":"object"}))?;
+            let mut write = ToolSpec::try_read("write", json!({"type":"object"}))?.into_data();
+            write.policy = ToolPolicy::Mutation {
+                approval: false,
+                verification: Verification::try_new(VerificationData {
+                    tool: "read".into(),
+                    arguments: json!({}),
+                    expected: BTreeMap::from([("/value".into(), json!(7))]),
+                })?,
+            };
+            Ok(vec![read, ToolSpec::try_new(write)?])
+        }
+        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            self.calls.lock().unwrap().push(call.name.clone());
+            if call.name == "write" {
+                self.started.notify_one();
+                self.release.notified().await;
+            }
+            ToolResult::try_new(ToolResultData {
+                structured_content: Some(json!({"value":7})),
+                ..ToolResult::text("ok").into_data()
+            })
+        }
+    }
+    let tools = Arc::new(Tools::default());
+    let store = Arc::new(MemoryStore::default());
+    let runtime = Runtime::try_new(
+        HostData {
+            principal: "alice".into(),
+            tenant: "team".into(),
+            system: "Help".into(),
+            budget: Budget::default(),
+        },
+        Arc::new(Script(Mutex::new(VecDeque::from([
+            ModelResponse::try_new(ModelResponseData {
+                calls: vec![ToolCall::try_call("write-1", "write", json!({})).unwrap()],
+                ..Default::default()
+            })
+            .unwrap(),
+            ModelResponse::try_new(ModelResponseData {
+                text: "done".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ])))),
+        tools.clone(),
+        store.clone(),
+        None,
+    )
+    .unwrap();
+    let caller = runtime.clone();
+    let waiter = tokio::spawn(async move {
+        caller
+            .invoke(
+                InvocationData {
+                    session: "disconnected".into(),
+                    prompt: Some("change".into()),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), tools.started.notified())
+        .await
+        .unwrap();
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    tools.release.notify_one();
+    let scope = Scope::try_new(ScopeData {
+        principal: "alice".into(),
+        tenant: "team".into(),
+        session: "disconnected".into(),
+    })
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let checkpoint = store.load(&scope.key().unwrap()).await.unwrap().unwrap();
+            if matches!(checkpoint.messages.last(), Some(Message::Assistant { text, calls }) if text == "done" && calls.is_empty()) { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    let checkpoint = store.load(&scope.key().unwrap()).await.unwrap().unwrap();
+    assert!(checkpoint.pending.is_empty());
+    assert!(checkpoint.verifications.is_empty());
+    assert_eq!(*tools.calls.lock().unwrap(), ["write", "read"]);
+}

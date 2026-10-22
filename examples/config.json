@@ -1,0 +1,15 @@
+{
+  "host": {
+    "principal": "local-user",
+    "tenant": "local",
+    "system": "Help the user using verified evidence. Use available tools when needed.",
+    "budget": {"model_turns": 18, "wall_time_ms": 780000}
+  },
+  "model": {
+    "endpoint": "http://127.0.0.1:8000/v1/chat/completions",
+    "model": "your-model"
+  },
+  "mcp": [],
+  "skill_roots": ["examples/skills"],
+  "state_dir": ".kirin/state"
+}

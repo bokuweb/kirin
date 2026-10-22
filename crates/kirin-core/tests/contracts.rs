@@ -1,0 +1,133 @@
+use kirin_core::*;
+use proptest::prelude::*;
+use serde_json::json;
+
+#[test]
+fn unsafe_budget_settings_are_rejected() {
+    let mut b = BudgetData {
+        model_turns: 0,
+        ..Default::default()
+    };
+    assert!(Budget::try_new(b.clone()).is_err());
+    b = BudgetData::default();
+    b.finalization_ms = b.wall_time_ms;
+    assert!(Budget::try_new(b.clone()).is_err());
+}
+
+#[test]
+fn fingerprints_ignore_object_order_but_preserve_array_order() {
+    assert_eq!(
+        fingerprint("read", &json!({"a":1,"b":2})),
+        fingerprint("read", &json!({"b":2,"a":1}))
+    );
+    assert_ne!(
+        fingerprint("read", &json!([1, 2])),
+        fingerprint("read", &json!([2, 1]))
+    );
+}
+
+#[test]
+fn schema_canonicalization_does_not_rewrite_literal_objects() {
+    let spec = ToolSpec::try_read(
+        "read",
+        json!({"type":"object","properties":{"x":{"type":"object"}},"default":{"type":"object"}}),
+    )
+    .unwrap();
+    let catalog = canonical_catalog(vec![spec]).unwrap();
+    assert_eq!(
+        catalog[0].input_schema["properties"]["x"]["required"],
+        json!([])
+    );
+    assert!(catalog[0].input_schema["default"].get("required").is_none());
+}
+
+#[test]
+fn invalid_catalog_and_arguments_fail_closed() {
+    let spec = ToolSpec::try_read("read", json!({"type":"object","properties":{"x":{"type":"integer"}},"required":["x"],"additionalProperties":false})).unwrap();
+    assert!(validate_arguments(&spec, &json!({"x":"1"})).is_err());
+    assert!(canonical_catalog(vec![spec.clone(), spec]).is_err());
+    assert!(ToolSpec::try_read("bad.name", json!({"type":"object"})).is_err());
+}
+
+#[test]
+fn repair_distinguishes_started_and_unstarted_without_dispatch() {
+    let mut cp = CheckpointData::default();
+    let a = ToolCall::try_call("a", "write", json!({})).unwrap();
+    let b = ToolCall::try_call("b", "read", json!({})).unwrap();
+    cp.messages.push(Message::Assistant {
+        text: String::new(),
+        calls: vec![a.clone(), b.clone()],
+    });
+    cp.pending.insert(
+        "a".into(),
+        PendingCall::try_new(PendingCallData {
+            call: a,
+            state: PendingState::Started,
+        })
+        .unwrap(),
+    );
+    cp.pending.insert(
+        "b".into(),
+        PendingCall::try_new(PendingCallData {
+            call: b,
+            state: PendingState::Unstarted,
+        })
+        .unwrap(),
+    );
+    let mut cp = Checkpoint::try_new(cp).unwrap();
+    assert_eq!(cp.repair_interrupted(), 2);
+    let encoded = serde_json::to_string(&cp).unwrap();
+    assert!(encoded.contains("TOOL_OUTCOME_UNKNOWN"));
+    assert!(encoded.contains("TOOL_NOT_STARTED"));
+    assert_eq!(cp.repair_interrupted(), 0);
+    cp.validate().unwrap();
+}
+
+proptest! {
+    #[test]
+    fn compaction_never_creates_orphan_results(groups in 1usize..60, keep in 2usize..25) {
+        let mut messages = vec![Message::User { text:"goal".into() }];
+        for i in 0..groups {
+            let id = i.to_string();
+            messages.push(Message::Assistant { text:String::new(), calls:vec![ToolCall::try_call(&id,"read",json!({})).unwrap()] });
+            messages.push(Message::Tool { call_id:id, result:ToolResult::text("data"), read_only:true });
+        }
+        compact_messages(&mut messages, keep, "verified summary");
+        prop_assert!(validate_messages(&messages, false).is_ok());
+        prop_assert!(messages.len() <= keep.max(3));
+    }
+}
+#[test]
+fn pruning_requires_useful_savings_and_preserves_recent_and_mutation_results() {
+    let mut messages = vec![Message::User {
+        text: "goal".into(),
+    }];
+    for i in 0..4 {
+        messages.push(Message::Assistant {
+            text: String::new(),
+            calls: vec![ToolCall::try_call(&i.to_string(), "read", json!({})).unwrap()],
+        });
+        messages.push(Message::Tool {
+            call_id: i.to_string(),
+            result: ToolResult::text("x".repeat(1000)),
+            read_only: i != 0,
+        });
+    }
+    let mut data = BudgetData {
+        prune_threshold: 200,
+        prune_head: 50,
+        prune_tail: 20,
+        prune_min_reclaim: 2000,
+        ..Default::default()
+    };
+    let budget = Budget::try_new(data.clone()).unwrap();
+    let original = messages.clone();
+    assert_eq!(prune_results(&mut messages, &budget), 0);
+    assert_eq!(messages, original);
+    data.prune_min_reclaim = 100;
+    let budget = Budget::try_new(data).unwrap();
+    assert!(prune_results(&mut messages, &budget) > 0);
+    assert_eq!(messages[2], original[2]);
+    assert_eq!(&messages[5..], &original[5..]);
+    assert!(validate_messages(&messages, false).is_ok());
+}

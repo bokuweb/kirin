@@ -1,0 +1,21 @@
+//! Document-independent agent harness. Adapters own models, tools and persistence.
+mod context;
+mod engine;
+mod schema;
+mod types;
+pub use context::*;
+pub use engine::*;
+pub use schema::*;
+pub use types::*;
+
+/// Validated instances expose read-only data. Alter a DTO and validate again.
+/// ```compile_fail
+/// use kirin_core::{Budget, Scope};
+/// let mut budget = Budget::default();
+/// budget.model_turns = 0;
+/// ```
+/// ```compile_fail
+/// use kirin_core::Scope;
+/// let scope = Scope { principal: "".into(), tenant: "t".into(), session: "s".into() };
+/// ```
+pub struct ConstructionInvariant;

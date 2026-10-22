@@ -1,0 +1,204 @@
+# Kirin
+
+A document-independent Rust agent harness. Models, tools, persistence and skills
+are adapters. The core is independent of document formats, organizations and
+deployment environments.
+
+Kirin runs a bounded tool loop with durable checkpoints, scoped approvals, mutation
+read-back, cancellation, resumable local tools, task plans and context compaction.
+It consumes MCP tools over stdio or Streamable HTTP and exposes the agent itself as
+an MCP stdio server. Agent Skills load progressively from `SKILL.md` packages.
+
+## Run
+
+Rust 1.97 or later is required. The offline workflow needs no API key or MCP service:
+
+```sh
+cargo run --locked -p kirin-cli -- demo --state-dir .kirin/demo
+```
+
+The demo creates a plan, suspends for approval, writes an in-memory counter, reads
+it back without a cache, completes the plan and returns `Verified value: 42` with a
+structured UI extension. All checkpoints are written to disk. Only this synthetic
+demo approves its own mutation; normal runs return the intent for a caller to approve.
+
+Install the executable and configure a Chat Completions compatible endpoint:
+
+```sh
+cargo install --locked --path crates/kirin-cli
+kirin run --config examples/config.json --input examples/invocation.json
+```
+
+Edit `model.endpoint` and `model.model` for your gateway. If authentication is needed,
+add `"api_key_env": "MODEL_API_KEY"` and set that environment variable. The adapter
+supports non-streaming text and function tools. Other provider protocols can implement
+the `Model` trait. Paths are relative to the process working directory.
+
+## Configuration and invocation
+
+[examples/config.json](examples/config.json) is a minimal model-only configuration.
+Identity and policy belong to the host configuration, while invocation JSON contains
+only a session, an optional prompt and resume data. A request cannot override the
+host's principal, tenant, model, system instructions or execution budget.
+
+```json
+{"session":"research-1","prompt":"Investigate this issue using available evidence.","skills":["generic-research"]}
+```
+
+`RunResult.termination` distinguishes `final_response`, `approval_pending`,
+`local_tool_pending`, `budget_exhausted`, `no_progress`, `cancelled` and `fatal_error`.
+The result includes progress, pending calls, outstanding verification obligations,
+task state, extensions and the committed revision. A final response cannot contain
+pending calls, an unfinished plan or unverified mutations.
+
+For an approval, review `pending[].call` and submit its `state.intent` in a resume
+request with the same session and **without** a new prompt:
+
+```json
+{"session":"research-1","approved":["<64-character intent returned by Kirin>"]}
+```
+
+Use `rejected` instead to reject it. The digest binds identity, session, call ID,
+arguments, schema and policy; a changed tool or another session needs fresh approval.
+An approval is not authentication: the host must authorize the caller that submits it.
+
+Local tools are an embedding API capability: set `ToolSpecData.local = true` in a
+custom `Toolbox`. Resume with `local_result` containing the exact `call_id`, returned
+`token`, and a MCP-shaped `result`, for example `{"content":[{"type":"text","text":"ok"}]}`.
+The token is scoped to that pending call and revision; duplicate submissions fail.
+Mutating local tools still require a hosted read tool for verification.
+
+## MCP tools
+
+Add connections to the top-level `mcp` list. Only the explicit `tools` allowlist is
+exposed. Remote names are prefixed as `namespace__tool`. A mutation must declare
+how its externally observed state is checked; `approval` defaults to `true`.
+
+```json
+{
+  "transport": "http",
+  "name": "notes",
+  "url": "http://127.0.0.1:9000/mcp",
+  "tools": {
+    "get_note": {"kind":"read_only"},
+    "set_note": {
+      "kind":"mutation",
+      "verification": {
+        "tool":"notes__get_note",
+        "arguments":{"id":{"$args":"/id"}},
+        "expected":{"/body":{"$args":"/body"}}
+      }
+    }
+  }
+}
+```
+
+The sample assumes `get_note` returns `structuredContent` with a `body` field. The
+host must choose meaningful verification assertions for its domain. Verification
+arguments and expected values support JSON Pointer templates `{"$args":"/path"}`
+and `{"$result":"/path"}`; ordinary literals are unchanged. Assertions are matched
+against structured content, or `{"text":"..."}` for a text-only result. Failed
+or unknown mutation outcomes retain the obligation across restarts. Mutations are
+never automatically retried. Read-only transient failures can retry within budget.
+Mark polling reads with `"poll":true` to bypass caching and identical-call limits.
+
+For stdio, use `{"transport":"stdio","name":"notes","command":"/absolute/path/to/server","args":[],"env":{},"tools":{...}}`.
+Child processes receive only the explicitly supplied environment, so supply `PATH`
+or credentials as needed. For authenticated HTTP MCP use `bearer_env`. HTTP redirects
+and transparent session-expiry replay are disabled. Configure a read dependency
+before a mutation if the verifier is on another MCP connection.
+
+To expose Kirin to an MCP client:
+
+```sh
+kirin mcp --config examples/config.json
+```
+
+The server advertises `kirin_run`; arguments use the invocation JSON above. Results
+contain a structured `RunResult`. Stdout is reserved for MCP messages. Tools used by
+the nested agent may mutate state, so apply the appropriate policy in the outer host.
+
+## Skills
+
+Set `skill_roots` to directories containing named packages. The examples include
+`examples/skills/generic-research/SKILL.md` and a lazy reference. Discovery supplies
+metadata to the model; the body enters system context only after activation through
+the invocation's `skills` list or `activate_skill`. `load_skill_reference` requires
+an active skill and a registered relative path.
+
+Packages have lowercase slug names, descriptions and Markdown instructions.
+`allowed-tools` is an advisory compatibility declaration: every named tool must be
+available, but it does not expand or restrict the host's tool policy. Scripts are
+not executed automatically; expose execution through an explicitly configured tool.
+Package hashes cover instructions and references. Changed active packages require
+explicit reactivation. Restart the process after modifying installed packages.
+Symlinks, path traversal and oversized packages/references are rejected. Limits:
+24 KB `SKILL.md`, 16 reference files of 32 KB each, nesting depth 8.
+
+## HTTP runtime
+
+```sh
+export KIRIN_HTTP_TOKEN='replace-with-a-secret'
+kirin serve --config examples/config.json --bind 127.0.0.1:8080
+curl -H "Authorization: Bearer $KIRIN_HTTP_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @examples/invocation.json http://127.0.0.1:8080/invocations
+```
+
+All routes require the bearer, including `GET /ping`. `POST /cancel` takes
+`{"session":"research-1"}`. One runtime configuration represents one trusted
+principal/tenant; multi-user hosts should construct separate runtimes after their
+own authentication. Concurrent runs for the same scope return conflict. A client
+disconnect does not abandon an in-flight mutation. Cancellation waits for a dispatched
+mutation and its read-back, bounded by the configured deadline. Abrupt process death
+is recovered conservatively at the next invocation, with no automatic mutation replay.
+
+## Rust boundaries and persistence
+
+| Crate | Responsibility |
+| --- | --- |
+| `kirin-core` | Validated domain types, loop, policy, context, model/tool/store/skill/event traits |
+| `kirin-store` | Memory store and atomic file revisions, CAS and per-session process locks |
+| `kirin-model` | Chat Completions HTTP adapter and wire validation |
+| `kirin-mcp` | Official Rust MCP SDK transports, allowlist, namespacing and routing |
+| `kirin-skills` | Metadata discovery, explicit activation and integrity-checked references |
+| `kirin-cli` | CLI, host-bound HTTP/MCP invocation, cancellation and offline demo |
+
+Untrusted `*Data`, configuration structs and message/state transport enums are DTOs,
+not validated domain instances. Domain structs have private fields, expose read-only
+data and require `try_new`, `TryFrom` or validated deserialization. To change one,
+modify `to_data()`/`into_data()` and call `try_new` again. Invalid transitions never
+modify the original instance. Valid defaults and text-result helpers also pass through
+the checked constructors. Compile-fail tests enforce field privacy and immutability.
+
+Checkpoints are committed before tool dispatch. A recovered `Started` call receives
+`TOOL_OUTCOME_UNKNOWN`; an `Unstarted` call receives `TOOL_NOT_STARTED`. Approval and
+local waits survive recovery. File storage uses immutable committed revisions, SHA-256
+checksums, atomic renames, fsync, optimistic revisions and a live-run file lock.
+Checksums detect corruption; they do not authenticate data against a writer with disk
+access. Treat the state directory as private application data. Historical snapshots
+are available through `CheckpointStore::load_revision`; modifying the returned DTO
+does not modify stored history.
+
+## Validation
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
+
+Tests include real local HTTP and MCP wire exchanges, a spawned executable, crash
+repair, approval/resume, cancellation during mutation, durable-save failure, compaction,
+schema checks and invalid constructors/deserialization. Stateful PBT generates 96
+histories of 1–79 commands (`SaveCurrent`, `Save` with arbitrary expected revision,
+`Replay`, `Reload`) against both stores. An independent list model checks state after
+every command. Actual concurrent writers are tested separately. Additional properties
+check pair-preserving compaction and validated constructor/JSON equivalence. Use
+`PROPTEST_CASES` / `PROPTEST_RNG_SEED` to extend or reproduce property runs; retain any
+generated regression seeds when fixing a discovered failure.
+
+The executable smoke demo and protocol tests are offline. Live provider credentials,
+Application-specific MCP tools and production deployment infrastructure are supplied by
+the integrating host. See [implementation notes](docs/migration.md) for the feature
+mapping and the DeepSeek Harness / Hermes design references.

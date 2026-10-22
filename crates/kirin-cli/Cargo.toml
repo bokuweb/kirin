@@ -1,0 +1,32 @@
+[package]
+name = "kirin-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kirin-core = { path = "../kirin-core" }
+kirin-store = { path = "../kirin-store" }
+kirin-skills = { path = "../kirin-skills" }
+kirin-mcp = { path = "../kirin-mcp" }
+kirin-model = { path = "../kirin-model" }
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+clap.workspace = true
+axum.workspace = true
+rmcp.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+tempfile.workspace = true
+
+[[bin]]
+name = "kirin"
+path = "src/main.rs"
