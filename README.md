@@ -731,6 +731,22 @@ Other properties check pair-preserving compaction and validated constructor/JSON
 equivalence. Use
 `PROPTEST_CASES` / `PROPTEST_RNG_SEED` to extend or reproduce property runs; retain any
 generated regression seeds when fixing a discovered failure.
+
+MCP tool-pagination PBT independently checks 96 histories of 1–47 advertisement,
+refresh, remembered-definition and checked-invocation operations over actual MCP
+duplex connections. Generated graphs include empty/Unicode opaque cursors, cycles,
+missing or failed pages, hidden duplicate names, withdrawals and recovery. Every
+operation checks the published catalog, guidance, exact page requests and dispatched
+wire names. Separate tests cover 63/64/65 pages, 2048/2049 tools, 8192/8193 UTF-8
+cursor bytes, the inclusive 2 MB aggregate result budget and dropping a refresh
+during its second page. Eight shared scenarios (fourteen transitions) also compare
+publication values with the pinned DeepSeek `syncTools` function. To rerun that
+limited reference comparison, provide the pinned
+[`tools.ts`](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-client/src/tools.ts)
+to `node --experimental-vm-modules scripts/check_mcp_generation_reference.mjs /path/to/tools.ts`
+(Node 22.7 or newer). The script verifies the source hash and uses a controlled
+client/registry; it does not run the upstream MCP SDK or harness.
+
 MCP configuration PBT generates 96 histories per update mode (full and
 differential), each with 1–31 replacements, failed preparations, cancellations,
 invalid configurations, closure and observation

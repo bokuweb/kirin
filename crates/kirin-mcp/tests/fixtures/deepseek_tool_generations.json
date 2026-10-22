@@ -1,0 +1,32 @@
+[
+  {"name":"replace all definitions","steps":[
+    {"tools":[[0,1],[1,1],[2,1]],"accepted":true,"expected":[[0,1],[1,1],[2,1]]}
+  ]},
+  {"name":"withdraw and restore","steps":[
+    {"tools":[],"accepted":true,"expected":[]},
+    {"tools":[[0,2]],"accepted":true,"expected":[[0,2]]}
+  ]},
+  {"name":"fetch failure preserves initial generation","steps":[
+    {"error":true,"accepted":false,"expected":[[0,0],[1,0],[2,0]]}
+  ]},
+  {"name":"fetch failure preserves empty generation","steps":[
+    {"tools":[],"accepted":true,"expected":[]},
+    {"error":true,"accepted":false,"expected":[]}
+  ]},
+  {"name":"duplicate names preserve initial generation","steps":[
+    {"tools":[[0,1],[0,2]],"accepted":false,"expected":[[0,0],[1,0],[2,0]]}
+  ]},
+  {"name":"late duplicate never publishes earlier tools","steps":[
+    {"tools":[[0,1],[1,1],[2,1],[2,2]],"accepted":false,"expected":[[0,0],[1,0],[2,0]]}
+  ]},
+  {"name":"recover after rejected generations","steps":[
+    {"tools":[[1,3]],"accepted":true,"expected":[[1,3]]},
+    {"tools":[[0,2],[0,4]],"accepted":false,"expected":[[1,3]]},
+    {"error":true,"accepted":false,"expected":[[1,3]]},
+    {"tools":[[2,4],[0,5]],"accepted":true,"expected":[[0,5],[2,4]]}
+  ]},
+  {"name":"identical and reordered refreshes retain canonical values","steps":[
+    {"tools":[[2,0],[1,0],[0,0]],"accepted":true,"expected":[[0,0],[1,0],[2,0]]},
+    {"tools":[[0,0],[1,0],[2,0]],"accepted":true,"expected":[[0,0],[1,0],[2,0]]}
+  ]}
+]
