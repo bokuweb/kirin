@@ -79,7 +79,18 @@ struct ConfigData {
     skill_roots: Vec<PathBuf>,
     #[serde(default)]
     optional_skill_roots: Vec<PathBuf>,
+    #[serde(default = "default_skill_roots")]
+    include_default_skill_roots: bool,
+    #[serde(default)]
+    kirin_home: Option<PathBuf>,
+    #[serde(default)]
+    agents_home: Option<PathBuf>,
+    #[serde(default)]
+    bundled_skill_root: Option<PathBuf>,
     state_dir: PathBuf,
+}
+fn default_skill_roots() -> bool {
+    true
 }
 
 struct RuntimeWatchers {
@@ -94,11 +105,7 @@ async fn runtime(
 ) -> Result<(Runtime, RuntimeWatchers)> {
     let source = ConfigFile::try_new(path)?;
     let loaded = source.load().await?;
-    let skills = SkillHost::try_new(
-        &loaded.config.skill_roots,
-        &loaded.config.optional_skill_roots,
-        watch_skills,
-    )?;
+    let skills = SkillHost::try_from_config(&loaded.config, watch_skills)?;
     let tools =
         Arc::new(ReloadableMcpTools::connect(loaded.mcp.clone(), CancellationToken::new()).await?);
     tools.catalog().await?;

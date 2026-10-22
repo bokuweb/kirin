@@ -10,6 +10,7 @@
     "model": "your-model"
   },
   "mcp": [],
+  "include_default_skill_roots": false,
   "skill_roots": ["examples/skills"],
   "state_dir": ".kirin/state"
 }

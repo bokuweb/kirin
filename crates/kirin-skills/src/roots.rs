@@ -11,9 +11,10 @@ use std::{
 pub(super) struct SkillRoot {
     path: PathBuf,
     optional: bool,
+    skip_system: bool,
 }
 impl SkillRoot {
-    pub(super) fn try_new(path: &Path, optional: bool) -> Result<Self> {
+    pub(super) fn try_new(path: &Path, optional: bool, skip_system: bool) -> Result<Self> {
         if path.as_os_str().is_empty()
             || (optional && path.components().any(|c| c == Component::ParentDir))
         {
@@ -34,7 +35,14 @@ impl SkillRoot {
         if path.exists() && !path.is_dir() {
             return Err(Error::Invalid("skill root is not a directory".into()));
         }
-        Ok(Self { path, optional })
+        Ok(Self {
+            path,
+            optional,
+            skip_system,
+        })
+    }
+    pub(super) fn skips_system(&self) -> bool {
+        self.skip_system
     }
     pub(super) fn path(&self) -> &Path {
         &self.path

@@ -23,9 +23,9 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery; reload cancellation/drop cannot publish late, queued replacements serialize, accepted tool/resource requests retain their original hub after replacement/close | Interactive protocol outcomes and shared conformance; no blanket claim of support for every MCP extension |
 | Skills discovery/loading | Local `SKILL.md` bundles and direct `.md` files, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration | Shared conformance, shipped remote providers and richer discovery diagnostics |
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests | Shared cross-implementation conformance; human command surfaces; scoped provider ownership has validation and deterministic interleaving coverage |
-| Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT | Shared watcher scenarios and non-macOS execution; richer provider diagnostics; default discovery roots; current-body loading semantics differ because active package hashes require reactivation |
+| Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT; ranked default discovery in library/CLI, independent 96-history six-source PBT and real executable precedence/isolation tests | Shared watcher scenarios and non-macOS execution; richer provider diagnostics; automatic cwd-aware filesystem remounting; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package | Human `/name` invocation, portable path substitutions, arguments and helper script execution through approved adapters |
-| Skill distribution | Host supplies local roots; embedded skills and arbitrary provider/source registration APIs | Shipped remote provider adapters, installation/update/removal, provenance and trust controls; Hermes installation mechanisms still need a detailed comparison |
+| Skill distribution | Ranked project/user/custom/bundle filesystem discovery; embedded skills and arbitrary provider/source registration APIs | Shipped remote provider adapters, installation/update/removal, provenance and trust controls; Hermes installation mechanisms still need a detailed comparison |
 | Models | Chat Completions text/function adapter and local HTTP wire tests | Streaming events, rich content, additional provider protocols, token accounting and cancellation conformance |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, independent stateful property tests and concurrent writers | Query/export/branching and reference session lifecycle scenarios not yet audited |
@@ -148,7 +148,31 @@ are shared by layer, cwd context and registry revision and evicted in LRU order.
 disposal and exact-registration invalidation clear them; failures, partial results
 and unstable revisions are not retained. Bodies and references remain uncached.
 Async providers receive per-call cwd context; synchronous filesystem sources retain
-their explicitly registered roots.
+their captured roots. `SkillDiscovery::try_new` admits a bounded ranked plan for a
+lookup cwd. CLI defaults are project `.kirin/skills` (100), project `.agents/skills`
+(200), explicit custom required/optional roots (300), user Kirin (400), user agents
+(500), and an optional bundle (600). The nearest canonical cwd ancestor with a `.git`
+file or directory is the project; without one, cwd is used. The CLI resolves explicit
+home settings before `KIRIN_HOME`/`KIRIN_AGENTS_HOME`, then host home defaults.
+An explicit bundle overrides `KIRIN_BUNDLED_SKILL_DIR`. Disabling default discovery
+retains custom roots and explicit bundles, while excluding environment-derived roots.
+Only user Kirin discovery and observation skip `.system`. All default roots may be
+absent initially, removed and recreated. Duplicate names across ranked sources use
+normal winner policy; duplicate names within custom roots remain invalid. A malformed
+shadowed source still rejects the complete refresh, unlike the reference's warn/skip
+behavior. Traversal paths are rejected and symlinked `.git` markers are ignored.
+
+The CLI captures this plan at startup. Embedding hosts can construct a separate plan
+per cwd, but automatic async filesystem-provider remounting on each lookup is still
+open. This is narrower than the reference's cwd-aware filesystem provider. A real
+executable test checks all six ranks from a nested worktree cwd, native observation,
+config/environment precedence, bundle environment fallback and isolated startup.
+An independent stateful property executes 96 histories of 1–63 writes, corruptions,
+directory removals/recreations, reference changes and observations across six real
+roots. It checks complete/failed publication, winner provenance, invocation policy
+without fallback, body loading and reference ownership after every command; failed
+refreshes retain the previous complete catalog. Separate tests check project boundary
+selection, relative-root/cwd isolation and disposal of all ranked watcher registrations.
 
 Filesystem observation uses an explicit managed registration with a validated
 50–60,000 ms interval (500 ms default) and at most 64 roots. Serial full-file scans

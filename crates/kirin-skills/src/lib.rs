@@ -1,7 +1,9 @@
 //! Agent Skills metadata discovery and explicit, integrity-checked activation.
+mod discovery;
 mod providers;
 mod roots;
 mod watching;
+pub use discovery::{SkillDirectory, SkillDiscovery, SkillDiscoveryData};
 use kirin_core::*;
 pub use providers::*;
 use roots::SkillRoot;
@@ -259,11 +261,22 @@ impl SkillRegistry {
     /// malformed packages and filesystem errors still reject the entire scan.
     /// Paths are resolved once; later symlink redirection is rejected.
     pub fn discover_with_optional(required: &[PathBuf], optional: &[PathBuf]) -> Result<Self> {
+        Self::discover_configured(required, optional, false)
+    }
+    fn discover_configured(
+        required: &[PathBuf],
+        optional: &[PathBuf],
+        skip_system: bool,
+    ) -> Result<Self> {
         let registry = Self {
             roots: required
                 .iter()
-                .map(|path| SkillRoot::try_new(path, false))
-                .chain(optional.iter().map(|path| SkillRoot::try_new(path, true)))
+                .map(|path| SkillRoot::try_new(path, false, skip_system))
+                .chain(
+                    optional
+                        .iter()
+                        .map(|path| SkillRoot::try_new(path, true, skip_system)),
+                )
                 .collect::<Result<_>>()?,
             ..Self::default()
         };
@@ -273,11 +286,14 @@ impl SkillRegistry {
     fn scan(roots: &[SkillRoot]) -> Result<BTreeMap<String, Entry>> {
         let mut entries = BTreeMap::new();
         for root in roots {
-            let Some(root) = root.directory()? else {
+            let Some(directory) = root.directory()? else {
                 continue;
             };
-            for entry in fs::read_dir(root)? {
+            for entry in fs::read_dir(directory)? {
                 let entry = entry?;
+                if root.skips_system() && entry.file_name() == ".system" {
+                    continue;
+                }
                 let path = entry.path();
                 let meta = fs::symlink_metadata(&path)?;
                 if meta.file_type().is_symlink() {
@@ -293,7 +309,7 @@ impl SkillRegistry {
                         Err(error) => return Err(error.into()),
                     }
                 } else if meta.is_file() && path.extension().is_some_and(|ext| ext == "md") {
-                    Entry::try_new(path, root.to_owned(), false)?
+                    Entry::try_new(path, directory.to_owned(), false)?
                 } else {
                     continue;
                 };

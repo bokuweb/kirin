@@ -37,10 +37,16 @@ impl Binding {
 pub(super) struct Native {
     watcher: RecommendedWatcher,
     roots: Arc<Vec<PathBuf>>,
+    skipped: Vec<PathBuf>,
     bindings: BTreeMap<PathBuf, Binding>,
 }
 impl Native {
     pub(super) fn try_new(roots: &[SkillRoot]) -> Result<(Self, mpsc::Receiver<()>)> {
+        let skipped = roots
+            .iter()
+            .filter(|root| root.skips_system())
+            .map(|root| root.path().join(".system"))
+            .collect();
         let roots = Arc::new(
             roots
                 .iter()
@@ -69,6 +75,7 @@ impl Native {
         let mut native = Self {
             watcher,
             roots,
+            skipped,
             bindings: BTreeMap::new(),
         };
         native
@@ -90,6 +97,9 @@ impl Native {
                 add_references(&mut desired, &root.join("references"), 0)?;
                 for child in fs::read_dir(root)? {
                     let path = child?.path();
+                    if self.skipped.contains(&path) {
+                        continue;
+                    }
                     // Watch direct bundle directories even before SKILL.md is
                     // created. Scripts/assets are never recursively traversed.
                     if add_directory(&mut desired, &path)? {

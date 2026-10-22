@@ -336,7 +336,7 @@ frontmatter, independently of the filename; bundle directories must match their
 frontmatter name. Flat skills share their root's `references/` tree, while bundles
 use their own `references/` directory. Discovery does not recurse into arbitrary
 subdirectories or load files with other extensions. Duplicate names across either
-format or configured roots reject the entire scan, as does any malformed direct
+format or explicit custom roots reject the entire scan, as does any malformed direct
 `.md` file. Keep unrelated Markdown outside skill roots. The examples include
 `examples/skills/generic-research/SKILL.md` and a lazy reference. Discovery supplies
 metadata to the model; the body enters system context only after activation through
@@ -354,6 +354,42 @@ the nearest existing ancestor is resolved once without creating directories.
 Relative paths are captured against the startup working directory. Configured root
 lists require restart to change; package changes are discovered at invocation/step
 refresh without restarting the CLI.
+
+The CLI also discovers these ranked sources by default; lower ranks win when the
+same skill name appears in different sources:
+
+| Rank | Source | Directory |
+| --- | --- | --- |
+| 100 | Project Kirin | `<project>/.kirin/skills` |
+| 200 | Project agents | `<project>/.agents/skills` |
+| 300 | Custom | `skill_roots` and `optional_skill_roots` |
+| 400 | User Kirin | `<kirin_home>/skills` |
+| 500 | User agents | `<agents_home>/skills` |
+| 600 | Bundled | `bundled_skill_root` |
+
+The project is the nearest ancestor of the canonical startup cwd with a `.git`
+file or directory; without one, it is that cwd. Symlinked `.git` markers are
+ignored. `kirin_home` and `agents_home` override `KIRIN_HOME` and
+`KIRIN_AGENTS_HOME`, respectively, then default to `~/.kirin` and `~/.agents`.
+Homes unavailable on the host contribute no user source. Only the user Kirin
+source ignores its `.system` child, including native watch bindings.
+`bundled_skill_root` overrides `KIRIN_BUNDLED_SKILL_DIR`; no bundled path is
+assumed otherwise. All default and bundled directories are optional.
+
+Set `"include_default_skill_roots": false` to use only explicit custom roots and
+an explicitly configured bundle. Project/user discovery and all environment-derived
+roots are then disabled. All paths supplied to discovery reject empty values and
+parent traversal and are resolved against startup cwd. Root selection and these
+settings require restart; file changes do not. `SkillDiscovery::try_new` exposes
+the same validated, at-most-64-root plan to embedding hosts, with independent ranked
+registries for `SkillLayers`. Create a new plan when lookup cwd changes; automatic
+per-request remounting is not implemented.
+
+A selected package's invocation policy never exposes a lower-ranked same-name
+package. Malformed packages in any participating source fail the complete refresh,
+including shadowed sources. The previous complete view remains available, and
+modified bodies cannot load under its older digest. `--watch-skills` retains and
+disposes each source's native watcher; each watcher has the binding limits below.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`

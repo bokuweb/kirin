@@ -1,5 +1,161 @@
 use kirin_core::{RunResult, Termination};
 use std::process::Command;
+
+#[tokio::test]
+async fn executable_discovers_ranked_defaults_from_a_nested_worktree_cwd() {
+    use serde_json::{Value, json};
+    use std::fs;
+    let app = axum::Router::new().route(
+        "/chat",
+        axum::routing::post(|axum::Json(request): axum::Json<Value>| async move {
+            let content = request["messages"].to_string();
+            let body = (0..6)
+                .map(|i| format!("default-body-{i}"))
+                .find(|body| content.contains(body))
+                .unwrap_or_else(|| "none".into());
+            axum::Json(json!({"choices":[{"message":{"content":body}}]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir_all(root.join("project/nested")).unwrap();
+    fs::write(root.join("project/.git"), "gitdir: elsewhere").unwrap();
+    let paths = [
+        "project/.kirin/skills",
+        "project/.agents/skills",
+        "custom",
+        "home/.kirin/skills",
+        "home/.agents/skills",
+        "bundled",
+    ]
+    .map(|p| root.join(p));
+    for (i, path) in paths.iter().enumerate() {
+        fs::create_dir_all(path).unwrap();
+        fs::write(
+            path.join("research.md"),
+            format!("---\nname: research\ndescription: Research\n---\ndefault-body-{i}"),
+        )
+        .unwrap();
+    }
+    let config = root.join("config.json");
+    fs::write(
+        &config,
+        serde_json::to_vec(&json!({
+            "host":{"principal":"test","tenant":"local","system":"Help"},
+            "model":{"endpoint":format!("http://{address}/chat"),"model":"test"},
+            "state_dir":root.join("state"), "optional_skill_roots":[paths[2]],
+            "bundled_skill_root":paths[5]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    for (i, path) in paths.iter().enumerate() {
+        let input = root.join("input.json");
+        fs::write(&input, serde_json::to_vec(&json!({"session":format!("rank-{i}"),"prompt":"Report active instructions","skills":["research"]})).unwrap()).unwrap();
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"));
+        command
+            .args(["run", "--config"])
+            .arg(&config)
+            .arg("--input")
+            .arg(&input)
+            .current_dir(root.join("project/nested"))
+            .env("KIRIN_HOME", root.join("home/.kirin"))
+            .env("KIRIN_AGENTS_HOME", root.join("home/.agents"))
+            .env_remove("KIRIN_BUNDLED_SKILL_DIR");
+        if i % 2 == 0 {
+            command.arg("--watch-skills");
+        }
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            command.kill_on_drop(true).output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "rank {i}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: RunResult = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result.output, format!("default-body-{i}"));
+        fs::remove_dir_all(path).unwrap();
+    }
+    let override_home = root.join("override");
+    fs::create_dir_all(override_home.join("skills")).unwrap();
+    fs::write(
+        override_home.join("skills/research.md"),
+        "---\nname: research\ndescription: Research\n---\ndefault-body-3",
+    )
+    .unwrap();
+    let bad_home = root.join("bad");
+    fs::create_dir_all(bad_home.join("skills")).unwrap();
+    fs::write(bad_home.join("skills/broken.md"), "invalid").unwrap();
+    let env_bundle = root.join("env-bundle");
+    fs::create_dir_all(&env_bundle).unwrap();
+    fs::write(
+        env_bundle.join("research.md"),
+        "---\nname: research\ndescription: Research\n---\ndefault-body-5",
+    )
+    .unwrap();
+    // Config overrides environment; explicit bundles suppress environment
+    // bundles even when absent. Isolation must also ignore a malformed HOME.
+    for (i, (enabled, kirin_home, explicit_bundle, expected)) in [
+        (
+            true,
+            override_home.clone(),
+            Some(paths[5].clone()),
+            "default-body-3",
+        ),
+        (false, root.join("absent"), None, "none"),
+        (true, root.join("absent"), None, "default-body-5"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut document = json!({
+            "host":{"principal":"test","tenant":"local","system":"Help"},
+            "model":{"endpoint":format!("http://{address}/chat"),"model":"test"},
+            "state_dir":root.join("state"), "include_default_skill_roots":enabled,
+            "kirin_home":kirin_home, "agents_home":root.join("absent-agents")
+        });
+        if let Some(bundle) = explicit_bundle {
+            document["bundled_skill_root"] = json!(bundle);
+        }
+        fs::write(&config, serde_json::to_vec(&document).unwrap()).unwrap();
+        let input = root.join("input.json");
+        fs::write(&input, serde_json::to_vec(&json!({"session":format!("environment-{i}"),"prompt":"Report active instructions","skills":if enabled {vec!["research"]} else {vec![]}})).unwrap()).unwrap();
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"))
+                .args(["run", "--config"])
+                .arg(&config)
+                .arg("--input")
+                .arg(input)
+                .current_dir(root.join("project/nested"))
+                .env("HOME", "../invalid-home")
+                .env("KIRIN_HOME", &bad_home)
+                .env("KIRIN_AGENTS_HOME", &bad_home)
+                .env("KIRIN_BUNDLED_SKILL_DIR", &env_bundle)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "case {i}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: RunResult = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result.output, expected);
+    }
+    server.abort();
+}
 #[test]
 fn offline_demo_runs_the_real_persistent_approval_and_verification_loop() {
     let dir = tempfile::tempdir().unwrap();
@@ -37,7 +193,7 @@ async fn executable_is_an_mcp_stdio_server_with_host_bound_invocations() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.json");
-    std::fs::write(&config,serde_json::to_vec(&json!({"host":{"principal":"test","tenant":"local","system":"Help"},"model":{"endpoint":format!("http://{address}/chat"),"model":"test"},"state_dir":dir.path().join("state")})).unwrap()).unwrap();
+    std::fs::write(&config,serde_json::to_vec(&json!({"host":{"principal":"test","tenant":"local","system":"Help"},"model":{"endpoint":format!("http://{address}/chat"),"model":"test"},"state_dir":dir.path().join("state"),"include_default_skill_roots":false})).unwrap()).unwrap();
     let hub = McpTools::connect(vec![Connection::Stdio {
         name: "agent".into(),
         command: env!("CARGO_BIN_EXE_kirin").into(),
@@ -105,7 +261,7 @@ async fn executable_watches_mcp_addition_and_removal_without_restarting_stdio() 
     let mut document = json!({
         "host":{"principal":"test","tenant":"local","system":"Help"},
         "model":{"endpoint":format!("http://{address}/chat"),"model":"test"},
-        "state_dir":dir.path().join("state"),"mcp":[]
+        "state_dir":dir.path().join("state"),"mcp":[],"include_default_skill_roots":false
     });
     std::fs::write(&config, serde_json::to_vec(&document).unwrap()).unwrap();
     let mut nested_document = document.clone();
@@ -224,7 +380,7 @@ async fn optional_skills_after_startup(watch_skills: bool, flat: bool) {
         serde_json::to_vec(&json!({
             "host":{"principal":"test","tenant":"local","system":"Help"},
             "model":{"endpoint":format!("http://{address}/chat"),"model":"test"},
-            "state_dir":dir.path().join("state"),"optional_skill_roots":[root]
+            "state_dir":dir.path().join("state"),"optional_skill_roots":[root],"include_default_skill_roots":false
         }))
         .unwrap(),
     )
