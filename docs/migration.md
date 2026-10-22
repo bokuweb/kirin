@@ -39,6 +39,10 @@ Test paths above abbreviate `crates/kirin-`. The stateful store property uses an
 independent list model, 96 generated histories of 1–79 commands, and checks state
 after every command against both memory and file implementations. Concurrent writer
 interleavings use separate OS threads rather than sequential generated commands.
+Mutation batch properties cover 64 generated sequences of 2–12 writes with successful
+or failed read-back. Each mutation must be verified before the next call; failed
+read-back stops the remainder and preserves the obligation. Regression tests also
+cover a later approval pause and provider-safe checkpoint message pairing.
 
 ## Integration boundary
 

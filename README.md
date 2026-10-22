@@ -100,6 +100,11 @@ and `{"$result":"/path"}`; ordinary literals are unchanged. Assertions are match
 against structured content, or `{"text":"..."}` for a text-only result. Failed
 or unknown mutation outcomes retain the obligation across restarts. Mutations are
 never automatically retried. Read-only transient failures can retry within budget.
+Each mutation is verified before dispatching the next call in its batch, including
+before another call pauses for approval or local execution. A failed read-back
+stops the remaining batch and retains its verification obligation for a later run.
+Intermediate read-backs use checkpoint obligations and events while the original
+tool batch is unresolved, preserving valid provider message pairing.
 Mark polling reads with `"poll":true` to bypass caching and identical-call limits.
 
 For stdio, use `{"transport":"stdio","name":"notes","command":"/absolute/path/to/server","args":[],"env":{},"tools":{...}}`.
@@ -194,7 +199,10 @@ schema checks and invalid constructors/deserialization. Stateful PBT generates 9
 histories of 1–79 commands (`SaveCurrent`, `Save` with arbitrary expected revision,
 `Replay`, `Reload`) against both stores. An independent list model checks state after
 every command. Actual concurrent writers are tested separately. Additional properties
-check pair-preserving compaction and validated constructor/JSON equivalence. Use
+exercise 64 mutation batches of 2–12 writes, including failed read-back, checking
+execution order, final state, retained obligations and checkpoint message pairing.
+Other properties check pair-preserving compaction and validated constructor/JSON
+equivalence. Use
 `PROPTEST_CASES` / `PROPTEST_RNG_SEED` to extend or reproduce property runs; retain any
 generated regression seeds when fixing a discovered failure.
 

@@ -160,12 +160,17 @@ impl Engine<'_> {
         }
         self.commit(&mut s).await?;
         loop {
+            // Read back a resumed local mutation before dispatching later work.
+            // Verification is independent of user cancellation.
+            if !s.cp.pending.is_empty() {
+                self.verify(&mut s, &catalog).await?;
+            }
             if !s.cp.pending.is_empty()
                 && let Some(stop) = self
                     .dispatch_pending(&mut s, &catalog, &input, &cancel)
                     .await?
             {
-                if s.cp.pending.is_empty() {
+                if s.cp.pending.is_empty() && stop != Termination::NoProgress {
                     self.verify(&mut s, &catalog).await?;
                 }
                 let by = if stop == Termination::BudgetExhausted {
@@ -177,7 +182,6 @@ impl Engine<'_> {
                     .finish(s, stop, by, stop == Termination::BudgetExhausted, &cancel)
                     .await;
             }
-            // Finish read-back even when a cancellation arrives after a mutation.
             self.verify(&mut s, &catalog).await?;
             if cancel.is_cancelled() {
                 return self
@@ -327,7 +331,7 @@ impl Engine<'_> {
                 .dispatch_pending(&mut s, &catalog, &input, &cancel)
                 .await?
             {
-                if s.cp.pending.is_empty() {
+                if s.cp.pending.is_empty() && stop != Termination::NoProgress {
                     self.verify(&mut s, &catalog).await?;
                 }
                 let by = if stop == Termination::BudgetExhausted {
@@ -558,6 +562,11 @@ impl Engine<'_> {
                 verification,
             } = &spec.policy
             {
+                if !s.cp.verifications.is_empty() {
+                    Self::repair(&mut s.cp)?;
+                    self.commit(s).await?;
+                    return Ok(Some(Termination::NoProgress));
+                }
                 if s.progress.mutations >= self.budget.mutations {
                     Self::repair(&mut s.cp)?;
                     self.commit(s).await?;
@@ -676,6 +685,16 @@ impl Engine<'_> {
             self.settle(s, &id, result, spec.policy.read_only());
             self.commit(s).await?;
             self.emit(s, "tool_completed", Some(&call.name));
+            if !spec.policy.read_only() && !s.cp.pending.is_empty() {
+                // Later calls may overwrite the state needed to verify this one,
+                // or suspend the batch indefinitely for approval/local work.
+                self.verify(s, catalog).await?;
+                if !s.cp.verifications.is_empty() {
+                    Self::repair(&mut s.cp)?;
+                    self.commit(s).await?;
+                    return Ok(Some(Termination::NoProgress));
+                }
+            }
         }
         Ok(None)
     }
@@ -787,10 +806,12 @@ impl Engine<'_> {
         unreachable!()
     }
     async fn verify(&self, s: &mut RunState, catalog: &[ToolSpec]) -> Result<()> {
-        if !s.cp.pending.is_empty() {
-            return Ok(());
-        }
         for pending in s.cp.verifications.clone() {
+            // A local mutation has not supplied its result yet. Its obligation
+            // must survive until it settles, even if the external state matches.
+            if s.cp.pending.contains_key(&pending.mutation_id) {
+                continue;
+            }
             if Instant::now() >= s.deadline || s.progress.tool_calls >= self.budget.tool_calls {
                 break;
             }
@@ -814,17 +835,24 @@ impl Engine<'_> {
                 digest(serde_json::to_vec(&(&pending.mutation_id, s.cp.revision))?)
             );
             let call = ToolCall::try_call(&id, &spec.name, arguments)?;
-            s.cp.messages.push(Message::Assistant {
-                text: String::new(),
-                calls: vec![call.clone()],
-            });
-            s.cp.pending.insert(
-                id.clone(),
-                PendingCall::try_new(PendingCallData {
-                    call: call.clone(),
-                    state: PendingState::Started,
-                })?,
-            );
+            // Provider transcripts cannot contain a new assistant message inside
+            // an unresolved tool batch. Intermediate read-backs use the durable
+            // verification obligation and events instead. A crash may repeat this
+            // read, but can never replay the mutation.
+            let record_messages = s.cp.pending.is_empty();
+            if record_messages {
+                s.cp.messages.push(Message::Assistant {
+                    text: String::new(),
+                    calls: vec![call.clone()],
+                });
+                s.cp.pending.insert(
+                    id.clone(),
+                    PendingCall::try_new(PendingCallData {
+                        call: call.clone(),
+                        state: PendingState::Started,
+                    })?,
+                );
+            }
             self.commit(s).await?;
             self.emit(s, "verification_started", Some(&spec.name));
             s.progress.tool_calls += 1;
@@ -852,8 +880,19 @@ impl Engine<'_> {
                 s.cp.verifications
                     .retain(|v| v.mutation_id != pending.mutation_id);
             }
-            self.settle(s, &id, result, true);
+            if record_messages {
+                self.settle(s, &id, result, true);
+            }
             self.commit(s).await?;
+            self.emit(
+                s,
+                if matched {
+                    "verification_completed"
+                } else {
+                    "verification_failed"
+                },
+                Some(&spec.name),
+            );
         }
         Ok(())
     }

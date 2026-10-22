@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use kirin_core::*;
 use kirin_store::MemoryStore;
+use proptest::prelude::*;
 use serde_json::json;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -129,6 +130,169 @@ fn engine<'a>(
         system: "Be useful".into(),
     })
     .unwrap()
+}
+
+struct BatchTools {
+    tools: Tools,
+    approve_second: bool,
+    reject_readback: bool,
+}
+#[async_trait]
+impl Toolbox for BatchTools {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        let mut catalog = self.tools.catalog().await?;
+        let mut write = catalog
+            .iter()
+            .find(|t| t.name == "write")
+            .unwrap()
+            .to_data();
+        if let ToolPolicy::Mutation { approval, .. } = &mut write.policy {
+            *approval = false;
+        }
+        catalog.retain(|t| t.name != "write");
+        catalog.push(ToolSpec::try_new(write.clone())?);
+        write.name = "second_write".into();
+        if let ToolPolicy::Mutation { approval, .. } = &mut write.policy {
+            *approval = self.approve_second;
+        }
+        catalog.push(ToolSpec::try_new(write)?);
+        Ok(catalog)
+    }
+    async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+        if call.name == "read" && self.reject_readback {
+            self.tools.calls.lock().unwrap().push("read".into());
+            return Ok(ToolResult::error("temporarily unavailable"));
+        }
+        if call.name == "second_write" {
+            let mut data = call.to_data();
+            data.name = "write".into();
+            return self.tools.execute(&ToolCall::try_new(data)?, cancel).await;
+        }
+        self.tools.execute(call, cancel).await
+    }
+}
+fn write_batch() -> ModelResponse {
+    ModelResponse::try_new(ModelResponseData {
+        calls: vec![
+            ToolCall::try_call("first", "write", json!({"value":1})).unwrap(),
+            ToolCall::try_call("second", "second_write", json!({"value":2})).unwrap(),
+        ],
+        ..Default::default()
+    })
+    .unwrap()
+}
+#[tokio::test]
+async fn every_mutation_is_verified_before_the_next_batch_call_changes_state() {
+    let model = Script::new(vec![write_batch(), done()]);
+    let tools = BatchTools {
+        tools: Tools::default(),
+        approve_second: false,
+        reject_readback: false,
+    };
+    let store = MemoryStore::default();
+    let result = engine(&model, &tools, &store)
+        .run(
+            RunInput::try_prompt(scope(), "make both changes").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert!(result.verifications.is_empty());
+    assert_eq!(
+        *tools.tools.calls.lock().unwrap(),
+        ["write", "read", "write", "read"]
+    );
+    let checkpoint = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    validate_messages(&checkpoint.messages, false).unwrap();
+    assert!(checkpoint.pending.is_empty());
+}
+#[tokio::test]
+async fn a_later_approval_does_not_defer_an_already_executed_mutations_readback() {
+    let model = Script::new(vec![write_batch()]);
+    let tools = BatchTools {
+        tools: Tools::default(),
+        approve_second: true,
+        reject_readback: false,
+    };
+    let store = MemoryStore::default();
+    let result = engine(&model, &tools, &store)
+        .run(
+            RunInput::try_prompt(scope(), "make both changes").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::ApprovalPending);
+    assert!(result.verifications.is_empty());
+    assert_eq!(*tools.tools.calls.lock().unwrap(), ["write", "read"]);
+}
+#[tokio::test]
+async fn a_failed_readback_pauses_remaining_mutations_and_keeps_the_obligation() {
+    let model = Script::new(vec![write_batch(), done()]);
+    let tools = BatchTools {
+        tools: Tools::default(),
+        approve_second: false,
+        reject_readback: true,
+    };
+    let store = MemoryStore::default();
+    let result = engine(&model, &tools, &store)
+        .run(
+            RunInput::try_prompt(scope(), "make both changes").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert_eq!(result.verifications.len(), 1);
+    assert!(result.pending.is_empty());
+    assert_eq!(*tools.tools.calls.lock().unwrap(), ["write", "read"]);
+    let checkpoint = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    validate_messages(&checkpoint.messages, false).unwrap();
+    assert_eq!(checkpoint.verifications.len(), 1);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    #[test]
+    fn mutation_batches_preserve_order_and_stop_at_failed_verification(
+        values in prop::collection::vec(0usize..1000, 2..13),
+        reject_readback in any::<bool>(),
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let calls = values.iter().enumerate().map(|(index, value)| {
+                ToolCall::try_call(&format!("write-{index}"), "write", json!({"value":value})).unwrap()
+            }).collect();
+            let batch = ModelResponse::try_new(ModelResponseData { calls, ..Default::default() }).unwrap();
+            let model = Script::new(vec![batch, done()]);
+            let tools = BatchTools { tools: Tools::default(), approve_second: false, reject_readback };
+            let store = MemoryStore::default();
+            let e = Engine::try_new(EngineOptions {
+                model: &model, tools: &tools, store: &store, skills: None,
+                events: &NoEvents, system: "Be useful".into(),
+                budget: Budget::try_new(BudgetData { same_call: 32, ..Default::default() }).unwrap(),
+            }).unwrap();
+            let result = e.run(
+                RunInput::try_prompt(scope(), "apply these updates in order").unwrap(),
+                CancellationToken::new(),
+            ).await.unwrap();
+            // Independent oracle: one failed read stops the batch after its first
+            // write. Otherwise every requested value must be written and read.
+            let completed = if reject_readback { 1 } else { values.len() };
+            let expected_calls: Vec<&str> = (0..completed).flat_map(|_| ["write", "read"]).collect();
+            let actual_calls = tools.tools.calls.lock().unwrap().clone();
+            prop_assert_eq!(actual_calls, expected_calls);
+            prop_assert_eq!(tools.tools.value.load(Ordering::SeqCst), values[completed - 1]);
+            prop_assert_eq!(result.termination, if reject_readback { Termination::NoProgress } else { Termination::FinalResponse });
+            prop_assert_eq!(result.verifications.len(), usize::from(reject_readback));
+            let checkpoint = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+            prop_assert!(checkpoint.pending.is_empty());
+            prop_assert_eq!(checkpoint.verifications.len(), usize::from(reject_readback));
+            prop_assert!(validate_messages(&checkpoint.messages, false).is_ok());
+            Ok(())
+        })?;
+    }
 }
 
 #[tokio::test]
