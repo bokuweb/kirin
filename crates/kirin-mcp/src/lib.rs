@@ -1,8 +1,10 @@
 //! Official MCP SDK adapter with allowlisted tools and scoped resource access.
 mod discovery;
+mod identity;
 mod lifecycle;
 mod resources;
 use async_trait::async_trait;
+pub use identity::McpToolIdentity;
 use kirin_core::*;
 use rmcp::{
     RoleClient, ServiceExt,
@@ -39,7 +41,7 @@ pub enum Connection {
 #[derive(Clone)]
 struct Route {
     connection: usize,
-    remote: String,
+    identity: McpToolIdentity,
     spec: ToolSpec,
 }
 struct Server {
@@ -60,9 +62,7 @@ impl McpTools {
             let prefix = match &connection {
                 Connection::Stdio { name, .. } | Connection::Http { name, .. } => name,
             };
-            if !valid_tool_name(prefix) || prefix.len() > 32 {
-                return Err(Error::Invalid("MCP namespace".into()));
-            }
+            identity::validate_namespace(prefix)?;
             let (handler, changes) = lifecycle::CatalogClient::new();
             let (name, tools, client) = match connection {
                 Connection::Stdio {
@@ -145,8 +145,12 @@ impl McpTools {
         policies: BTreeMap<String, ToolPolicy>,
         changes: Option<tokio::sync::watch::Receiver<()>>,
     ) -> Result<()> {
-        if !valid_tool_name(prefix) || prefix.len() > 32 || self.servers.contains_key(prefix) {
+        identity::validate_namespace(prefix)?;
+        if self.servers.contains_key(prefix) {
             return Err(Error::Invalid("MCP namespace".into()));
+        }
+        for remote in policies.keys() {
+            McpToolIdentity::try_new(prefix, remote)?;
         }
         let instructions = client
             .peer_info()
@@ -170,6 +174,11 @@ impl McpTools {
         {
             return Err(Error::Invalid("MCP instructions too large".into()));
         }
+        let mut names: Vec<_> = self.servers.keys().map(String::as_str).collect();
+        names.push(prefix);
+        names.sort_unstable();
+        // Include the escaped server list and separators before committing tools.
+        instructions_for(names, &proposed_instructions)?;
         let index = self.clients.len();
         self.catalog
             .synchronize(prefix, index, client.peer(), &policies, true)
@@ -218,19 +227,7 @@ impl McpTools {
 #[async_trait]
 impl Toolbox for McpTools {
     fn instructions(&self) -> Result<String> {
-        if self.servers.is_empty() {
-            return Ok(String::new());
-        }
-        let names: Vec<_> = self.servers.keys().collect();
-        Ok(format!(
-            "MCP resource servers: {}. Use list_mcp_resources, list_mcp_resource_templates or read_mcp_resource with an explicit server argument.\n{}",
-            serde_json::to_string(&names)?,
-            self.instructions
-                .values()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n")
-        ))
+        instructions_for(self.servers.keys().map(String::as_str), &self.instructions)
     }
     async fn catalog(&self) -> Result<Vec<ToolSpec>> {
         let mut catalog: Vec<_> = self
@@ -295,6 +292,29 @@ impl Toolbox for McpTools {
         self.execute_route(route, call, cancel).await
     }
 }
+
+fn instructions_for<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    sections: &BTreeMap<String, String>,
+) -> Result<String> {
+    let names: Vec<_> = names.into_iter().collect();
+    if names.is_empty() {
+        return Ok(String::new());
+    }
+    let text = format!(
+        "MCP resource servers: {}. Use list_mcp_resources, list_mcp_resource_templates or read_mcp_resource with an explicit server argument.\n{}",
+        serde_json::to_string(&names)?,
+        sections
+            .values()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    if text.len() > 200_000 {
+        return Err(Error::Invalid("MCP combined instructions too large".into()));
+    }
+    Ok(text)
+}
 impl McpTools {
     fn checked_route(&self, expected: &ToolSpec) -> Result<Route> {
         let routes = self.catalog.routes.read().map_err(|_| Error::Integrity)?;
@@ -313,12 +333,13 @@ impl McpTools {
         cancel: CancellationToken,
     ) -> Result<ToolResult> {
         validate_arguments(&route.spec, &call.arguments)?;
-        let params = CallToolRequestParams::new(route.remote.clone()).with_arguments(
-            call.arguments
-                .as_object()
-                .ok_or_else(|| Error::Invalid("MCP arguments".into()))?
-                .clone(),
-        );
+        let params = CallToolRequestParams::new(route.identity.raw_name().to_owned())
+            .with_arguments(
+                call.arguments
+                    .as_object()
+                    .ok_or_else(|| Error::Invalid("MCP arguments".into()))?
+                    .clone(),
+            );
         let result = tokio::select! {biased;_=cancel.cancelled()=>return Err(Error::Cancelled),r=tokio::time::timeout(Duration::from_secs(60),self.clients[route.connection].peer().call_tool(params))=>r.map_err(|_|Error::Transient)?.map_err(|_|Error::Adapter("MCP call failed".into()))?};
         let result: ToolResult = serde_json::from_value(serde_json::to_value(result)?)?;
         validate_output(&route.spec, &result)?;

@@ -16,7 +16,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 
 | Area | Current evidence | Remaining acceptance work |
 | --- | --- | --- |
-| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch | Reconnect/configuration reload and shared cross-implementation scenarios; reconnection must never replay a mutation; stable normalized names for arbitrary remote identities |
+| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection | Reconnect/configuration reload and shared cross-implementation scenarios; reconnection must never replay a mutation |
 | MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection | Shared cross-implementation scenarios; resource and template pagination boundary coverage; transport disconnect scenarios |
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; malformed pages never publish a partial generation | Generated pagination graphs and reconnect coverage; shared cross-implementation scenarios |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh | Connection reload and multi-scope instruction visibility conformance |
@@ -36,8 +36,15 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
 | Memory and observability | Checkpoint state and event sink | Memory providers, telemetry, observer hooks and debugging/export surfaces not yet audited |
 
-The next implementation focus is MCP reconnection, configuration reload and stable names, alongside
+The next implementation focus is MCP reconnection and configuration reload, alongside
 async/cwd-aware skill lookup and discovery caching. Broader subsystem comparison remains open.
+
+MCP names retain Kirin's existing clean `namespace__tool` spelling for persisted-call
+compatibility. Lossy normalization adds a hash of the JSON identity pair; the
+reference uses an `mcp__` prefix and NUL-delimited identity hash. These are deliberate
+local spelling differences, not byte-for-byte name compatibility. Constructor PBT
+covers bounded deterministic names; duplex tests check exact wire dispatch, refresh,
+multiple namespaces, resource access at the namespace bound and adversarial collisions.
 
 The MCP generation property executes 96 histories of 1–63 commands against two real
 duplex servers. Commands advertise a version, remove tools, fail a later discovery

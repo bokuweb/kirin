@@ -45,7 +45,8 @@ impl Catalog {
                 }
                 continue;
             };
-            let name = format!("{prefix}__{remote}");
+            let identity = super::McpToolIdentity::try_new(prefix, remote)?;
+            let name = identity.public_name().to_owned();
             let spec = ToolSpec::try_new(ToolSpecData {
                 name: name.clone(),
                 description: tool.description.as_deref().unwrap_or_default().into(),
@@ -58,14 +59,19 @@ impl Catalog {
                 policy: policy.clone(),
                 local: false,
             })?;
-            next.insert(
-                name,
-                super::Route {
-                    connection,
-                    remote: remote.clone(),
-                    spec,
-                },
-            );
+            if next
+                .insert(
+                    name,
+                    super::Route {
+                        connection,
+                        identity,
+                        spec,
+                    },
+                )
+                .is_some()
+            {
+                return Err(Error::Invalid("MCP tool name collision".into()));
+            }
         }
         let mut current = self.routes.write().map_err(|_| Error::Integrity)?;
         let mut proposed = current.clone();

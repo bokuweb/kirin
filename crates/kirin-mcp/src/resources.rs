@@ -25,7 +25,7 @@ pub(super) fn is_resource_tool(name: &str) -> bool {
 }
 pub(super) fn catalog() -> Result<Vec<ToolSpec>> {
     [LIST, TEMPLATES, READ].into_iter().map(|name| {
-        let mut properties = json!({"server":{"type":"string","minLength":1,"maxLength":32}});
+        let mut properties = json!({"server":{"type":"string","minLength":1,"maxLength":256}});
         let mut required = vec!["server"];
         if name == READ {
             properties["uri"] = json!({"type":"string","minLength":1,"maxLength":8192});

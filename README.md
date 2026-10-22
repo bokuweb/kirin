@@ -18,6 +18,8 @@ Lists and reads bypass result caches. Adapter limits are 64 pages, 2048 list ite
 and 2 MB per result; the host's tool-result budget can impose a lower limit.
 Server instructions are literal, labeled guidance subordinate to host policy,
 limited to 32,768 UTF-8 bytes including attribution per server and 190 KB combined.
+The complete guidance, including the escaped server-name list, is limited to
+200,000 bytes and validated before publishing an attachment.
 
 MCP tool discovery fetches a fresh, bounded set of pages before publishing it.
 `McpTools::connect` processes tool-list change notifications automatically;
@@ -100,7 +102,14 @@ Mutating local tools still require a hosted read tool for verification.
 ## MCP tools
 
 Add connections to the top-level `mcp` list. Only the explicit `tools` allowlist is
-exposed. Remote names are prefixed as `namespace__tool`. A mutation must declare
+exposed. Clean names retain the form `namespace__tool`. Names containing other
+characters or exceeding 64 characters are normalized to ASCII letters, digits,
+underscores and hyphens, with a 12-hex SHA-256 suffix derived from the JSON-encoded
+`[namespace, originalName]` pair. Names depend on the configured namespace, never
+the remote server's reported name. The original tool name is preserved on the wire;
+colliding public names reject the entire attempted catalog update. Namespaces are
+nonblank single-line labels of at most 256 UTF-8 bytes; original tool names are
+nonempty and limited to 8192 bytes. A mutation must declare
 how its externally observed state is checked; `approval` defaults to `true`.
 
 ```json
