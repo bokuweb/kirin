@@ -99,6 +99,26 @@ impl ModelObserver for AttemptObserver<'_> {
 
 impl Engine<'_> {
     pub async fn run(&self, input: RunInput, cancel: CancellationToken) -> Result<RunResult> {
+        self.run_with_admission(input, cancel, None).await
+    }
+    /// Check identity under the run lease, before skill preprocessing, crash
+    /// repair, turn admission or model/tool execution. Create never overwrites;
+    /// adopt never creates or adds identity to a legacy checkpoint.
+    pub async fn run_admitted(
+        &self,
+        input: RunInput,
+        cancel: CancellationToken,
+        admission: SessionAdmission,
+    ) -> Result<RunResult> {
+        self.run_with_admission(input, cancel, Some(admission))
+            .await
+    }
+    async fn run_with_admission(
+        &self,
+        input: RunInput,
+        cancel: CancellationToken,
+        admission: Option<SessionAdmission>,
+    ) -> Result<RunResult> {
         self.budget.validate()?;
         if input
             .prompt
@@ -114,6 +134,38 @@ impl Engine<'_> {
         let now = Instant::now();
         let deadline = now + Duration::from_millis(self.budget.wall_time_ms);
         let work_deadline = deadline - Duration::from_millis(self.budget.finalization_ms);
+        let _lease = self.store.acquire(&key).await?;
+        let saved = self.store.load(&key).await?;
+        let mut cp = match (admission.as_ref(), saved) {
+            (Some(admission), saved) => match (admission.mode, saved) {
+                (SessionMode::Create, Some(_)) => return Err(Error::Conflict),
+                (SessionMode::Adopt, None) => return Err(Error::Invalid("unknown session".into())),
+                (SessionMode::Adopt, Some(cp)) => {
+                    let binding = cp
+                        .session_binding
+                        .as_ref()
+                        .ok_or_else(|| Error::Invalid("session has no admission binding".into()))?;
+                    if binding.cwd != admission.binding.cwd {
+                        return Err(Error::Invalid("session working directory mismatch".into()));
+                    }
+                    if binding.profile != admission.binding.profile {
+                        return Err(Error::Invalid("session profile mismatch".into()));
+                    }
+                    cp
+                }
+                (SessionMode::Create, None) => {
+                    let mut data = Checkpoint::default().into_data();
+                    data.session_binding = Some(admission.binding.clone());
+                    Checkpoint::try_new(data)?
+                }
+            },
+            (None, Some(cp)) if cp.session_binding.is_some() => {
+                return Err(Error::Invalid(
+                    "bound session requires admission context".into(),
+                ));
+            }
+            (None, cp) => cp.unwrap_or_default(),
+        };
         if let Some(skills) = self.skills {
             Self::skill_io(work_deadline, &cancel, |token| skills.refresh_async(token)).await?;
         }
@@ -131,11 +183,9 @@ impl Engine<'_> {
             }
             data.prompt = Some(command.as_str().to_owned());
         }
-        // Resolution may introduce a selection/deactivation conflict. Validate the
-        // complete input again before acquiring a lease or reading/writing state.
+        // Resolution may introduce a selection/deactivation conflict. Validate
+        // the complete input again before changing checkpoint state.
         let input = RunInput::try_new(data)?;
-        let _lease = self.store.acquire(&key).await?;
-        let mut cp = self.store.load(&key).await?.unwrap_or_default();
         cp.validate()?;
         let mut cp_data = cp.into_data();
         cp_data.turn = cp_data

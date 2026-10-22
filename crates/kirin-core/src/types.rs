@@ -321,12 +321,57 @@ impl PendingVerification {
         Self::try_new(data)
     }
 }
+/// Host-resolved working directory and stable composition identity. These are
+/// opaque identities; the core neither resolves paths nor reads host configuration.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionBindingData {
+    pub cwd: String,
+    pub profile: String,
+}
+validated_type!(SessionBinding, SessionBindingData);
+impl Validate for SessionBindingData {
+    fn check(&self) -> Result<()> {
+        invalid_if(
+            self.cwd.trim().is_empty()
+                || self.cwd.len() > 32_768
+                || self.cwd.chars().any(char::is_control)
+                || self.profile.len() != 64
+                || !self
+                    .profile
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "session binding",
+        )
+    }
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionMode {
+    Create,
+    Adopt,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionAdmissionData {
+    pub mode: SessionMode,
+    pub binding: SessionBinding,
+}
+validated_type!(SessionAdmission, SessionAdmissionData);
+impl Validate for SessionAdmissionData {
+    fn check(&self) -> Result<()> {
+        self.binding.validate()
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct CheckpointData {
     pub revision: u64,
     /// Durable invocation counter; old checkpoints start at zero.
     pub turn: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_binding: Option<SessionBinding>,
     pub messages: Vec<Message>,
     pub pending: BTreeMap<String, PendingCall>,
     pub verifications: Vec<PendingVerification>,
@@ -1110,6 +1155,9 @@ impl Validate for PendingVerificationData {
 }
 impl Validate for CheckpointData {
     fn check(&self) -> Result<()> {
+        if let Some(binding) = &self.session_binding {
+            binding.validate()?;
+        }
         self.validate_data()?;
         for pending in self.pending.values() {
             pending.validate()?;

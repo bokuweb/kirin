@@ -1,4 +1,5 @@
 //! Host-bound invocation API. Configuration and request DTOs are untrusted until validated.
+mod task;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Request, State},
@@ -13,6 +14,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
+pub use task::TaskData;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -142,6 +144,15 @@ impl Runtime {
         cancel: CancellationToken,
         events: Arc<dyn EventSink>,
     ) -> Result<tokio::task::JoinHandle<Result<RunResult>>> {
+        self.start_admitted(data, cancel, events, None)
+    }
+    fn start_admitted(
+        &self,
+        data: InvocationData,
+        cancel: CancellationToken,
+        events: Arc<dyn EventSink>,
+        admission: Option<SessionAdmission>,
+    ) -> Result<tokio::task::JoinHandle<Result<RunResult>>> {
         let scope = self.scope(data.session)?;
         let key = scope.key()?;
         let input = RunInput::try_new(RunInputData {
@@ -172,7 +183,7 @@ impl Runtime {
         // A disconnected client must not abort a mutation between dispatch and read-back.
         Ok(handle.spawn(async move {
             let _registration = registration;
-            Engine::try_new(EngineOptions {
+            let engine = Engine::try_new(EngineOptions {
                 model: inner.model.as_ref(),
                 tools: inner.tools.as_ref(),
                 store: inner.store.as_ref(),
@@ -180,9 +191,11 @@ impl Runtime {
                 events: events.as_ref(),
                 budget: inner.host.budget.clone(),
                 system: inner.host.system.clone(),
-            })?
-            .run(input, cancel)
-            .await
+            })?;
+            match admission {
+                Some(admission) => engine.run_admitted(input, cancel, admission).await,
+                None => engine.run(input, cancel).await,
+            }
         }))
     }
     pub fn cancel(&self, session: String) -> Result<bool> {

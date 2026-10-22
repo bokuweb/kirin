@@ -114,17 +114,18 @@ impl Runtime {
         data: InvocationData,
         cancel: CancellationToken,
     ) -> Result<InvocationStream> {
-        self.try_stream_mode(data, cancel, false)
+        self.try_stream_admitted(data, cancel, false, None)
     }
-    fn try_stream_mode(
+    fn try_stream_admitted(
         &self,
         data: InvocationData,
         cancel: CancellationToken,
         committed_only: bool,
+        admission: Option<kirin_core::SessionAdmission>,
     ) -> Result<InvocationStream> {
         let (tx, rx) = mpsc::channel(MAX_EVENTS);
         let state = Arc::new(StateData::default());
-        let task = self.start(
+        let task = self.start_admitted(
             data,
             cancel,
             Arc::new(QueueSink {
@@ -132,6 +133,7 @@ impl Runtime {
                 state: state.clone(),
                 committed_only,
             }),
+            admission,
         )?;
         Ok(InvocationStream {
             rx,

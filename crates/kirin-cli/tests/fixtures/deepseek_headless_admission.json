@@ -1,0 +1,9 @@
+[
+  {"name":"known matching cwd","requested_id":"s","saved_id":"s","saved_cwd":"/project","cwd":"/project","live":false,"expected":"accepted"},
+  {"name":"unknown identity never creates","requested_id":"missing","saved_id":"s","saved_cwd":"/project","cwd":"/project","live":false,"expected":"unknown"},
+  {"name":"identity is not trimmed","requested_id":" s ","saved_id":"s","saved_cwd":"/project","cwd":"/project","live":false,"expected":"unknown"},
+  {"name":"different cwd","requested_id":"s","saved_id":"s","saved_cwd":"/project","cwd":"/elsewhere","live":false,"expected":"cwd_mismatch"},
+  {"name":"cwd identity is not normalized","requested_id":"s","saved_id":"s","saved_cwd":"/project","cwd":"/project/../project","live":false,"expected":"cwd_mismatch"},
+  {"name":"missing cwd is not relabelled","requested_id":"s","saved_id":"s","saved_cwd":null,"cwd":"/project","live":false,"expected":"unbound"},
+  {"name":"live owner cannot be adopted","requested_id":"s","saved_id":"s","saved_cwd":"/project","cwd":"/project","live":true,"expected":"live"}
+]

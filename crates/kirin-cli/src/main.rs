@@ -19,6 +19,22 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Run one task; generate a new session or strictly adopt a saved session.
+    Task {
+        #[arg(long)]
+        config: PathBuf,
+        /// Read task text from stdin when omitted or '-'; positional text is literal.
+        task: Option<String>,
+        /// Require this exact saved task session, cwd and system profile.
+        #[arg(long)]
+        session_id: Option<String>,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        watch_mcp: bool,
+        #[arg(long)]
+        watch_skills: bool,
+    },
     /// Invoke or resume; request is InvocationData JSON (use '-' for stdin).
     Run {
         #[arg(long)]
@@ -165,7 +181,10 @@ async fn main() -> std::process::ExitCode {
             return ExitCode::from(error.exit_code() as u8);
         }
     };
-    let json = matches!(&args.command, Command::Run { json: true, .. });
+    let json = matches!(
+        &args.command,
+        Command::Run { json: true, .. } | Command::Task { json: true, .. }
+    );
     match execute(args).await {
         Ok(status) => status,
         Err(error) => {
@@ -179,6 +198,68 @@ async fn main() -> std::process::ExitCode {
 }
 async fn execute(args: Args) -> Result<std::process::ExitCode> {
     match args.command {
+        Command::Task {
+            config,
+            task,
+            session_id,
+            json,
+            watch_mcp,
+            watch_skills,
+        } => {
+            let task = match task {
+                Some(task) if task != "-" => task,
+                _ => {
+                    use std::io::IsTerminal;
+                    use tokio::io::AsyncReadExt;
+                    if std::io::stdin().is_terminal() {
+                        return Err(Error::Invalid("task is required".into()));
+                    }
+                    let mut bytes = vec![];
+                    tokio::io::stdin()
+                        .take(1_000_001)
+                        .read_to_end(&mut bytes)
+                        .await?;
+                    String::from_utf8(bytes).map_err(|_| Error::Invalid("task UTF-8".into()))?
+                }
+            };
+            if task.trim().is_empty() || task.len() > 1_000_000 {
+                return Err(Error::Invalid("task".into()));
+            }
+            let cwd = std::env::current_dir()?;
+            let cwd = cwd
+                .to_str()
+                .ok_or_else(|| Error::Invalid("working directory UTF-8".into()))?
+                .to_owned();
+            let (runtime, _watchers) = runtime(config, watch_mcp, watch_skills).await?;
+            let data = kirin_cli::TaskData {
+                task,
+                session_id,
+                cwd,
+            };
+            let cancel = CancellationToken::new();
+            let signal = cancel.clone();
+            let handler = tokio::spawn(async move {
+                let _ = tokio::signal::ctrl_c().await;
+                signal.cancel();
+            });
+            let outcome = if json {
+                runtime
+                    .invoke_task_json(data, cancel, tokio::io::stdout())
+                    .await
+            } else {
+                runtime.write_task(data, cancel, tokio::io::stdout()).await
+            };
+            handler.abort();
+            return Ok(match outcome {
+                Ok(Termination::FinalResponse) => std::process::ExitCode::SUCCESS,
+                Ok(_) => std::process::ExitCode::FAILURE,
+                Err(error) => {
+                    // The JSON runtime already owns terminal error delivery.
+                    eprintln!("kirin: {error}");
+                    std::process::ExitCode::FAILURE
+                }
+            });
+        }
         Command::Demo { state_dir } => println!(
             "{}",
             serde_json::to_string_pretty(&kirin_cli::demo(&state_dir).await?)?

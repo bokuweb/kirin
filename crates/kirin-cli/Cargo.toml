@@ -24,6 +24,7 @@ tokio-util.workspace = true
 clap.workspace = true
 axum.workspace = true
 rmcp.workspace = true
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 proptest.workspace = true

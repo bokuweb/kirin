@@ -244,34 +244,46 @@ async fn large_and_invalid_output_does_not_deadlock_or_hide_nonempty_stdout() {
     let dir = tempfile::tempdir().unwrap();
     let inner = source(
         dir.path(),
-        "!`head -c 200000 /dev/zero | tr '\\000' '\\n'; printf Z; printf fallback >&2`|!`printf '\\377日本語'`|!`while :; do printf 'continuous output'; printf error >&2; done`",
+        "!`head -c 200000 /dev/zero | tr '\\000' '\\n'; printf Z; printf fallback >&2`|!`printf '\\377日本語'`",
     );
     let adapter = InlineShellSource::try_new(
         inner,
         InlineShellOptions::try_new(InlineShellOptionsData {
             trusted_roots: vec![dir.path().into()],
-            timeout_ms: 200,
+            // Allow process startup and finite pipe draining under workspace load.
+            // The deliberately nonterminating command has its own short-deadline test.
+            timeout_ms: 2000,
             max_output_chars: 4,
             ..Default::default()
         })
         .unwrap(),
     )
     .unwrap();
+    let actual = tokio::time::timeout(std::time::Duration::from_secs(6), render(&adapter))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        actual.as_str(),
+        "\n\n\n\n\n[inline-shell output truncated]|�日本語"
+    );
+    assert!(!actual.as_str().contains("fallback"));
+}
+
+#[tokio::test]
+async fn continuous_stdout_and_stderr_are_bounded_by_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let command = "while :; do printf 'continuous output'; printf error >&2; done";
+    let inner = source(dir.path(), &format!("!`{command}`"));
+    let adapter = InlineShellSource::try_new(inner, options(dir.path(), 200)).unwrap();
     let actual = tokio::time::timeout(std::time::Duration::from_secs(3), render(&adapter))
         .await
         .unwrap()
         .unwrap();
-    assert!(
-        actual
-            .as_str()
-            .starts_with("\n\n\n\n\n[inline-shell output truncated]|�日本語|")
+    assert_eq!(
+        actual.as_str(),
+        format!("[inline-shell timeout after 200ms: {command}]")
     );
-    assert!(
-        actual
-            .as_str()
-            .contains("[inline-shell timeout after 200ms:")
-    );
-    assert!(!actual.as_str().contains("fallback"));
 }
 
 #[tokio::test]

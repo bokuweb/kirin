@@ -2,7 +2,7 @@
 //! are the source of message content. Replacements (pruning/compaction) are history.
 use super::{InvocationStreamError, InvocationStreamItem, Runtime};
 use crate::InvocationData;
-use kirin_core::{Checkpoint, Error, Message, Result, Termination};
+use kirin_core::{Checkpoint, Error, Message, Result, SessionAdmission, Termination};
 use serde_json::{Value, json};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
@@ -169,11 +169,21 @@ impl Runtime {
         cancel: CancellationToken,
         writer: impl AsyncWrite + Unpin,
     ) -> Result<Termination> {
+        self.invoke_headless_admitted(data, cancel, writer, None)
+            .await
+    }
+    pub(crate) async fn invoke_headless_admitted(
+        &self,
+        data: InvocationData,
+        cancel: CancellationToken,
+        writer: impl AsyncWrite + Unpin,
+        admission: Option<SessionAdmission>,
+    ) -> Result<Termination> {
         let mut writer = DeliveryWriter {
             inner: writer,
             failed: false,
         };
-        let outcome = self.headless(data, cancel, &mut writer).await;
+        let outcome = self.headless(data, cancel, &mut writer, admission).await;
         if let Err(error) = &outcome
             && !writer.failed
         {
@@ -186,21 +196,28 @@ impl Runtime {
         data: InvocationData,
         cancel: CancellationToken,
         writer: &mut (impl AsyncWrite + Unpin),
+        admission: Option<SessionAdmission>,
     ) -> Result<Termination> {
         let session = data.session.clone();
         let key = self.scope(session.clone())?.key()?;
-        let cwd = std::env::current_dir()?.to_string_lossy().into_owned();
-        let mut stream = self.try_stream_mode(data, cancel, true)?;
+        let cwd = match &admission {
+            Some(admission) => admission.binding.cwd.clone(),
+            None => std::env::current_dir()?.to_string_lossy().into_owned(),
+        };
+        let defer_session = admission.is_some();
+        let mut stream = self.try_stream_admitted(data, cancel, true, admission)?;
         let mut settled = false;
         let delivery = async {
-            write(
-                json!({"type":"session","sessionId":session,"cwd":cwd}),
-                writer,
-            )
-            .await?;
+            let mut session_record = Some(json!({"type":"session","sessionId":session,"cwd":cwd}));
+            if !defer_session {
+                write(session_record.take().ok_or(Error::Integrity)?, writer).await?;
+            }
             while let Some(item) = stream.recv().await {
                 match item {
                     InvocationStreamItem::Event { event } => {
+                        if let Some(record) = session_record.take() {
+                            write(record, writer).await?;
+                        }
                         if let Some(lifecycle) = &event.lifecycle {
                             let mut record = serde_json::to_value(lifecycle)?;
                             record["type"] = json!("status");

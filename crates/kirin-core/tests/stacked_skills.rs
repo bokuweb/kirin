@@ -198,14 +198,15 @@ mod engine_boundary {
             })
         }
     }
-    struct UntouchedStore;
+    #[derive(Default)]
+    struct ReadOnlyStore(MemoryStore);
     #[async_trait]
-    impl CheckpointStore for UntouchedStore {
-        async fn acquire(&self, _: &str) -> Result<Box<dyn SessionLease>> {
-            panic!("must reject before session lease")
+    impl CheckpointStore for ReadOnlyStore {
+        async fn acquire(&self, key: &str) -> Result<Box<dyn SessionLease>> {
+            self.0.acquire(key).await
         }
-        async fn load(&self, _: &str) -> Result<Option<Checkpoint>> {
-            panic!("must not load state")
+        async fn load(&self, key: &str) -> Result<Option<Checkpoint>> {
+            self.0.load(key).await
         }
         async fn save(&self, _: &str, _: u64, _: &Checkpoint) -> Result<u64> {
             panic!("must not save state")
@@ -311,19 +312,20 @@ mod engine_boundary {
         assert!(matches!(&requests[0].messages[0], Message::User { text } if text == command));
     }
     #[tokio::test]
-    async fn invalid_selection_rejects_before_session_storage() {
+    async fn invalid_selection_rejects_before_checkpoint_mutation() {
         let source = Source {
             refreshed: AtomicBool::new(false),
             block: false,
         };
         let model = Recorder::default();
+        let store = ReadOnlyStore::default();
         for (command, deactivate) in [
             ("/missing", vec![]),
             ("/private", vec![]),
             ("/research /review", vec!["review"]),
         ] {
             assert!(matches!(
-                engine(&source, &UntouchedStore, &model)
+                engine(&source, &store, &model)
                     .run(input(command, &deactivate), CancellationToken::new())
                     .await,
                 Err(Error::Invalid(_))
@@ -367,11 +369,12 @@ mod engine_boundary {
         }
         let source = Projected;
         let model = Recorder::default();
+        let store = ReadOnlyStore::default();
         for command in ["/write-notes", "/café-notes"] {
             let engine = Engine::try_new(EngineOptions {
                 model: &model,
                 tools: &Tools,
-                store: &UntouchedStore,
+                store: &store,
                 skills: Some(&source),
                 events: &NoEvents,
                 budget: Budget::default(),
@@ -388,13 +391,15 @@ mod engine_boundary {
         assert!(model.0.lock().unwrap().is_empty());
     }
     #[tokio::test]
-    async fn command_catalog_refresh_remains_cancellable_before_storage() {
+    async fn command_catalog_refresh_cancellation_releases_session_lease() {
         let source = Source {
             refreshed: AtomicBool::new(false),
             block: true,
         };
         let model = Recorder::default();
-        let engine = engine(&source, &UntouchedStore, &model);
+        let store = ReadOnlyStore::default();
+        let key = input("/research /review", &[]).scope.key().unwrap();
+        let engine = engine(&source, &store, &model);
         let cancel = CancellationToken::new();
         let (result, ()) = tokio::join!(
             engine.run(input("/research /review", &[]), cancel.clone()),
@@ -405,5 +410,9 @@ mod engine_boundary {
         );
         assert!(matches!(result, Err(Error::Cancelled)));
         assert!(model.0.lock().unwrap().is_empty());
+        // Admission reads are required before skill I/O, but cancellation must
+        // leave no checkpoint and immediately release the full-run lease.
+        assert!(store.load(&key).await.unwrap().is_none());
+        let _lease = store.acquire(&key).await.unwrap();
     }
 }

@@ -242,6 +242,35 @@ For a committed headless projection, use `--json` instead:
 kirin run --config examples/config.json --input examples/invocation.json --json
 ```
 
+For a one-shot text task with a fresh session, use `task`:
+
+```sh
+kirin task --config examples/config.json --json 'Investigate the failure'
+printf 'Continue the investigation\n' | kirin task --config examples/config.json --json -
+kirin task --config examples/config.json --json --session-id session-UUID 'Continue'
+```
+
+The positional task is literal text; omitted text or `-` reads UTF-8 stdin verbatim.
+Empty/blank or over-1,000,000-byte input is rejected. Omitted `--session-id` creates
+a fresh random UUID identity. An explicit ID must exactly match an existing task
+session in this host's principal/tenant scope. Resume requires the same resolved
+process working directory and system-instruction profile. The versioned profile is
+SHA-256 of the JSON tuple `["kirin-task-v1", host.system]`; model settings, credentials
+and live MCP/skill catalogs are outside that identity. No ID or path is trimmed.
+The full-run lease protects identity checks and execution. Unknown IDs, live
+owners, cwd/profile mismatches and legacy sessions without a binding fail before
+skill preprocessing, model/tool execution or checkpoint writes. A bound session
+also rejects ordinary `run` invocations lacking this admission context.
+Legacy unbound `run` sessions retain their existing behavior. The task command
+uses the configured MCP/skill adapters and supports `--watch-mcp`/`--watch-skills`.
+
+Task JSON uses the same committed projection below, with the opening `session`
+record deferred until durable admission succeeds. Admission rejection produces
+only one redacted error. Without `--json`, `task` prints the final answer and a
+newline; use JSON when the generated identity is needed for resume. Rust hosts
+can call `Runtime::invoke_task` or `Runtime::invoke_task_json` with `TaskData`.
+Hosts supply a resolved UTF-8 cwd; the portable core treats it as an opaque identity.
+
 This mode flushes an opening `session` record (`sessionId`, `cwd`), then `status`,
 `thinking`, `text`, `tool_call` and `tool_result` records from immutable committed
 checkpoints. Only newly appended messages appear; resumed history, pruning and
@@ -283,7 +312,7 @@ a fixed redacted `code`, no final record, and a nonzero exit. Diagnostics go to
 stderr. An I/O failure may leave a partial line; the writer is not used again.
 Delivery failure waits for durable run settlement before returning. Rust hosts can
 use `Runtime::invoke_headless_json` and map its returned `Termination` to their
-exit policy. Session adoption and shared executable conformance remain
+exit policy. Broader session lifecycle and shared executable conformance remain
 comparison work in the [ledger](docs/parity.md).
 
 For `--stream`, the following delivery rules apply.

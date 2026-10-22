@@ -37,9 +37,9 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill distribution | Ranked project/user/custom/bundle filesystem discovery; embedded skills and arbitrary provider/source registration APIs | Shipped remote provider adapters, installation/update/removal, provenance and trust controls; Hermes installation mechanisms still need a detailed comparison |
 | Models | Chat Completions text/function adapter; opt-in bounded SSE with validated reasoning/text/tool/usage deltas and attempt lifecycle events; real HTTP byte-split, interruption and body-disposal tests; independent 64-history retry/cancel/resume PBT and 128-case UTF-8 framing PBT | Shared streaming conformance, Messages protocol, other provider replay formats, rich content, durable timed records and broader token accounting |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
-| Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, independent stateful property tests and concurrent writers | Query/export/branching and reference session lifecycle scenarios not yet audited |
+| Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures, independent stateful property tests and concurrent writers | Query/export/branching and reference session lifecycle scenarios not yet audited |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
-| Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures | Headless session adoption and shared exceptional-error/exit conformance; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
+| Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
 | Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates | Layered profiles, dynamic plugin lifecycle, scoped registries, configuration reload and credentials integration |
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
@@ -134,9 +134,55 @@ boundary; the upstream truncation helper removes that trailing character as thou
 it came from a split code point. Truncated-key collisions follow sorted Rust map
 order rather than JavaScript insertion order. Raw invalid tool arguments are
 unrepresentable after Kirin's validated JSON call boundary. These differences are
-not covered by the shared fixtures. Known-session adoption/cwd identity rules
-and shared executable exceptional-error/exit scenarios remain open. The existing
-live stream and default pretty result keep their previous exit behavior.
+not covered by the shared fixtures. Shared executable exceptional-error/exit
+scenarios remain open. The existing live stream and default pretty result keep
+their previous exit behavior.
+
+The pinned upstream [headless admission source](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/bundle/headless/src/index.ts)
+uses a fresh UUID by default and requires an exact known session when adopting.
+It checks cwd and session eligibility, rejects live ownership, and rechecks the
+attached log under its write lease. Kirin's `task` command and Rust
+`invoke_task`/`invoke_task_json` APIs now create fresh `session-UUID` identities
+or strictly adopt bound checkpoints. Persisted validated `SessionBinding` holds
+the host-resolved cwd and a versioned system-instruction fingerprint. The profile
+is SHA-256 of the JSON tuple `["kirin-task-v1", host.system]`; it excludes model
+routes, credentials and dynamic MCP/skill catalogs. Core callers provide their
+own validated binding; the portable core does not resolve filesystem paths.
+Checks occur after acquiring the full-run lease and loading current state,
+before skill refresh/rendering, crash repair, turn increments or model/tool dispatch.
+Create refuses any saved checkpoint; adopt refuses unknown, unbound legacy,
+cwd/profile mismatch and live sessions. Identity is never trimmed or relabelled.
+Ordinary legacy API calls cannot bypass a bound session's admission requirements.
+Old unbound checkpoints remain readable without adding a serialized null binding.
+
+The CLI reads literal positional text or verbatim bounded UTF-8 stdin and rejects
+blank/oversized input. In JSON mode the opening session record follows the first
+durable commit; a rejected task produces only one redacted error and nonzero exit.
+Without JSON it prints the settled answer. It uses the existing configured MCP,
+skills and optional watchers. Local regressions cover process restart and prior
+history replay, changed cwd/system instructions, exact IDs, stdin newlines and
+invalid UTF-8/size/grammar. A controlled two-runtime/two-FileStore interleaving
+checks live-lease conflicts without extra model calls or writes. Core tests prove
+rejection happens before any skill preprocessing, including a legacy API bypass.
+An independent 48-history property mixes up to 16 create/adopt/unknown/legacy/invalid
+commands, reopening FileStore every step and checking exact errors, turn/revision,
+message roles/text, binding serialization and immutable previous revisions.
+Seven shared fixtures also execute the actual pinned `resolveAgent` function:
+matching/missing/exact identities, mismatched/lexically distinct cwd, missing cwd
+and a live owner. The comparison script verifies the entire source SHA-256 before
+extracting its admission functions. Query, registry, persistence-service presence
+and disposal are controlled fixtures; it does not run upstream persistence, MCP,
+skills or the full CLI. The Rust side invokes the public task API against FileStore
+and checks rejected state/history and model call counts. Run the reference side
+with Node supporting native `using` (verified with 26.12):
+
+```sh
+node --experimental-vm-modules scripts/check_headless_admission_reference.mjs /path/to/headless/src/index.ts
+```
+
+Cross-process query/lease races and upstream composed-preset, fork/subagent and
+live text/reasoning presentation rules still need corresponding domain support
+and conformance comparison.
 
 Core events now carry validated `turn_start`, `step_start`, `step_end` and
 `turn_end` records. The lease-protected checkpoint turn counter survives resume;
