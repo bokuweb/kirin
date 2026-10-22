@@ -44,6 +44,9 @@ pub struct InvocationData {
     pub session: String,
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Explicit /name invocation; mutually exclusive with prompt.
+    #[serde(default)]
+    pub skill_command: Option<String>,
     #[serde(default)]
     pub approved: BTreeSet<String>,
     #[serde(default)]
@@ -116,9 +119,19 @@ impl Runtime {
     }
     pub async fn invoke(
         &self,
-        data: InvocationData,
+        mut data: InvocationData,
         cancel: CancellationToken,
     ) -> Result<RunResult> {
+        if let Some(text) = data.skill_command.take() {
+            if data.prompt.is_some() {
+                return Err(Error::Invalid("skill_command conflicts with prompt".into()));
+            }
+            let command = kirin_skills::SkillCommand::try_new(text)?;
+            if !data.skills.iter().any(|name| name == command.name()) {
+                data.skills.push(command.name().to_owned());
+            }
+            data.prompt = Some(command.as_str().to_owned());
+        }
         let scope = self.scope(data.session)?;
         let key = scope.key()?;
         let input = RunInput::try_new(RunInputData {

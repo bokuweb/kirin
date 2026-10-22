@@ -29,8 +29,14 @@ enum Command {
         /// Observe skill files natively, with 500 ms reconciliation and per-step validation.
         #[arg(long)]
         watch_skills: bool,
-        #[arg(long, default_value = "-")]
-        input: PathBuf,
+        #[arg(long, conflicts_with = "skill_command")]
+        input: Option<PathBuf>,
+        /// Session for a direct skill command.
+        #[arg(long, requires = "skill_command")]
+        session: Option<String>,
+        /// Invoke /name with literal arguments instead of reading invocation JSON.
+        #[arg(long, requires = "session")]
+        skill_command: Option<String>,
     },
     /// Serve authenticated /invocations, /cancel and /ping endpoints.
     Serve {
@@ -145,23 +151,35 @@ async fn execute() -> Result<()> {
             watch_mcp,
             watch_skills,
             input,
+            session,
+            skill_command,
         } => {
             let (runtime, _watchers) = runtime(config, watch_mcp, watch_skills).await?;
-            let bytes = if input.as_os_str() == "-" {
-                use tokio::io::AsyncReadExt;
-                let mut bytes = vec![];
-                tokio::io::stdin()
-                    .take(1_000_001)
-                    .read_to_end(&mut bytes)
-                    .await?;
-                bytes
+            let input = if let Some(skill_command) = skill_command {
+                InvocationData {
+                    session: session
+                        .ok_or_else(|| Error::Invalid("skill command session".into()))?,
+                    skill_command: Some(skill_command),
+                    ..Default::default()
+                }
             } else {
-                tokio::fs::read(input).await?
+                let input = input.unwrap_or_else(|| PathBuf::from("-"));
+                let bytes = if input.as_os_str() == "-" {
+                    use tokio::io::AsyncReadExt;
+                    let mut bytes = vec![];
+                    tokio::io::stdin()
+                        .take(1_000_001)
+                        .read_to_end(&mut bytes)
+                        .await?;
+                    bytes
+                } else {
+                    tokio::fs::read(input).await?
+                };
+                if bytes.len() > 1_000_000 {
+                    return Err(Error::Invalid("request too large".into()));
+                }
+                serde_json::from_slice(&bytes)?
             };
-            if bytes.len() > 1_000_000 {
-                return Err(Error::Invalid("request too large".into()));
-            }
-            let input: InvocationData = serde_json::from_slice(&bytes)?;
             let cancel = CancellationToken::new();
             let signal = cancel.clone();
             let handler = tokio::spawn(async move {

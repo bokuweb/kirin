@@ -190,12 +190,40 @@ the `Model` trait. Paths are relative to the process working directory.
 
 [examples/config.json](examples/config.json) is a minimal model-only configuration.
 Identity and policy belong to the host configuration, while invocation JSON contains
-only a session, an optional prompt and resume data. A request cannot override the
+only a session, optional user input, skill selection and resume data. A request cannot override the
 host's principal, tenant, model, system instructions or execution budget.
 
 ```json
 {"session":"research-1","prompt":"Investigate this issue using available evidence.","skills":["generic-research"]}
 ```
+
+Use `skill_command` instead of `prompt` for an explicit `/name` invocation:
+
+```json
+{"session":"research-1","skill_command":"/generic-research Investigate this issue."}
+```
+
+The same command can run directly from the terminal:
+
+```sh
+kirin run --config examples/config.json --session research-1 \
+  --skill-command '/generic-research Investigate this issue.'
+```
+
+CLI JSON, authenticated HTTP and the `kirin_run` MCP tool share this boundary.
+`skill_command` selects one exact lowercase skill name with user invocation permission,
+alongside any names in `skills`. Unknown or forbidden skills, selection/deactivation
+conflicts and simultaneous `prompt` input are rejected before checkpoint writes.
+The command and its arguments are stored verbatim as the user message; quotes,
+paths, additional slash tokens and shell expressions remain literal text. A bare
+`/name` is valid. Ordinary `prompt` values, including `/name` text, stay literal.
+`--skill-command` requires `--session` and conflicts with `--input`; approval and
+local-tool resumes continue to use invocation JSON without a new prompt or command.
+Portable substitutions, stacked command aliases and helper execution are not provided
+by this command parser.
+Library hosts can parse with `kirin_skills::SkillCommand::try_new`: its private
+fields admit only commands within 1,000,000 bytes with a valid skill slug. Read-only
+accessors expose the name, literal arguments and original input.
 
 `RunResult.termination` distinguishes `final_response`, `approval_pending`,
 `local_tool_pending`, `budget_exhausted`, `no_progress`, `cancelled` and `fatal_error`.
@@ -395,7 +423,8 @@ limits below.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`
-list. Both surfaces are permitted by default, and all four combinations are valid.
+list or `skill_command`. Both surfaces are permitted by default, and all four
+combinations are valid.
 These frontmatter fields accept booleans and case-insensitive `true`/`false`,
 `yes`/`no`, `on`/`off` and `1`/`0` scalar forms. Other values are rejected. Activation
 checks permission before loading the body, and sessions retain the activation origin

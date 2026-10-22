@@ -1,0 +1,133 @@
+use kirin_core::*;
+use kirin_mcp::{Connection, McpTools};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, fs};
+use tokio_util::sync::CancellationToken;
+
+#[tokio::test]
+async fn executable_and_mcp_share_literal_skill_commands_and_policy_checks() {
+    tokio::time::timeout(std::time::Duration::from_secs(30), executable_scenario())
+        .await
+        .unwrap();
+}
+
+async fn executable_scenario() {
+    let app = axum::Router::new().route(
+        "/chat",
+        axum::routing::post(|axum::Json(request): axum::Json<Value>| async move {
+            assert!(
+                request["messages"][0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("RESEARCH_BODY")
+            );
+            let prompt = request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|message| message["role"] == "user")
+                .unwrap()["content"]
+                .clone();
+            axum::Json(json!({"choices":[{"message":{"content":prompt}}]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("skills");
+    fs::create_dir_all(&root).unwrap();
+    for (name, user) in [("research", true), ("private", false)] {
+        fs::write(root.join(format!("{name}.md")), format!("---\nname: {name}\ndescription: Research\ndisable-model-invocation: true\nuser-invocable: {user}\n---\nRESEARCH_BODY")).unwrap();
+    }
+    let config = dir.path().join("config.json");
+    fs::write(&config, serde_json::to_vec(&json!({
+        "host":{"principal":"test","tenant":"local","system":"Help"},
+        "model":{"endpoint":format!("http://{address}/chat"),"model":"test"},
+        "state_dir":dir.path().join("state"),"skill_roots":[root],"include_default_skill_roots":false
+    })).unwrap()).unwrap();
+    let text = "/research 日本語 \"two words\" $(touch nope)\n/other";
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"))
+        .args(["run", "--config"])
+        .arg(&config)
+        .args(["--session", "cli", "--skill-command", text])
+        .kill_on_drop(true)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: RunResult = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result.output, text);
+    for args in [
+        vec!["--skill-command", text],
+        vec!["--session", "cli"],
+        vec!["--session", "cli", "--skill-command", text, "--input", "-"],
+    ] {
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .args(["run", "--config"])
+            .arg(&config)
+            .args(args)
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        assert!(!output.status.success());
+    }
+    let hub = McpTools::connect(vec![Connection::Stdio {
+        name: "agent".into(),
+        command: env!("CARGO_BIN_EXE_kirin").into(),
+        args: vec![
+            "mcp".into(),
+            "--config".into(),
+            config.to_str().unwrap().into(),
+        ],
+        env: BTreeMap::new(),
+        tools: BTreeMap::from([("kirin_run".into(), ToolPolicy::ReadOnly { poll: false })]),
+    }])
+    .await
+    .unwrap();
+    let catalog = hub.catalog().await.unwrap();
+    assert_eq!(
+        catalog[0].input_schema["properties"]["skill_command"]["type"],
+        json!(["string", "null"])
+    );
+    let result = hub
+        .execute(
+            &ToolCall::try_call(
+                "run",
+                "agent__kirin_run",
+                json!({"session":"mcp","skill_command":text}),
+            )
+            .unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let run: RunResult =
+        serde_json::from_value(result.structured_content.clone().unwrap()).unwrap();
+    assert_eq!(run.output, text);
+    for (id, fields) in [
+        (
+            "denied",
+            json!({"session":"mcp","skill_command":"/private"}),
+        ),
+        (
+            "conflict",
+            json!({"session":"mcp","skill_command":text,"prompt":"ambiguous"}),
+        ),
+    ] {
+        let result = hub
+            .execute(
+                &ToolCall::try_call(id, "agent__kirin_run", fields).unwrap(),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(result.is_err() || result.unwrap().is_error);
+    }
+    hub.close().await;
+    server.abort();
+}
