@@ -16,11 +16,11 @@ The inventory below is incomplete until the remaining subsystem review is done.
 
 | Area | Current evidence | Remaining acceptance work |
 | --- | --- | --- |
-| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection | Reconnect/configuration reload and shared cross-implementation scenarios; reconnection must never replay a mutation |
+| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay | Per-server recovery settings, optional background startup, configuration reload and shared cross-implementation scenarios |
 | MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection | Shared cross-implementation scenarios; resource and template pagination boundary coverage; transport disconnect scenarios |
-| MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; malformed pages never publish a partial generation | Generated pagination graphs and reconnect coverage; shared cross-implementation scenarios |
+| MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; malformed pages never publish a partial generation; failed recovery discovery preserves the last complete snapshot | Generated pagination graphs and shared cross-implementation scenarios |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh | Connection reload and multi-scope instruction visibility conformance |
-| MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; existing execution timeout/cancellation guards | Recovery policy, reconnect disposal and interactive protocol outcomes; no blanket claim of support for every MCP extension |
+| MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery | Interactive protocol outcomes and shared conformance; no blanket claim of support for every MCP extension |
 | Skills discovery/loading | Local `SKILL.md`, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics | Shared conformance, cwd-aware async provider lookups and completed collection caching |
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests | Shared cross-implementation conformance; human command surfaces; scoped provider ownership has validation and deterministic interleaving coverage |
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT | Filesystem watchers, richer provider diagnostics and cancellation; flat files and default discovery roots; current-body loading semantics differ because active package hashes require reactivation |
@@ -41,11 +41,31 @@ private connection specifications hold names, policies, process bindings and HTT
 settings, including a captured bearer value. A real HTTP request observer proves
 that invalid later entries, duplicate namespaces and the server-count bound start
 no earlier connection; a positive control proves the observer sees valid startup.
-The reusable transport factory is preparation for recovery, not an implemented
-reconnection supervisor.
+The reusable transport factory now drives a generation-owning supervisor. Defaults
+match the inspected reference: 500 ms initial delay, 30 s ceiling/stability window,
+10 attempts, enabled. Short successes share the outage budget; exhaustion removes
+tools and guidance and never restarts itself. A disabled policy retains failing
+tools. Each recovered generation publishes tools, endpoint and guidance in one
+swap after full discovery; requests are never replayed. Cleanup must confirm closure
+within 5 s before another transport starts. HTTP requests and SSE response bodies
+share the transport cancellation lifetime, including the SDK bootstrap path.
 
-The next implementation focus is MCP reconnection and configuration reload, alongside
+The next implementation focus is per-server recovery settings, optional background
+startup and configuration reload, alongside
 async/cwd-aware skill lookup and discovery caching. Broader subsystem comparison remains open.
+
+Recovery tests use real local HTTP sessions for uncertain mutation outcomes,
+crash loops, stability reset, failed discovery, disabled recovery and disposal
+during backoff, initial POST headers, initial SSE body and tool discovery. Real stdio child tests additionally check recovery after an accepted mutation loses
+its reply, repeated startup crashes, terminal retry exhaustion, killing a child that
+ignores stdin EOF and disposal of a replacement stalled before its handshake.
+Each child holds the same socket until exit, so a replacement detects overlapping
+processes and shutdown asserts that the socket is released. Controlled
+duplex/transport tests check delayed cleanup, failed cleanup and terminal withdrawal
+without opening a replacement when closure is unconfirmed. An independent retry
+budget property checks 128 histories of 1–127 failed/brief/stable outcomes after
+every command, including disabled and terminal states. This property exercises the
+supervisor's budget component; it does not claim end-to-end process lifecycle PBT.
 
 MCP names retain Kirin's existing clean `namespace__tool` spelling for persisted-call
 compatibility. Lossy normalization adds a hash of the JSON identity pair; the
@@ -68,6 +88,7 @@ the sequential property does not establish concurrent correctness by itself.
 
 - [MCP resources](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-resources/README.md): explicit scoped access, pagination, canonical binary and model projection.
 - [MCP client](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-client/README.md): instructions, transport and lifecycle.
+- [MCP connection supervisor](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-client/src/connection.ts): outage budget, stable uptime reset, close barrier and disposal.
 - [Skill registry](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/skill/skill/README.md): provider resolution, invocation policy, staleness and invalidation.
 - [Filesystem skills](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/skill/skill-filesystem/README.md): invocation boolean grammar, discovery forms, roots and refresh lifecycle.
 - [Harness architecture](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/docs/architecture.md): composition and subsystem inventory.

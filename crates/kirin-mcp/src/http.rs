@@ -1,0 +1,137 @@
+use futures::{StreamExt, stream::BoxStream};
+use reqwest::header::{HeaderName, HeaderValue};
+use rmcp::{
+    model::ClientJsonRpcMessage,
+    transport::streamable_http_client::{
+        SseError, StreamableHttpClient, StreamableHttpError, StreamableHttpPostResponse,
+    },
+};
+use sse_stream::Sse;
+use std::{collections::HashMap, sync::Arc};
+use tokio_util::sync::CancellationToken;
+
+type HttpResult<T> = Result<T, StreamableHttpError<reqwest::Error>>;
+type Events = BoxStream<'static, Result<Sse, SseError>>;
+
+/// The SDK bootstrap awaits HTTP outside its worker's cancellation select.
+/// Bind HTTP futures and response bodies to that same transport lifetime.
+#[derive(Clone)]
+pub(super) struct CancellableClient {
+    inner: reqwest::Client,
+    stop: CancellationToken,
+}
+impl CancellableClient {
+    pub(super) fn new(inner: reqwest::Client, stop: CancellationToken) -> Self {
+        Self { inner, stop }
+    }
+    async fn request<T>(&self, request: impl Future<Output = HttpResult<T>>) -> HttpResult<T> {
+        tokio::select! { biased;
+            _ = self.stop.cancelled()=>Err(StreamableHttpError::TransportChannelClosed),
+            result = request=>result,
+        }
+    }
+    fn events(&self, events: Events) -> Events {
+        events
+            .take_until(self.stop.clone().cancelled_owned())
+            .boxed()
+    }
+}
+impl StreamableHttpClient for CancellableClient {
+    type Error = reqwest::Error;
+    async fn post_message(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> HttpResult<StreamableHttpPostResponse> {
+        self.post_message_with_max_sse_event_size(
+            uri,
+            message,
+            session_id,
+            auth_header,
+            custom_headers,
+            2_000_000,
+        )
+        .await
+    }
+    async fn post_message_with_max_sse_event_size(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        max_sse_event_size: usize,
+    ) -> HttpResult<StreamableHttpPostResponse> {
+        let response = self
+            .request(self.inner.post_message_with_max_sse_event_size(
+                uri,
+                message,
+                session_id,
+                auth_header,
+                custom_headers,
+                max_sse_event_size,
+            ))
+            .await?;
+        Ok(match response {
+            StreamableHttpPostResponse::Sse(events, session) => {
+                StreamableHttpPostResponse::Sse(self.events(events), session)
+            }
+            response => response,
+        })
+    }
+    async fn delete_session(
+        &self,
+        uri: Arc<str>,
+        session_id: Arc<str>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> HttpResult<()> {
+        // The SDK deliberately deletes after cancelling the worker. Preserve its
+        // bounded session cleanup rather than cancelling DELETE with ordinary work.
+        self.inner
+            .delete_session(uri, session_id, auth_header, custom_headers)
+            .await
+    }
+    async fn get_stream(
+        &self,
+        uri: Arc<str>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> HttpResult<Events> {
+        self.get_stream_with_max_sse_event_size(
+            uri,
+            session_id,
+            last_event_id,
+            auth_header,
+            custom_headers,
+            2_000_000,
+        )
+        .await
+    }
+    async fn get_stream_with_max_sse_event_size(
+        &self,
+        uri: Arc<str>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        max_sse_event_size: usize,
+    ) -> HttpResult<Events> {
+        let events = self
+            .request(self.inner.get_stream_with_max_sse_event_size(
+                uri,
+                session_id,
+                last_event_id,
+                auth_header,
+                custom_headers,
+                max_sse_event_size,
+            ))
+            .await?;
+        Ok(self.events(events))
+    }
+}

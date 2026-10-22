@@ -34,7 +34,21 @@ MCP tool discovery fetches a fresh, bounded set of pages before publishing it.
 A failed fetch, invalid schema, name collision or broken verification dependency
 preserves the complete previous generation. A server without the tools capability
 connects with an empty tool set. Remote tools still require explicit host policies.
-Automatic reconnection and configuration reload remain work in progress.
+Configured connections recover automatically with bounded exponential backoff:
+500 ms initially, a 30 s ceiling and 10 attempts per outage. Brief connections keep
+the same attempt budget; 30 s of stable uptime resets it. The last complete catalog
+and guidance remain visible while down, but requests fail. A fresh handshake and
+complete discovery atomically replace the tools, route and guidance. Recovery never
+replays a request, including a mutation whose outcome is uncertain. Exhaustion
+withdraws the server's tools and guidance until a new hub is created.
+
+`McpTools::connect_with_policy` accepts a validated `ReconnectPolicy::try_new`
+policy; `connect` uses the defaults. Disabling recovery preserves failing tools.
+Closing cancels backoff, initialization and discovery, and waits for transport
+cleanup. Unconfirmed cleanup stops recovery rather than overlapping transports.
+Clients supplied through `attach` have no transport factory and do not reconnect.
+Initial startup still fails on a connection error; per-server reconnect settings,
+optional background startup and live configuration reload remain work in progress.
 
 The engine refreshes tools and literal adapter guidance before each model step and
 invalidates read caches when the catalog changes. MCP dispatch compares the complete

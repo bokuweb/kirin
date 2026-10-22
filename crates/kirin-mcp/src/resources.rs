@@ -72,7 +72,8 @@ impl McpTools {
                 return Err(Error::Invalid("MCP resource argument too large".into()));
             }
         }
-        let future = self.resource_result(index.connection, call);
+        let endpoint = self.catalog.endpoint(index.connection)?;
+        let future = self.resource_result(&endpoint, call);
         let data = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(Error::Cancelled),
@@ -92,8 +93,11 @@ impl McpTools {
         })
     }
 
-    async fn resource_result(&self, index: usize, call: &ToolCall) -> Result<Value> {
-        let client = self.clients[index].peer();
+    async fn resource_result(
+        &self,
+        endpoint: &super::lifecycle::Endpoint,
+        call: &ToolCall,
+    ) -> Result<Value> {
         let mut cursor = call
             .arguments
             .get("cursor")
@@ -133,7 +137,7 @@ impl McpTools {
             };
             // Bypass SDK response caches: an upstream failure must remain a failure,
             // and successive verification reads must observe fresh server state.
-            let result = fresh_request(client, request).await?;
+            let result = fresh_request(endpoint, request).await?;
             let mut data = match result {
                 ServerResult::ReadResourceResult(value) if call.name == READ => {
                     serde_json::to_value(value)?
@@ -203,20 +207,22 @@ impl Drop for RequestGuard {
     }
 }
 pub(super) async fn fresh_request(
-    peer: &Peer<RoleClient>,
+    endpoint: &super::lifecycle::Endpoint,
     request: ClientRequest,
 ) -> Result<ServerResult> {
+    endpoint.ensure_available()?;
+    let peer = &endpoint.peer;
     let handle = peer
         .send_request_with_option(request, PeerRequestOptions::no_options())
         .await
-        .map_err(|_| Error::Adapter("MCP request failed".into()))?;
+        .map_err(|error| endpoint.error(error))?;
     let mut guard = RequestGuard {
         peer: peer.clone(),
         id: Some(handle.id.clone()),
     };
     let result = handle.await_response().await;
     guard.id.take();
-    result.map_err(|_| Error::Adapter("MCP request failed".into()))
+    result.map_err(|error| endpoint.error(error))
 }
 
 fn hide_binary(value: &mut Value) {

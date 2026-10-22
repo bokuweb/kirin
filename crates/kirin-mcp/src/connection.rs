@@ -4,15 +4,67 @@ use rmcp::{
     RoleClient, ServiceExt,
     service::RunningService,
     transport::{
-        StreamableHttpClientTransport, TokioChildProcess,
-        streamable_http_client::StreamableHttpClientTransportConfig,
+        TokioChildProcess,
+        streamable_http_client::{StreamableHttpClientTransportConfig, StreamableHttpClientWorker},
+        worker::WorkerTransport,
     },
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
+use tokio_util::sync::CancellationToken;
+
+pub(super) struct Opened {
+    pub(super) service: RunningService<RoleClient, CatalogClient>,
+    pub(super) changes: watch::Receiver<()>,
+    pub(super) closed: oneshot::Receiver<bool>,
+}
+impl Opened {
+    pub(super) async fn close(self) -> bool {
+        matches!(
+            tokio::time::timeout(Duration::from_secs(5), async {
+                self.service.cancel().await.is_ok() && matches!(self.closed.await, Ok(true))
+            })
+            .await,
+            Ok(true)
+        )
+    }
+}
+pub(super) struct OpenFailure {
+    pub(super) error: Error,
+    pub(super) quiesced: bool,
+}
+impl From<Error> for OpenFailure {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            quiesced: true,
+        }
+    }
+}
+async fn initialize<T: rmcp::transport::Transport<RoleClient> + 'static>(
+    handler: CatalogClient,
+    transport: T,
+    changes: watch::Receiver<()>,
+    stop: CancellationToken,
+) -> std::result::Result<Opened, OpenFailure> {
+    let (transport, mut closed) = super::transport::Tracked::new(transport);
+    let error = tokio::select! { biased;
+        _ = stop.cancelled()=>Error::Cancelled,
+        value = tokio::time::timeout(Duration::from_secs(15),handler.serve(transport))=>match value {
+            Ok(Ok(service))=>return Ok(Opened { service, changes, closed }),
+            Ok(Err(_))=>Error::Adapter("MCP initialize failed".into()),
+            Err(_)=>Error::Transient,
+        }
+    };
+    let quiesced = matches!(
+        tokio::time::timeout(Duration::from_secs(5), &mut closed).await,
+        Ok(Ok(true))
+    );
+    Err(OpenFailure { error, quiesced })
+}
 
 /// Admitted configuration, captured once and reusable for new transport generations.
 pub(super) struct ConnectionSpec {
@@ -116,49 +168,93 @@ impl ConnectionSpec {
         &self.tools
     }
 
-    pub(super) async fn open(
-        &self,
-    ) -> Result<(
-        RunningService<RoleClient, CatalogClient>,
-        watch::Receiver<()>,
-    )> {
-        let (handler, changes) = CatalogClient::new();
-        let connect = async {
-            match &self.transport {
-                Transport::Stdio { command, args, env } => {
-                    let mut cmd = tokio::process::Command::new(command);
-                    cmd.args(args).env_clear().envs(env).kill_on_drop(true);
-                    let transport = TokioChildProcess::new(cmd)
-                        .map_err(|_| Error::Adapter("MCP process launch failed".into()))?;
-                    handler
-                        .serve(transport)
-                        .await
-                        .map_err(|_| Error::Adapter("MCP initialize failed".into()))
-                }
-                Transport::Http { url, bearer } => {
-                    let mut config = StreamableHttpClientTransportConfig::with_uri(url.clone());
-                    // A new generation never transparently replays an uncertain mutation.
-                    config.reinit_on_expired_session = false;
-                    config.max_sse_event_size = 2_000_000;
-                    if let Some(bearer) = bearer {
-                        config = config.auth_header(bearer.clone());
-                    }
-                    let http = reqwest::Client::builder()
-                        .connect_timeout(Duration::from_secs(10))
-                        .redirect(reqwest::redirect::Policy::none())
-                        .build()
-                        .map_err(|_| Error::Adapter("HTTP client".into()))?;
-                    let transport = StreamableHttpClientTransport::with_client(http, config);
-                    handler
-                        .serve(transport)
-                        .await
-                        .map_err(|_| Error::Adapter("MCP initialize failed".into()))
-                }
-            }
-        };
-        let client = tokio::time::timeout(Duration::from_secs(15), connect)
+    pub(super) async fn open(&self) -> Result<Opened> {
+        self.open_with_stop(CancellationToken::new())
             .await
-            .map_err(|_| Error::Transient)??;
-        Ok((client, changes))
+            .map_err(|failure| failure.error)
+    }
+    pub(super) async fn open_with_stop(
+        &self,
+        stop: CancellationToken,
+    ) -> std::result::Result<Opened, OpenFailure> {
+        if stop.is_cancelled() {
+            return Err(Error::Cancelled.into());
+        }
+        let (handler, changes) = CatalogClient::new();
+        match &self.transport {
+            Transport::Stdio { command, args, env } => {
+                let mut cmd = tokio::process::Command::new(command);
+                cmd.args(args).env_clear().envs(env).kill_on_drop(true);
+                let transport = TokioChildProcess::new(cmd)
+                    .map_err(|_| Error::Adapter("MCP process launch failed".into()))?;
+                initialize(handler, transport, changes, stop).await
+            }
+            Transport::Http { url, bearer } => {
+                let mut config = StreamableHttpClientTransportConfig::with_uri(url.clone());
+                // Reconnect creates a fresh generation; an uncertain request is never replayed.
+                config.reinit_on_expired_session = false;
+                config.max_sse_event_size = 2_000_000;
+                if let Some(bearer) = bearer {
+                    config = config.auth_header(bearer.clone());
+                }
+                let http = reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(10))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .map_err(|_| Error::Adapter("HTTP client".into()))?;
+                let cancellation = CancellationToken::new();
+                let http = super::http::CancellableClient::new(http, cancellation.clone());
+                let transport = WorkerTransport::spawn_with_ct(
+                    StreamableHttpClientWorker::new(http, config),
+                    cancellation,
+                );
+                initialize(handler, transport, changes, stop).await
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::tests::Controlled;
+
+    #[tokio::test]
+    async fn cancelled_initialize_waits_for_transport_owned_cleanup() {
+        let transport = Controlled::default();
+        let entered = transport.entered.clone();
+        let release = transport.release.clone();
+        let stop = CancellationToken::new();
+        stop.cancel();
+        let (handler, changes) = CatalogClient::new();
+        let task = tokio::spawn(initialize(handler, transport, changes, stop));
+        entered.acquire().await.unwrap().forget();
+        assert!(!task.is_finished());
+        release.add_permits(1);
+        let Err(failure) = task.await.unwrap() else {
+            panic!("cancelled initialize succeeded");
+        };
+        assert!(matches!(failure.error, Error::Cancelled));
+        assert!(failure.quiesced);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unconfirmed_cleanup_is_bounded_and_cannot_authorize_a_retry() {
+        let transport = Controlled::default();
+        let entered = transport.entered.clone();
+        let release = transport.release.clone();
+        let stop = CancellationToken::new();
+        stop.cancel();
+        let (handler, changes) = CatalogClient::new();
+        let task = tokio::spawn(initialize(handler, transport, changes, stop));
+        entered.acquire().await.unwrap().forget();
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let Err(failure) = task.await.unwrap() else {
+            panic!("cancelled initialize succeeded");
+        };
+        assert!(matches!(failure.error, Error::Cancelled));
+        assert!(!failure.quiesced);
+        release.add_permits(1);
+        tokio::task::yield_now().await;
     }
 }

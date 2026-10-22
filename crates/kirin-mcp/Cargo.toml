@@ -17,8 +17,16 @@ tokio.workspace = true
 tokio-util.workspace = true
 rmcp.workspace = true
 reqwest.workspace = true
+futures.workspace = true
+sse-stream.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 axum.workspace = true
 proptest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
+
+[[test]]
+name = "stdio_lifecycle"
+harness = false

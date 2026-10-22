@@ -1,8 +1,5 @@
 use kirin_core::*;
-use rmcp::{
-    Peer, RoleClient,
-    model::{ClientRequest, ListToolsRequest, PaginatedRequestParams, ServerResult, Tool},
-};
+use rmcp::model::{ClientRequest, ListToolsRequest, PaginatedRequestParams, ServerResult, Tool};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::RwLock,
@@ -11,24 +8,64 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Catalog {
-    pub(super) routes: RwLock<BTreeMap<String, super::Route>>,
+    pub(super) state: RwLock<State>,
     sync: tokio::sync::Mutex<()>,
+}
+#[derive(Clone)]
+pub(super) struct PublishedServer {
+    pub(super) name: String,
+    pub(super) endpoint: super::lifecycle::Endpoint,
+    instructions: String,
+}
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) routes: BTreeMap<String, super::Route>,
+    pub(super) servers: BTreeMap<usize, PublishedServer>,
+    generations: BTreeMap<usize, u64>,
+}
+impl State {
+    pub(super) fn instructions(&self) -> Result<String> {
+        let sections = self
+            .servers
+            .values()
+            .filter(|server| !server.instructions.is_empty())
+            .map(|server| (server.name.clone(), server.instructions.clone()))
+            .collect();
+        let mut names: Vec<_> = self
+            .servers
+            .values()
+            .map(|server| server.name.as_str())
+            .collect();
+        names.sort_unstable();
+        super::instructions_for(names, &sections)
+    }
 }
 impl Catalog {
     pub(super) async fn synchronize(
         &self,
         prefix: &str,
         connection: usize,
-        peer: &Peer<RoleClient>,
+        endpoint: &super::lifecycle::Endpoint,
         policies: &BTreeMap<String, ToolPolicy>,
         initial: bool,
     ) -> Result<()> {
         // Notification, explicit refresh and initial discovery share one queue.
         let _sync = self.sync.lock().await;
+        if self
+            .state
+            .read()
+            .map_err(|_| Error::Integrity)?
+            .generations
+            .get(&connection)
+            .is_some_and(|generation| *generation > endpoint.generation)
+        {
+            return Err(Error::Cancelled);
+        }
+        let peer = &endpoint.peer;
         let advertised = if policies.is_empty() {
             Vec::new()
         } else {
-            tokio::time::timeout(Duration::from_secs(10), tools(peer))
+            tokio::time::timeout(Duration::from_secs(10), tools(endpoint))
                 .await
                 .map_err(|_| Error::Transient)??
         };
@@ -66,6 +103,7 @@ impl Catalog {
                         connection,
                         identity,
                         spec,
+                        endpoint: endpoint.clone(),
                     },
                 )
                 .is_some()
@@ -73,8 +111,8 @@ impl Catalog {
                 return Err(Error::Invalid("MCP tool name collision".into()));
             }
         }
-        let mut current = self.routes.write().map_err(|_| Error::Integrity)?;
-        let mut proposed = current.clone();
+        let mut current = self.state.write().map_err(|_| Error::Integrity)?;
+        let mut proposed = current.routes.clone();
         proposed.retain(|_, route| route.connection != connection);
         for (name, route) in next {
             if proposed.insert(name, route).is_some() {
@@ -89,13 +127,73 @@ impl Catalog {
             let route = proposed.get_mut(&spec.name).ok_or(Error::Integrity)?;
             route.spec = spec;
         }
-        *current = proposed;
+        let raw = peer
+            .peer_info()
+            .and_then(|info| info.instructions.clone())
+            .unwrap_or_default();
+        let section = format!("MCP server {prefix}:\n{raw}\n");
+        if section.len() > 32_768 {
+            return Err(Error::Invalid("MCP server instructions too large".into()));
+        }
+        let mut servers = current.servers.clone();
+        servers.insert(
+            connection,
+            PublishedServer {
+                name: prefix.into(),
+                endpoint: endpoint.clone(),
+                instructions: if raw.trim().is_empty() {
+                    String::new()
+                } else {
+                    section
+                },
+            },
+        );
+        if servers.len() > 128
+            || servers
+                .values()
+                .map(|server| server.instructions.len())
+                .sum::<usize>()
+                > 190_000
+        {
+            return Err(Error::Invalid(
+                "MCP instructions or server count exceeds limit".into(),
+            ));
+        }
+        let next = State {
+            routes: proposed,
+            servers,
+            generations: current.generations.clone(),
+        };
+        next.instructions()?;
+        *current = next;
+        current.generations.insert(connection, endpoint.generation);
         Ok(())
+    }
+    pub(super) async fn withdraw(&self, connection: usize) -> Result<()> {
+        let _sync = self.sync.lock().await;
+        let mut current = self.state.write().map_err(|_| Error::Integrity)?;
+        current
+            .routes
+            .retain(|_, route| route.connection != connection);
+        current.servers.remove(&connection);
+        // Tombstone prevents a queued obsolete generation from reappearing.
+        current.generations.insert(connection, u64::MAX);
+        Ok(())
+    }
+    pub(super) fn endpoint(&self, connection: usize) -> Result<super::lifecycle::Endpoint> {
+        self.state
+            .read()
+            .map_err(|_| Error::Integrity)?
+            .servers
+            .get(&connection)
+            .map(|server| server.endpoint.clone())
+            .ok_or_else(|| Error::Adapter("MCP server unavailable".into()))
     }
 }
 
 /// Fetch a complete, fresh generation before allowing any of it to become visible.
-pub(super) async fn tools(peer: &Peer<RoleClient>) -> Result<Vec<Tool>> {
+pub(super) async fn tools(endpoint: &super::lifecycle::Endpoint) -> Result<Vec<Tool>> {
+    let peer = &endpoint.peer;
     if peer
         .peer_info()
         .is_none_or(|info| info.capabilities.tools.is_none())
@@ -117,7 +215,7 @@ pub(super) async fn tools(peer: &Peer<RoleClient>) -> Result<Vec<Tool>> {
         }
         let params = PaginatedRequestParams::default().with_cursor(cursor);
         let result = super::resources::fresh_request(
-            peer,
+            endpoint,
             ClientRequest::ListToolsRequest(ListToolsRequest::with_param(params)),
         )
         .await?;

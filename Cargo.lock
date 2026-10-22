@@ -1171,12 +1171,15 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "futures",
  "kirin-core",
  "proptest",
  "reqwest",
  "rmcp",
  "serde",
  "serde_json",
+ "sse-stream",
+ "tempfile",
  "tokio",
  "tokio-util",
 ]
