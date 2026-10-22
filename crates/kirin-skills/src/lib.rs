@@ -1,5 +1,6 @@
 //! Agent Skills metadata discovery and explicit, integrity-checked activation.
 mod providers;
+mod watching;
 use kirin_core::*;
 pub use providers::*;
 use serde::Deserialize;
@@ -10,6 +11,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{Arc, RwLock},
 };
+pub use watching::{SkillWatch, SkillWatchOptions, SkillWatchStatus};
 const SKILL_LIMIT: u64 = 24_000;
 const REFERENCE_LIMIT: u64 = 32_000;
 #[derive(Debug, Deserialize)]
@@ -222,8 +224,12 @@ impl SkillRegistry {
     fn scan(roots: &[PathBuf]) -> Result<BTreeMap<String, Entry>> {
         let mut entries = BTreeMap::new();
         for root in roots {
-            let root = fs::canonicalize(root)?;
-            for entry in fs::read_dir(&root)? {
+            // Roots were canonicalized during discovery. Never follow a later
+            // replacement of the root or one of its ancestors to another tree.
+            if fs::canonicalize(root)? != *root {
+                return Err(Error::Invalid("skill root changed".into()));
+            }
+            for entry in fs::read_dir(root)? {
                 let entry = entry?;
                 let directory = entry.path();
                 let meta = fs::symlink_metadata(&directory)?;

@@ -265,7 +265,8 @@ An incomplete refresh preserves the view's last complete catalog and fails.
 A revision change during collection retries once; repeated changes remain incomplete.
 Loads reject stale selections before and after provider I/O. `subscribe()` supplies
 unfiltered revision notifications; mutable providers call their registration's
-`invalidate()` when they observe changes. Filesystem watchers remain open.
+`invalidate()` when they observe changes. Filesystem sources can use the managed
+periodic observation described below.
 
 For remote or other asynchronous sources, implement `AsyncSkillProvider` and use
 `register_async_provider(layer, name, provider)`. Bind a validated absolute cwd with
@@ -301,6 +302,32 @@ and cwd share cached metadata; different cwd contexts remain isolated. Synchrono
 sources own their filesystem roots and can choose to ignore the lookup context.
 Layer paths are limited to 32 segments, registrations to 1,024, provider catalogs to
 2,048 candidates and merged collections to 8,192 candidates.
+
+For filesystem roots, `SkillRegistry::register_watched(&layers, layer, name, rank,
+options)` registers the source and returns a `SkillWatch` guard. Retain this guard
+for the source's lifetime. `SkillWatchOptions::try_new(interval_ms)` accepts 50–60,000
+ms; the default is 500 ms. At most 64 roots may be watched, and a Tokio runtime with
+time enabled is required. Scans run serially on blocking workers and skip missed
+timer ticks. This is periodic full-file observation, not native filesystem events;
+changes between polls may coalesce, and larger roots increase scan cost.
+
+Body, policy, package addition/removal and reference changes invalidate the exact
+registration, clear shared catalogs and notify revision subscribers. The first
+failed scan also invalidates; repeated failure does not churn revisions. Failed
+scans preserve the last complete filesystem snapshot and view. Recovery invalidates
+even when repaired files have their earlier digest. Roots must exist during initial
+`discover`, but later root removal/recreation is retried automatically; replacing a
+canonical root or ancestor with a redirecting symlink is rejected.
+
+`watcher.rescan().await` requests and acknowledges an immediate scan, useful after
+host-owned writes. Its one-entry queue applies backpressure. `watcher.subscribe()`
+reports healthy filesystem revisions or unavailability; its initial value describes
+the previously discovered snapshot, and the channel closes when observation stops.
+The engine refreshes the view on its next step; observation never silently changes
+active instructions. `shutdown().await` and guard drop dispose the registration even
+when other handles were retained. Explicit registration disposal also stops the
+observer and releases pending rescan callers. Blocking I/O already in progress may
+finish after shutdown, but it cannot invalidate a replacement registration.
 
 ## HTTP runtime
 
@@ -383,6 +410,13 @@ count after each command. Controlled interleavings separately cover delayed old
 collectors, cancellation, future drops and disposal during pending discovery/reads.
 Engine tests check async-only sources and cancellation/timeouts at each skill I/O
 boundary, including preservation of untouched storage during initial discovery.
+Filesystem observation PBT runs 96 histories of 1–63 operations against real files,
+with cache capacities 0–2. It mixes body/policy/reference edits, corruption, package
+and root removal/recreation, explicit scans, refresh, observation and watcher
+shutdown/re-registration. Each step compares filesystem and registration revisions,
+cache/publication outcomes, invocation policy and lazy reads against an independent
+model. Separate tests exercise the periodic timer, queued disposal and root symlink
+replacement. A retained seed covers adding a reference before its next scan.
 Skill registry PBT separately generates 96 histories of 1–47 filesystem/publication
 operations and checks an independent model after every operation, including failed
 refreshes, stale bodies and both invocation surfaces.

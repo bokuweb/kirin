@@ -159,6 +159,16 @@ impl Drop for RegistrationLease {
 #[derive(Clone)]
 pub struct SkillRegistration(Arc<RegistrationLease>);
 impl SkillRegistration {
+    pub(crate) fn lifetime(&self) -> Result<tokio_util::sync::CancellationToken> {
+        let inner = self.0.inner.upgrade().ok_or(Error::Cancelled)?;
+        let state = inner.state.read().map_err(|_| Error::Integrity)?;
+        state
+            .records
+            .iter()
+            .find(|record| record.id == self.0.id)
+            .map(|record| record.lifetime.clone())
+            .ok_or(Error::Cancelled)
+    }
     pub fn invalidate(&self) -> Result<bool> {
         self.0
             .inner
