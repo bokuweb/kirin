@@ -16,7 +16,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 
 | Area | Current evidence | Remaining acceptance work |
 | --- | --- | --- |
-| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay | Per-server recovery settings, optional background startup, configuration reload and shared cross-implementation scenarios |
+| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI | Optional background startup, configuration reload and shared cross-implementation scenarios |
 | MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection | Shared cross-implementation scenarios; resource and template pagination boundary coverage; transport disconnect scenarios |
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; malformed pages never publish a partial generation; failed recovery discovery preserves the last complete snapshot | Generated pagination graphs and shared cross-implementation scenarios |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh | Connection reload and multi-scope instruction visibility conformance |
@@ -49,9 +49,14 @@ tools. Each recovered generation publishes tools, endpoint and guidance in one
 swap after full discovery; requests are never replayed. Cleanup must confirm closure
 within 5 s before another transport starts. HTTP requests and SSE response bodies
 share the transport cancellation lifetime, including the SDK bootstrap path.
+Server-specific recovery overrides are admitted against the complete configured
+namespace set before I/O. Unknown or case-mismatched names, including overrides
+without any configured servers, start no transport. A two-server HTTP test checks
+that disabling recovery for one server preserves its failed catalog while the
+other recovers under the default policy. CLI parsing rejects invalid bounds and
+unknown policy fields; omitted configuration retains legacy defaults.
 
-The next implementation focus is per-server recovery settings, optional background
-startup and configuration reload, alongside
+The next implementation focus is optional background startup and configuration reload, alongside
 async/cwd-aware skill lookup and discovery caching. Broader subsystem comparison remains open.
 
 Recovery tests use real local HTTP sessions for uncertain mutation outcomes,

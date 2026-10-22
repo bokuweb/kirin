@@ -1,12 +1,12 @@
 use clap::{Parser, Subcommand};
 use kirin_cli::{HostData, InvocationData, Runtime};
 use kirin_core::*;
-use kirin_mcp::{Connection, McpTools};
+use kirin_mcp::{Connection, McpTools, ReconnectPolicy};
 use kirin_model::{OpenAiConfig, OpenAiModel};
 use kirin_skills::SkillRegistry;
 use kirin_store::FileStore;
 use serde::Deserialize;
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 #[derive(Parser)]
 #[command(version, about = "Document-independent Rust agent harness")]
@@ -51,6 +51,8 @@ struct ConfigData {
     #[serde(default)]
     mcp: Vec<Connection>,
     #[serde(default)]
+    mcp_reconnect: BTreeMap<String, ReconnectPolicy>,
+    #[serde(default)]
     skill_roots: Vec<PathBuf>,
     state_dir: PathBuf,
 }
@@ -61,7 +63,7 @@ async fn runtime(path: PathBuf) -> Result<Runtime> {
     config.host.validate()?;
     let model = OpenAiModel::try_new(config.model)?;
     let skills = SkillRegistry::discover(&config.skill_roots)?;
-    let tools = McpTools::connect(config.mcp).await?;
+    let tools = McpTools::connect_with_reconnect_policies(config.mcp, config.mcp_reconnect).await?;
     tools.catalog().await?;
     Runtime::try_new(
         config.host,
@@ -131,6 +133,28 @@ async fn execute() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnect_configuration_validates_policies_and_keeps_legacy_defaults() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("examples/config.json")).unwrap())
+                .unwrap();
+        let config: ConfigData = serde_json::from_value(value.clone()).unwrap();
+        assert!(config.mcp_reconnect.is_empty());
+        value["mcp_reconnect"] = serde_json::json!({"server":{"enabled":false}});
+        let config: ConfigData = serde_json::from_value(value.clone()).unwrap();
+        assert!(!config.mcp_reconnect["server"].enabled());
+        for policy in [
+            serde_json::json!({"initial_delay_ms":0}),
+            serde_json::json!({"max_attempts":0}),
+            serde_json::json!({"max_delay_ms":499}),
+            serde_json::json!({"unexpected":true}),
+        ] {
+            value["mcp_reconnect"]["server"] = policy;
+            assert!(serde_json::from_value::<ConfigData>(value.clone()).is_err());
+        }
+    }
 
     #[test]
     fn shipped_examples_validate_and_activate_the_document_independent_skill() {

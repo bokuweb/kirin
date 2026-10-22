@@ -43,12 +43,34 @@ replays a request, including a mutation whose outcome is uncertain. Exhaustion
 withdraws the server's tools and guidance until a new hub is created.
 
 `McpTools::connect_with_policy` accepts a validated `ReconnectPolicy::try_new`
-policy; `connect` uses the defaults. Disabling recovery preserves failing tools.
+policy; `connect` uses the defaults. `connect_with_reconnect_policies` accepts
+namespace-specific overrides, with defaults for unspecified servers. Unknown
+namespaces reject the entire configuration before transport I/O.
+The CLI accepts the same overrides in the optional root `mcp_reconnect` object:
+
+```json
+{
+  "mcp_reconnect": {
+    "local": {"enabled": false},
+    "remote": {
+      "initial_delay_ms": 1000,
+      "max_delay_ms": 60000,
+      "max_attempts": 5
+    }
+  }
+}
+```
+
+Each key must exactly match a configured MCP server's `name`. Omitted policy
+fields retain their defaults. Delays and attempt counts must be positive;
+initial delay cannot exceed the ceiling, which is at most 2,147,483,647 ms.
+These bounds also apply when recovery is disabled.
+Disabling recovery preserves failing tools.
 Closing cancels backoff, initialization and discovery, and waits for transport
 cleanup. Unconfirmed cleanup stops recovery rather than overlapping transports.
 Clients supplied through `attach` have no transport factory and do not reconnect.
-Initial startup still fails on a connection error; per-server reconnect settings,
-optional background startup and live configuration reload remain work in progress.
+Initial startup still fails on a connection error; optional background startup
+and live configuration reload remain work in progress.
 
 The engine refreshes tools and literal adapter guidance before each model step and
 invalidates read caches when the catalog changes. MCP dispatch compares the complete

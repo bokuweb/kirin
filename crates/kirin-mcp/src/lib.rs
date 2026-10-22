@@ -61,9 +61,34 @@ impl McpTools {
         config: Vec<Connection>,
         policy: ReconnectPolicy,
     ) -> Result<Self> {
+        Self::connect_configured(config, policy, BTreeMap::new()).await
+    }
+    /// Override recovery by exact server namespace; other servers use defaults.
+    /// Unknown namespaces reject the entire configuration before transport I/O.
+    pub async fn connect_with_reconnect_policies(
+        config: Vec<Connection>,
+        policies: BTreeMap<String, ReconnectPolicy>,
+    ) -> Result<Self> {
+        Self::connect_configured(config, ReconnectPolicy::default(), policies).await
+    }
+    async fn connect_configured(
+        config: Vec<Connection>,
+        default_policy: ReconnectPolicy,
+        mut policies: BTreeMap<String, ReconnectPolicy>,
+    ) -> Result<Self> {
         let specifications = connection::ConnectionSpec::try_all(config)?;
+        if policies.keys().any(|name| {
+            !specifications
+                .iter()
+                .any(|specification| specification.name() == name)
+        }) {
+            return Err(Error::Invalid("unknown MCP reconnect namespace".into()));
+        }
         let mut hub = Self::default();
         for specification in specifications {
+            let policy = policies
+                .remove(specification.name())
+                .unwrap_or_else(|| default_policy.clone());
             let opened = match specification.open().await {
                 Ok(value) => value,
                 Err(error) => {
@@ -105,7 +130,7 @@ impl McpTools {
             );
             hub.clients.push(lifecycle::Client::supervised(
                 specification,
-                policy.clone(),
+                policy,
                 opened,
                 endpoint,
                 index,

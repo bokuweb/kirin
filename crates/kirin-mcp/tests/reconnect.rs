@@ -217,8 +217,11 @@ impl Fixture {
         }
     }
     fn connection(&self) -> Connection {
+        self.named_connection("server")
+    }
+    fn named_connection(&self, name: &str) -> Connection {
         Connection::Http {
-            name: "server".into(),
+            name: name.into(),
             url: self.url.clone(),
             bearer_env: None,
             tools: BTreeMap::from([
@@ -228,7 +231,7 @@ impl Fixture {
                     ToolPolicy::Mutation {
                         approval: true,
                         verification: Verification::try_new(VerificationData {
-                            tool: "server__read".into(),
+                            tool: format!("{name}__read"),
                             arguments: json!({}),
                             expected: BTreeMap::from([("/value".into(), json!(1))]),
                         })
@@ -291,6 +294,45 @@ async fn await_withdrawal(hub: &McpTools) {
     .await
     .expect("exhausted supervisor retained its catalog");
     assert!(hub.instructions().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn server_policy_override_is_isolated_and_unspecified_servers_keep_defaults() {
+    let recovering = Fixture::start().await;
+    let fixed = Fixture::start().await;
+    let hub = McpTools::connect_with_reconnect_policies(
+        vec![recovering.connection(), fixed.named_connection("fixed")],
+        BTreeMap::from([(
+            "fixed".into(),
+            ReconnectPolicy::try_new(false, 1, 1, 1).unwrap(),
+        )]),
+    )
+    .await
+    .unwrap();
+    fixed.lose_reply.store(true, Ordering::SeqCst);
+    assert!(
+        hub.execute(&call("fixed__read"), CancellationToken::new())
+            .await
+            .is_err()
+    );
+    fail_call(&hub, &recovering).await;
+    await_generation(&hub, 2).await;
+    let catalog = hub.catalog().await.unwrap();
+    assert!(
+        catalog
+            .iter()
+            .any(|spec| { spec.name == "fixed__read" && spec.description == "generation-1" })
+    );
+    assert_eq!(fixed.generations.load(Ordering::SeqCst), 1);
+    assert_eq!(recovering.generations.load(Ordering::SeqCst), 2);
+    assert!(
+        hub.execute(&call("fixed__read"), CancellationToken::new())
+            .await
+            .is_err()
+    );
+    assert_eq!(fixed.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(recovering.calls.load(Ordering::SeqCst), 1);
+    hub.close().await;
 }
 
 #[tokio::test]

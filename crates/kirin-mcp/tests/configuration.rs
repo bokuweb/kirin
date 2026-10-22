@@ -1,5 +1,5 @@
 use kirin_core::{Error, ToolPolicy};
-use kirin_mcp::{Connection, McpTools};
+use kirin_mcp::{Connection, McpTools, ReconnectPolicy};
 use rmcp::{ErrorData, RoleServer, ServerHandler, model::*, service::RequestContext};
 use serde_json::json;
 use std::{
@@ -146,6 +146,23 @@ async fn configuration_is_fully_validated_before_starting_any_connection() {
         Err(Error::Invalid(_))
     ));
     assert_eq!(observed.load(Ordering::SeqCst), 0);
+    for connections in [vec![], vec![http("valid", &url)]] {
+        for name in ["", "missing", "Valid"] {
+            assert!(matches!(
+                McpTools::connect_with_reconnect_policies(
+                    connections.clone(),
+                    BTreeMap::from([(name.into(), ReconnectPolicy::default())]),
+                )
+                .await,
+                Err(Error::Invalid(_))
+            ));
+            assert_eq!(
+                observed.load(Ordering::SeqCst),
+                0,
+                "unknown policy namespace started a transport"
+            );
+        }
+    }
     // Prove the observer counts real requests and the valid configuration connects.
     let hub = McpTools::connect(vec![http("valid", &url)]).await.unwrap();
     assert!(observed.load(Ordering::SeqCst) > 0);
