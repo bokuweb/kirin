@@ -56,6 +56,38 @@ struct RunState {
     active: BTreeMap<String, ActiveSkill>,
     prepared: BTreeMap<String, RenderedSkillInstructions>,
 }
+struct AttemptObserver<'a> {
+    sink: &'a dyn EventSink,
+    revision: u64,
+    model_turns: u32,
+    tool_calls: u32,
+    attempt: u32,
+}
+impl AttemptObserver<'_> {
+    fn event(&self, kind: &str, model_delta: Option<ModelDelta>) {
+        self.sink.emit(
+            Event::try_new(EventData {
+                kind: kind.into(),
+                revision: self.revision,
+                model_turns: self.model_turns,
+                tool_calls: self.tool_calls,
+                tool: None,
+                model_attempt: Some(self.attempt),
+                model_delta,
+            })
+            .expect("validated model observation"),
+        );
+    }
+    fn lifecycle(&self, kind: &str) {
+        self.event(kind, None);
+    }
+}
+impl ModelObserver for AttemptObserver<'_> {
+    fn emit(&self, delta: ModelDelta) {
+        self.event("model_delta", Some(delta));
+    }
+}
+
 impl Engine<'_> {
     pub async fn run(&self, input: RunInput, cancel: CancellationToken) -> Result<RunResult> {
         self.budget.validate()?;
@@ -619,6 +651,8 @@ impl Engine<'_> {
                 model_turns: s.progress.model_turns,
                 tool_calls: s.progress.tool_calls,
                 tool: tool.map(str::to_owned),
+                model_attempt: None,
+                model_delta: None,
             })
             .expect("valid event"),
         );
@@ -652,11 +686,32 @@ impl Engine<'_> {
         cancel: &CancellationToken,
     ) -> Result<ModelResponse> {
         for attempt in 0..=self.budget.model_retries {
+            let observer = AttemptObserver {
+                sink: self.events,
+                revision: s.cp.revision,
+                model_turns: s.progress.model_turns,
+                tool_calls: s.progress.tool_calls,
+                attempt,
+            };
+            observer.lifecycle("model_attempt_started");
             let future = timeout_at(
                 s.work_deadline,
-                self.model.complete(request.clone(), cancel.child_token()),
+                self.model
+                    .complete_streaming(request.clone(), cancel.child_token(), &observer),
             );
-            let result = tokio::select! { _=cancel.cancelled()=>return Err(Error::Cancelled), r=future=>r.unwrap_or(Err(Error::Transient)) };
+            let result = tokio::select! { biased; _=cancel.cancelled()=>Err(Error::Cancelled), r=future=>r.unwrap_or(Err(Error::Transient)) };
+            // An observer may cancel synchronously during the model's final poll.
+            // A ready response must never outrun that cancellation.
+            let result = if cancel.is_cancelled() {
+                Err(Error::Cancelled)
+            } else {
+                result
+            };
+            observer.lifecycle(match &result {
+                Ok(_) => "model_attempt_completed",
+                Err(Error::Cancelled) => "model_attempt_cancelled",
+                Err(_) => "model_attempt_failed",
+            });
             match result {
                 Err(Error::Transient)
                     if attempt < self.budget.model_retries && Instant::now() < s.work_deadline =>

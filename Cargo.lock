@@ -1222,7 +1222,9 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "futures",
  "kirin-core",
+ "proptest",
  "reqwest",
  "serde",
  "serde_json",

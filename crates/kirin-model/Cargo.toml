@@ -19,3 +19,5 @@ tokio-util.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+futures.workspace = true
+proptest.workspace = true

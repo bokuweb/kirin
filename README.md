@@ -183,8 +183,25 @@ kirin run --config examples/config.json --input examples/invocation.json
 
 Edit `model.endpoint` and `model.model` for your gateway. If authentication is needed,
 add `"api_key_env": "MODEL_API_KEY"` and set that environment variable. The adapter
-supports non-streaming text and function tools. Other provider protocols can implement
-the `Model` trait. Paths are relative to the process working directory.
+supports text and function tools through Chat Completions. Set `model.stream` to
+`true` for SSE responses; `stream_idle_timeout_ms` defaults to 300000 and accepts
+1 through 3600000 milliseconds. Each wait for headers or the next body chunk has
+this timeout, while the engine's run deadline still bounds the whole request.
+Paths are relative to the process working directory.
+
+Rust hosts receive validated text, tool-argument and final usage observations through
+`Model::complete_streaming` / `ModelObserver`, or the engine's `EventSink`.
+Engine events group each attempt by `(revision, model_turns, model_attempt)`:
+`model_attempt_started`, zero or more `model_delta` events, then
+`model_attempt_completed`, `model_attempt_failed` or `model_attempt_cancelled`.
+Observers should enqueue events without blocking. Deltas are tentative previews;
+discard a failed/cancelled attempt's previews when retrying. Only a complete,
+validated response enters history or schedules tools, after both a successful
+finish reason and `[DONE]`. Missing usage is reported as zero. Existing `Model`
+implementations remain compatible through a default method that emits no deltas.
+The CLI, HTTP and MCP hosts still return their existing final responses; live
+downstream streaming endpoints, rich content and provider reasoning/replay state
+remain open. Other provider protocols can implement the `Model` trait.
 
 ## Configuration and invocation
 

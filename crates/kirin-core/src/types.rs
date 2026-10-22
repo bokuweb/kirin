@@ -495,6 +495,35 @@ pub struct ModelResponseData {
     pub output_tokens: u64,
 }
 validated_type!(ModelResponse, ModelResponseData);
+/// Presentation-only fragments. A tool fragment is never an executable ToolCall.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ModelDeltaData {
+    Text {
+        text: String,
+    },
+    ToolCall {
+        index: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        arguments: String,
+    },
+    Usage {
+        input_tokens: u64,
+        output_tokens: u64,
+    },
+}
+validated_type!(ModelDelta, ModelDeltaData);
+pub trait ModelObserver: Send + Sync {
+    /// Synchronous observation; hosts should enqueue rather than block the model.
+    fn emit(&self, delta: ModelDelta);
+}
+pub struct NoModelObserver;
+impl ModelObserver for NoModelObserver {
+    fn emit(&self, _: ModelDelta) {}
+}
 #[async_trait]
 pub trait Model: Send + Sync {
     async fn complete(
@@ -502,6 +531,16 @@ pub trait Model: Send + Sync {
         request: ModelRequest,
         cancel: CancellationToken,
     ) -> Result<ModelResponse>;
+    /// Optional live observations; the returned validated response alone is authoritative.
+    /// The default preserves existing adapters without manufacturing token boundaries.
+    async fn complete_streaming(
+        &self,
+        request: ModelRequest,
+        cancel: CancellationToken,
+        _observer: &dyn ModelObserver,
+    ) -> Result<ModelResponse> {
+        self.complete(request, cancel).await
+    }
 }
 #[async_trait]
 pub trait Toolbox: Send + Sync {
@@ -563,6 +602,10 @@ pub struct EventData {
     pub model_turns: u32,
     pub tool_calls: u32,
     pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_attempt: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_delta: Option<ModelDelta>,
 }
 validated_type!(Event, EventData);
 pub trait EventSink: Send + Sync {
@@ -1028,10 +1071,46 @@ impl Validate for ModelResponseData {
         )
     }
 }
+impl Validate for ModelDeltaData {
+    fn check(&self) -> Result<()> {
+        let invalid = match self {
+            Self::Text { text } => text.is_empty() || text.len() > 4_000_000,
+            Self::ToolCall {
+                index,
+                id,
+                name,
+                arguments,
+            } => {
+                *index >= 128
+                    || id.as_ref().is_some_and(|s| {
+                        s.is_empty() || s.len() > 256 || s.chars().any(char::is_control)
+                    })
+                    || name.as_ref().is_some_and(|s| {
+                        s.is_empty() || s.len() > 128 || s.chars().any(char::is_control)
+                    })
+                    || arguments.len() > 1_000_000
+                    || (id.is_none() && name.is_none() && arguments.is_empty())
+            }
+            Self::Usage { .. } => false,
+        };
+        invalid_if(invalid, "model delta")
+    }
+}
 impl Validate for EventData {
     fn check(&self) -> Result<()> {
+        let model_event = matches!(
+            self.kind.as_str(),
+            "model_delta"
+                | "model_attempt_started"
+                | "model_attempt_completed"
+                | "model_attempt_failed"
+                | "model_attempt_cancelled"
+        );
         invalid_if(
             self.kind.is_empty()
+                || (self.kind == "model_delta") != self.model_delta.is_some()
+                || model_event != self.model_attempt.is_some()
+                || (model_event && self.model_turns == 0)
                 || self
                     .tool
                     .as_ref()

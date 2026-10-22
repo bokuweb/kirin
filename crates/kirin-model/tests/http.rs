@@ -57,6 +57,8 @@ async fn wire_contract_and_response_usage() {
         endpoint: format!("http://{address}/chat/completions"),
         model: "test".into(),
         api_key_env: None,
+        stream: false,
+        stream_idle_timeout_ms: 300_000,
     })
     .unwrap();
     let r = model
@@ -86,6 +88,8 @@ async fn retryable_status_is_classified_and_secrets_are_not_reported() {
         endpoint: format!("http://{address}/"),
         model: "test".into(),
         api_key_env: None,
+        stream: false,
+        stream_idle_timeout_ms: 300_000,
     })
     .unwrap();
     assert!(matches!(

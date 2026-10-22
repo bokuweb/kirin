@@ -4,6 +4,10 @@ use kirin_core::*;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
+mod streaming;
+fn default_idle_timeout() -> u64 {
+    300_000
+}
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenAiConfig {
@@ -11,6 +15,10 @@ pub struct OpenAiConfig {
     pub model: String,
     #[serde(default)]
     pub api_key_env: Option<String>,
+    #[serde(default)]
+    pub stream: bool,
+    #[serde(default = "default_idle_timeout")]
+    pub stream_idle_timeout_ms: u64,
 }
 pub struct OpenAiModel {
     config: OpenAiConfig,
@@ -26,6 +34,7 @@ impl OpenAiModel {
             || url.password().is_some()
             || url.fragment().is_some()
             || config.model.trim().is_empty()
+            || !(1..=3_600_000).contains(&config.stream_idle_timeout_ms)
         {
             return Err(Error::Invalid("model configuration".into()));
         }
@@ -40,7 +49,6 @@ impl OpenAiModel {
             .transpose()?;
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(120))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| Error::Adapter("model HTTP client".into()))?;
@@ -139,20 +147,89 @@ impl Model for OpenAiModel {
         request: ModelRequest,
         cancel: CancellationToken,
     ) -> Result<ModelResponse> {
-        let body = encode_request(&self.config.model, request)?;
+        self.complete_streaming(request, cancel, &NoModelObserver)
+            .await
+    }
+    async fn complete_streaming(
+        &self,
+        request: ModelRequest,
+        cancel: CancellationToken,
+        observer: &dyn ModelObserver,
+    ) -> Result<ModelResponse> {
+        let mut body = encode_request(&self.config.model, request)?;
+        if self.config.stream {
+            body["stream"] = json!(true);
+            body["stream_options"] = json!({"include_usage":true});
+        }
         let mut request = self.client.post(&self.config.endpoint).json(&body);
+        if !self.config.stream {
+            request = request.timeout(Duration::from_secs(120));
+        }
         if let Some(key) = &self.key {
             request = request.bearer_auth(key);
         }
-        tokio::select! {biased;_=cancel.cancelled()=>Err(Error::Cancelled),result=async {
-            let mut response=request.send().await.map_err(|_|Error::Transient)?;
-            let status=response.status();
-            if status.as_u16()==429||status.is_server_error(){return Err(Error::Transient);}
-            if !status.is_success(){return Err(Error::Adapter(format!("model HTTP status {}",status.as_u16())));}
-            if response.content_length().is_some_and(|n|n>4_000_000){return Err(Error::Adapter("model response too large".into()));}
-            let mut bytes=Vec::new();
-            while let Some(chunk)=response.chunk().await.map_err(|_|Error::Transient)? {if bytes.len()+chunk.len()>4_000_000{return Err(Error::Adapter("model response too large".into()));}bytes.extend_from_slice(&chunk);}
-            decode_response(serde_json::from_slice(&bytes).map_err(|_|Error::Adapter("invalid model JSON".into()))?)
-        }=>result}
+        let operation = async {
+            let idle = Duration::from_millis(self.config.stream_idle_timeout_ms);
+            let mut response = tokio::time::timeout(idle, request.send())
+                .await
+                .map_err(|_| Error::Transient)?
+                .map_err(|_| Error::Transient)?;
+            let status = response.status();
+            if status.as_u16() == 429 || status.is_server_error() {
+                return Err(Error::Transient);
+            }
+            if !status.is_success() {
+                return Err(Error::Adapter(format!(
+                    "model HTTP status {}",
+                    status.as_u16()
+                )));
+            }
+            if response.content_length().is_some_and(|n| n > 4_000_000) {
+                return Err(Error::Adapter("model response too large".into()));
+            }
+            if self.config.stream {
+                let content_type = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|s| s.to_str().ok())
+                    .unwrap_or("");
+                if !content_type
+                    .split(';')
+                    .next()
+                    .is_some_and(|s| s.trim().eq_ignore_ascii_case("text/event-stream"))
+                {
+                    return Err(Error::Adapter("model streaming content type".into()));
+                }
+                let mut decoder = streaming::ChatStream::try_new()?;
+                while let Some(chunk) = tokio::time::timeout(idle, response.chunk())
+                    .await
+                    .map_err(|_| Error::Transient)?
+                    .map_err(|_| Error::Transient)?
+                {
+                    decoder.feed(&chunk, observer)?;
+                    if decoder.is_done() {
+                        return decoder.finish();
+                    }
+                }
+                return Err(Error::Transient);
+            }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transient)? {
+                if bytes.len() + chunk.len() > 4_000_000 {
+                    return Err(Error::Adapter("model response too large".into()));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            decode_response(
+                serde_json::from_slice(&bytes)
+                    .map_err(|_| Error::Adapter("invalid model JSON".into()))?,
+            )
+        };
+        let result = tokio::select! {biased;_=cancel.cancelled()=>Err(Error::Cancelled),result=operation=>result};
+        if cancel.is_cancelled() {
+            Err(Error::Cancelled)
+        } else {
+            result
+        }
     }
 }
