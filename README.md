@@ -69,8 +69,31 @@ Disabling recovery preserves failing tools.
 Closing cancels backoff, initialization and discovery, and waits for transport
 cleanup. Unconfirmed cleanup stops recovery rather than overlapping transports.
 Clients supplied through `attach` have no transport factory and do not reconnect.
-Initial startup still fails on a connection error; optional background startup
-and CLI configuration file observation remain work in progress.
+Initial startup defaults to `required`: handshake or discovery failure rejects
+startup. `McpConfiguration::try_with_startup(connections, reconnect, startup)`
+admits namespace-specific `McpStartup` modes before I/O. `optional` awaits its
+first attempt, tolerates failure and then uses the bounded recovery policy.
+`background` returns without awaiting the first attempt. Pending or initially
+failed servers expose no tools, resources or guidance until their first complete
+valid discovery, including every allowlisted tool. Disabling recovery still
+permits the first attempt. Failed transport cleanup stops further attempts.
+
+The CLI accepts the same modes in `mcp_startup`; omitted namespaces remain required:
+
+```json
+{
+  "mcp_startup": {
+    "local": "required",
+    "remote": "optional",
+    "slow": "background"
+  }
+}
+```
+
+Names must match configured servers. Optional first attempts retain the normal
+initialization/discovery deadlines; choose `background` to avoid awaiting them.
+Recovery does not replay tool calls. Exhausted or disabled initial recovery needs
+an explicit full reload or an effective entry change to start again.
 
 Hosts can explicitly replace the complete configuration while sharing a
 `ReloadableMcpTools` as an `Arc<dyn Toolbox>` with the engine:
@@ -101,9 +124,10 @@ namespace-specific recovery overrides in its second argument. Its fields are
 private; bearer environment values are captured at admission. Construct a new
 configuration to pick up changed credentials.
 `reload` opens a complete replacement set, including unchanged entries, while
-the current set remains usable. All initial handshakes and discovery must succeed
-before publication. Failure, cancellation or dropping a pending reload preserves
-the current configuration and revision. Concurrent reloads serialize; successful
+the current set remains usable. All required initial handshakes and discovery
+must succeed before publication; optional/background entries use their startup
+modes. Failure, cancellation or dropping a pending reload preserves the current
+configuration and revision. Concurrent reloads serialize; successful
 publication increments the revision, including an identical or empty replacement.
 Each toolbox operation retains its selected hub until completion, so in-flight
 tool and resource requests finish on their original connections. Subsequent calls
@@ -113,10 +137,10 @@ when their final operation releases them. `close()` permanently stops new operat
 and reloads; it allows accepted calls to finish and does not await transport teardown.
 Use `reload_changed(configuration, cancel)` for atomic per-server differential
 updates. Entries with identical admitted transports, captured credentials,
-allowlists and recovery policies keep their connections and supervisors. Only
-added or changed entries perform initialization/discovery. Removal retires the
+allowlists, recovery and startup policies keep their connections and supervisors.
+Only added or changed entries perform initialization/discovery. Removal retires the
 old entry after its generation's operations finish. An identical set, including
-reordered entries or explicit default recovery settings, preserves the revision
+reordered entries or explicit default recovery/startup settings, preserves the revision
 and cache epoch. Failed or cancelled preparation preserves the complete prior set.
 An unchanged unavailable entry keeps its existing recovery state; use `reload`
 to explicitly replace it. Both update methods share the same publication queue.
@@ -265,16 +289,19 @@ kirin mcp --config examples/config.json --watch-mcp
 ```
 
 The observer checks every 500 ms and serially applies changes to `mcp` and
-`mcp_reconnect`. Formatting, JSON object key order and changes only to other
-settings do not reconnect servers. Host identity, model, skills roots, persistence
+`mcp_reconnect` and `mcp_startup`. Formatting, JSON object key order and changes
+only to other settings do not reconnect servers. Host identity, model, skills roots, persistence
 and HTTP authentication settings require a restart. Configuration reads are
 limited to 1 MB, including at startup. The observer retains the absolute lexical
 file path, so atomic file replacement and removal/recreation are supported.
 Use atomic replacement to avoid exposing intermediate valid configurations.
-Malformed, missing, oversized or invalid configuration and failed MCP discovery
-retain the last published set. Failed bytes are retried without another file edit,
-so a temporarily unavailable server can recover. Changed or added entries are
-prepared before one atomic publication; unchanged connections remain open.
+Malformed, missing, oversized or invalid configuration and failed required MCP
+discovery retain the last published set. Failed bytes are retried without another file edit,
+so a temporarily unavailable required server can recover. Changed or added
+entries are prepared according to their startup mode before one atomic
+publication; unchanged connections remain open. An optional failure may publish
+the new configuration with that entry unavailable; a background entry starts
+discovery independently.
 Effective topology/policy changes invalidate read caches. Reordering the server
 array or explicitly stating default recovery policies preserves the cache epoch.
 Accepted calls keep their original connections. One snapshot is prepared at a time;
@@ -282,8 +309,8 @@ changes made during discovery are sampled on a subsequent poll.
 Dropping the command's observer cancels pending discovery and prevents late
 publication. Status and failure/recovery transitions go only to stderr, without
 configuration content; repeated failures remain quiet until state changes.
-Startup still waits for all initially configured servers. Background startup
-remains open.
+Initial startup and observed changes use the same startup modes. Removing a
+pending entry cancels its work once its generation has no accepted operations.
 
 ## Skills
 

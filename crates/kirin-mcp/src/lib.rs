@@ -18,6 +18,20 @@ use rmcp::{RoleClient, model::CallToolRequestParams, service::RunningService};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
+/// Startup behavior for an admitted MCP server. Recovery always uses its
+/// independently validated `ReconnectPolicy`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpStartup {
+    /// Await initial handshake and discovery; fail startup if either fails.
+    #[default]
+    Required,
+    /// Await the first attempt; tolerate failure and recover in the background.
+    Optional,
+    /// Return without awaiting the first attempt; publish only complete discovery.
+    Background,
+}
+
 /// Unvalidated transport configuration. `connect` admits the complete set before I/O.
 #[derive(serde::Deserialize, serde::Serialize, Clone)]
 #[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
@@ -98,39 +112,23 @@ impl McpTools {
         if topology_member {
             hub.catalog = std::sync::Arc::new(discovery::Catalog::topology_member());
         }
-        for (specification, policy) in configuration.connections {
-            let opened = match specification.open().await {
-                Ok(value) => value,
-                Err(error) => {
-                    hub.close().await;
-                    return Err(error);
-                }
-            };
-            let client = &opened.service;
+        for (specification, policy, startup) in configuration.connections {
             let index = hub.clients.len();
-            let endpoint = match lifecycle::Endpoint::try_new(client.peer().clone(), 0) {
-                Ok(endpoint) => endpoint,
+            let client = match lifecycle::Client::try_start(
+                specification.clone(),
+                policy,
+                startup,
+                index,
+                hub.catalog.clone(),
+            )
+            .await
+            {
+                Ok(client) => client,
                 Err(error) => {
-                    let _ = opened.close().await;
                     hub.close().await;
                     return Err(error);
                 }
             };
-            if let Err(error) = hub
-                .catalog
-                .synchronize(
-                    specification.name(),
-                    index,
-                    &endpoint,
-                    specification.policies(),
-                    true,
-                )
-                .await
-            {
-                let _ = opened.close().await;
-                hub.close().await;
-                return Err(error);
-            }
             hub.servers.insert(
                 specification.name().into(),
                 Server {
@@ -138,14 +136,7 @@ impl McpTools {
                     policies: specification.policies().clone(),
                 },
             );
-            hub.clients.push(lifecycle::Client::supervised(
-                specification,
-                policy,
-                opened,
-                endpoint,
-                index,
-                hub.catalog.clone(),
-            ));
+            hub.clients.push(client);
         }
         Ok(hub)
     }

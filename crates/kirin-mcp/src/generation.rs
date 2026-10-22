@@ -1,5 +1,7 @@
 //! Immutable topology ownership; each entry retains an independent supervisor.
-use super::{McpConfiguration, McpTools, ReconnectPolicy, Server, connection::ConnectionSpec};
+use super::{
+    McpConfiguration, McpStartup, McpTools, ReconnectPolicy, Server, connection::ConnectionSpec,
+};
 use kirin_core::{Error, Result, ToolPolicy};
 use std::{
     collections::BTreeMap,
@@ -9,6 +11,7 @@ use std::{
 struct Entry {
     specification: ConnectionSpec,
     policy: ReconnectPolicy,
+    startup: McpStartup,
     tools: Arc<McpTools>,
 }
 pub(super) struct Generation {
@@ -18,28 +21,37 @@ pub(super) struct Generation {
 impl Generation {
     pub(super) fn matches(&self, configuration: &McpConfiguration) -> bool {
         self.entries.len() == configuration.connections.len()
-            && configuration.connections.iter().all(|(spec, policy)| {
-                self.entries
-                    .get(spec.name())
-                    .is_some_and(|entry| entry.specification == *spec && entry.policy == *policy)
-            })
+            && configuration
+                .connections
+                .iter()
+                .all(|(spec, policy, startup)| {
+                    self.entries.get(spec.name()).is_some_and(|entry| {
+                        entry.specification == *spec
+                            && entry.policy == *policy
+                            && entry.startup == *startup
+                    })
+                })
     }
     pub(super) async fn prepare(
         configuration: McpConfiguration,
         previous: Option<&Self>,
     ) -> Result<Self> {
         let mut entries = BTreeMap::new();
-        for (specification, policy) in configuration.connections {
+        for (specification, policy, startup) in configuration.connections {
             let retained = previous
                 .and_then(|generation| generation.entries.get(specification.name()))
-                .filter(|entry| entry.specification == specification && entry.policy == policy);
+                .filter(|entry| {
+                    entry.specification == specification
+                        && entry.policy == policy
+                        && entry.startup == startup
+                });
             let tools = if let Some(entry) = retained {
                 entry.tools.clone()
             } else {
                 Arc::new(
                     McpTools::connect_admitted(
                         McpConfiguration {
-                            connections: vec![(specification.clone(), policy.clone())],
+                            connections: vec![(specification.clone(), policy.clone(), startup)],
                         },
                         true,
                     )
@@ -51,6 +63,7 @@ impl Generation {
                 Entry {
                     specification,
                     policy,
+                    startup,
                     tools,
                 },
             );

@@ -48,8 +48,12 @@ impl ConfigFile {
         // Validation has no network side effects. Other host settings are only
         // applied at startup, but a malformed full configuration is rejected.
         let model = kirin_model::OpenAiModel::try_new(config.model.clone())?;
-        let key = serde_json::to_value((&config.mcp, &config.mcp_reconnect))?;
-        let mcp = McpConfiguration::try_new(config.mcp.clone(), config.mcp_reconnect.clone())?;
+        let key = serde_json::to_value((&config.mcp, &config.mcp_reconnect, &config.mcp_startup))?;
+        let mcp = McpConfiguration::try_with_startup(
+            config.mcp.clone(),
+            config.mcp_reconnect.clone(),
+            config.mcp_startup.clone(),
+        )?;
         Ok(LoadedConfig {
             config,
             mcp,

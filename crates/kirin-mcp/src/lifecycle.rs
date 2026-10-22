@@ -1,6 +1,6 @@
 use super::{
-    ReconnectPolicy,
-    connection::{ConnectionSpec, Opened},
+    McpStartup, ReconnectPolicy,
+    connection::{ConnectionSpec, OpenFailure, Opened},
     discovery::Catalog,
     reconnect::{Budget, Decision},
 };
@@ -95,14 +95,13 @@ impl Client {
     pub(super) fn stop(&self) {
         self.stop.cancel();
     }
-    pub(super) fn supervised(
+    pub(super) async fn try_start(
         spec: ConnectionSpec,
         policy: ReconnectPolicy,
-        opened: Opened,
-        endpoint: Endpoint,
+        startup: McpStartup,
         index: usize,
         catalog: Arc<Catalog>,
-    ) -> Self {
+    ) -> Result<Self> {
         let stop = CancellationToken::new();
         let supervisor = Supervisor {
             spec,
@@ -111,12 +110,31 @@ impl Client {
             catalog,
             stop: stop.clone(),
         };
-        let worker = tokio::spawn(supervisor.run(opened, endpoint));
-        Self {
+        let mut attempt_now = startup == McpStartup::Background;
+        let active = if attempt_now {
+            None
+        } else {
+            match supervisor.open(0, true).await {
+                Ok(active) => Some(active),
+                Err(failure) => {
+                    if startup == McpStartup::Required {
+                        return Err(failure.error);
+                    }
+                    if !failure.quiesced {
+                        // Unknown closure never permits an overlapping replacement.
+                        stop.cancel();
+                    }
+                    attempt_now = false;
+                    None
+                }
+            }
+        };
+        let worker = tokio::spawn(supervisor.run(active, attempt_now));
+        Ok(Self {
             service: None,
             worker: Some(worker),
             stop,
-        }
+        })
     }
     pub(super) async fn close(mut self) {
         self.stop.cancel();
@@ -188,12 +206,39 @@ impl Supervisor {
             Ok(true)
         )
     }
-    async fn run(self, opened: Opened, mut endpoint: Endpoint) {
-        let mut active = Some(opened);
-        let mut connected_at = Some(tokio::time::Instant::now());
+    async fn open(
+        &self,
+        generation: u64,
+        initial: bool,
+    ) -> std::result::Result<(Opened, Endpoint), OpenFailure> {
+        let opened = self.spec.open_with_stop(self.stop.clone()).await?;
+        let endpoint = match Endpoint::try_new(opened.service.peer().clone(), generation) {
+            Ok(endpoint) => endpoint,
+            Err(error) => {
+                return Err(OpenFailure {
+                    error,
+                    quiesced: opened.close().await,
+                });
+            }
+        };
+        let synced = tokio::select! { biased;
+            _ = self.stop.cancelled() => Err(Error::Cancelled),
+            result = self.catalog.synchronize(self.spec.name(), self.index, &endpoint, self.spec.policies(), initial) => result,
+        };
+        match synced {
+            Ok(()) => Ok((opened, endpoint)),
+            Err(error) => Err(OpenFailure {
+                error,
+                quiesced: opened.close().await,
+            }),
+        }
+    }
+    async fn run(self, mut active: Option<(Opened, Endpoint)>, mut attempt_now: bool) {
+        let mut generation = active.as_ref().map(|(_, endpoint)| endpoint.generation);
+        let mut connected_at = active.as_ref().map(|_| tokio::time::Instant::now());
         let mut budget = Budget::from(self.policy.clone());
         loop {
-            if let Some(opened) = active.take()
+            if let Some((opened, endpoint)) = active.take()
                 && !self.monitor(opened, &endpoint).await
             {
                 break;
@@ -201,58 +246,37 @@ impl Supervisor {
             if self.stop.is_cancelled() {
                 break;
             }
-            let delay = match budget.next(connected_at.take().map(|since| since.elapsed())) {
-                Decision::Disabled => return,
-                Decision::Exhausted => {
-                    let _ = self.catalog.withdraw(self.index).await;
-                    return;
+            if !attempt_now {
+                let delay = match budget.next(connected_at.take().map(|since| since.elapsed())) {
+                    Decision::Disabled => return,
+                    Decision::Exhausted => break,
+                    Decision::Retry(delay) => delay,
+                };
+                tokio::select! { biased;
+                    _ = self.stop.cancelled() => break,
+                    _ = tokio::time::sleep(delay) => {}
                 }
-                Decision::Retry(delay) => delay,
-            };
-            tokio::select! { biased;
-                _ = self.stop.cancelled()=>break,
-                _ = tokio::time::sleep(delay)=>{}
             }
-            let opened = self.spec.open_with_stop(self.stop.clone()).await;
-            let opened = match opened {
-                Ok(value) => value,
+            attempt_now = false;
+            let next = match generation {
+                Some(value) => match value.checked_add(1).filter(|value| *value < u64::MAX) {
+                    Some(next) => next,
+                    None => break,
+                },
+                None => 0,
+            };
+            match self.open(next, generation.is_none()).await {
+                Ok(pair) => {
+                    generation = Some(next);
+                    connected_at = Some(tokio::time::Instant::now());
+                    active = Some(pair);
+                }
                 Err(failure) => {
                     if !failure.quiesced {
                         break;
                     }
-                    continue;
                 }
-            };
-            let Some(generation) = endpoint
-                .generation
-                .checked_add(1)
-                .filter(|value| *value < u64::MAX)
-            else {
-                let _ = opened.close().await;
-                break;
-            };
-            let next = match Endpoint::try_new(opened.service.peer().clone(), generation) {
-                Ok(value) => value,
-                Err(_) => {
-                    if !opened.close().await {
-                        break;
-                    }
-                    continue;
-                }
-            };
-            let synced = tokio::select! { biased;
-                _ = self.stop.cancelled()=>false,
-                result = self.catalog.synchronize(self.spec.name(),self.index,&next,self.spec.policies(),false)=>result.is_ok(),
-            };
-            if !synced {
-                if !opened.close().await {
-                    break;
-                }
-                continue;
             }
-            endpoint = next;
-            connected_at = Some(tokio::time::Instant::now());
-            active = Some(opened);
         }
         // Disposal and unconfirmed closure both remove all public entry points.
         let _ = self.catalog.withdraw(self.index).await;
@@ -343,12 +367,15 @@ mod tests {
         };
         endpoint.failed.cancel();
         let worker = tokio::spawn(supervisor.run(
-            Opened {
-                service,
-                changes,
-                closed,
-            },
-            endpoint,
+            Some((
+                Opened {
+                    service,
+                    changes,
+                    closed,
+                },
+                endpoint,
+            )),
+            false,
         ));
         tokio::time::timeout(Duration::from_secs(1), entered.notified())
             .await

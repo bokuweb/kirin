@@ -2,7 +2,7 @@ mod mcp_watch;
 use clap::{Parser, Subcommand};
 use kirin_cli::{HostData, InvocationData, Runtime};
 use kirin_core::*;
-use kirin_mcp::{Connection, ReconnectPolicy, ReloadableMcpTools};
+use kirin_mcp::{Connection, McpStartup, ReconnectPolicy, ReloadableMcpTools};
 use kirin_model::OpenAiConfig;
 use kirin_skills::SkillRegistry;
 use kirin_store::FileStore;
@@ -63,6 +63,8 @@ struct ConfigData {
     mcp: Vec<Connection>,
     #[serde(default)]
     mcp_reconnect: BTreeMap<String, ReconnectPolicy>,
+    #[serde(default)]
+    mcp_startup: BTreeMap<String, McpStartup>,
     #[serde(default)]
     skill_roots: Vec<PathBuf>,
     #[serde(default)]

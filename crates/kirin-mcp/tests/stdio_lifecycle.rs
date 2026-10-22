@@ -1,7 +1,7 @@
 //! This executable is both the test runner and its real stdio child fixture.
 //! `harness = false` keeps test-runner output off the child's JSON-RPC stdout.
 use kirin_core::{ToolCall, ToolPolicy, Toolbox, Verification, VerificationData};
-use kirin_mcp::{Connection, McpTools, ReconnectPolicy};
+use kirin_mcp::{Connection, McpConfiguration, McpStartup, McpTools, ReconnectPolicy};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use serde_json::json;
 use std::{
@@ -83,6 +83,9 @@ async fn child(journal: PathBuf, address: &str, mode: &str) {
             std::process::exit(24);
         }
     };
+    if generation == 1 && mode == "initial-crash" {
+        std::process::exit(23);
+    }
     if generation > 1 && mode == "crash-loop" {
         std::process::exit(23);
     }
@@ -141,34 +144,37 @@ impl Fixture {
         .await
         .unwrap_or_else(|_| panic!("missing {event}: {:?}", self.events()));
     }
+    fn connection(&self, mode: &str) -> Connection {
+        Connection::Stdio {
+            name: "child".into(),
+            command: std::env::current_exe().unwrap().to_str().unwrap().into(),
+            args: vec![
+                "--mcp-fixture".into(),
+                self.journal().to_str().unwrap().into(),
+                self.address.clone(),
+                mode.into(),
+            ],
+            env: BTreeMap::new(),
+            tools: BTreeMap::from([
+                ("read".into(), ToolPolicy::ReadOnly { poll: false }),
+                (
+                    "write".into(),
+                    ToolPolicy::Mutation {
+                        approval: true,
+                        verification: Verification::try_new(VerificationData {
+                            tool: "child__read".into(),
+                            arguments: json!({}),
+                            expected: BTreeMap::from([("/generation".into(), json!(1))]),
+                        })
+                        .unwrap(),
+                    },
+                ),
+            ]),
+        }
+    }
     async fn connect(&self, mode: &str, attempts: u32) -> McpTools {
         McpTools::connect_with_policy(
-            vec![Connection::Stdio {
-                name: "child".into(),
-                command: std::env::current_exe().unwrap().to_str().unwrap().into(),
-                args: vec![
-                    "--mcp-fixture".into(),
-                    self.journal().to_str().unwrap().into(),
-                    self.address.clone(),
-                    mode.into(),
-                ],
-                env: BTreeMap::new(),
-                tools: BTreeMap::from([
-                    ("read".into(), ToolPolicy::ReadOnly { poll: false }),
-                    (
-                        "write".into(),
-                        ToolPolicy::Mutation {
-                            approval: true,
-                            verification: Verification::try_new(VerificationData {
-                                tool: "child__read".into(),
-                                arguments: json!({}),
-                                expected: BTreeMap::from([("/generation".into(), json!(1))]),
-                            })
-                            .unwrap(),
-                        },
-                    ),
-                ]),
-            }],
+            vec![self.connection(mode)],
             ReconnectPolicy::try_new(true, 10, 1_000, attempts).unwrap(),
         )
         .await
@@ -259,6 +265,40 @@ async fn close_kills_a_replacement_stalled_before_handshake() {
     fixture.assert_all_children_gone();
 }
 
+async fn optional_initial_child_crash_recovers_without_overlapping_processes() {
+    let fixture = Fixture::new();
+    let configuration = McpConfiguration::try_with_startup(
+        vec![fixture.connection("initial-crash")],
+        BTreeMap::from([(
+            "child".into(),
+            ReconnectPolicy::try_new(true, 10, 1_000, 2).unwrap(),
+        )]),
+        BTreeMap::from([("child".into(), McpStartup::Optional)]),
+    )
+    .unwrap();
+    let hub = McpTools::connect_configuration(configuration)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !hub.instructions().unwrap().contains("stdio-generation-2") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(fixture.count("spawn"), 2);
+    assert_eq!(fixture.count("accepted-mutation"), 0);
+    assert!(
+        hub.catalog()
+            .await
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == "child__read")
+    );
+    hub.close().await;
+    fixture.assert_all_children_gone();
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<_> = std::env::args().collect();
@@ -266,6 +306,8 @@ async fn main() {
         child(PathBuf::from(&args[2]), &args[3], &args[4]).await;
         return;
     }
+    optional_initial_child_crash_recovers_without_overlapping_processes().await;
+    println!("test optional_initial_child_crash_recovers_without_overlapping_processes ... ok");
     crash_recovers_without_replaying_the_accepted_mutation().await;
     println!("test crash_recovers_without_replaying_the_accepted_mutation ... ok");
     child_startup_crash_loop_exhausts_and_stays_terminal().await;

@@ -177,11 +177,6 @@ impl ConnectionSpec {
         &self.tools
     }
 
-    pub(super) async fn open(&self) -> Result<Opened> {
-        self.open_with_stop(CancellationToken::new())
-            .await
-            .map_err(|failure| failure.error)
-    }
     pub(super) async fn open_with_stop(
         &self,
         stop: CancellationToken,

@@ -1,5 +1,7 @@
 //! Atomic full and differential configuration replacement.
-use super::{Connection, ReconnectPolicy, connection::ConnectionSpec, generation::Generation};
+use super::{
+    Connection, McpStartup, ReconnectPolicy, connection::ConnectionSpec, generation::Generation,
+};
 use async_trait::async_trait;
 use kirin_core::{Error, Result, ToolCall, ToolResult, ToolSpec, Toolbox};
 use std::{
@@ -10,12 +12,12 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 /// Immutable admitted configuration. Transport fields, namespaces, allowlists
-/// and recovery overrides are checked together before any connection is opened.
+/// and recovery/startup overrides are checked together before any connection is opened.
 /// Bearer environment values are captured at admission; construct a fresh value
 /// to pick up a credential change. This type omits Debug and serialization.
 #[derive(Clone)]
 pub struct McpConfiguration {
-    pub(super) connections: Vec<(ConnectionSpec, ReconnectPolicy)>,
+    pub(super) connections: Vec<(ConnectionSpec, ReconnectPolicy, McpStartup)>,
 }
 impl McpConfiguration {
     pub fn try_new(
@@ -27,7 +29,24 @@ impl McpConfiguration {
     pub(super) fn try_with_default(
         connections: Vec<Connection>,
         default_policy: ReconnectPolicy,
+        policies: BTreeMap<String, ReconnectPolicy>,
+    ) -> Result<Self> {
+        Self::admit(connections, default_policy, policies, BTreeMap::new())
+    }
+    /// Choose startup behavior by exact namespace. Unspecified servers are
+    /// required. Unknown namespaces reject the whole set before transport I/O.
+    pub fn try_with_startup(
+        connections: Vec<Connection>,
+        policies: BTreeMap<String, ReconnectPolicy>,
+        startup: BTreeMap<String, McpStartup>,
+    ) -> Result<Self> {
+        Self::admit(connections, ReconnectPolicy::default(), policies, startup)
+    }
+    fn admit(
+        connections: Vec<Connection>,
+        default_policy: ReconnectPolicy,
         mut policies: BTreeMap<String, ReconnectPolicy>,
+        mut startup: BTreeMap<String, McpStartup>,
     ) -> Result<Self> {
         let specifications = ConnectionSpec::try_all(connections)?;
         if policies
@@ -36,6 +55,12 @@ impl McpConfiguration {
         {
             return Err(Error::Invalid("unknown MCP reconnect namespace".into()));
         }
+        if startup
+            .keys()
+            .any(|name| !specifications.iter().any(|spec| spec.name() == name))
+        {
+            return Err(Error::Invalid("unknown MCP startup namespace".into()));
+        }
         Ok(Self {
             connections: specifications
                 .into_iter()
@@ -43,7 +68,8 @@ impl McpConfiguration {
                     let policy = policies
                         .remove(spec.name())
                         .unwrap_or_else(|| default_policy.clone());
-                    (spec, policy)
+                    let mode = startup.remove(spec.name()).unwrap_or_default();
+                    (spec, policy, mode)
                 })
                 .collect(),
         })
@@ -84,8 +110,9 @@ impl ReloadableMcpTools {
             closed,
         })
     }
-    /// Replace the entire set, including unchanged entries, after all initial
-    /// handshakes and discovery succeed. Failure or cancellation before publication
+    /// Replace the entire set, including unchanged entries, after all required
+    /// handshakes and discovery succeed. Optional/background entries follow
+    /// their admitted startup policy. Failure or cancellation before publication
     /// leaves the previous hub and revision intact. Concurrent reloads serialize.
     /// Dropping this future never publishes a partially prepared hub.
     pub async fn reload(
@@ -96,7 +123,7 @@ impl ReloadableMcpTools {
         self.replace(configuration, cancel, false).await
     }
     /// Atomically apply only changed or added entries. Equality includes the
-    /// admitted transport, captured credentials, allowlist and recovery policy.
+    /// admitted transport, captured credentials, allowlist, recovery and startup policies.
     /// Unchanged entries retain their supervisors, including recovery state.
     /// An identical set (regardless of order) preserves the revision/cache epoch.
     /// Removed entries retire after operations using their generation finish.

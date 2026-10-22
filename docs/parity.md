@@ -16,7 +16,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 
 | Area | Current evidence | Remaining acceptance work |
 | --- | --- | --- |
-| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI; explicit validated whole-configuration replacement with atomic publication, failure preservation and independent 96-history HTTP PBT; per-server differential updates with an additional independent 96-history HTTP PBT; opt-in CLI polling with independent 48-history file/wire PBT and nested stdio executable test | Optional background startup and shared cross-implementation scenarios |
+| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI; explicit validated whole-configuration replacement with atomic publication, failure preservation and independent 96-history HTTP PBT; per-server differential updates with an additional independent 96-history HTTP PBT; opt-in CLI polling with independent 48-history file/wire PBT and nested stdio executable test; per-server required/optional/background startup with independent 64-history HTTP PBT and initial-crash stdio recovery | Shared cross-implementation scenarios |
 | MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection; exact resource/template page and aggregate item boundaries; interrupted HTTP pagination fails without replay across sessions | Shared cross-implementation scenarios and remaining read/disconnect interleavings |
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; independent resource/template pagination graph PBT; malformed pages never publish a partial generation; failed recovery discovery preserves the last complete snapshot | Generated tool pagination graphs and shared cross-implementation scenarios |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh; whole-configuration replacement publishes new guidance and removes retired guidance | Multi-scope instruction visibility conformance |
@@ -95,12 +95,37 @@ last-good identities, policies, guidance, revisions, cache epochs and exact disc
 counts after every step. Separate tests cover periodic recovery, disposal during
 discovery and a spawned executable adding/removing nested stdio tools without
 restarting its outer MCP session. Diagnostics omit configuration content and stay
-on stderr. Optional background startup is still open. `close()` stops new
+on stderr. `close()` stops new
 admission while accepted requests retain their hubs; it does not await transport
 quiescence. Shared lifecycle conformance remains open.
 
-Remaining implementation areas include optional background MCP startup,
-native skill filesystem events and shipped async providers. Broader subsystem comparison remains open.
+MCP startup modes are explicitly admitted per namespace in the library and CLI.
+The inspected DeepSeek client awaits its first handshake/discovery; with
+`failOnStartupError: false` it tolerates an initial failure and enters recovery.
+Kirin's `optional` follows that behavior. Its default remains `required` for
+compatibility; opt-in `background` additionally avoids waiting for that first
+attempt. No incomplete initial allowlist or guidance is published. Initial
+handshake/discovery failures use the same bounded recovery/closure rules as
+established outages. Startup mode is part of differential entry identity and CLI
+observation. An unchanged pending/failed entry retains its supervisor; removal,
+close and cancelled preparation stop pending work without a later publication.
+Atomic configuration acceptance and asynchronous availability are distinct:
+optional/background entries can be unavailable in a successfully accepted set.
+Cross-server verification dependencies still require a valid complete composed
+view; invalid asynchronous compositions preserve the last valid view.
+
+Independent PBT runs 64 histories of 1–24 availability changes, full/differential
+updates, implicit/explicit defaults, removal and observations over real HTTP.
+After every operation it checks admission outcome, visible tools/guidance, revision,
+cache epoch, exact discovery count and actual read dispatch when available.
+Controlled tests cover slow/background versus healthy/required startup, initial
+missing allowlists, optional first-attempt waiting, disabled/exhausted initial
+recovery, cancellation/removal/close during discovery, initial HTTP handshake
+failure and CLI file updates. A real stdio child fails its first handshake and
+recovers on its second process, with no overlapping socket ownership or mutation.
+Shared upstream execution remains unverified.
+
+Remaining implementation areas include native skill filesystem events and shipped async providers. Broader subsystem comparison remains open.
 
 Async skill lookups use an explicit validated lexical cwd; no process-global cwd is
 read or changed. Cache identity includes cwd, scope and registry revision. Async

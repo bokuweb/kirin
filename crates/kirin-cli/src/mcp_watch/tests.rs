@@ -427,3 +427,87 @@ async fn file_observer_reuses_unchanged_entries_and_ignores_semantic_noops() {
     observed(&hub, Some("a"), false, 2).await;
     hub.close().unwrap();
 }
+
+#[tokio::test]
+async fn startup_overrides_are_validated_and_observed_without_duplicate_connections() {
+    let server = Fixture::start("optional").await;
+    server.remote.broken.store(true, Ordering::SeqCst);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let mut config = document(Some(&server.url), false);
+    config["mcp_startup"] = json!({"primary":"optional"});
+    config["mcp_reconnect"] = json!({"primary":{"enabled":false}});
+    write(&path, &config);
+    let (hub, mut monitor) = setup(&path).await;
+    observed(&hub, None, false, 0).await;
+    assert_eq!(server.remote.lists.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        monitor.scan(&CancellationToken::new()).await.unwrap(),
+        Scan::Unchanged
+    );
+    server.remote.broken.store(false, Ordering::SeqCst);
+    config["mcp_startup"] = json!({"primary":"required"});
+    write(&path, &config);
+    assert_eq!(
+        monitor.scan(&CancellationToken::new()).await.unwrap(),
+        Scan::Applied(1)
+    );
+    observed(&hub, Some("optional"), false, 1).await;
+    config["mcp_startup"] = json!({"unknown":"background"});
+    write(&path, &config);
+    assert!(matches!(
+        monitor.scan(&CancellationToken::new()).await,
+        Err(Error::Invalid(_))
+    ));
+    observed(&hub, Some("optional"), false, 1).await;
+    assert_eq!(server.remote.lists.load(Ordering::SeqCst), 2);
+    config["mcp_startup"] = json!({"primary":"invalid"});
+    write(&path, &config);
+    assert!(monitor.scan(&CancellationToken::new()).await.is_err());
+    observed(&hub, Some("optional"), false, 1).await;
+    hub.close().unwrap();
+}
+
+#[tokio::test]
+async fn background_file_update_publishes_config_before_discovery_without_repeated_attempts() {
+    let server = Fixture::start("background").await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    write(&path, &document(None, false));
+    let (hub, mut monitor) = setup(&path).await;
+    server.remote.hold.store(true, Ordering::SeqCst);
+    let mut config = document(Some(&server.url), false);
+    config["mcp_startup"] = json!({"primary":"background"});
+    write(&path, &config);
+    assert_eq!(
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            monitor.scan(&CancellationToken::new())
+        )
+        .await
+        .unwrap()
+        .unwrap(),
+        Scan::Applied(1)
+    );
+    tokio::time::timeout(Duration::from_secs(3), server.remote.entered.notified())
+        .await
+        .unwrap();
+    observed(&hub, None, false, 1).await;
+    assert_eq!(
+        monitor.scan(&CancellationToken::new()).await.unwrap(),
+        Scan::Unchanged
+    );
+    assert_eq!(server.remote.lists.load(Ordering::SeqCst), 1);
+    server.remote.hold.store(false, Ordering::SeqCst);
+    server.remote.gate.notify_one();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while hub.catalog().await.unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap();
+    observed(&hub, Some("background"), false, 1).await;
+    assert_eq!(server.remote.lists.load(Ordering::SeqCst), 1);
+    hub.close().unwrap();
+}
