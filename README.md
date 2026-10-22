@@ -211,9 +211,10 @@ discard a failed/cancelled attempt's previews when retrying. Only a complete,
 validated response enters history or schedules tools, after both a successful
 finish reason and `[DONE]`. Missing usage is reported as zero. Existing `Model`
 implementations remain compatible through a default method that emits no deltas.
-The CLI, HTTP and MCP hosts still return their existing final responses; live
-downstream streaming endpoints, rich content and other provider replay formats
-remain open. Other provider protocols can implement the `Model` trait.
+The HTTP host additionally exposes live SSE through `/invocations/stream`, and
+Rust hosts can use `Runtime::try_stream` or `Runtime::invoke_with_events`. CLI and
+MCP live delivery, rich content and other provider replay formats remain open.
+Other provider protocols can implement the `Model` trait.
 
 ## Configuration and invocation
 
@@ -726,6 +727,37 @@ own authentication. Concurrent runs for the same scope return conflict. A client
 disconnect does not abandon an in-flight mutation. Cancellation waits for a dispatched
 mutation and its read-back, bounded by the configured deadline. Abrupt process death
 is recovered conservatively at the next invocation, with no automatic mutation replay.
+
+For live events, send the same JSON invocation to the SSE endpoint:
+
+```sh
+curl -N -H "Authorization: Bearer $KIRIN_HTTP_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @examples/invocation.json http://127.0.0.1:8080/invocations/stream
+```
+
+Authentication, input validation and same-session admission happen before SSE
+headers: invalid domain input returns 400 and an active session returns 409. Once admitted,
+`runtime_event` frames contain serialized core `Event` values, including tentative
+model deltas. A terminal `result` frame contains the same `RunResult` as the JSON
+endpoint. Unexpected runtime failures instead produce an `error` frame containing
+`{"error":"runtime_error"}`; cancellation errors use `cancelled`. Normal cancelled
+runs still produce a `result` with `termination: "cancelled"`. Each stream ends
+with exactly one result/error frame. SSE data is JSON encoded, including newlines.
+
+Each observer buffers at most 64 events and 1,048,576 serialized event bytes.
+Exceeding either limit ends delivery with `{"error":"event_lagged"}`. Overflow or
+client disconnection detaches observation; the admitted run continues through any
+mutation and read-back. Use `POST /cancel` explicitly to cancel it. Streams are live
+and request scoped; reconnecting does not replay events or resume a stream.
+
+Rust applications use `Runtime::try_stream(invocation, cancel)` to obtain an
+`InvocationStream` only after validation and admission, then call `recv().await`
+for ordered `InvocationStreamItem` values and one terminal result/error. Pending
+reads are cancellation safe. Dropping the stream retains run ownership. Call this
+constructor inside a Tokio runtime; outside one it returns a validation error.
+`Runtime::invoke_with_events` instead accepts an `Arc<dyn EventSink>` and returns
+the final result. Custom sinks must avoid blocking the runtime.
 
 ## Rust boundaries and persistence
 

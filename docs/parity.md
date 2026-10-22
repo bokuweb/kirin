@@ -36,7 +36,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, independent stateful property tests and concurrent writers | Query/export/branching and reference session lifecycle scenarios not yet audited |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
-| Host interfaces | CLI, authenticated HTTP runtime, MCP server and disconnect-safe ownership tests | Streaming SDK/event APIs, ACP, interactive terminal and connection lifecycle comparison |
+| Host interfaces | CLI, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership | CLI/MCP live delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
 | Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates | Layered profiles, dynamic plugin lifecycle, scoped registries, configuration reload and credentials integration |
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
@@ -73,8 +73,18 @@ check cancellation after the model's final poll. Historical checkpoint revisions
 remain immutable across mixed successful, failed, cancelled and resumed runs.
 Idle timeouts apply while awaiting headers/body chunks, not while the synchronous
 observer is processing a fragment. Explicit cancellation wins a ready response.
-Full block lifecycle events, observer backpressure, durable stream record timing,
-other provider replay formats and downstream streaming host APIs remain open.
+The Rust runtime and authenticated HTTP SSE host expose ordered engine events and
+one terminal result/error, with validation/admission before HTTP headers. The
+observer queue is bounded at 64 events and 1,048,576 serialized bytes. Slow-reader
+overflow terminates delivery explicitly; overflow and disconnect retain the run's
+mutation/read-back owner. SDK and real HTTP tests cover early previews, rejection,
+cancellation, redacted errors and detachment. An independent 32-history model
+checks starts, conflicts, cancellation, read cancellation, disconnect and immutable
+checkpoint revisions; a separate 64-history queue model checks exact byte/count
+accounting, closure and absorbing overflow. Boundary tests include both exact
+limits and one over. This is a local host contract, without shared upstream host
+conformance or reconnect replay. Full block lifecycle events, durable stream record
+timing, other provider replay formats and CLI/MCP live delivery remain open.
 
 MCP transport configuration is admitted as a complete set before I/O. Validated
 private connection specifications hold names, policies, process bindings and HTTP

@@ -187,66 +187,94 @@ async fn dropping_an_invocation_waiter_preserves_mutation_and_durable_readback()
             })
         }
     }
-    let tools = Arc::new(Tools::default());
-    let store = Arc::new(MemoryStore::default());
-    let runtime = Runtime::try_new(
-        HostData {
+    for mode in [0, 1, 2] {
+        let tools = Arc::new(Tools::default());
+        let store = Arc::new(MemoryStore::default());
+        let runtime = Runtime::try_new(
+            HostData {
+                principal: "alice".into(),
+                tenant: "team".into(),
+                system: "Help".into(),
+                budget: Budget::default(),
+            },
+            Arc::new(Script(Mutex::new(VecDeque::from([
+                ModelResponse::try_new(ModelResponseData {
+                    calls: vec![ToolCall::try_call("write-1", "write", json!({})).unwrap()],
+                    ..Default::default()
+                })
+                .unwrap(),
+                ModelResponse::try_new(ModelResponseData {
+                    text: "done".into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ])))),
+            tools.clone(),
+            store.clone(),
+            None,
+        )
+        .unwrap();
+        let (http_url, server) = if mode == 2 {
+            let app = runtime.clone().router("test-secret".into()).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!(
+                "http://{}/invocations/stream",
+                listener.local_addr().unwrap()
+            );
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            (Some(url), Some(server))
+        } else {
+            (None, None)
+        };
+        let caller = runtime.clone();
+        let waiter = tokio::spawn(async move {
+            let data = InvocationData {
+                session: "disconnected".into(),
+                prompt: Some("change".into()),
+                ..Default::default()
+            };
+            if let Some(url) = http_url {
+                let mut response = reqwest::Client::new()
+                    .post(url)
+                    .bearer_auth("test-secret")
+                    .json(&data)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 200);
+                while response.chunk().await.unwrap().is_some() {}
+            } else if mode == 1 {
+                let mut stream = caller.try_stream(data, CancellationToken::new()).unwrap();
+                while stream.recv().await.is_some() {}
+            } else {
+                caller.invoke(data, CancellationToken::new()).await.unwrap();
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), tools.started.notified())
+            .await
+            .unwrap();
+        waiter.abort();
+        assert!(waiter.await.unwrap_err().is_cancelled());
+        tools.release.notify_one();
+        let scope = Scope::try_new(ScopeData {
             principal: "alice".into(),
             tenant: "team".into(),
-            system: "Help".into(),
-            budget: Budget::default(),
-        },
-        Arc::new(Script(Mutex::new(VecDeque::from([
-            ModelResponse::try_new(ModelResponseData {
-                calls: vec![ToolCall::try_call("write-1", "write", json!({})).unwrap()],
-                ..Default::default()
-            })
-            .unwrap(),
-            ModelResponse::try_new(ModelResponseData {
-                text: "done".into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        ])))),
-        tools.clone(),
-        store.clone(),
-        None,
-    )
-    .unwrap();
-    let caller = runtime.clone();
-    let waiter = tokio::spawn(async move {
-        caller
-            .invoke(
-                InvocationData {
-                    session: "disconnected".into(),
-                    prompt: Some("change".into()),
-                    ..Default::default()
-                },
-                CancellationToken::new(),
-            )
-            .await
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(5), tools.started.notified())
-        .await
+            session: "disconnected".into(),
+        })
         .unwrap();
-    waiter.abort();
-    assert!(waiter.await.unwrap_err().is_cancelled());
-    tools.release.notify_one();
-    let scope = Scope::try_new(ScopeData {
-        principal: "alice".into(),
-        tenant: "team".into(),
-        session: "disconnected".into(),
-    })
-    .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let checkpoint = store.load(&scope.key().unwrap()).await.unwrap().unwrap();
             if matches!(checkpoint.messages.last(), Some(Message::Assistant { text, calls, .. }) if text == "done" && calls.is_empty()) { break; }
             tokio::task::yield_now().await;
         }
     }).await.unwrap();
-    let checkpoint = store.load(&scope.key().unwrap()).await.unwrap().unwrap();
-    assert!(checkpoint.pending.is_empty());
-    assert!(checkpoint.verifications.is_empty());
-    assert_eq!(*tools.calls.lock().unwrap(), ["write", "read"]);
+        let checkpoint = store.load(&scope.key().unwrap()).await.unwrap().unwrap();
+        assert!(checkpoint.pending.is_empty());
+        assert!(checkpoint.verifications.is_empty());
+        assert_eq!(*tools.calls.lock().unwrap(), ["write", "read"]);
+        if let Some(server) = server {
+            server.abort();
+        }
+    }
 }

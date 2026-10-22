@@ -122,6 +122,26 @@ impl Runtime {
         data: InvocationData,
         cancel: CancellationToken,
     ) -> Result<RunResult> {
+        self.invoke_with_events(data, cancel, Arc::new(NoEvents))
+            .await
+    }
+    /// Observations are tentative; the detached run retains mutation/read-back ownership.
+    pub async fn invoke_with_events(
+        &self,
+        data: InvocationData,
+        cancel: CancellationToken,
+        events: Arc<dyn EventSink>,
+    ) -> Result<RunResult> {
+        self.start(data, cancel, events)?
+            .await
+            .map_err(|_| Error::Adapter("run task failed".into()))?
+    }
+    fn start(
+        &self,
+        data: InvocationData,
+        cancel: CancellationToken,
+        events: Arc<dyn EventSink>,
+    ) -> Result<tokio::task::JoinHandle<Result<RunResult>>> {
         let scope = self.scope(data.session)?;
         let key = scope.key()?;
         let input = RunInput::try_new(RunInputData {
@@ -134,6 +154,8 @@ impl Runtime {
             skills: data.skills,
             deactivate_skills: data.deactivate_skills,
         })?;
+        let handle = tokio::runtime::Handle::try_current()
+            .map_err(|_| Error::Invalid("invocation requires a Tokio runtime".into()))?;
         let cancel = cancel.child_token();
         {
             let mut active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
@@ -147,23 +169,21 @@ impl Runtime {
             key,
         };
         let inner = self.inner.clone();
-        // A disconnected HTTP client must not abort a mutation between dispatch and read-back.
-        tokio::spawn(async move {
+        // A disconnected client must not abort a mutation between dispatch and read-back.
+        Ok(handle.spawn(async move {
             let _registration = registration;
             Engine::try_new(EngineOptions {
                 model: inner.model.as_ref(),
                 tools: inner.tools.as_ref(),
                 store: inner.store.as_ref(),
                 skills: inner.skills.as_deref(),
-                events: &NoEvents,
+                events: events.as_ref(),
                 budget: inner.host.budget.clone(),
                 system: inner.host.system.clone(),
             })?
             .run(input, cancel)
             .await
-        })
-        .await
-        .map_err(|_| Error::Adapter("run task failed".into()))?
+        }))
     }
     pub fn cancel(&self, session: String) -> Result<bool> {
         let key = self.scope(session)?.key()?;
@@ -187,6 +207,7 @@ impl Runtime {
                 get(|| async { Json(serde_json::json!({"status":"ok"})) }),
             )
             .route("/invocations", post(invoke))
+            .route("/invocations/stream", post(streaming::invoke))
             .route("/cancel", post(cancel))
             .layer(DefaultBodyLimit::max(1_000_000))
             .with_state(self)
@@ -243,3 +264,6 @@ mod demo;
 pub use demo::demo;
 mod mcp_server;
 pub use mcp_server::serve_mcp;
+
+mod streaming;
+pub use streaming::{InvocationStream, InvocationStreamError, InvocationStreamItem};

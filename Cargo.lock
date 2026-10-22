@@ -1164,6 +1164,7 @@ dependencies = [
  "async-trait",
  "axum",
  "clap",
+ "futures",
  "kirin-core",
  "kirin-mcp",
  "kirin-model",
