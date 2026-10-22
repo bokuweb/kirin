@@ -35,6 +35,7 @@ impl Skills {
     }
     fn info(&self) -> SkillInfo {
         SkillInfo::try_new(SkillInfoData {
+            display_name: None,
             name: "research".into(),
             description: "Research".into(),
             digest: digest("body"),

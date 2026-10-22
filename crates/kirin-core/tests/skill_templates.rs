@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 fn skill(body: &str, directory: Option<&str>) -> Result<ActiveSkill> {
     ActiveSkill::try_new(ActiveSkillData {
         info: SkillInfo::try_new(SkillInfoData {
+            display_name: None,
             name: "research".into(),
             description: "Research".into(),
             digest: digest("body"),

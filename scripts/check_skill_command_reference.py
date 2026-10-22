@@ -2,7 +2,7 @@
 
 Pass agent/skill_commands.py from commit
 dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734. Only the verified pure functions
-are executed; the fixture catalog supplies the user-visible resolver boundary.
+and their regex/stack constants are executed; the fixture catalog supplies the user-visible resolver boundary.
 """
 
 import argparse
@@ -10,6 +10,7 @@ import ast
 import __future__
 import hashlib
 import json
+import re
 from pathlib import Path
 
 
@@ -26,19 +27,24 @@ def main():
         for node in ast.parse(source).body
         if (
             isinstance(node, ast.FunctionDef)
-            and node.name in {"resolve_slash_key", "split_stacked_skill_commands"}
+            and node.name in {
+                "resolve_slash_key", "split_stacked_skill_commands", "slugify_skill_name"
+            }
         )
         or (
             isinstance(node, ast.Assign)
             and any(
-                isinstance(target, ast.Name) and target.id == "_MAX_STACKED_SKILLS"
+                isinstance(target, ast.Name)
+                and target.id in {
+                    "_MAX_STACKED_SKILLS", "_SKILL_INVALID_CHARS", "_SKILL_MULTI_HYPHEN"
+                }
                 for target in node.targets
             )
         )
     ]
-    if len(selected) != 3:
+    if len(selected) != 6:
         raise ValueError("reference command definitions are missing")
-    namespace = {}
+    namespace = {"re": re}
     exec(
         compile(
             ast.Module(body=selected, type_ignores=[]),
@@ -68,7 +74,18 @@ def main():
         names = list(dict.fromkeys(item[1:] for item in [key, *extras]))
         if names != case["names"] or instruction != case["instruction"]:
             raise AssertionError(f"fixture {index}: {(names, instruction)!r}")
-    print(f"Pinned Hermes command functions: {len(cases)} shared fixtures passed")
+    display_fixtures = fixtures.with_name("hermes_skill_display_names.json")
+    display_cases = json.loads(display_fixtures.read_text())
+    for index, case in enumerate(display_cases):
+        slug = namespace["slugify_skill_name"](case["display"])
+        if slug != case["slug"]:
+            raise AssertionError(f"display fixture {index}: {slug!r}")
+        if resolve(slug, {"/" + slug: None}) != "/" + slug:
+            raise AssertionError(f"display fixture {index}: resolution failed")
+    print(
+        f"Pinned Hermes command functions: {len(cases)} command and "
+        f"{len(display_cases)} display fixtures passed"
+    )
 
 
 if __name__ == "__main__":

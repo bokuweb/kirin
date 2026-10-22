@@ -81,7 +81,8 @@ impl Engine<'_> {
             let skills = self
                 .skills
                 .ok_or_else(|| Error::Invalid("no skill source".into()))?;
-            let selected = command.resolve(&skills.catalog_for(SkillOrigin::User))?;
+            let selected = command
+                .resolve_reserved(&skills.catalog_for(SkillOrigin::User), &skills.catalog())?;
             for name in selected.names() {
                 if !data.skills.contains(name) {
                     data.skills.push(name.clone());

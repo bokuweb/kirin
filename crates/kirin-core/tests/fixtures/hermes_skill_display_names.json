@@ -1,0 +1,74 @@
+[
+  {
+    "display": "Foo Bar",
+    "slug": "foo-bar"
+  },
+  {
+    "display": "--foo__bar---",
+    "slug": "foo-bar"
+  },
+  {
+    "display": "C++ / Review",
+    "slug": "c-review"
+  },
+  {
+    "display": "調査_手順",
+    "slug": "調査-手順"
+  },
+  {
+    "display": "Équipe Notes",
+    "slug": "équipe-notes"
+  },
+  {
+    "display": "CAFÉ + Notes",
+    "slug": "café-notes"
+  },
+  {
+    "display": "Straße",
+    "slug": "straße"
+  },
+  {
+    "display": "İnceleme",
+    "slug": "inceleme"
+  },
+  {
+    "display": "ΟΣ",
+    "slug": "ος"
+  },
+  {
+    "display": "résumé ２０２６",
+    "slug": "résumé-２０２６"
+  },
+  {
+    "display": "数字 Ⅳ ²",
+    "slug": "数字-ⅳ-²"
+  },
+  {
+    "display": "aͅb",
+    "slug": "ab"
+  },
+  {
+    "display": "aְb",
+    "slug": "ab"
+  },
+  {
+    "display": "équipe",
+    "slug": "equipe"
+  },
+  {
+    "display": "A✨+B",
+    "slug": "ab"
+  },
+  {
+    "display": "ＦＯＯ＿ＢＡＲ",
+    "slug": "ｆｏｏｂａｒ"
+  },
+  {
+    "display": "你好/世界",
+    "slug": "你好世界"
+  },
+  {
+    "display": "Arabic ١٢٣",
+    "slug": "arabic-١٢٣"
+  }
+]

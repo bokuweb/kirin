@@ -13,6 +13,12 @@ fn catalog() -> Vec<SkillInfo> {
     .into_iter()
     .map(|name| {
         SkillInfo::try_new(SkillInfoData {
+            display_name: match name {
+                "research" => Some("調査 手順".into()),
+                "write-notes" => Some("Café Notes".into()),
+                "six" => Some("Private".into()),
+                _ => None,
+            },
             name: name.into(),
             description: name.into(),
             digest: digest(name),
@@ -262,6 +268,49 @@ mod engine_boundary {
         );
     }
     #[tokio::test]
+    async fn unicode_aliases_persist_canonical_ids_and_user_origin() {
+        let source = Source {
+            refreshed: AtomicBool::new(false),
+            block: false,
+        };
+        let store = MemoryStore::default();
+        let model = Recorder::default();
+        let command = "/調査_手順 /CAFÉ_notes 日本語";
+        let input = input(command, &[]);
+        let key = input.scope.key().unwrap();
+        engine(&source, &store, &model)
+            .run(input, CancellationToken::new())
+            .await
+            .unwrap();
+        let checkpoint = store.load(&key).await.unwrap().unwrap();
+        assert_eq!(
+            checkpoint
+                .active_skills
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["research", "write-notes"]
+        );
+        assert_eq!(
+            checkpoint
+                .skill_origins
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["research", "write-notes"]
+        );
+        assert!(
+            checkpoint
+                .skill_origins
+                .values()
+                .all(|origin| *origin == SkillOrigin::User)
+        );
+        let requests = model.0.lock().unwrap();
+        assert!(requests[0].system.contains("BODY_research"));
+        assert!(requests[0].system.contains("BODY_write-notes"));
+        assert!(matches!(&requests[0].messages[0], Message::User { text } if text == command));
+    }
+    #[tokio::test]
     async fn invalid_selection_rejects_before_session_storage() {
         let source = Source {
             refreshed: AtomicBool::new(false),
@@ -284,6 +333,59 @@ mod engine_boundary {
         let mut value = serde_json::to_value(input("/research", &[])).unwrap();
         value["prompt"] = "conflict".into();
         assert!(serde_json::from_value::<RunInput>(value).is_err());
+    }
+    #[tokio::test]
+    async fn source_projection_hides_aliases_and_reserves_hidden_canonical_ids() {
+        struct Projected;
+        #[async_trait]
+        impl SkillSource for Projected {
+            fn catalog(&self) -> Vec<SkillInfo> {
+                catalog()
+                    .into_iter()
+                    .map(|info| {
+                        if info.name != "research" {
+                            return info;
+                        }
+                        let mut data = info.into_data();
+                        data.display_name = Some("Write Notes".into());
+                        SkillInfo::try_new(data).unwrap()
+                    })
+                    .collect()
+            }
+            fn catalog_for(&self, _: SkillOrigin) -> Vec<SkillInfo> {
+                self.catalog()
+                    .into_iter()
+                    .filter(|info| info.name != "write-notes")
+                    .collect()
+            }
+            fn activate(&self, _: &str) -> Result<ActiveSkill> {
+                panic!("hidden selection must not load a body")
+            }
+            fn reference(&self, _: &str, _: &str) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let source = Projected;
+        let model = Recorder::default();
+        for command in ["/write-notes", "/café-notes"] {
+            let engine = Engine::try_new(EngineOptions {
+                model: &model,
+                tools: &Tools,
+                store: &UntouchedStore,
+                skills: Some(&source),
+                events: &NoEvents,
+                budget: Budget::default(),
+                system: "Help".into(),
+            })
+            .unwrap();
+            assert!(matches!(
+                engine
+                    .run(input(command, &[]), CancellationToken::new())
+                    .await,
+                Err(Error::Invalid(_))
+            ));
+        }
+        assert!(model.0.lock().unwrap().is_empty());
     }
     #[tokio::test]
     async fn command_catalog_refresh_remains_cancellable_before_storage() {

@@ -33,7 +33,6 @@ fn invalid_names_and_oversized_commands_never_become_instances() {
         "/tmp/file",
         "//research",
         "/research\0arg",
-        "/研究",
     ] {
         assert!(SkillCommand::try_new(text).is_err(), "accepted {text:?}");
     }

@@ -212,7 +212,7 @@ kirin run --config examples/config.json --session research-1 \
 
 CLI JSON, authenticated HTTP and the `kirin_run` MCP tool share this boundary.
 `skill_command` selects up to five leading known skill commands with user invocation
-permission, alongside any names in `skills`. Command names accept ASCII case aliases
+permission, alongside any names in `skills`. Command names accept Unicode case aliases
 and `_` for `-`: `/RESEARCH /write_notes Summarize this issue.` selects `research`
 and `write-notes`. Resolution uses the refreshed catalog inside the engine, under
 the run's existing deadline and cancellation boundary.
@@ -230,10 +230,25 @@ User arguments remain literal instruction text; they are not interpolated into s
 
 Library hosts can construct `kirin_core::SkillCommand::try_new` (also re-exported
 from `kirin_skills`) and supply it through `RunInputData.skill_command`. Its private
-fields admit only commands within 1,000,000 bytes with a valid canonical skill slug;
+fields admit only commands within 1,000,000 bytes with a valid command slug;
 deserialization uses the same validation. `resolve` returns a read-only selection
 and remaining instruction without loading bodies or running helpers. The engine
 reuses the user-origin activation path to verify policy and package identity.
+
+A skill may add `display-name: 調査 手順` in frontmatter, or `display_name` in
+library `SkillInfoData`, while retaining a canonical `name: research`. Both
+`/調査_手順` and `/research` then select the same package. Display aliases lowercase
+Unicode letters, turn spaces/underscores into hyphens, remove other punctuation
+and combining marks, and collapse repeated hyphens. Display names must produce a nonempty
+slug of at most 64 Unicode scalars; display metadata is limited to 256 scalars and
+rejects control characters. Construction and deserialization validate both bounds.
+No Unicode normalization or transliteration is applied.
+
+Canonical IDs are reserved even when user invocation is disabled. Colliding display
+aliases are unavailable; catalog order cannot change the selected body. Alias
+selection still checks user policy, stores canonical IDs and keeps the original
+command text. CLI, HTTP and MCP use the same resolver. Legacy metadata without a
+display name keeps its serialized representation and identifiers.
 
 Active skill bodies can use `${KIRIN_SKILL_DIR}` and `${KIRIN_SESSION_ID}`;
 `${HERMES_SKILL_DIR}` and `${HERMES_SESSION_ID}` are equivalent aliases. The directory

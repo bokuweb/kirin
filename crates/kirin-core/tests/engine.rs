@@ -914,6 +914,7 @@ async fn skills_load_progressively_and_changed_active_packages_require_reactivat
     impl Skills {
         fn info(&self) -> SkillInfo {
             SkillInfo::try_new(SkillInfoData {
+                display_name: None,
                 name: "research".into(),
                 description: "Research resources".into(),
                 digest: digest(self.version.load(Ordering::SeqCst).to_string()),

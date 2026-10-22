@@ -272,6 +272,7 @@ fn default_reference_binding_rejects_stale_selection_before_and_after_loading() 
         fn catalog(&self) -> Vec<SkillInfo> {
             vec![
                 SkillInfo::try_new(SkillInfoData {
+                    display_name: None,
                     name: "research".into(),
                     description: "Research".into(),
                     digest: digest(self.version.load(Ordering::SeqCst).to_string()),
@@ -312,4 +313,71 @@ fn default_reference_binding_rejects_stale_selection_before_and_after_loading() 
         );
         assert_eq!(source.loads.load(Ordering::SeqCst), 1);
     }
+}
+
+#[test]
+fn display_alias_reload_preserves_package_identity_and_rejects_invalid_metadata_atomically() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("research/SKILL.md");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let write = |display: &str, user: bool| {
+        fs::write(&path, format!("---\nname: research\ndisplay-name: '{display}'\ndescription: Research\nuser-invocable: {user}\n---\nBODY")).unwrap();
+    };
+    write("調査 手順", true);
+    let registry = SkillRegistry::discover(&[root.path().into()]).unwrap();
+    let first = registry.catalog()[0].clone();
+    assert_eq!(first.display_name.as_deref(), Some("調査 手順"));
+    let selected = SkillCommand::try_new("/調査_手順 query")
+        .unwrap()
+        .resolve(&registry.catalog())
+        .unwrap();
+    assert_eq!(selected.names(), ["research"]);
+    assert_eq!(
+        registry
+            .activate_for(&selected.names()[0], SkillOrigin::User)
+            .unwrap()
+            .info,
+        first
+    );
+    let revision = registry.revision().unwrap();
+    write("Café Notes", true);
+    assert!(registry.activate("research").is_err());
+    assert_eq!(registry.reload().unwrap(), revision + 1);
+    assert!(
+        SkillCommand::try_new("/調査-手順")
+            .unwrap()
+            .resolve(&registry.catalog())
+            .is_err()
+    );
+    let second = registry.catalog()[0].clone();
+    assert_ne!(first.digest, second.digest);
+    assert_eq!(second.name, "research");
+    assert_eq!(
+        SkillCommand::try_new("/CAFÉ_notes")
+            .unwrap()
+            .resolve(&registry.catalog())
+            .unwrap()
+            .names(),
+        ["research"]
+    );
+    write("---", true);
+    assert!(ParsedSkill::try_new(&fs::read_to_string(&path).unwrap()).is_err());
+    assert!(registry.reload().is_err());
+    assert_eq!(registry.revision().unwrap(), revision + 1);
+    assert_eq!(registry.catalog(), [second]);
+    assert!(registry.activate("research").is_err());
+    write("Café Notes", false);
+    registry.reload().unwrap();
+    assert!(
+        SkillCommand::try_new("/café-notes")
+            .unwrap()
+            .resolve(&registry.catalog())
+            .is_err()
+    );
+    assert!(
+        SkillCommand::try_new("/research")
+            .unwrap()
+            .resolve(&registry.catalog())
+            .is_err()
+    );
 }

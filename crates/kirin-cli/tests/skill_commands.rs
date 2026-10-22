@@ -179,6 +179,17 @@ async fn http_accepts_commands_and_rejects_ambiguous_input() {
         ("research", false, true, "RESEARCH_BODY"),
         ("write-notes", false, true, "NOTES_BODY"),
     ]);
+    let path = f._directory.path().join("skills/research.md");
+    let body = fs::read_to_string(&path).unwrap();
+    fs::write(
+        path,
+        body.replacen(
+            "name: research",
+            "name: research\ndisplay-name: 調査 手順",
+            1,
+        ),
+    )
+    .unwrap();
     let app = f.runtime.router("test-secret".into()).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -186,7 +197,7 @@ async fn http_accepts_commands_and_rejects_ambiguous_input() {
     let client = reqwest::Client::new();
     for (fields, status) in [
         (
-            json!({"session":"commands","skill_command":"/RESEARCH /write_notes via HTTP"}),
+            json!({"session":"commands","skill_command":"/調査_手順 /write_notes via HTTP"}),
             200,
         ),
         (

@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 async fn executable_and_mcp_share_literal_skill_commands_and_policy_checks() {
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        executable_scenario(false),
+        executable_scenario(false, false),
     )
     .await
     .unwrap();
@@ -23,13 +23,23 @@ async fn executable_and_mcp_share_literal_skill_commands_and_policy_checks() {
 async fn executable_and_mcp_share_opt_in_inline_shell() {
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        executable_scenario(true),
+        executable_scenario(true, false),
     )
     .await
     .unwrap();
 }
 
-async fn executable_scenario(shell: bool) {
+#[tokio::test]
+async fn executable_and_mcp_resolve_unicode_display_aliases() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        executable_scenario(false, true),
+    )
+    .await
+    .unwrap();
+}
+
+async fn executable_scenario(shell: bool, unicode: bool) {
     let systems = Arc::new(Mutex::new(Vec::<String>::new()));
     let received = systems.clone();
     let app = axum::Router::new().route(
@@ -68,7 +78,14 @@ async fn executable_scenario(shell: bool) {
     let sentinel = dir.path().join("shell-must-not-run");
     fs::create_dir_all(&root).unwrap();
     for (name, user) in [("research", true), ("review", true), ("private", false)] {
-        fs::write(root.join(format!("{name}.md")), format!("---\nname: {name}\ndescription: Research\ndisable-model-invocation: true\nuser-invocable: {user}\n---\n{name}_BODY\nDIR=${{HERMES_SKILL_DIR}}\nSESSION=${{HERMES_SESSION_ID}}\n!`printf x >> '{}'; printf INLINE_READY`", sentinel.display())).unwrap();
+        let display = if name == "research" {
+            "調査 手順"
+        } else if name == "review" {
+            "Café Notes"
+        } else {
+            "Private"
+        };
+        fs::write(root.join(format!("{name}.md")), format!("---\nname: {name}\ndisplay-name: {display}\ndescription: Research\ndisable-model-invocation: true\nuser-invocable: {user}\n---\n{name}_BODY\nDIR=${{HERMES_SKILL_DIR}}\nSESSION=${{HERMES_SESSION_ID}}\n!`printf x >> '{}'; printf INLINE_READY`", sentinel.display())).unwrap();
     }
     let config = dir.path().join("config.json");
     fs::write(&config, serde_json::to_vec(&json!({
@@ -77,7 +94,12 @@ async fn executable_scenario(shell: bool) {
         "skill_inline_shell":shell.then(|| json!({"trusted_roots":[root]})),
         "state_dir":dir.path().join("state"),"skill_roots":[root],"include_default_skill_roots":false
     })).unwrap()).unwrap();
-    let text = "/RESEARCH /Review 日本語 \"two words\" $(touch nope)\n/other";
+    let ascii_text = "/RESEARCH /Review 日本語 \"two words\" $(touch nope)\n/other";
+    let text = if unicode {
+        "/調査_手順 /CAFÉ_notes 日本語 \"two words\" $(touch nope)\n/other"
+    } else {
+        ascii_text
+    };
     let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"))
         .args(["run", "--config"])
         .arg(&config)

@@ -576,6 +576,9 @@ impl EventSink for NoEvents {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SkillInfoData {
+    /// Optional presentation name; canonical package identity remains `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     pub name: String,
     pub description: String,
     pub digest: String,
@@ -1041,6 +1044,10 @@ impl Validate for SkillInfoData {
     fn check(&self) -> Result<()> {
         invalid_if(
             !valid_skill_name(&self.name)
+                || self
+                    .display_name
+                    .as_ref()
+                    .is_some_and(|name| crate::SkillCommand::slugify_display_name(name).is_err())
                 || self.description.trim().is_empty()
                 || self.description.chars().count() > 1024
                 || !token(&self.digest),

@@ -23,6 +23,8 @@ const SKILL_LIMIT: u64 = 24_000;
 const REFERENCE_LIMIT: u64 = 32_000;
 #[derive(Debug, Deserialize)]
 struct Frontmatter {
+    #[serde(default, rename = "display-name")]
+    display_name: Option<String>,
     name: String,
     description: String,
     #[serde(default)]
@@ -63,6 +65,7 @@ fn invocation_bool<'de, D: serde::Deserializer<'de>>(
 }
 #[derive(Debug, Clone)]
 pub struct ParsedSkill {
+    display_name: Option<String>,
     name: String,
     description: String,
     instructions: String,
@@ -104,7 +107,10 @@ pub fn parse_skill(source: &str) -> Result<ParsedSkill> {
     {
         return Err(Error::Invalid("skill name".into()));
     }
-    if f.description.trim().is_empty()
+    if f.display_name
+        .as_ref()
+        .is_some_and(|name| SkillCommand::slugify_display_name(name).is_err())
+        || f.description.trim().is_empty()
         || f.description.chars().count() > 1024
         || f.compatibility
             .as_ref()
@@ -125,6 +131,7 @@ pub fn parse_skill(source: &str) -> Result<ParsedSkill> {
     allowed_tools.sort();
     allowed_tools.dedup();
     Ok(ParsedSkill {
+        display_name: f.display_name,
         name: f.name,
         description: f.description.trim().into(),
         instructions: body.trim().into(),
@@ -173,6 +180,7 @@ impl Entry {
             package_digest = digest(serde_json::to_vec(&(&package_digest, &directory))?);
         }
         let info = SkillInfo::try_new(SkillInfoData {
+            display_name: parsed.display_name,
             name: parsed.name,
             description: parsed.description,
             digest: package_digest,

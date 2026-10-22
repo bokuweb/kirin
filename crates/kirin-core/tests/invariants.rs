@@ -79,6 +79,7 @@ fn operational_bounds_and_cross_field_result_invariants_are_validated() {
     );
     assert!(
         SkillInfo::try_new(SkillInfoData {
+            display_name: None,
             name: "../escape".into(),
             description: "x".into(),
             digest: digest("x"),
