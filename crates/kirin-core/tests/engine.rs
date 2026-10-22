@@ -132,6 +132,97 @@ fn engine<'a>(
     .unwrap()
 }
 
+struct GuidedTools {
+    instructions: String,
+}
+#[async_trait]
+impl Toolbox for GuidedTools {
+    fn instructions(&self) -> Result<String> {
+        Ok(self.instructions.clone())
+    }
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        Ok(vec![ToolSpec::try_read("read", json!({"type":"object"}))?])
+    }
+    async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+        ToolResult::try_new(ToolResultData {
+            structured_content: Some(json!({"contents":[{"blob":"SECRET_BINARY_PAYLOAD"}]})),
+            model_text: Some("Binary resource description".into()),
+            ..ToolResult::text("Binary resource description").into_data()
+        })
+    }
+}
+
+#[tokio::test]
+async fn adapter_guidance_is_literal_and_compaction_uses_model_projections() {
+    struct Inspect {
+        turns: AtomicUsize,
+        summaries: AtomicUsize,
+    }
+    #[async_trait]
+    impl Model for Inspect {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            if request.system.starts_with("Summarize conversation") {
+                let encoded = serde_json::to_string(&request.messages)?;
+                assert!(encoded.contains("Binary resource description"));
+                assert!(!encoded.contains("SECRET_BINARY_PAYLOAD"));
+                self.summaries.fetch_add(1, Ordering::SeqCst);
+                return ModelResponse::try_new(ModelResponseData {
+                    text: "Read resources; continue.".into(),
+                    ..Default::default()
+                });
+            }
+            assert!(request.system.contains("Host policy first"));
+            assert!(request.system.contains("Adapter guidance"));
+            assert!(request.system.contains("literal {server} ${value}"));
+            let turn = self.turns.fetch_add(1, Ordering::SeqCst);
+            Ok(if turn < 2 {
+                call(&format!("read-{turn}"), "read", json!({"turn":turn}))
+            } else {
+                done()
+            })
+        }
+    }
+    let model = Inspect {
+        turns: AtomicUsize::new(0),
+        summaries: AtomicUsize::new(0),
+    };
+    let tools = GuidedTools {
+        instructions: "literal {server} ${value}".into(),
+    };
+    let store = MemoryStore::default();
+    let options = |tools| EngineOptions {
+        model: &model,
+        tools,
+        store: &store,
+        skills: None,
+        events: &NoEvents,
+        budget: Budget::try_new(BudgetData {
+            history_messages: 4,
+            ..Default::default()
+        })
+        .unwrap(),
+        system: "Host policy first".into(),
+    };
+    let engine = Engine::try_new(options(&tools)).unwrap();
+    let result = engine
+        .run(
+            RunInput::try_prompt(scope(), "Read resources").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(model.summaries.load(Ordering::SeqCst), 1);
+    let oversized = GuidedTools {
+        instructions: "x".repeat(200_001),
+    };
+    assert!(Engine::try_new(options(&oversized)).is_err());
+}
+
 struct BatchTools {
     tools: Tools,
     approve_second: bool,

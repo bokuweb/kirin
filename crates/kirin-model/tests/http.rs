@@ -12,6 +12,38 @@ fn request() -> ModelRequest {
     })
     .unwrap()
 }
+#[test]
+fn model_projection_keeps_binary_in_canonical_result_only() {
+    let result: ToolResult = serde_json::from_value(json!({
+        "content":[{"type":"text","text":"Binary resource available"}],
+        "structuredContent":{"contents":[{"blob":"U0VDUkVUX0JJTkFSWQ=="}]},
+        "modelText":"MCP server: notes\nBinary resource available"
+    }))
+    .unwrap();
+    let persisted = serde_json::to_value(&result).unwrap();
+    assert_eq!(
+        persisted["structuredContent"]["contents"][0]["blob"],
+        "U0VDUkVUX0JJTkFSWQ=="
+    );
+    let mut data = request().into_data();
+    data.messages = vec![
+        Message::Assistant {
+            text: String::new(),
+            calls: vec![ToolCall::try_call("read", "read", json!({})).unwrap()],
+        },
+        Message::Tool {
+            call_id: "read".into(),
+            read_only: true,
+            result,
+        },
+    ];
+    let encoded = encode_request("test", ModelRequest::try_new(data).unwrap()).unwrap();
+    assert_eq!(
+        encoded["messages"][2]["content"],
+        "MCP server: notes\nBinary resource available"
+    );
+    assert!(!encoded.to_string().contains("U0VDUkVUX0JJTkFSWQ=="));
+}
 #[tokio::test]
 async fn wire_contract_and_response_usage() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

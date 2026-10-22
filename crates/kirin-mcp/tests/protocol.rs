@@ -43,8 +43,8 @@ async fn real_mcp_handshake_catalog_allowlist_routing_and_result() {
     .await
     .unwrap();
     let catalog = hub.catalog().await.unwrap();
-    assert_eq!(catalog.len(), 1);
-    assert_eq!(catalog[0].name, "notes__echo");
+    assert_eq!(catalog.len(), 4);
+    assert!(catalog.iter().any(|tool| tool.name == "notes__echo"));
     let result = hub
         .execute(
             &ToolCall::try_call("1", "notes__echo", json!({"text":"こんにちは"})).unwrap(),

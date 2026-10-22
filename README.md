@@ -9,6 +9,19 @@ read-back, cancellation, resumable local tools, task plans and context compactio
 It consumes MCP tools over stdio or Streamable HTTP and exposes the agent itself as
 an MCP stdio server. Agent Skills load progressively from `SKILL.md` packages.
 
+Configured MCP servers also expose `list_mcp_resources`,
+`list_mcp_resource_templates` and `read_mcp_resource`. Each requires an explicit
+`server`; reading requires a `uri`. Omit `cursor` to collect list pages or pass a
+returned `nextCursor` unchanged to fetch one page. Resources load only on request.
+Binary payloads stay in canonical results; model prompts receive descriptions.
+Lists and reads bypass result caches. Adapter limits are 64 pages, 2048 list items
+and 2 MB per result; the host's tool-result budget can impose a lower limit.
+Server instructions are literal, labeled guidance subordinate to host policy,
+limited to 32,768 UTF-8 bytes including attribution per server and 190 KB combined.
+
+The [comparison ledger](docs/parity.md) records implemented behavior and remaining
+work against the reference harnesses. Complete feature parity is not yet verified.
+
 ## Run
 
 Rust 1.97 or later is required. The offline workflow needs no API key or MCP service:

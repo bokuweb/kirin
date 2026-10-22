@@ -130,6 +130,9 @@ pub struct ToolResultData {
     pub content: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured_content: Option<Value>,
+    /// Optional model-facing projection. Canonical content remains available to hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_text: Option<String>,
     #[serde(default)]
     pub is_error: bool,
 }
@@ -139,6 +142,7 @@ impl ToolResult {
         Self::try_new(ToolResultData {
             content: vec![json!({"type":"text","text":text.into()})],
             structured_content: None,
+            model_text: None,
             is_error: false,
         })
         .expect("text is valid content")
@@ -156,6 +160,12 @@ impl ToolResult {
             .filter_map(|v| v.get("text").and_then(Value::as_str))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+    pub fn model_content(&self) -> Result<String> {
+        match &self.model_text {
+            Some(text) => Ok(text.clone()),
+            None => Ok(serde_json::to_string(self)?),
+        }
     }
     pub fn data(&self) -> Value {
         self.structured_content
@@ -491,6 +501,10 @@ pub trait Model: Send + Sync {
 }
 #[async_trait]
 pub trait Toolbox: Send + Sync {
+    /// Literal adapter guidance, subordinate to the host's instructions and policy.
+    fn instructions(&self) -> Result<String> {
+        Ok(String::new())
+    }
     async fn catalog(&self) -> Result<Vec<ToolSpec>>;
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult>;
 }
@@ -655,9 +669,13 @@ impl Validate for ToolResultData {
                     || v.get("type") == Some(&json!("text"))
                         && v.get("text").and_then(Value::as_str).is_none()
             }) || self
-                .structured_content
+                .model_text
                 .as_ref()
-                .is_some_and(|v| !v.is_object()),
+                .is_some_and(|s| s.len() > 2_000_000)
+                || self
+                    .structured_content
+                    .as_ref()
+                    .is_some_and(|v| !v.is_object()),
             "tool result",
         )
     }

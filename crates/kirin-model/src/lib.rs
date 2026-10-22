@@ -63,7 +63,7 @@ pub fn encode_request(model: &str, request: ModelRequest) -> Result<Value> {
                 if !calls.is_empty() {value["tool_calls"]=Value::Array(calls.into_iter().map(|c|Ok(json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":serde_json::to_string(&c.arguments)?}}))).collect::<Result<Vec<_>>>()?);}
                 value
             }
-            Message::Tool {call_id,result,..}=>json!({"role":"tool","tool_call_id":call_id,"content":serde_json::to_string(&result)?}),
+            Message::Tool {call_id,result,..}=>json!({"role":"tool","tool_call_id":call_id,"content":result.model_content()?}),
         });
     }
     let mut value = json!({"model":model,"messages":messages,"max_tokens":request.max_output_tokens,"stream":false});

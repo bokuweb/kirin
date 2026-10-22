@@ -32,6 +32,7 @@ and regression coverage.
 | Pair-safe context compaction and reclaim gate | `kirin-core/src/context.rs`, semantic summary fallback | `core/tests/contracts.rs`: compaction property and pruning retention; `engine.rs`: failed summary preserves original request |
 | Invocation, host identity and cancellation | `kirin-cli::Runtime`, HTTP routes, MCP `kirin_run` server | `cli/tests/runtime.rs`: authentication, forged scope rejection, disconnected waiter; `cli/tests/cli.rs`: spawned MCP executable |
 | Generic MCP tool integration | `kirin-mcp`, official `rmcp` SDK, allowlist and schema/policy validation | `mcp/tests/protocol.rs`: real negotiated stdio-style duplex and Streamable HTTP sessions; executable test uses real stdio |
+| MCP resources and instructions | Explicit server routing, fresh bounded pagination, canonical binary plus model projection, literal bounded instructions | `mcp/tests/resources.rs`: resource-only servers, pagination cycles, failed refresh, instructions/atomic attach, server-side cancellation; `model/tests/http.rs` and `core/tests/engine.rs`: model and summary projections |
 | Skills | `kirin-skills`, digest-bound progressive activation in core | `skills/tests/skills.rs`: metadata, references, symlink/hash checks; `core/tests/engine.rs`: lazy activation and changed-package reactivation |
 | Validated domain construction | Private domain fields; `try_new`/`TryFrom`; validated `Deserialize`; DTO staging before replacement | `core/tests/invariants.rs`: invalid constructors and JSON, valid round-trip property; two compile-fail doctests reject field access/mutation |
 
@@ -61,6 +62,10 @@ mutable field access. Deserialization uses the same constructor. State changes b
 a DTO candidate and validate it before replacing a domain value or committing it.
 
 ## Design sources
+
+The acceptance ledger above covers the initial implementation contract. It does
+not establish full parity with the reference harnesses; [parity.md](parity.md)
+tracks the remaining comparison and implementation work.
 
 - [DeepSeek Harness architecture](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md): replaceable model, tool, session and loop components. Rust traits and separate crates provide these boundaries.
 - [DeepSeek tool-result pruning](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/compaction/compaction-tool-result-pruner/README.md): prune older successful read results before semantic summarization; keep recent and unresolved calls intact.
