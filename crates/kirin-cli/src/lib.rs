@@ -266,4 +266,6 @@ mod mcp_server;
 pub use mcp_server::serve_mcp;
 
 mod streaming;
-pub use streaming::{InvocationStream, InvocationStreamError, InvocationStreamItem};
+pub use streaming::{
+    InvocationStream, InvocationStreamError, InvocationStreamItem, write_headless_error,
+};

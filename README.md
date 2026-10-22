@@ -233,6 +233,39 @@ produce lifecycle events and a final result. Attempt previews remain tentative.
 The ordinary command without `--stream` keeps its single, pretty-printed result.
 The flag also works with direct `--session` / `--skill-command` invocations.
 
+For a committed headless projection, use `--json` instead:
+
+```sh
+kirin run --config examples/config.json --input examples/invocation.json --json
+```
+
+This mode flushes an opening `session` record (`sessionId`, `cwd`), then `status`,
+`thinking`, `text`, `tool_call` and `tool_result` records from immutable committed
+checkpoints. Only newly appended messages appear; resumed history, pruning and
+compaction replacements are not replayed. Reasoning precedes text and calls;
+tool results concatenate canonical text blocks. Attempt previews never enter this
+projection. Each normal settlement ends with one `{"type":"final","text":...}`.
+Only `final_response` exits zero; cancelled, suspended and other unfinished tasks
+exit nonzero even when they have a final record. Check `status.phase: "turn_end"`
+and its `reason` to distinguish those outcomes.
+
+Nonterminal strings and keys are capped at 8 KiB of UTF-8, container depth at 64,
+and each complete line including its newline at 32 KiB. Truncation adds
+`truncated: true`; oversized lines discard structured fields, then fall back to
+`type` and `truncated`. The terminal final answer is lossless and exempt from those
+caps. Checkpoint statuses use `phase: "checkpoint_committed"` and `revision`.
+
+`--json` and `--stream` are mutually exclusive. In JSON mode, invalid arguments,
+configuration, input and runtime failures produce one bounded `error` record with
+a fixed redacted `code`, no final record, and a nonzero exit. Diagnostics go to
+stderr. An I/O failure may leave a partial line; the writer is not used again.
+Delivery failure waits for durable run settlement before returning. Rust hosts can
+use `Runtime::invoke_headless_json` and map its returned `Termination` to their
+exit policy. Session adoption and the upstream status/usage vocabulary remain
+comparison work in the [ledger](docs/parity.md).
+
+For `--stream`, the following delivery rules apply.
+
 Invalid requests fail before writing any record. Runtime error records contain
 fixed codes; diagnostics go to stderr. Delivery uses the same 64-event / 1,048,576-byte
 observer queue as Rust and HTTP. Overflow writes one `event_lagged` error and stops

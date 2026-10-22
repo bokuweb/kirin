@@ -16,8 +16,11 @@ pinned Hermes pure functions and Kirin. This limited comparison does not establi
 harness conformance. Eight tool-generation scenarios (fourteen transitions) now
 also run against the pinned DeepSeek `syncTools` function and Kirin. The reference
 function uses a controlled client and registry; this does not execute the upstream
-MCP SDK, transport, schema admission or tool calls. Other areas have no shared
-reference execution evidence yet.
+MCP SDK, transport, schema admission or tool calls. Eleven headless bounds fixtures
+also run against the pinned DeepSeek
+`boundJsonLine` helper and Kirin. This covers JSON value semantics and byte limits,
+not executable host/session conformance. Other areas have no shared reference
+execution evidence yet.
 The inventory below is incomplete until the remaining subsystem review is done.
 
 | Area | Current evidence | Remaining acceptance work |
@@ -36,7 +39,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, independent stateful property tests and concurrent writers | Query/export/branching and reference session lifecycle scenarios not yet audited |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
-| Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests and independent 32-history JSON Lines delivery PBT | Headless committed projection/session adoption/exit conformance; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
+| Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures | Headless session adoption, status/usage vocabulary and shared exit conformance; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
 | Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates | Layered profiles, dynamic plugin lifecycle, scoped registries, configuration reload and credentials integration |
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
@@ -100,16 +103,53 @@ path, and valid cancellation settlements return a cancelled result. Without the 
 the single pretty-printed result is preserved.
 
 The pinned DeepSeek [headless contract](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/bundle/headless/README.md)
-uses a different JSON projection: opening session metadata, committed text/thinking
-and tool records, then a final answer. Its JSON text is emitted on step commit;
-Kirin's stream exposes explicitly tentative attempt events as well. DeepSeek bounds
-nonterminal strings to 8 KiB and lines to 32 KiB, while Kirin retains the existing
-event queue byte bound without that lossy projection. DeepSeek returns nonzero on
-abort and emits JSON errors for invalid requests; Kirin preserves its existing
-successful exit for a settled cancelled result and rejects invalid admission before
-output. Matching the committed projection, metadata, truncation, exit outcomes and
-known-session adoption rules still requires implementation and shared executable
-scenarios. The live delivery tests below do not close those compatibility gaps.
+and [projection source](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/bundle/headless/src/json-stream.ts)
+separate committed message projection from live attempt fragments. Kirin now exposes
+that distinction through `run --json` / `Runtime::invoke_headless_json`, alongside
+`--stream`. Immutable exact-revision snapshots provide only new append suffixes;
+prior resumed history and pruning/compaction rewrites are ignored. Session metadata
+precedes committed reasoning/text/calls/results, and one lossless `final` ends a
+normal settlement. A final-response settlement exits zero; cancellation, suspension,
+limits and other unfinished outcomes exit nonzero. Argument, configuration, input
+and runtime failures have a redacted terminal JSON error and no final. Delivery
+errors retain the owner until durable settlement; I/O failure cannot append an
+error to a partially written record. Attempt fragments are filtered before observer
+queue accounting so a burst of discarded previews cannot exhaust this projection.
+
+Nonterminal strings/keys use the upstream 8 KiB cap, containers a depth limit of 64,
+and records the 32 KiB cap including newline. Structured-field removal and scalar
+fallback match eleven shared fixtures executed against the actual pinned
+`boundJsonLine` function, including inclusive and over-limit boundaries, split
+Unicode, control escaping, literal `__proto__` data and deep arguments. Run the
+comparison with Node >= 22.13:
+
+```sh
+node --experimental-vm-modules scripts/check_headless_bounds_reference.mjs /path/to/json-stream.ts
+```
+
+The script verifies the source SHA-256 and stubs unrelated projection dependencies
+with fail-closed functions; it does not run the upstream harness. JSON object order
+is not compared. Kirin intentionally retains a legitimate U+FFFD at a valid UTF-8
+boundary; the upstream truncation helper removes that trailing character as though
+it came from a split code point. Truncated-key collisions follow sorted Rust map
+order rather than JavaScript insertion order. Raw invalid tool arguments are
+unrepresentable after Kirin's validated JSON call boundary. These differences are
+not covered by the shared fixtures. Known-session adoption/cwd identity rules,
+turn/step status and usage records, and shared executable exit scenarios remain
+open. The existing live stream and default pretty result keep their previous exit
+behavior.
+
+Headless tests independently generate 32 histories of up to eight commands across
+two sessions (normal/cancelled runs, open/broken writers, invalid admission). Each
+operation checks current-only output, exact saved messages, validated checkpoint
+round trips, immutable historical revisions and model calls. Controlled tests cover
+opening-record flush, blocked-model ownership, partial output failure, committed
+reasoning/tool ordering and canonical tool text. Eighteen resumed turns force real
+compaction and verify summaries and old content never become new projection output.
+A separate 128-case Unicode property checks valid single-line JSON, prefix-preserving
+string truncation and total byte bounds; final text has a lossless over-limit test.
+Real CLI tests cover committed output before/after settlement, invalid input/config/
+arguments, incompatible flags, broken pipes and Unix SIGINT with persisted state.
 
 Real executable tests use a gated SSE model to observe Unicode/newline previews
 before settlement, verify exactly one terminal result, reject invalid input before

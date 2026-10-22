@@ -1,4 +1,5 @@
 //! Bounded host observations; losing the reader never abandons the run owner.
+mod headless;
 mod json_lines;
 use crate::{InvocationData, Runtime, http_error};
 use axum::{
@@ -9,6 +10,7 @@ use axum::{
         sse::{Event as SseEvent, KeepAlive},
     },
 };
+pub use headless::write_headless_error;
 use kirin_core::*;
 use serde::Serialize;
 use std::{
@@ -54,6 +56,7 @@ struct StateData {
 struct QueueSink {
     tx: mpsc::Sender<Queued>,
     state: Arc<StateData>,
+    committed_only: bool,
 }
 impl QueueSink {
     fn lag(&self) {
@@ -63,6 +66,9 @@ impl QueueSink {
 }
 impl EventSink for QueueSink {
     fn emit(&self, event: Event) {
+        if self.committed_only && event.kind != "checkpoint_committed" {
+            return;
+        }
         if self.tx.is_closed() || self.state.lagged.load(Ordering::Acquire) {
             return;
         }
@@ -103,6 +109,14 @@ impl Runtime {
         data: InvocationData,
         cancel: CancellationToken,
     ) -> Result<InvocationStream> {
+        self.try_stream_mode(data, cancel, false)
+    }
+    fn try_stream_mode(
+        &self,
+        data: InvocationData,
+        cancel: CancellationToken,
+        committed_only: bool,
+    ) -> Result<InvocationStream> {
         let (tx, rx) = mpsc::channel(MAX_EVENTS);
         let state = Arc::new(StateData::default());
         let task = self.start(
@@ -111,6 +125,7 @@ impl Runtime {
             Arc::new(QueueSink {
                 tx,
                 state: state.clone(),
+                committed_only,
             }),
         )?;
         Ok(InvocationStream {
@@ -230,6 +245,7 @@ mod tests {
             let (tx, mut rx) = mpsc::channel(MAX_EVENTS);
             let state = Arc::new(StateData::default());
             let sink = QueueSink {
+                committed_only: false,
                 tx,
                 state: state.clone(),
             };
@@ -245,13 +261,41 @@ mod tests {
             assert_eq!(state.bytes.load(Ordering::Acquire), 0);
         }
     }
+    #[test]
+    fn committed_projection_filters_attempts_before_queue_accounting() {
+        let (tx, mut rx) = mpsc::channel(MAX_EVENTS);
+        let state = Arc::new(StateData::default());
+        let sink = QueueSink {
+            tx,
+            state: state.clone(),
+            committed_only: true,
+        };
+        for _ in 0..128 {
+            sink.emit(observation(100_000));
+        }
+        assert!(!state.lagged.load(Ordering::Acquire));
+        assert_eq!(state.bytes.load(Ordering::Acquire), 0);
+        assert!(rx.try_recv().is_err());
+        let checkpoint = Event::try_new(EventData {
+            kind: "checkpoint_committed".into(),
+            revision: 1,
+            model_turns: 0,
+            tool_calls: 0,
+            tool: None,
+            model_attempt: None,
+            model_delta: None,
+        })
+        .unwrap();
+        sink.emit(checkpoint);
+        assert_eq!(rx.try_recv().unwrap().event.revision, 1);
+    }
     proptest! {
         #![proptest_config(ProptestConfig {cases:64,..ProptestConfig::default()})]
         #[test]
         fn queue_histories_match_independent_count_byte_and_overflow_state(commands in prop::collection::vec((0u8..6,prop_oneof![Just(1usize),Just(4096),Just(100_000),Just(1_048_576)]),1..129)) {
             let (tx,mut rx)=mpsc::channel(MAX_EVENTS);
             let state=Arc::new(StateData::default());
-            let sink=QueueSink {tx,state:state.clone()};
+            let sink=QueueSink {tx,state:state.clone(),committed_only:false};
             let mut queue=VecDeque::new();
             let mut bytes=0usize;
             let mut lagged=false;

@@ -64,10 +64,13 @@ impl Fixture {
         }
     }
     fn spawn(&self, stream: bool) -> tokio::process::Child {
+        self.spawn_mode(stream.then_some("--stream"))
+    }
+    fn spawn_mode(&self, mode: Option<&str>) -> tokio::process::Child {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"));
         command.args(["run", "--config"]).arg(&self.config);
-        if stream {
-            command.arg("--stream");
+        if let Some(mode) = mode {
+            command.arg(mode);
         }
         command
             .stdin(Stdio::piped())
@@ -175,26 +178,28 @@ async fn executable_stream_rejection_writes_no_records_and_no_checkpoint() {
 
 #[tokio::test]
 async fn executable_broken_pipe_waits_for_the_run_to_commit_before_exiting() {
-    let fixture = Fixture::new().await;
-    let mut child = fixture.spawn(true);
-    input(&mut child, json!({"session":"live","prompt":"hello"})).await;
-    let mut reader = BufReader::new(child.stdout.take().unwrap());
-    deadline(fixture.entered.notified()).await;
-    let mut line = String::new();
-    deadline(reader.read_line(&mut line)).await.unwrap();
-    drop(reader);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), child.wait())
-            .await
-            .is_err()
-    );
-    fixture.release.notify_one();
-    let output = deadline(child.wait_with_output()).await.unwrap();
-    assert!(!output.status.success());
-    let cp = fixture.checkpoint().await.unwrap();
-    assert!(
-        matches!(cp.messages.last().unwrap(),Message::Assistant{text,..} if text=="先行\n表示完了")
-    );
+    for mode in ["--stream", "--json"] {
+        let fixture = Fixture::new().await;
+        let mut child = fixture.spawn_mode(Some(mode));
+        input(&mut child, json!({"session":"live","prompt":"hello"})).await;
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        deadline(fixture.entered.notified()).await;
+        let mut line = String::new();
+        deadline(reader.read_line(&mut line)).await.unwrap();
+        drop(reader);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), child.wait())
+                .await
+                .is_err()
+        );
+        fixture.release.notify_one();
+        let output = deadline(child.wait_with_output()).await.unwrap();
+        assert!(!output.status.success());
+        let cp = fixture.checkpoint().await.unwrap();
+        assert!(
+            matches!(cp.messages.last().unwrap(),Message::Assistant{text,..} if text=="先行\n表示完了")
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -247,4 +252,110 @@ async fn executable_ctrl_c_settles_with_a_persisted_cancelled_result() {
     assert!(
         matches!(cp.messages.last().unwrap(),Message::Assistant{text,..} if text.contains("Execution cancelled"))
     );
+}
+
+#[tokio::test]
+async fn executable_json_projects_committed_text_and_one_final_answer() {
+    let fixture = Fixture::new().await;
+    let mut child = fixture.spawn_mode(Some("--json"));
+    input(&mut child, json!({"session":"live","prompt":"hello"})).await;
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    deadline(fixture.entered.notified()).await;
+    let opening: Value =
+        serde_json::from_str(&deadline(lines.next_line()).await.unwrap().unwrap()).unwrap();
+    assert_eq!(opening["type"], "session");
+    let status: Value =
+        serde_json::from_str(&deadline(lines.next_line()).await.unwrap().unwrap()).unwrap();
+    assert_eq!(status["type"], "status");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), lines.next_line())
+            .await
+            .is_err()
+    );
+    fixture.release.notify_one();
+    let mut records = vec![];
+    while let Some(line) = deadline(lines.next_line()).await.unwrap() {
+        records.push(serde_json::from_str::<Value>(&line).unwrap());
+    }
+    assert_eq!(records.iter().filter(|r| r["type"] == "text").count(), 1);
+    assert_eq!(
+        records.last().unwrap(),
+        &json!({"type":"final","text":"先行\n表示完了"})
+    );
+    assert!(
+        deadline(child.wait_with_output())
+            .await
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(fixture.checkpoint().await.is_some());
+}
+
+#[tokio::test]
+async fn executable_json_rejects_bad_requests_configuration_and_arguments_with_one_error() {
+    let fixture = Fixture::new().await;
+    let mut child = fixture.spawn_mode(Some("--json"));
+    input(&mut child, json!({"session":"","prompt":"hello"})).await;
+    let output = deadline(child.wait_with_output()).await.unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({"type":"error","code":"invalid_request"})
+    );
+    assert!(fixture.checkpoint().await.is_none());
+    for args in [
+        vec!["run", "--json", "--config", "/missing/kirin-config.json"],
+        vec!["run", "--json", "--unknown"],
+        vec!["run", "--json", "--stream", "--config", "missing"],
+    ] {
+        let output = deadline(
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"))
+                .args(args)
+                .output(),
+        )
+        .await
+        .unwrap();
+        assert!(!output.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()["type"],
+            "error"
+        );
+        assert!(!output.stderr.is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn executable_json_ctrl_c_writes_final_and_exits_nonzero_after_saving() {
+    let fixture = Fixture::new().await;
+    let mut child = fixture.spawn_mode(Some("--json"));
+    input(&mut child, json!({"session":"live","prompt":"hello"})).await;
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    deadline(fixture.entered.notified()).await;
+    // Read the flushed opening after the signal handler is installed.
+    assert!(deadline(lines.next_line()).await.unwrap().is_some());
+    assert!(
+        tokio::process::Command::new("/bin/kill")
+            .args(["-INT", &child.id().unwrap().to_string()])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    let mut records = vec![];
+    while let Some(line) = deadline(lines.next_line()).await.unwrap() {
+        records.push(serde_json::from_str::<Value>(&line).unwrap());
+    }
+    assert_eq!(records.last().unwrap()["type"], "final");
+    assert_eq!(records.iter().filter(|r| r["type"] == "final").count(), 1);
+    assert!(!serde_json::to_string(&records).unwrap().contains("先行"));
+    assert!(
+        !deadline(child.wait_with_output())
+            .await
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(fixture.checkpoint().await.is_some());
 }

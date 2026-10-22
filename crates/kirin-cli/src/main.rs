@@ -26,6 +26,9 @@ enum Command {
         /// Flush live events and one terminal result/error as JSON Lines.
         #[arg(long)]
         stream: bool,
+        /// Flush committed message records and one final answer; unfinished tasks exit nonzero.
+        #[arg(long, conflicts_with = "stream")]
+        json: bool,
         /// Observe MCP connection settings every 500 ms; other settings require restart.
         #[arg(long)]
         watch_mcp: bool,
@@ -139,14 +142,43 @@ async fn runtime(
     ))
 }
 #[tokio::main]
-async fn main() {
-    if let Err(error) = execute().await {
-        eprintln!("kirin: {error}");
-        std::process::exit(1);
+async fn main() -> std::process::ExitCode {
+    use std::process::ExitCode;
+    let args = match Args::try_parse() {
+        Ok(args) => args,
+        Err(error) => {
+            if !error.use_stderr() {
+                error.exit();
+            }
+            let json = std::env::args_os()
+                .skip(1)
+                .take_while(|arg| arg != "--")
+                .any(|arg| arg == "--json");
+            if json {
+                let _ = kirin_cli::write_headless_error(
+                    &Error::Invalid("command arguments".into()),
+                    tokio::io::stdout(),
+                )
+                .await;
+            }
+            let _ = error.print();
+            return ExitCode::from(error.exit_code() as u8);
+        }
+    };
+    let json = matches!(&args.command, Command::Run { json: true, .. });
+    match execute(args).await {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("kirin: {error}");
+            if json {
+                let _ = kirin_cli::write_headless_error(&error, tokio::io::stdout()).await;
+            }
+            ExitCode::FAILURE
+        }
     }
 }
-async fn execute() -> Result<()> {
-    match Args::parse().command {
+async fn execute(args: Args) -> Result<std::process::ExitCode> {
+    match args.command {
         Command::Demo { state_dir } => println!(
             "{}",
             serde_json::to_string_pretty(&kirin_cli::demo(&state_dir).await?)?
@@ -154,6 +186,7 @@ async fn execute() -> Result<()> {
         Command::Run {
             config,
             stream,
+            json,
             watch_mcp,
             watch_skills,
             input,
@@ -192,6 +225,21 @@ async fn execute() -> Result<()> {
                 let _ = tokio::signal::ctrl_c().await;
                 signal.cancel();
             });
+            if json {
+                let outcome = runtime
+                    .invoke_headless_json(input, cancel, tokio::io::stdout())
+                    .await;
+                handler.abort();
+                return Ok(match outcome {
+                    Ok(Termination::FinalResponse) => std::process::ExitCode::SUCCESS,
+                    Ok(_) => std::process::ExitCode::FAILURE,
+                    Err(error) => {
+                        // The runtime owns JSON error delivery; never duplicate records here.
+                        eprintln!("kirin: {error}");
+                        std::process::ExitCode::FAILURE
+                    }
+                });
+            }
             let result = if stream {
                 runtime
                     .invoke_json_lines(input, cancel, tokio::io::stdout())
@@ -232,7 +280,7 @@ async fn execute() -> Result<()> {
             kirin_cli::serve_mcp(runtime).await?;
         }
     }
-    Ok(())
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
