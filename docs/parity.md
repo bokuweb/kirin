@@ -36,6 +36,14 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
 | Memory and observability | Checkpoint state and event sink | Memory providers, telemetry, observer hooks and debugging/export surfaces not yet audited |
 
+MCP transport configuration is admitted as a complete set before I/O. Validated
+private connection specifications hold names, policies, process bindings and HTTP
+settings, including a captured bearer value. A real HTTP request observer proves
+that invalid later entries, duplicate namespaces and the server-count bound start
+no earlier connection; a positive control proves the observer sees valid startup.
+The reusable transport factory is preparation for recovery, not an implemented
+reconnection supervisor.
+
 The next implementation focus is MCP reconnection and configuration reload, alongside
 async/cwd-aware skill lookup and discovery caching. Broader subsystem comparison remains open.
 

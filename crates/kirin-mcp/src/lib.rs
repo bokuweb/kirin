@@ -1,4 +1,5 @@
 //! Official MCP SDK adapter with allowlisted tools and scoped resource access.
+mod connection;
 mod discovery;
 mod identity;
 mod lifecycle;
@@ -6,18 +7,11 @@ mod resources;
 use async_trait::async_trait;
 pub use identity::McpToolIdentity;
 use kirin_core::*;
-use rmcp::{
-    RoleClient, ServiceExt,
-    model::CallToolRequestParams,
-    service::RunningService,
-    transport::{
-        StreamableHttpClientTransport, TokioChildProcess,
-        streamable_http_client::StreamableHttpClientTransportConfig,
-    },
-};
+use rmcp::{RoleClient, model::CallToolRequestParams, service::RunningService};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
+/// Unvalidated transport configuration. `connect` admits the complete set before I/O.
 #[derive(serde::Deserialize, serde::Serialize, Clone)]
 #[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Connection {
@@ -57,74 +51,17 @@ pub struct McpTools {
 }
 impl McpTools {
     pub async fn connect(config: Vec<Connection>) -> Result<Self> {
+        let specifications = connection::ConnectionSpec::try_all(config)?;
         let mut hub = Self::default();
-        for connection in config {
-            let prefix = match &connection {
-                Connection::Stdio { name, .. } | Connection::Http { name, .. } => name,
-            };
-            identity::validate_namespace(prefix)?;
-            let (handler, changes) = lifecycle::CatalogClient::new();
-            let (name, tools, client) = match connection {
-                Connection::Stdio {
-                    name,
-                    command,
-                    args,
-                    env,
-                    tools,
-                } => {
-                    if command.is_empty() {
-                        return Err(Error::Invalid("empty MCP command".into()));
-                    }
-                    let mut cmd = tokio::process::Command::new(command);
-                    cmd.args(args).env_clear().envs(env).kill_on_drop(true);
-                    let transport = TokioChildProcess::new(cmd)
-                        .map_err(|_| Error::Adapter("MCP process launch failed".into()))?;
-                    let client =
-                        tokio::time::timeout(Duration::from_secs(15), handler.serve(transport))
-                            .await
-                            .map_err(|_| Error::Transient)?
-                            .map_err(|_| Error::Adapter("MCP initialize failed".into()))?;
-                    (name, tools, client)
-                }
-                Connection::Http {
-                    name,
-                    url,
-                    bearer_env,
-                    tools,
-                } => {
-                    let parsed =
-                        reqwest::Url::parse(&url).map_err(|_| Error::Invalid("MCP URL".into()))?;
-                    if !matches!(parsed.scheme(), "http" | "https")
-                        || !parsed.username().is_empty()
-                        || parsed.password().is_some()
-                    {
-                        return Err(Error::Invalid("MCP URL".into()));
-                    }
-                    let mut config = StreamableHttpClientTransportConfig::with_uri(url);
-                    // Replaying a failed mutation during transparent session recovery is unsafe.
-                    config.reinit_on_expired_session = false;
-                    config.max_sse_event_size = 2_000_000;
-                    if let Some(key) = bearer_env {
-                        config = config.auth_header(std::env::var(key).map_err(|_| {
-                            Error::Invalid("missing MCP bearer environment variable".into())
-                        })?);
-                    }
-                    let http = reqwest::Client::builder()
-                        .connect_timeout(Duration::from_secs(10))
-                        .redirect(reqwest::redirect::Policy::none())
-                        .build()
-                        .map_err(|_| Error::Adapter("HTTP client".into()))?;
-                    let transport = StreamableHttpClientTransport::with_client(http, config);
-                    let client =
-                        tokio::time::timeout(Duration::from_secs(15), handler.serve(transport))
-                            .await
-                            .map_err(|_| Error::Transient)?
-                            .map_err(|_| Error::Adapter("MCP initialize failed".into()))?;
-                    (name, tools, client)
-                }
-            };
-            hub.attach_client(&name, client, tools, Some(changes))
-                .await?;
+        for specification in specifications {
+            let (client, changes) = specification.open().await?;
+            hub.attach_client(
+                specification.name(),
+                client,
+                specification.policies().clone(),
+                Some(changes),
+            )
+            .await?;
         }
         Ok(hub)
     }

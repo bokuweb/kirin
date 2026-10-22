@@ -21,6 +21,12 @@ limited to 32,768 UTF-8 bytes including attribution per server and 190 KB combin
 The complete guidance, including the escaped server-name list, is limited to
 200,000 bytes and validated before publishing an attachment.
 
+The complete transport configuration is validated before launching any subprocess
+or contacting a server: invalid identities, duplicate namespaces, excessive server
+counts, invalid process arguments/environment bindings and invalid HTTP settings
+reject startup before transport I/O. Bearer values are captured from the named
+environment variable during this admission step.
+
 MCP tool discovery fetches a fresh, bounded set of pages before publishing it.
 `McpTools::connect` processes tool-list change notifications automatically;
 `refresh(server)` also supports explicit refresh, including clients supplied through
