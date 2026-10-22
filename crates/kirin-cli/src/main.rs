@@ -65,13 +65,18 @@ struct ConfigData {
     mcp_reconnect: BTreeMap<String, ReconnectPolicy>,
     #[serde(default)]
     skill_roots: Vec<PathBuf>,
+    #[serde(default)]
+    optional_skill_roots: Vec<PathBuf>,
     state_dir: PathBuf,
 }
 
 async fn runtime(path: PathBuf, watch_mcp: bool) -> Result<(Runtime, Option<McpWatcher>)> {
     let source = ConfigFile::try_new(path)?;
     let loaded = source.load().await?;
-    let skills = SkillRegistry::discover(&loaded.config.skill_roots)?;
+    let skills = SkillRegistry::discover_with_optional(
+        &loaded.config.skill_roots,
+        &loaded.config.optional_skill_roots,
+    )?;
     let tools =
         Arc::new(ReloadableMcpTools::connect(loaded.mcp.clone(), CancellationToken::new()).await?);
     tools.catalog().await?;

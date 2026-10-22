@@ -1,8 +1,10 @@
 //! Agent Skills metadata discovery and explicit, integrity-checked activation.
 mod providers;
+mod roots;
 mod watching;
 use kirin_core::*;
 pub use providers::*;
+use roots::SkillRoot;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -146,7 +148,7 @@ struct RegistryState {
 }
 #[derive(Default, Clone)]
 pub struct SkillRegistry {
-    roots: Vec<PathBuf>,
+    roots: Vec<SkillRoot>,
     state: Arc<RwLock<RegistryState>>,
 }
 fn bounded_file(path: &Path, root: &Path, limit: u64) -> Result<String> {
@@ -211,24 +213,30 @@ fn references(
 }
 impl SkillRegistry {
     pub fn discover(roots: &[PathBuf]) -> Result<Self> {
+        Self::discover_with_optional(roots, &[])
+    }
+    /// Required roots must exist. Optional roots may be absent and contribute an
+    /// empty catalog until created, including after later removal. Existing
+    /// malformed packages and filesystem errors still reject the entire scan.
+    /// Paths are resolved once; later symlink redirection is rejected.
+    pub fn discover_with_optional(required: &[PathBuf], optional: &[PathBuf]) -> Result<Self> {
         let registry = Self {
-            roots: roots
+            roots: required
                 .iter()
-                .map(fs::canonicalize)
-                .collect::<std::io::Result<_>>()?,
+                .map(|path| SkillRoot::try_new(path, false))
+                .chain(optional.iter().map(|path| SkillRoot::try_new(path, true)))
+                .collect::<Result<_>>()?,
             ..Self::default()
         };
         registry.reload()?;
         Ok(registry)
     }
-    fn scan(roots: &[PathBuf]) -> Result<BTreeMap<String, Entry>> {
+    fn scan(roots: &[SkillRoot]) -> Result<BTreeMap<String, Entry>> {
         let mut entries = BTreeMap::new();
         for root in roots {
-            // Roots were canonicalized during discovery. Never follow a later
-            // replacement of the root or one of its ancestors to another tree.
-            if fs::canonicalize(root)? != *root {
-                return Err(Error::Invalid("skill root changed".into()));
-            }
+            let Some(root) = root.directory()? else {
+                continue;
+            };
             for entry in fs::read_dir(root)? {
                 let entry = entry?;
                 let directory = entry.path();

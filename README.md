@@ -279,6 +279,18 @@ metadata to the model; the body enters system context only after activation thro
 the invocation's `skills` list or `activate_skill`. `load_skill_reference` requires
 an active skill and a registered relative path.
 
+`skill_roots` are required directories. Add `optional_skill_roots` for directories
+that may be created after startup, for example `"optional_skill_roots":
+[".kirin/skills"]`. Their absence is a complete empty observation; later removal
+withdraws their packages on the next successful scan. Other roots still participate
+in the same atomic snapshot. An existing malformed package, unreadable directory,
+non-directory path or dangling/redirected symlink rejects the scan and preserves
+the last complete snapshot. Optional paths reject empty input and parent traversal;
+the nearest existing ancestor is resolved once without creating directories.
+Relative paths are captured against the startup working directory. Configured root
+lists require restart to change; package changes are discovered at invocation/step
+refresh without restarting the CLI.
+
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`
 list. Both surfaces are permitted by default, and all four combinations are valid.
@@ -383,9 +395,13 @@ Body, policy, package addition/removal and reference changes invalidate the exac
 registration, clear shared catalogs and notify revision subscribers. The first
 failed scan also invalidates; repeated failure does not churn revisions. Failed
 scans preserve the last complete filesystem snapshot and view. Recovery invalidates
-even when repaired files have their earlier digest. Roots must exist during initial
-`discover`, but later root removal/recreation is retried automatically; replacing a
-canonical root or ancestor with a redirecting symlink is rejected.
+even when repaired files have their earlier digest. `SkillRegistry::discover(roots)`
+requires existing roots. `SkillRegistry::discover_with_optional(required, optional)`
+also admits absent optional roots, which contribute no packages until created.
+Missing required roots fail a scan; missing optional roots withdraw their packages
+in a successful scan. Later creation/recreation is observed automatically; replacing
+a captured root or ancestor with a redirecting symlink is rejected, even when the
+configured leaf does not exist at its redirected destination.
 
 `watcher.rescan().await` requests and acknowledges an immediate scan, useful after
 host-owned writes. Its one-entry queue applies backpressure. `watcher.subscribe()`
@@ -502,6 +518,13 @@ shutdown/re-registration. Each step compares filesystem and registration revisio
 cache/publication outcomes, invocation policy and lazy reads against an independent
 model. Separate tests exercise the periodic timer, queued disposal and root symlink
 replacement. A retained seed covers adding a reference before its next scan.
+Optional-root PBT runs 96 histories of 1–39 real filesystem operations, mixing
+required/optional body edits, empty directories, corruption, root/ancestor removal
+and repeated scans. After each scan it checks both revisions, status, registry/view
+catalogs and stale activation against an independent model. Separate tests cover
+initially absent roots, periodic creation discovery and dangling/redirected ancestors.
+An executable stdio test creates, edits, removes and recreates optional skills while
+the same CLI process serves invocations.
 Skill registry PBT separately generates 96 histories of 1–47 filesystem/publication
 operations and checks an independent model after every operation, including failed
 refreshes, stale bodies and both invocation surfaces.

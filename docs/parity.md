@@ -23,7 +23,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery; reload cancellation/drop cannot publish late, queued replacements serialize, accepted tool/resource requests retain their original hub after replacement/close | Interactive protocol outcomes and shared conformance; no blanket claim of support for every MCP extension |
 | Skills discovery/loading | Local `SKILL.md`, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration | Shared conformance, shipped remote providers and richer discovery diagnostics |
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests | Shared cross-implementation conformance; human command surfaces; scoped provider ownership has validation and deterministic interleaving coverage |
-| Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT | Native event watchers, roots absent at initial discovery and richer provider diagnostics; flat files and default discovery roots; current-body loading semantics differ because active package hashes require reactivation |
+| Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests | Native event watchers and richer provider diagnostics; flat files and default discovery roots; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package | Human `/name` invocation, portable path substitutions, arguments and helper script execution through approved adapters |
 | Skill distribution | Host supplies local roots; embedded skills and arbitrary provider/source registration APIs | Shipped remote provider adapters, installation/update/removal, provenance and trust controls; Hermes installation mechanisms still need a detailed comparison |
 | Models | Chat Completions text/function adapter and local HTTP wire tests | Streaming events, rich content, additional provider protocols, token accounting and cancellation conformance |
@@ -117,8 +117,14 @@ failure and recovery. Failures retain last-good snapshots; identical repeated
 failures do not churn revisions. A one-entry immediate-rescan queue supports host
 writes. Disposal and shutdown stop observation and release queued callers; late
 blocking reads cannot invalidate a replacement. Root removal/recreation is retried,
-while redirection of a canonical root through a symlink is rejected. Initial roots
-must still exist. This polling contract differs from the reference's native event
+while redirection of a captured root through a symlink is rejected. Required roots
+must exist at discovery and their later absence fails a scan. Explicit optional
+roots may start absent and their later absence contributes no packages in a
+successful scan. `discover_with_optional` captures their nearest existing ancestor
+without creating directories; dangling links and redirection are rejected even
+when the leaf at the new destination is absent. The CLI exposes these through
+`optional_skill_roots`, with existing `skill_roots` retaining required semantics.
+This polling contract differs from the reference's native event
 watcher and does not establish cross-implementation watcher parity.
 
 Its independent 96-history model uses real files and cache capacities 0–2, checking
@@ -127,6 +133,14 @@ scans, publication and shutdown/re-registration operations after every step. Tim
 scheduling, root symlink redirection, queued/backpressured cancellation and retained
 handles have separate deterministic tests. The retained regression seed exercises
 adding a new reference before rediscovery; it is not exposed by an older selection.
+
+A separate independent 96-history optional-root model checks 1–39 mixed edits,
+corruption, required/optional root removal, missing-ancestor recreation and repeated
+scans against real files. Every step compares watcher status, filesystem/registration
+revisions, both published catalogs and stale activation. A periodic-timer test
+observes a root absent at startup; a spawned CLI stdio test activates newly created,
+edited and recreated packages without restarting the process. Shared reference
+scenarios and native watcher parity remain unverified.
 
 An independent cache model runs 128 histories of 1–95 commands, varying capacities
 0–4 and four view scopes. It mixes complete/partial/failing source changes,

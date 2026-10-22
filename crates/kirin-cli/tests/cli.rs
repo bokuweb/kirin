@@ -169,3 +169,88 @@ async fn executable_watches_mcp_addition_and_removal_without_restarting_stdio() 
     hub.close().await;
     server.abort();
 }
+
+#[tokio::test]
+async fn executable_discovers_optional_skills_created_after_startup() {
+    use kirin_core::*;
+    use kirin_mcp::*;
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+    use tokio_util::sync::CancellationToken;
+
+    let app = axum::Router::new().route(
+        "/chat",
+        axum::routing::post(|axum::Json(request): axum::Json<Value>| async move {
+            let messages = request["messages"].to_string();
+            let content = ["skill-body-v1", "skill-body-v2", "skill-body-v3"]
+                .into_iter()
+                .find(|body| messages.contains(body))
+                .unwrap_or("none");
+            axum::Json(json!({"choices":[{"message":{"content":content}}]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("pending/skills");
+    let config = dir.path().join("config.json");
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&json!({
+            "host":{"principal":"test","tenant":"local","system":"Help"},
+            "model":{"endpoint":format!("http://{address}/chat"),"model":"test"},
+            "state_dir":dir.path().join("state"),"optional_skill_roots":[root]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let hub = McpTools::connect(vec![Connection::Stdio {
+        name: "agent".into(),
+        command: env!("CARGO_BIN_EXE_kirin").into(),
+        args: vec![
+            "mcp".into(),
+            "--config".into(),
+            config.to_str().unwrap().into(),
+        ],
+        env: BTreeMap::new(),
+        tools: BTreeMap::from([("kirin_run".into(), ToolPolicy::ReadOnly { poll: false })]),
+    }])
+    .await
+    .unwrap();
+    assert!(!root.exists());
+    for (id, version) in [None, Some(1), Some(2), None, Some(3)]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(version) = version {
+            std::fs::create_dir_all(root.join("research")).unwrap();
+            std::fs::write(
+                root.join("research/SKILL.md"),
+                format!("---\nname: research\ndescription: Research\n---\nskill-body-v{version}"),
+            )
+            .unwrap();
+        } else if root.exists() {
+            std::fs::remove_dir_all(dir.path().join("pending")).unwrap();
+        }
+        let call = ToolCall::try_call(
+            &format!("call{id}"),
+            "agent__kirin_run",
+            json!({
+                "session":format!("session{id}"), "prompt":"report the active skill body",
+                "skills":if version.is_some() { vec!["research"] } else { vec![] }
+            }),
+        )
+        .unwrap();
+        let result = hub.execute(&call, CancellationToken::new()).await.unwrap();
+        let run: RunResult =
+            serde_json::from_value(result.structured_content.clone().unwrap()).unwrap();
+        assert_eq!(run.termination, Termination::FinalResponse);
+        assert_eq!(
+            run.output,
+            version.map_or_else(|| "none".into(), |v| format!("skill-body-v{v}"))
+        );
+    }
+    hub.close().await;
+    server.abort();
+}

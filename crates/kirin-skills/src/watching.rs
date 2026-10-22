@@ -96,9 +96,9 @@ impl Drop for SkillWatch {
 impl SkillRegistry {
     /// Register this filesystem source and periodically reload it on blocking
     /// workers. At most 64 roots may be observed. A Tokio runtime with time
-    /// enabled is required. Admission failures occur before registration. Roots
-    /// must exist during `discover`, but observation tolerates later removal and
-    /// recreation.
+    /// enabled is required. Admission failures occur before registration.
+    /// Required roots must exist during discovery; optional roots may be absent.
+    /// Observation follows later removal and recreation of either kind.
     pub fn register_watched(
         &self,
         layers: &SkillLayers,
