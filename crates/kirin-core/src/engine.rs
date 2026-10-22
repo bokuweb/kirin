@@ -166,7 +166,7 @@ impl Engine<'_> {
             steps: 0,
             step: None,
         };
-        let mut catalog = self.current_catalog(s.work_deadline).await?;
+        let catalog = self.current_catalog(s.work_deadline).await?;
         let names: BTreeSet<_> =
             s.cp.active_skills
                 .keys()
@@ -251,8 +251,38 @@ impl Engine<'_> {
         }
         self.commit(&mut s).await?;
         self.lifecycle(&s, RunLifecycleData::TurnStart { turn: s.cp.turn });
+        let result = self.run_turn(&mut s, input, cancel.clone(), catalog).await;
+        // Balance admitted lifecycle records even when a fallible adapter or
+        // checkpoint write exits the turn. End records never imply a commit.
+        self.end_step(&mut s);
+        let reason = match &result {
+            Ok(result) => result.termination,
+            Err(error) if cancel.is_cancelled() || matches!(error, Error::Cancelled) => {
+                Termination::Cancelled
+            }
+            Err(_) => Termination::FatalError,
+        };
+        self.lifecycle(
+            &s,
+            RunLifecycleData::TurnEnd {
+                turn: s.cp.turn,
+                reason,
+            },
+        );
+        if result.is_ok() {
+            self.emit(&s, "run_finished", None);
+        }
+        result
+    }
+    async fn run_turn(
+        &self,
+        s: &mut RunState,
+        input: RunInput,
+        cancel: CancellationToken,
+        mut catalog: Vec<ToolSpec>,
+    ) -> Result<RunResult> {
         loop {
-            self.end_step(&mut s);
+            self.end_step(s);
             if s.progress.model_turns > 0
                 && Instant::now() < s.work_deadline
                 && !cancel.is_cancelled()
@@ -266,18 +296,16 @@ impl Engine<'_> {
             // Read back a resumed local mutation before dispatching later work.
             // Verification is independent of user cancellation.
             if !s.cp.pending.is_empty() {
-                self.verify(&mut s, &catalog).await?;
+                self.verify(s, &catalog).await?;
             }
             if !s.cp.pending.is_empty()
-                && let Some(stop) = self
-                    .dispatch_pending(&mut s, &catalog, &input, &cancel)
-                    .await?
+                && let Some(stop) = self.dispatch_pending(s, &catalog, &input, &cancel).await?
             {
                 if s.cp.pending.is_empty() && stop != Termination::NoProgress {
-                    self.verify(&mut s, &catalog).await?;
+                    self.verify(s, &catalog).await?;
                 }
                 let by = if stop == Termination::BudgetExhausted {
-                    self.dispatch_exhaustion(&s).or(Some("mutations".into()))
+                    self.dispatch_exhaustion(s).or(Some("mutations".into()))
                 } else {
                     None
                 };
@@ -285,13 +313,13 @@ impl Engine<'_> {
                     .finish(s, stop, by, stop == Termination::BudgetExhausted, &cancel)
                     .await;
             }
-            self.verify(&mut s, &catalog).await?;
+            self.verify(s, &catalog).await?;
             if cancel.is_cancelled() {
                 return self
                     .finish(s, Termination::Cancelled, None, false, &cancel)
                     .await;
             }
-            if let Some(reason) = self.exhaustion(&s) {
+            if let Some(reason) = self.exhaustion(s) {
                 return self
                     .finish(s, Termination::BudgetExhausted, Some(reason), true, &cancel)
                     .await;
@@ -303,9 +331,9 @@ impl Engine<'_> {
                     .finish(s, Termination::NoProgress, None, true, &cancel)
                     .await;
             }
-            self.compact(&mut s, &cancel).await?;
+            self.compact(s, &cancel).await?;
             match self
-                .refresh_active_skills(&s, s.work_deadline, &cancel)
+                .refresh_active_skills(s, s.work_deadline, &cancel)
                 .await
             {
                 Ok(()) => {}
@@ -349,14 +377,14 @@ impl Engine<'_> {
                 });
             }
             let tools = self.with_controls(&catalog);
-            let system = self.system_context(&s)?;
+            let system = self.system_context(s)?;
             s.cp.context_digest = digest(serde_json::to_vec(&(
                 system.as_str(),
                 &tools,
                 &s.cp.active_skills,
             ))?);
-            self.start_step(&mut s)?;
-            self.emit(&s, "model_started", None);
+            self.start_step(s)?;
+            self.emit(s, "model_started", None);
             s.progress.model_turns += 1;
             let response = match self
                 .model_request(
@@ -366,7 +394,7 @@ impl Engine<'_> {
                         tools,
                         max_output_tokens: 8192,
                     })?,
-                    &mut s,
+                    s,
                     &cancel,
                 )
                 .await
@@ -411,7 +439,7 @@ impl Engine<'_> {
                     });
                     s.cp.messages.push(Message::User {text:"Work remains incomplete or unverified. Continue gather, act and verify, or explain the blocker without claiming completion.".into()});
                     s.no_progress += 1;
-                    self.commit(&mut s).await?;
+                    self.commit(s).await?;
                     continue;
                 }
                 s.cp.messages.push(Message::Assistant {
@@ -463,16 +491,13 @@ impl Engine<'_> {
                 text: response.text,
                 calls: response.calls,
             });
-            self.commit(&mut s).await?;
-            if let Some(stop) = self
-                .dispatch_pending(&mut s, &catalog, &input, &cancel)
-                .await?
-            {
+            self.commit(s).await?;
+            if let Some(stop) = self.dispatch_pending(s, &catalog, &input, &cancel).await? {
                 if s.cp.pending.is_empty() && stop != Termination::NoProgress {
-                    self.verify(&mut s, &catalog).await?;
+                    self.verify(s, &catalog).await?;
                 }
                 let by = if stop == Termination::BudgetExhausted {
-                    self.dispatch_exhaustion(&s).or(Some("mutations".into()))
+                    self.dispatch_exhaustion(s).or(Some("mutations".into()))
                 } else {
                     None
                 };
@@ -1311,7 +1336,7 @@ impl Engine<'_> {
     }
     async fn finish(
         &self,
-        mut s: RunState,
+        s: &mut RunState,
         termination: Termination,
         by: Option<String>,
         finalize: bool,
@@ -1337,23 +1362,23 @@ impl Engine<'_> {
             && Instant::now() < s.deadline
             && !cancel.is_cancelled()
         {
-            let refreshed = match self.refresh_active_skills(&s, s.deadline, cancel).await {
+            let refreshed = match self.refresh_active_skills(s, s.deadline, cancel).await {
                 Ok(()) => true,
                 Err(Error::Cancelled) => false,
                 Err(Error::Transient) if Instant::now() >= s.deadline => false,
                 Err(error) => return Err(error),
             };
             if refreshed {
-                self.end_step(&mut s);
+                self.end_step(s);
                 let mut messages = s.cp.messages.clone();
                 messages.push(Message::User {text:format!("Execution stopped: {termination:?}. Provide a concise, truthful partial result. Outstanding verification count: {}. Do not claim unfinished work is complete.",s.cp.verifications.len())});
                 let request = ModelRequest::try_new(ModelRequestData {
-                    system: self.system_context(&s)?,
+                    system: self.system_context(s)?,
                     messages,
                     tools: vec![],
                     max_output_tokens: 2048,
                 })?;
-                self.start_step(&mut s)?;
+                self.start_step(s)?;
                 let observer = AttemptObserver {
                     sink: self.events,
                     revision: s.cp.revision,
@@ -1420,26 +1445,17 @@ impl Engine<'_> {
                 calls: vec![],
             });
         }
-        self.commit(&mut s).await?;
-        self.end_step(&mut s);
-        self.lifecycle(
-            &s,
-            RunLifecycleData::TurnEnd {
-                turn: s.cp.turn,
-                reason: termination,
-            },
-        );
-        self.emit(&s, "run_finished", None);
+        self.commit(s).await?;
         RunResult::try_new(RunResultData {
-            verifications: s.cp.verifications,
+            verifications: s.cp.verifications.clone(),
             output,
             termination,
             budget_exhausted_by: by,
             revision: s.cp.revision,
-            progress: Progress::try_new(s.progress)?,
-            pending: s.cp.pending.into_values().collect(),
-            task: s.cp.task,
-            extensions: s.cp.extensions,
+            progress: Progress::try_new(s.progress.clone())?,
+            pending: s.cp.pending.values().cloned().collect(),
+            task: s.cp.task.clone(),
+            extensions: s.cp.extensions.clone(),
         })
     }
 }

@@ -269,6 +269,12 @@ that bucket and its sum fits `u64`. Required fields are `inputTokens` and
 `outputTokens`; unknown buckets are never inferred. Existing model adapters with
 only legacy budget counters continue to work, with unknown aggregate usage.
 Summary/compaction model requests are outside these step usage records.
+Returned adapter/store errors close any started step/turn before returning the
+original error. Their end reason is `fatal_error`, or `cancelled` when cancellation
+is observed. End statuses describe execution; only `checkpoint_committed`
+acknowledges a saved revision. A failed answer save emits no final or uncommitted
+answer. Rejections before admission emit no lifecycle statuses. End delivery is not
+guaranteed on panic, dropped futures or process termination.
 Old checkpoints default to turn zero and start at turn one on their next run.
 
 `--json` and `--stream` are mutually exclusive. In JSON mode, invalid arguments,

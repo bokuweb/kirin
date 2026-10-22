@@ -440,3 +440,91 @@ async fn headless_checkpoint_io_failure_writes_error_on_healthy_output_after_set
         matches!(store.load(&key).await.unwrap().unwrap().messages.last().unwrap(),Message::Assistant{text,..} if text=="answer")
     );
 }
+
+#[derive(Default)]
+struct FailedAnswerSave {
+    inner: MemoryStore,
+    saves: AtomicUsize,
+}
+#[async_trait]
+impl CheckpointStore for FailedAnswerSave {
+    async fn acquire(&self, key: &str) -> Result<Box<dyn SessionLease>> {
+        self.inner.acquire(key).await
+    }
+    async fn load(&self, key: &str) -> Result<Option<Checkpoint>> {
+        self.inner.load(key).await
+    }
+    async fn load_revision(&self, key: &str, revision: u64) -> Result<Checkpoint> {
+        self.inner.load_revision(key, revision).await
+    }
+    async fn save(&self, key: &str, expected: u64, cp: &Checkpoint) -> Result<u64> {
+        if self.saves.fetch_add(1, Ordering::SeqCst) == 1 {
+            return Err(Error::Adapter("secret storage failure".into()));
+        }
+        self.inner.save(key, expected, cp).await
+    }
+}
+#[tokio::test]
+async fn headless_failed_answer_save_balances_statuses_before_the_redacted_error() {
+    let store = Arc::new(FailedAnswerSave::default());
+    let runtime = runtime(Arc::new(CommittedModel), store.clone());
+    let mut bytes = vec![];
+    assert!(matches!(
+        runtime
+            .invoke_headless_json(input("failed-answer"), CancellationToken::new(), &mut bytes)
+            .await,
+        Err(Error::Adapter(_))
+    ));
+    let records: Vec<Value> = bytes
+        .split(|b| *b == b'\n')
+        .filter(|s| !s.is_empty())
+        .map(|s| serde_json::from_slice(s).unwrap())
+        .collect();
+    assert_eq!(records.first().unwrap()["type"], "session");
+    assert_eq!(
+        records.last().unwrap(),
+        &json!({"type":"error","code":"runtime_error"})
+    );
+    let statuses: Vec<_> = records.iter().filter(|r| r["type"] == "status").collect();
+    assert_eq!(statuses.len(), 5);
+    assert_eq!(statuses[0]["phase"], "checkpoint_committed");
+    assert_eq!(statuses[0]["revision"], 1);
+    assert_eq!(
+        statuses[1],
+        &json!({"type":"status","phase":"turn_start","turn":1})
+    );
+    assert_eq!(
+        statuses[2],
+        &json!({"type":"status","phase":"step_start","turn":1,"step":1})
+    );
+    assert_eq!(
+        statuses[3],
+        &json!({"type":"status","phase":"step_end","turn":1,"step":1})
+    );
+    assert_eq!(
+        statuses[4],
+        &json!({"type":"status","phase":"turn_end","turn":1,"reason":"fatal_error"})
+    );
+    assert!(
+        !records
+            .iter()
+            .any(|r| matches!(r["type"].as_str(), Some("text" | "thinking" | "final")))
+    );
+    assert!(!String::from_utf8(bytes).unwrap().contains("secret"));
+    let key = Scope::try_new(ScopeData {
+        principal: "alice".into(),
+        tenant: "team".into(),
+        session: "failed-answer".into(),
+    })
+    .unwrap()
+    .key()
+    .unwrap();
+    let cp = store.load(&key).await.unwrap().unwrap();
+    assert_eq!(cp.revision, 1);
+    assert_eq!(
+        cp.messages,
+        vec![Message::User {
+            text: "hello".into()
+        }]
+    );
+}
