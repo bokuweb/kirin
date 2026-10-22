@@ -67,11 +67,13 @@ async fn initialize<T: rmcp::transport::Transport<RoleClient> + 'static>(
 }
 
 /// Admitted configuration, captured once and reusable for new transport generations.
+#[derive(Clone)]
 pub(super) struct ConnectionSpec {
     name: String,
     tools: BTreeMap<String, ToolPolicy>,
     transport: Transport,
 }
+#[derive(Clone)]
 enum Transport {
     Stdio {
         command: String,

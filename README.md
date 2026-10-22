@@ -70,7 +70,49 @@ Closing cancels backoff, initialization and discovery, and waits for transport
 cleanup. Unconfirmed cleanup stops recovery rather than overlapping transports.
 Clients supplied through `attach` have no transport factory and do not reconnect.
 Initial startup still fails on a connection error; optional background startup
-and live configuration reload remain work in progress.
+and CLI configuration file observation remain work in progress.
+
+Hosts can explicitly replace the complete configuration while sharing a
+`ReloadableMcpTools` as an `Arc<dyn Toolbox>` with the engine:
+
+```rust
+use std::{collections::BTreeMap, sync::Arc};
+use kirin_core::{Result, Toolbox};
+use kirin_mcp::{Connection, McpConfiguration, ReloadableMcpTools};
+use tokio_util::sync::CancellationToken;
+
+async fn configure(initial: Vec<Connection>, replacement: Vec<Connection>) -> Result<()> {
+    let configuration = McpConfiguration::try_new(initial, BTreeMap::new())?;
+    let tools = Arc::new(ReloadableMcpTools::connect(
+        configuration, CancellationToken::new(),
+    ).await?);
+    let _engine_tools: Arc<dyn Toolbox> = tools.clone();
+    // Supply _engine_tools to your host's engine/runtime.
+    let configuration = McpConfiguration::try_new(replacement, BTreeMap::new())?;
+    let revision = tools.reload(configuration, CancellationToken::new()).await?;
+    assert_eq!(revision, 1);
+    tools.close()?;
+    Ok(())
+}
+```
+
+`McpConfiguration::try_new` admits the whole set before transport I/O, including
+namespace-specific recovery overrides in its second argument. Its fields are
+private; bearer environment values are captured at admission. Construct a new
+configuration to pick up changed credentials.
+Every reload opens a complete replacement set, including unchanged entries, while
+the current set remains usable. All initial handshakes and discovery must succeed
+before publication. Failure, cancellation or dropping a pending reload preserves
+the current configuration and revision. Concurrent reloads serialize; successful
+publication increments the revision, including an identical or empty replacement.
+Each toolbox operation retains its selected hub until completion, so in-flight
+tool and resource requests finish on their original connections. Subsequent calls
+use the replacement. The published revision also scopes engine read caches, even
+when the tool definitions are unchanged. Retired hubs begin transport teardown
+when their final operation releases them. `close()` permanently stops new operations
+and reloads;
+it allows accepted calls to finish and does not await transport teardown. This
+library API does not observe a configuration file or install a CLI reload route.
 
 The engine refreshes tools and literal adapter guidance before each model step and
 invalidates read caches when the catalog changes. MCP dispatch compares the complete
@@ -78,6 +120,8 @@ canonical definition, including schemas and policy, while selecting its route.
 A changed or removed definition returns `TOOL_DEFINITION_CHANGED` without sending
 the request; the model must request a new call. Dynamic `Toolbox` implementations
 must override `execute_checked` to provide the same atomic selection guarantee.
+They must also advance `Toolbox::cache_epoch` when the configured data source changes
+without a definition change; epochs must never be reused during the adapter lifetime.
 
 The [comparison ledger](docs/parity.md) records implemented behavior and remaining
 work against the reference harnesses. Complete feature parity is not yet verified.
@@ -394,6 +438,15 @@ Other properties check pair-preserving compaction and validated constructor/JSON
 equivalence. Use
 `PROPTEST_CASES` / `PROPTEST_RNG_SEED` to extend or reproduce property runs; retain any
 generated regression seeds when fixing a discovered failure.
+MCP configuration PBT generates 96 histories of 1–31 replacements, failed
+preparations, cancellations, invalid configurations, closure and observation
+against real HTTP servers. An independent desired-connection model checks complete
+catalogs, policies, guidance, stale definitions, revisions and exact wire counts
+after each command. Controlled interleavings separately cover in-flight tool and
+resource requests, dropped reload futures, queued reload cancellation, serialized
+successful publication and closure during preparation. Engine regressions cover
+identical-definition route changes and results finishing after their cache epoch
+has retired.
 Layered provider PBT generates 96 histories of 1–63 registration, disposal, drop,
 invalidation and observation operations across four scopes, comparing precedence,
 revision changes and both invocation policies with an independent model.

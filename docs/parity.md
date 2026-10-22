@@ -16,11 +16,11 @@ The inventory below is incomplete until the remaining subsystem review is done.
 
 | Area | Current evidence | Remaining acceptance work |
 | --- | --- | --- |
-| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI | Optional background startup, configuration reload and shared cross-implementation scenarios |
+| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI; explicit validated whole-configuration replacement with atomic publication, failure preservation and independent 96-history HTTP PBT | Optional background startup, CLI configuration observation, per-entry differential reload and shared cross-implementation scenarios |
 | MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection; exact resource/template page and aggregate item boundaries; interrupted HTTP pagination fails without replay across sessions | Shared cross-implementation scenarios and remaining read/disconnect interleavings |
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; independent resource/template pagination graph PBT; malformed pages never publish a partial generation; failed recovery discovery preserves the last complete snapshot | Generated tool pagination graphs and shared cross-implementation scenarios |
-| MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh | Connection reload and multi-scope instruction visibility conformance |
-| MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery | Interactive protocol outcomes and shared conformance; no blanket claim of support for every MCP extension |
+| MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh; whole-configuration replacement publishes new guidance and removes retired guidance | Multi-scope instruction visibility conformance |
+| MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery; reload cancellation/drop cannot publish late, queued replacements serialize, accepted tool/resource requests retain their original hub after replacement/close | Interactive protocol outcomes and shared conformance; no blanket claim of support for every MCP extension |
 | Skills discovery/loading | Local `SKILL.md`, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration | Shared conformance, shipped remote providers and richer discovery diagnostics |
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests | Shared cross-implementation conformance; human command surfaces; scoped provider ownership has validation and deterministic interleaving coverage |
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT | Native event watchers, roots absent at initial discovery and richer provider diagnostics; flat files and default discovery roots; current-body loading semantics differ because active package hashes require reactivation |
@@ -56,9 +56,28 @@ that disabling recovery for one server preserves its failed catalog while the
 other recovers under the default policy. CLI parsing rejects invalid bounds and
 unknown policy fields; omitted configuration retains legacy defaults.
 
-The next implementation focus is optional background MCP startup and configuration
-reload, alongside native skill filesystem events and shipped async providers. Broader
-subsystem comparison remains open.
+Hosts can explicitly reload an immutable `McpConfiguration` through a shared
+`ReloadableMcpTools`. Full preparation succeeds before the publication swap;
+failure, cancellation and dropped futures preserve the old set and revision.
+Controlled HTTP tests check queued and preparing cancellation, closure preventing
+late publication, serialized successful reloads, and accepted tool/resource calls
+finishing on retired connections. Independent PBT runs 96 histories of 1–31
+operations, checking desired namespaces, endpoint labels, policies, guidance,
+revisions, stale definitions, cache epochs and exact discovery/execution counts after
+every step. Engine read caches are scoped by the published revision even for
+identical definitions; regressions check changes during model and tool execution.
+The model covers replacement, failed discovery, cancelled/invalid preparation,
+closure and observation; concurrent behavior is tested separately.
+
+The reference client reloads changed entries; Kirin's explicit library API replaces
+the entire set, reconnecting even unchanged entries. It does not yet observe a CLI
+configuration file or support optional background startup. `close()` stops new
+admission while accepted requests retain their hubs; it does not await transport
+quiescence. Shared lifecycle conformance remains open.
+
+The next implementation focus is optional background MCP startup and CLI
+configuration observation, alongside native skill filesystem events and shipped
+async providers. Broader subsystem comparison remains open.
 
 Async skill lookups use an explicit validated lexical cwd; no process-global cwd is
 read or changed. Cache identity includes cwd, scope and registry revision. Async

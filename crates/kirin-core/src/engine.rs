@@ -45,7 +45,7 @@ struct RunState {
     progress: ProgressData,
     deadline: Instant,
     work_deadline: Instant,
-    cache: BTreeMap<String, ToolResult>,
+    cache: BTreeMap<String, (u64, ToolResult)>,
     same: BTreeMap<String, u32>,
     reads: BTreeMap<String, u32>,
     exact_errors: BTreeMap<String, u32>,
@@ -717,6 +717,9 @@ impl Engine<'_> {
                 }
                 Err(error) => return Err(error),
             }
+            // Capture before dispatch/checkpoint work. A result that finishes
+            // after replacement must not be relabeled with the new cache epoch.
+            let cache_epoch = self.tools.cache_epoch()?;
             let fp = fingerprint(&call.name, &call.arguments);
             let count = s.same.get(&fp).copied().unwrap_or(0);
             if !spec.policy.poll() && count >= self.budget.same_call {
@@ -804,7 +807,8 @@ impl Engine<'_> {
                     continue;
                 }
                 if !spec.policy.poll()
-                    && let Some(result) = s.cache.get(&fp).cloned()
+                    && let Some((epoch, result)) = s.cache.get(&fp).cloned()
+                    && epoch == cache_epoch
                 {
                     s.progress.cache_hits += 1;
                     s.progress.tool_calls += 1;
@@ -859,7 +863,7 @@ impl Engine<'_> {
                 s.no_progress = 0;
                 s.operational_errors.remove(&call.name);
                 if spec.policy.read_only() && !spec.policy.poll() {
-                    s.cache.insert(fp, result.clone());
+                    s.cache.insert(fp, (cache_epoch, result.clone()));
                 }
             }
             if !spec.policy.read_only()

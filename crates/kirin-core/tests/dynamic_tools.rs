@@ -333,3 +333,114 @@ async fn the_first_resumed_model_step_observes_changes_from_the_approved_call() 
     assert_eq!(result.progress.model_turns, 1);
     assert_eq!(tools.executions.load(Ordering::SeqCst), 2);
 }
+
+struct EpochTools {
+    epoch: AtomicUsize,
+    calls: AtomicUsize,
+    change_during_execution: bool,
+}
+#[async_trait]
+impl Toolbox for EpochTools {
+    fn cache_epoch(&self) -> Result<u64> {
+        Ok(self.epoch.load(Ordering::SeqCst) as u64)
+    }
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        Ok(vec![ToolSpec::try_read("read", json!({"type":"object"}))?])
+    }
+    async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+        let value = self.epoch.load(Ordering::SeqCst);
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 && self.change_during_execution {
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(ToolResult::text(value.to_string()))
+    }
+}
+struct EpochModel<'a> {
+    tools: &'a EpochTools,
+    turn: AtomicUsize,
+}
+#[async_trait]
+impl Model for EpochModel<'_> {
+    async fn complete(&self, request: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+        let turn = self.turn.fetch_add(1, Ordering::SeqCst);
+        if turn > 0 {
+            let result = request
+                .messages
+                .iter()
+                .rev()
+                .find_map(|message| {
+                    if let Message::Tool { result, .. } = message {
+                        Some(result)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            let expected = usize::from(if self.tools.change_during_execution {
+                turn > 1
+            } else {
+                turn > 2
+            });
+            assert_eq!(result.text_content(), expected.to_string());
+        }
+        if turn == 2 && !self.tools.change_during_execution {
+            // Same schema, policy, description and instructions; only routing changes.
+            self.tools.epoch.store(1, Ordering::SeqCst);
+        }
+        ModelResponse::try_new(if turn < 4 {
+            ModelResponseData {
+                calls: vec![ToolCall::try_call(
+                    &format!("read{turn}"),
+                    "read",
+                    json!({}),
+                )?],
+                ..Default::default()
+            }
+        } else {
+            ModelResponseData {
+                text: "done".into(),
+                ..Default::default()
+            }
+        })
+    }
+}
+#[tokio::test]
+async fn cache_epochs_invalidate_identical_definitions_without_relabeling_in_flight_results() {
+    for change_during_execution in [false, true] {
+        let tools = EpochTools {
+            epoch: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
+            change_during_execution,
+        };
+        let model = EpochModel {
+            tools: &tools,
+            turn: AtomicUsize::new(0),
+        };
+        let store = MemoryStore::default();
+        let scope = Scope::try_new(ScopeData {
+            principal: "user".into(),
+            tenant: "tenant".into(),
+            session: "epoch".into(),
+        })
+        .unwrap();
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &tools,
+            store: &store,
+            skills: None,
+            events: &NoEvents,
+            system: "Be useful".into(),
+            budget: Budget::default(),
+        })
+        .unwrap()
+        .run(
+            RunInput::try_prompt(scope, "work").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(result.progress.cache_hits, 2);
+        assert_eq!(tools.calls.load(Ordering::SeqCst), 2);
+    }
+}

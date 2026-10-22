@@ -5,12 +5,14 @@ mod http;
 mod identity;
 mod lifecycle;
 mod reconnect;
+mod reloading;
 mod resources;
 mod transport;
 use async_trait::async_trait;
 pub use identity::McpToolIdentity;
 use kirin_core::*;
 pub use reconnect::ReconnectPolicy;
+pub use reloading::{McpConfiguration, ReloadableMcpTools};
 use rmcp::{RoleClient, model::CallToolRequestParams, service::RunningService};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -74,21 +76,19 @@ impl McpTools {
     async fn connect_configured(
         config: Vec<Connection>,
         default_policy: ReconnectPolicy,
-        mut policies: BTreeMap<String, ReconnectPolicy>,
+        policies: BTreeMap<String, ReconnectPolicy>,
     ) -> Result<Self> {
-        let specifications = connection::ConnectionSpec::try_all(config)?;
-        if policies.keys().any(|name| {
-            !specifications
-                .iter()
-                .any(|specification| specification.name() == name)
-        }) {
-            return Err(Error::Invalid("unknown MCP reconnect namespace".into()));
-        }
+        Self::connect_configuration(McpConfiguration::try_with_default(
+            config,
+            default_policy,
+            policies,
+        )?)
+        .await
+    }
+    /// Open a complete, previously admitted configuration.
+    pub async fn connect_configuration(configuration: McpConfiguration) -> Result<Self> {
         let mut hub = Self::default();
-        for specification in specifications {
-            let policy = policies
-                .remove(specification.name())
-                .unwrap_or_else(|| default_policy.clone());
+        for (specification, policy) in configuration.connections {
             let opened = match specification.open().await {
                 Ok(value) => value,
                 Err(error) => {

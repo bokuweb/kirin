@@ -505,6 +505,13 @@ pub trait Model: Send + Sync {
 }
 #[async_trait]
 pub trait Toolbox: Send + Sync {
+    /// Identity of the read-result cache scope. Dynamic adapters must advance it
+    /// when the configured data source changes without changing tool definitions.
+    /// Never reuse a previous epoch during this toolbox's lifetime. Sampling an
+    /// epoch admits a cache lookup; accepted lookups may finish after a change.
+    fn cache_epoch(&self) -> Result<u64> {
+        Ok(0)
+    }
     /// Literal adapter guidance, subordinate to the host's instructions and policy.
     fn instructions(&self) -> Result<String> {
         Ok(String::new())
