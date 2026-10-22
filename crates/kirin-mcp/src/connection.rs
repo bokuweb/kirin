@@ -67,13 +67,13 @@ async fn initialize<T: rmcp::transport::Transport<RoleClient> + 'static>(
 }
 
 /// Admitted configuration, captured once and reusable for new transport generations.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct ConnectionSpec {
     name: String,
     tools: BTreeMap<String, ToolPolicy>,
     transport: Transport,
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Transport {
     Stdio {
         command: String,
@@ -152,12 +152,19 @@ impl ConnectionSpec {
             return Err(Error::Invalid("MCP server count exceeds limit".into()));
         }
         let mut names = BTreeSet::new();
+        let mut public_names = BTreeSet::new();
         config
             .into_iter()
             .map(|raw| {
                 let spec = Self::try_new(raw)?;
                 if !names.insert(spec.name.clone()) {
                     return Err(Error::Invalid("duplicate MCP namespace".into()));
+                }
+                for remote in spec.tools.keys() {
+                    let identity = McpToolIdentity::try_new(&spec.name, remote)?;
+                    if !public_names.insert(identity.public_name().to_owned()) {
+                        return Err(Error::Invalid("MCP tool name collision".into()));
+                    }
                 }
                 Ok(spec)
             })

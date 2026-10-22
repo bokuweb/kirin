@@ -395,3 +395,35 @@ proptest::proptest! {
         })?;
     }
 }
+
+#[tokio::test]
+async fn file_observer_reuses_unchanged_entries_and_ignores_semantic_noops() {
+    let a = Fixture::start("a").await;
+    let b = Fixture::start("b").await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let mut raw = document(Some(&a.url), false);
+    write(&path, &raw);
+    let (hub, mut monitor) = setup(&path).await;
+    let cancel = CancellationToken::new();
+    let mut secondary = document(Some(&b.url), false)["mcp"][0].clone();
+    secondary["name"] = json!("secondary");
+    raw["mcp"].as_array_mut().unwrap().push(secondary);
+    write(&path, &raw);
+    assert_eq!(monitor.scan(&cancel).await.unwrap(), Scan::Applied(1));
+    raw["mcp"].as_array_mut().unwrap().reverse();
+    raw["mcp_reconnect"] = json!({"primary":{}});
+    write(&path, &raw);
+    assert_eq!(monitor.scan(&cancel).await.unwrap(), Scan::Applied(1));
+    assert_eq!(monitor.scan(&cancel).await.unwrap(), Scan::Unchanged);
+    assert_eq!(hub.cache_epoch().unwrap(), 1);
+    assert_eq!(a.remote.lists.load(Ordering::SeqCst), 1);
+    assert_eq!(b.remote.lists.load(Ordering::SeqCst), 1);
+    raw["mcp"].as_array_mut().unwrap().remove(0);
+    write(&path, &raw);
+    assert_eq!(monitor.scan(&cancel).await.unwrap(), Scan::Applied(2));
+    assert_eq!(a.remote.lists.load(Ordering::SeqCst), 1);
+    assert_eq!(b.remote.lists.load(Ordering::SeqCst), 1);
+    observed(&hub, Some("a"), false, 2).await;
+    hub.close().unwrap();
+}

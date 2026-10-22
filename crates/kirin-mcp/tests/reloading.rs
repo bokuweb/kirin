@@ -5,7 +5,7 @@ use serde_json::json;
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -32,6 +32,9 @@ struct Remote {
     label: &'static str,
     broken: Arc<AtomicBool>,
     lists: Arc<AtomicUsize>,
+    guidance_size: Arc<AtomicUsize>,
+    hidden: Arc<AtomicBool>,
+    peer: Arc<OnceLock<rmcp::Peer<RoleServer>>>,
     calls: Arc<AtomicUsize>,
     discovery: Arc<Gate>,
     execution: Arc<Gate>,
@@ -42,6 +45,9 @@ impl Remote {
             label,
             broken: Arc::default(),
             lists: Arc::default(),
+            guidance_size: Arc::default(),
+            hidden: Arc::default(),
+            peer: Arc::default(),
             calls: Arc::default(),
             discovery: Arc::default(),
             execution: Arc::default(),
@@ -55,25 +61,35 @@ impl ServerHandler for Remote {
             .enable_tools()
             .enable_resources()
             .build();
-        info.instructions = Some(format!("Guidance {}", self.label));
+        let size = self.guidance_size.load(Ordering::SeqCst);
+        info.instructions = Some(if size == 0 {
+            format!("Guidance {}", self.label)
+        } else {
+            "x".repeat(size)
+        });
         info
     }
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> std::result::Result<ListToolsResult, ErrorData> {
+        let _ = self.peer.set(context.peer.clone());
         self.lists.fetch_add(1, Ordering::SeqCst);
         self.discovery.wait().await;
         if self.broken.load(Ordering::SeqCst) {
             return Err(ErrorData::internal_error("discovery failed", None));
         }
         Ok(ListToolsResult {
-            tools: vec![Tool::new(
-                "read",
-                self.label,
-                json!({"type":"object"}).as_object().unwrap().clone(),
-            )],
+            tools: if self.hidden.load(Ordering::SeqCst) {
+                vec![]
+            } else {
+                vec![Tool::new(
+                    "read",
+                    self.label,
+                    json!({"type":"object"}).as_object().unwrap().clone(),
+                )]
+            },
             ..Default::default()
         })
     }
@@ -476,115 +492,462 @@ proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(96))]
     #[test]
     fn desired_connections_policy_and_close_follow_operation_histories(commands in histories()) {
-        use proptest::prelude::*;
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(async {
-            let a = Fixture::start("a").await;
-            let b = Fixture::start("b").await;
-            let bad = Fixture::start("bad").await;
-            bad.remote.broken.store(true, Ordering::SeqCst);
-            let servers = [&a, &b];
-            let scopes = ["primary", "secondary"];
-            let hub = ReloadableMcpTools::connect(configuration(vec![]), token()).await.unwrap();
-            let mut current = [0u8; 2];
-            let mut poll = false;
-            let mut revision = 0;
-            let mut closed = false;
-            let mut list_calls = [0usize; 3];
-            let mut executions = [0usize; 2];
-            let mut previous: Vec<ToolSpec> = vec![];
-            for (step, command) in commands.into_iter().enumerate() {
-                match command {
-                    Command::Replace(next, next_poll) => {
-                        let connections = next.iter().zip(scopes).filter_map(|(&id, scope)| {
-                            if id == 0 { return None; }
+        run_histories(commands, false)?;
+    }
+    #[test]
+    fn differential_connections_follow_operation_histories(commands in histories()) {
+        run_histories(commands, true)?;
+    }
+}
+fn run_histories(
+    commands: Vec<Command>,
+    differential: bool,
+) -> proptest::test_runner::TestCaseResult {
+    use proptest::prelude::*;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let a = Fixture::start("a").await;
+        let b = Fixture::start("b").await;
+        let bad = Fixture::start("bad").await;
+        bad.remote.broken.store(true, Ordering::SeqCst);
+        let servers = [&a, &b];
+        let scopes = ["primary", "secondary"];
+        let hub = ReloadableMcpTools::connect(configuration(vec![]), token())
+            .await
+            .unwrap();
+        let mut current = [0u8; 2];
+        let mut poll = false;
+        let mut revision = 0;
+        let mut closed = false;
+        let mut list_calls = [0usize; 3];
+        let mut executions = [0usize; 2];
+        let mut previous: Vec<ToolSpec> = vec![];
+        for (step, command) in commands.into_iter().enumerate() {
+            match command {
+                Command::Replace(next, next_poll) => {
+                    let connections = next
+                        .iter()
+                        .zip(scopes)
+                        .filter_map(|(&id, scope)| {
+                            if id == 0 {
+                                return None;
+                            }
                             let mut connection = servers[usize::from(id - 1)].connection(scope);
                             if let Connection::Http { tools, .. } = &mut connection {
-                                tools.insert("read".into(), ToolPolicy::ReadOnly { poll: next_poll });
+                                tools.insert(
+                                    "read".into(),
+                                    ToolPolicy::ReadOnly { poll: next_poll },
+                                );
                             }
                             Some(connection)
-                        }).collect();
-                        let actual = hub.reload(configuration(connections), token()).await;
-                        if closed { prop_assert!(matches!(actual, Err(Error::Cancelled)), "step={}, command={:?}", step, command); }
-                        else {
+                        })
+                        .collect();
+                    let config = configuration(connections);
+                    let actual = if differential {
+                        hub.reload_changed(config, token()).await
+                    } else {
+                        hub.reload(config, token()).await
+                    };
+                    if closed {
+                        prop_assert!(
+                            matches!(actual, Err(Error::Cancelled)),
+                            "step={}, command={:?}",
+                            step,
+                            command
+                        );
+                    } else {
+                        let changed = current != next || (next != [0, 0] && poll != next_poll);
+                        if !differential || changed {
                             revision += 1;
-                            prop_assert_eq!(actual.unwrap(), revision);
-                            current = next;
-                            poll = next_poll;
-                            for id in next.into_iter().filter(|id| *id > 0) { list_calls[usize::from(id - 1)] += 1; }
                         }
+                        prop_assert_eq!(actual.unwrap(), revision);
+                        for (index, id) in next.into_iter().enumerate().filter(|(_, id)| *id > 0) {
+                            if !differential || current[index] != id || poll != next_poll {
+                                list_calls[usize::from(id - 1)] += 1;
+                            }
+                        }
+                        current = next;
+                        poll = next_poll;
                     }
-                    Command::Fail => {
-                        let actual = hub.reload(configuration(vec![a.connection("primary"), bad.connection("broken")]), token()).await;
-                        if closed { prop_assert!(matches!(actual, Err(Error::Cancelled))); }
-                        else {
-                            prop_assert!(matches!(actual, Err(Error::Adapter(_))));
+                }
+                Command::Fail => {
+                    let config =
+                        configuration(vec![a.connection("primary"), bad.connection("broken")]);
+                    let actual = if differential {
+                        hub.reload_changed(config, token()).await
+                    } else {
+                        hub.reload(config, token()).await
+                    };
+                    if closed {
+                        prop_assert!(matches!(actual, Err(Error::Cancelled)));
+                    } else {
+                        prop_assert!(matches!(actual, Err(Error::Adapter(_))));
+                        if !differential || current[0] != 1 || poll {
                             list_calls[0] += 1;
-                            list_calls[2] += 1;
                         }
+                        list_calls[2] += 1;
                     }
-                    Command::Cancel => {
-                        let cancel = token(); cancel.cancel();
-                        prop_assert!(matches!(hub.reload(b.configuration(), cancel).await, Err(Error::Cancelled)));
-                    }
-                    Command::Invalid => {
-                        prop_assert!(matches!(McpConfiguration::try_new(vec![a.connection("same"), b.connection("same")], BTreeMap::new()), Err(Error::Invalid(_))));
-                    }
-                    Command::Close => { hub.close().unwrap(); closed = true; }
-                    Command::Observe => {}
                 }
-                prop_assert_eq!(hub.revision().unwrap(), revision, "step={}, command={:?}", step, command);
-                prop_assert_eq!([a.remote.lists.load(Ordering::SeqCst), b.remote.lists.load(Ordering::SeqCst), bad.remote.lists.load(Ordering::SeqCst)], list_calls, "step={}, command={:?}", step, command);
-                if closed {
-                    prop_assert!(matches!(hub.cache_epoch(), Err(Error::Cancelled)));
-                    prop_assert!(matches!(hub.catalog().await, Err(Error::Cancelled)));
-                    prop_assert!(matches!(hub.instructions(), Err(Error::Cancelled)));
-                    let call = ToolCall::try_call("call", "primary__read", json!({})).unwrap();
-                    prop_assert!(matches!(hub.execute(&call, token()).await, Err(Error::Cancelled)));
-                    for spec in &previous { prop_assert!(matches!(hub.check_definition(spec).await, Err(Error::Cancelled))); }
-                } else {
-                    prop_assert_eq!(hub.cache_epoch().unwrap(), revision);
-                    let catalog = hub.catalog().await.unwrap();
-                    let tools: Vec<_> = catalog.iter().filter(|tool| tool.name.ends_with("__read")).collect();
-                    prop_assert_eq!(tools.len(), current.iter().filter(|id| **id > 0).count());
-                    prop_assert_eq!(catalog.len(), tools.len() + if current == [0,0] {0} else {3});
-                    let guidance = hub.instructions().unwrap();
-                    prop_assert_eq!(guidance.is_empty(), current == [0,0]);
-                    for (id, label) in [(1, "a"), (2, "b")] {
-                        prop_assert_eq!(guidance.contains(&format!("Guidance {}", label)), current.contains(&id));
-                    }
-                    prop_assert!(!guidance.contains("Guidance bad"));
-                    for spec in &previous {
-                        let same = tools.contains(&spec);
-                        let actual = hub.check_definition(spec).await;
-                        prop_assert_eq!(actual.is_ok(), same, "step={}, command={:?}", step, command);
-                        if !same { prop_assert!(matches!(actual, Err(Error::ToolDefinitionChanged))); }
-                    }
-                    for (index, scope) in scopes.into_iter().enumerate() {
-                        let name = format!("{scope}__read");
-                        let found = tools.iter().find(|spec| spec.name == name);
-                        let call = ToolCall::try_call("call", &name, json!({})).unwrap();
-                        if current[index] == 0 {
-                            prop_assert!(found.is_none());
-                            prop_assert!(hub.execute(&call, token()).await.is_err());
-                        } else {
-                            let server = usize::from(current[index] - 1);
-                            let label = if server == 0 {"a"} else {"b"};
-                            let spec = found.unwrap();
-                            prop_assert_eq!(spec.description.as_str(), label);
-                            prop_assert_eq!(&spec.policy, &ToolPolicy::ReadOnly { poll });
-                            prop_assert!(guidance.contains(&format!("Guidance {}", label)), "guidance missing");
-                            let result = hub.execute_checked(spec, &call, token()).await.unwrap();
-                            prop_assert_eq!(result.content[0]["text"].as_str(), Some(label));
-                            executions[server] += 1;
-                        }
-                    }
-                    previous = tools.into_iter().cloned().collect();
+                Command::Cancel => {
+                    let cancel = token();
+                    cancel.cancel();
+                    let actual = if differential {
+                        hub.reload_changed(b.configuration(), cancel).await
+                    } else {
+                        hub.reload(b.configuration(), cancel).await
+                    };
+                    prop_assert!(matches!(actual, Err(Error::Cancelled)));
                 }
-                prop_assert_eq!([a.remote.calls.load(Ordering::SeqCst), b.remote.calls.load(Ordering::SeqCst)], executions, "step={}, command={:?}", step, command);
+                Command::Invalid => {
+                    prop_assert!(matches!(
+                        McpConfiguration::try_new(
+                            vec![a.connection("same"), b.connection("same")],
+                            BTreeMap::new()
+                        ),
+                        Err(Error::Invalid(_))
+                    ));
+                }
+                Command::Close => {
+                    hub.close().unwrap();
+                    closed = true;
+                }
+                Command::Observe => {}
             }
-            hub.close().unwrap();
-            Ok(())
-        })?;
+            prop_assert_eq!(
+                hub.revision().unwrap(),
+                revision,
+                "step={}, command={:?}",
+                step,
+                command
+            );
+            prop_assert_eq!(
+                [
+                    a.remote.lists.load(Ordering::SeqCst),
+                    b.remote.lists.load(Ordering::SeqCst),
+                    bad.remote.lists.load(Ordering::SeqCst)
+                ],
+                list_calls,
+                "step={}, command={:?}",
+                step,
+                command
+            );
+            if closed {
+                prop_assert!(matches!(hub.cache_epoch(), Err(Error::Cancelled)));
+                prop_assert!(matches!(hub.catalog().await, Err(Error::Cancelled)));
+                prop_assert!(matches!(hub.instructions(), Err(Error::Cancelled)));
+                let call = ToolCall::try_call("call", "primary__read", json!({})).unwrap();
+                prop_assert!(matches!(
+                    hub.execute(&call, token()).await,
+                    Err(Error::Cancelled)
+                ));
+                for spec in &previous {
+                    prop_assert!(matches!(
+                        hub.check_definition(spec).await,
+                        Err(Error::Cancelled)
+                    ));
+                }
+            } else {
+                prop_assert_eq!(hub.cache_epoch().unwrap(), revision);
+                let catalog = hub.catalog().await.unwrap();
+                let tools: Vec<_> = catalog
+                    .iter()
+                    .filter(|tool| tool.name.ends_with("__read"))
+                    .collect();
+                prop_assert_eq!(tools.len(), current.iter().filter(|id| **id > 0).count());
+                prop_assert_eq!(
+                    catalog.len(),
+                    tools.len() + if current == [0, 0] { 0 } else { 3 }
+                );
+                let guidance = hub.instructions().unwrap();
+                prop_assert_eq!(guidance.is_empty(), current == [0, 0]);
+                for (id, label) in [(1, "a"), (2, "b")] {
+                    prop_assert_eq!(
+                        guidance.contains(&format!("Guidance {}", label)),
+                        current.contains(&id)
+                    );
+                }
+                prop_assert!(!guidance.contains("Guidance bad"));
+                for spec in &previous {
+                    let same = tools.contains(&spec);
+                    let actual = hub.check_definition(spec).await;
+                    prop_assert_eq!(actual.is_ok(), same, "step={}, command={:?}", step, command);
+                    if !same {
+                        prop_assert!(matches!(actual, Err(Error::ToolDefinitionChanged)));
+                    }
+                }
+                for (index, scope) in scopes.into_iter().enumerate() {
+                    let name = format!("{scope}__read");
+                    let found = tools.iter().find(|spec| spec.name == name);
+                    let call = ToolCall::try_call("call", &name, json!({})).unwrap();
+                    if current[index] == 0 {
+                        prop_assert!(found.is_none());
+                        prop_assert!(hub.execute(&call, token()).await.is_err());
+                    } else {
+                        let server = usize::from(current[index] - 1);
+                        let label = if server == 0 { "a" } else { "b" };
+                        let spec = found.unwrap();
+                        prop_assert_eq!(spec.description.as_str(), label);
+                        prop_assert_eq!(&spec.policy, &ToolPolicy::ReadOnly { poll });
+                        prop_assert!(
+                            guidance.contains(&format!("Guidance {}", label)),
+                            "guidance missing"
+                        );
+                        let result = hub.execute_checked(spec, &call, token()).await.unwrap();
+                        prop_assert_eq!(result.content[0]["text"].as_str(), Some(label));
+                        executions[server] += 1;
+                    }
+                }
+                previous = tools.into_iter().cloned().collect();
+            }
+            prop_assert_eq!(
+                [
+                    a.remote.calls.load(Ordering::SeqCst),
+                    b.remote.calls.load(Ordering::SeqCst)
+                ],
+                executions,
+                "step={}, command={:?}",
+                step,
+                command
+            );
+        }
+        hub.close().unwrap();
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn differential_noop_reorder_failure_and_inflight_removal() {
+    let a = Fixture::start("a").await;
+    let b = Fixture::start("b").await;
+    let bad = Fixture::start("bad").await;
+    bad.remote.broken.store(true, Ordering::SeqCst);
+    let hub = Arc::new(
+        ReloadableMcpTools::connect(
+            configuration(vec![a.connection("primary"), b.connection("secondary")]),
+            token(),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(
+        hub.reload_changed(
+            configuration(vec![b.connection("secondary"), a.connection("primary")]),
+            token()
+        )
+        .await
+        .unwrap(),
+        0
+    );
+    assert!(
+        hub.reload_changed(
+            configuration(vec![a.connection("primary"), bad.connection("broken")]),
+            token()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(hub.revision().unwrap(), 0);
+    assert_eq!(a.remote.lists.load(Ordering::SeqCst), 1);
+    assert_eq!(b.remote.lists.load(Ordering::SeqCst), 1);
+    a.remote.execution.hold.store(true, Ordering::SeqCst);
+    let call = {
+        let hub = hub.clone();
+        tokio::spawn(async move { read(&hub).await })
+    };
+    entered(&a.remote.execution).await;
+    assert_eq!(
+        hub.reload_changed(configuration(vec![b.connection("secondary")]), token())
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(!names(&hub).await.contains(&"primary__read".to_owned()));
+    a.remote.execution.release.notify_one();
+    assert_eq!(call.await.unwrap().content[0]["text"], "a");
+    assert_eq!(b.remote.lists.load(Ordering::SeqCst), 1);
+    let result = hub
+        .execute(
+            &ToolCall::try_call("call", "secondary__read", json!({})).unwrap(),
+            token(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.content[0]["text"], "b");
+    hub.close().unwrap();
+}
+
+#[tokio::test]
+async fn differential_preparation_cancellation_and_drop_preserve_retained_connections() {
+    let a = Fixture::start("a").await;
+    let b = Fixture::start("b").await;
+    b.remote.discovery.hold.store(true, Ordering::SeqCst);
+    let hub = Arc::new(
+        ReloadableMcpTools::connect(a.configuration(), token())
+            .await
+            .unwrap(),
+    );
+    for abort in [false, true] {
+        let cancel = token();
+        let worker = {
+            let hub = hub.clone();
+            let cancel = cancel.clone();
+            let config = configuration(vec![a.connection("primary"), b.connection("secondary")]);
+            tokio::spawn(async move { hub.reload_changed(config, cancel).await })
+        };
+        entered(&b.remote.discovery).await;
+        assert_eq!(read(&hub).await.content[0]["text"], "a");
+        if abort {
+            worker.abort();
+            assert!(worker.await.unwrap_err().is_cancelled());
+        } else {
+            cancel.cancel();
+            assert!(matches!(worker.await.unwrap(), Err(Error::Cancelled)));
+        }
+        b.remote.discovery.release.notify_waiters();
+        assert_eq!(hub.revision().unwrap(), 0);
+        assert_eq!(a.remote.lists.load(Ordering::SeqCst), 1);
+        assert_eq!(names(&hub).await.len(), 4);
     }
+    b.remote.discovery.hold.store(false, Ordering::SeqCst);
+    assert_eq!(
+        hub.reload_changed(
+            configuration(vec![a.connection("primary"), b.connection("secondary")]),
+            token()
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    assert_eq!(a.remote.lists.load(Ordering::SeqCst), 1);
+    let resource = ToolCall::try_call(
+        "r",
+        "read_mcp_resource",
+        json!({"server":"secondary","uri":"note://value"}),
+    )
+    .unwrap();
+    assert_eq!(
+        hub.execute(&resource, token()).await.unwrap().data()["contents"][0]["text"],
+        "b"
+    );
+    hub.close().unwrap();
+}
+
+#[tokio::test]
+async fn ambiguous_public_names_are_rejected_before_any_transport_io() {
+    let a = Fixture::start("a").await;
+    let mut first = a.connection("x");
+    if let Connection::Http { tools, .. } = &mut first {
+        *tools = BTreeMap::from([("b__read".into(), ToolPolicy::ReadOnly { poll: false })]);
+    }
+    assert!(matches!(
+        McpConfiguration::try_new(vec![first, a.connection("x__b")], BTreeMap::new()),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(a.remote.lists.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn differential_candidates_preserve_aggregate_instruction_limits() {
+    let mut servers = Vec::new();
+    for label in ["a", "b", "c", "d", "e", "f", "g"] {
+        let server = Fixture::start(label).await;
+        server.remote.guidance_size.store(30_000, Ordering::SeqCst);
+        servers.push(server);
+    }
+    let hub = ReloadableMcpTools::connect(configuration(vec![servers[0].connection("a")]), token())
+        .await
+        .unwrap();
+    let before = hub.instructions().unwrap();
+    let config = configuration(
+        servers
+            .iter()
+            .map(|server| server.connection(server.remote.label))
+            .collect(),
+    );
+    assert!(matches!(
+        hub.reload_changed(config, token()).await,
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(hub.revision().unwrap(), 0);
+    assert_eq!(hub.instructions().unwrap(), before);
+    assert_eq!(hub.catalog().await.unwrap().len(), 4);
+    for server in &servers {
+        assert_eq!(server.remote.lists.load(Ordering::SeqCst), 1);
+    }
+    hub.close().unwrap();
+}
+
+#[tokio::test]
+async fn differential_updates_preserve_cross_server_verification_dependencies() {
+    let a = Fixture::start("a").await;
+    let b = Fixture::start("b").await;
+    let mut mutation = b.connection("secondary");
+    if let Connection::Http { tools, .. } = &mut mutation {
+        tools.insert(
+            "read".into(),
+            ToolPolicy::Mutation {
+                approval: true,
+                verification: Verification::try_new(VerificationData {
+                    tool: "primary__read".into(),
+                    arguments: json!({}),
+                    expected: BTreeMap::from([("/value".into(), json!(1))]),
+                })
+                .unwrap(),
+            },
+        );
+    }
+    let config = configuration(vec![a.connection("primary"), mutation.clone()]);
+    let hub = ReloadableMcpTools::connect(config, token()).await.unwrap();
+    assert_eq!(hub.catalog().await.unwrap().len(), 5);
+    assert_eq!(
+        hub.reload_changed(
+            configuration(vec![mutation.clone(), a.connection("primary")]),
+            token()
+        )
+        .await
+        .unwrap(),
+        0
+    );
+    let before = hub.catalog().await.unwrap();
+    a.remote.hidden.store(true, Ordering::SeqCst);
+    // A second discovery starts only after the first candidate has been processed.
+    // This is a wire-level barrier, independent of timing or the composed view.
+    for expected in [2, 3] {
+        a.remote
+            .peer
+            .get()
+            .unwrap()
+            .notify_tool_list_changed()
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while a.remote.lists.load(Ordering::SeqCst) < expected {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(hub.catalog().await.unwrap(), before);
+    assert!(matches!(
+        hub.reload_changed(configuration(vec![mutation]), token())
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(hub.revision().unwrap(), 0);
+    assert_eq!(hub.catalog().await.unwrap().len(), 5);
+    assert_eq!(a.remote.lists.load(Ordering::SeqCst), 3);
+    assert_eq!(b.remote.lists.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        hub.reload_changed(a.configuration(), token())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(hub.catalog().await.unwrap().len(), 3);
+    hub.close().unwrap();
 }

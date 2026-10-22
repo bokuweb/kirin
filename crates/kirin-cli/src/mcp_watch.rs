@@ -77,7 +77,10 @@ impl Monitor {
         if loaded.key == self.applied {
             return Ok(Scan::Unchanged);
         }
-        let revision = self.tools.reload(loaded.mcp, cancel.clone()).await?;
+        let revision = self
+            .tools
+            .reload_changed(loaded.mcp, cancel.clone())
+            .await?;
         // Cache only successful publication. Identical failed bytes must retry
         // when a server becomes available without another file write.
         self.applied = loaded.key;

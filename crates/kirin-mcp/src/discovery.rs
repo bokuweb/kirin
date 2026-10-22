@@ -10,12 +10,13 @@ use std::{
 pub(super) struct Catalog {
     pub(super) state: RwLock<State>,
     sync: tokio::sync::Mutex<()>,
+    topology_member: bool,
 }
 #[derive(Clone)]
 pub(super) struct PublishedServer {
     pub(super) name: String,
     pub(super) endpoint: super::lifecycle::Endpoint,
-    instructions: String,
+    pub(super) instructions: String,
 }
 #[derive(Default)]
 pub(super) struct State {
@@ -41,6 +42,13 @@ impl State {
     }
 }
 impl Catalog {
+    pub(super) fn topology_member() -> Self {
+        Self {
+            topology_member: true,
+            ..Self::default()
+        }
+    }
+
     pub(super) async fn synchronize(
         &self,
         prefix: &str,
@@ -121,8 +129,15 @@ impl Catalog {
         }
         // Retain exactly the canonical definitions published to model callers.
         // Otherwise normalization (for example required: []) looks like a change.
-        let canonical =
-            canonical_catalog(proposed.values().map(|route| route.spec.clone()).collect())?;
+        let definitions = proposed.values().map(|route| route.spec.clone());
+        let canonical = if self.topology_member {
+            // The owning generation checks references across all server members.
+            definitions
+                .map(canonical_tool_definition)
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            canonical_catalog(definitions.collect())?
+        };
         for spec in canonical {
             let route = proposed.get_mut(&spec.name).ok_or(Error::Integrity)?;
             route.spec = spec;

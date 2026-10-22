@@ -100,7 +100,7 @@ async fn configure(initial: Vec<Connection>, replacement: Vec<Connection>) -> Re
 namespace-specific recovery overrides in its second argument. Its fields are
 private; bearer environment values are captured at admission. Construct a new
 configuration to pick up changed credentials.
-Every reload opens a complete replacement set, including unchanged entries, while
+`reload` opens a complete replacement set, including unchanged entries, while
 the current set remains usable. All initial handshakes and discovery must succeed
 before publication. Failure, cancellation or dropping a pending reload preserves
 the current configuration and revision. Concurrent reloads serialize; successful
@@ -111,7 +111,19 @@ use the replacement. The published revision also scopes engine read caches, even
 when the tool definitions are unchanged. Retired hubs begin transport teardown
 when their final operation releases them. `close()` permanently stops new operations
 and reloads; it allows accepted calls to finish and does not await transport teardown.
-The CLI can own a configuration observer through `--watch-mcp`, described below.
+Use `reload_changed(configuration, cancel)` for atomic per-server differential
+updates. Entries with identical admitted transports, captured credentials,
+allowlists and recovery policies keep their connections and supervisors. Only
+added or changed entries perform initialization/discovery. Removal retires the
+old entry after its generation's operations finish. An identical set, including
+reordered entries or explicit default recovery settings, preserves the revision
+and cache epoch. Failed or cancelled preparation preserves the complete prior set.
+An unchanged unavailable entry keeps its existing recovery state; use `reload`
+to explicitly replace it. Both update methods share the same publication queue.
+Cross-server mutation verification is validated against the composed catalog.
+A list-change notification that would break those references preserves the last
+valid composed view. The CLI uses differential updates through `--watch-mcp`,
+described below.
 
 The engine refreshes tools and literal adapter guidance before each model step and
 invalidates read caches when the catalog changes. MCP dispatch compares the complete
@@ -261,15 +273,17 @@ file path, so atomic file replacement and removal/recreation are supported.
 Use atomic replacement to avoid exposing intermediate valid configurations.
 Malformed, missing, oversized or invalid configuration and failed MCP discovery
 retain the last published set. Failed bytes are retried without another file edit,
-so a temporarily unavailable server can recover. A successful change replaces the
-whole connection set, including unchanged servers, and invalidates read caches.
+so a temporarily unavailable server can recover. Changed or added entries are
+prepared before one atomic publication; unchanged connections remain open.
+Effective topology/policy changes invalidate read caches. Reordering the server
+array or explicitly stating default recovery policies preserves the cache epoch.
 Accepted calls keep their original connections. One snapshot is prepared at a time;
 changes made during discovery are sampled on a subsequent poll.
 Dropping the command's observer cancels pending discovery and prevents late
 publication. Status and failure/recovery transitions go only to stderr, without
 configuration content; repeated failures remain quiet until state changes.
-Startup still waits for all initially configured servers. Background startup and
-per-server differential replacement remain open.
+Startup still waits for all initially configured servers. Background startup
+remains open.
 
 ## Skills
 
@@ -478,8 +492,9 @@ Other properties check pair-preserving compaction and validated constructor/JSON
 equivalence. Use
 `PROPTEST_CASES` / `PROPTEST_RNG_SEED` to extend or reproduce property runs; retain any
 generated regression seeds when fixing a discovered failure.
-MCP configuration PBT generates 96 histories of 1–31 replacements, failed
-preparations, cancellations, invalid configurations, closure and observation
+MCP configuration PBT generates 96 histories per update mode (full and
+differential), each with 1–31 replacements, failed preparations, cancellations,
+invalid configurations, closure and observation
 against real HTTP servers. An independent desired-connection model checks complete
 catalogs, policies, guidance, stale definitions, revisions and exact wire counts
 after each command. Controlled interleavings separately cover in-flight tool and

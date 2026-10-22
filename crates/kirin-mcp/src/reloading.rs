@@ -1,5 +1,5 @@
-//! Explicit whole-configuration replacement with operation-scoped generations.
-use super::{Connection, McpTools, ReconnectPolicy, connection::ConnectionSpec};
+//! Atomic full and differential configuration replacement.
+use super::{Connection, ReconnectPolicy, connection::ConnectionSpec, generation::Generation};
 use async_trait::async_trait;
 use kirin_core::{Error, Result, ToolCall, ToolResult, ToolSpec, Toolbox};
 use std::{
@@ -52,7 +52,7 @@ impl McpConfiguration {
 
 struct State {
     revision: u64,
-    current: Option<Arc<McpTools>>,
+    current: Option<Arc<Generation>>,
 }
 
 /// Share as an `Arc<dyn Toolbox>` with an engine while the host explicitly
@@ -71,7 +71,7 @@ impl ReloadableMcpTools {
         cancel: CancellationToken,
     ) -> Result<Self> {
         let closed = CancellationToken::new();
-        let hub = Self::prepare(configuration, &cancel, &closed).await?;
+        let hub = Self::prepare(configuration, None, &cancel, &closed).await?;
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -93,19 +93,52 @@ impl ReloadableMcpTools {
         configuration: McpConfiguration,
         cancel: CancellationToken,
     ) -> Result<u64> {
+        self.replace(configuration, cancel, false).await
+    }
+    /// Atomically apply only changed or added entries. Equality includes the
+    /// admitted transport, captured credentials, allowlist and recovery policy.
+    /// Unchanged entries retain their supervisors, including recovery state.
+    /// An identical set (regardless of order) preserves the revision/cache epoch.
+    /// Removed entries retire after operations using their generation finish.
+    pub async fn reload_changed(
+        &self,
+        configuration: McpConfiguration,
+        cancel: CancellationToken,
+    ) -> Result<u64> {
+        self.replace(configuration, cancel, true).await
+    }
+    async fn replace(
+        &self,
+        configuration: McpConfiguration,
+        cancel: CancellationToken,
+        differential: bool,
+    ) -> Result<u64> {
         let _gate = tokio::select! { biased;
             _ = self.closed.cancelled() => return Err(Error::Cancelled),
             _ = cancel.cancelled() => return Err(Error::Cancelled),
             guard = self.reload.lock() => guard,
         };
-        let revision = {
+        let (revision, current) = {
             let state = self.state.read().map_err(|_| Error::Integrity)?;
-            if state.current.is_none() {
-                return Err(Error::Cancelled);
+            let current = state.current.clone().ok_or(Error::Cancelled)?;
+            if differential && current.matches(&configuration) {
+                if cancel.is_cancelled() || self.closed.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                return Ok(state.revision);
             }
-            state.revision.checked_add(1).ok_or(Error::Integrity)?
+            (
+                state.revision.checked_add(1).ok_or(Error::Integrity)?,
+                current,
+            )
         };
-        let hub = Self::prepare(configuration, &cancel, &self.closed).await?;
+        let hub = Self::prepare(
+            configuration,
+            differential.then_some(current.as_ref()),
+            &cancel,
+            &self.closed,
+        )
+        .await?;
         let previous = {
             let mut state = self.state.write().map_err(|_| Error::Integrity)?;
             if cancel.is_cancelled() || self.closed.is_cancelled() || state.current.is_none() {
@@ -136,7 +169,7 @@ impl ReloadableMcpTools {
         drop(previous);
         Ok(())
     }
-    fn snapshot(&self) -> Result<Arc<McpTools>> {
+    fn snapshot(&self) -> Result<Arc<Generation>> {
         self.state
             .read()
             .map_err(|_| Error::Integrity)?
@@ -146,13 +179,14 @@ impl ReloadableMcpTools {
     }
     async fn prepare(
         configuration: McpConfiguration,
+        previous: Option<&Generation>,
         cancel: &CancellationToken,
         closed: &CancellationToken,
-    ) -> Result<McpTools> {
+    ) -> Result<Generation> {
         tokio::select! { biased;
             _ = closed.cancelled() => Err(Error::Cancelled),
             _ = cancel.cancelled() => Err(Error::Cancelled),
-            result = McpTools::connect_configuration(configuration) => result,
+            result = Generation::prepare(configuration, previous) => result,
         }
     }
 }
@@ -164,13 +198,15 @@ impl Toolbox for ReloadableMcpTools {
         Ok(state.revision)
     }
     fn instructions(&self) -> Result<String> {
-        self.snapshot()?.instructions()
+        self.snapshot()?.view()?.instructions()
     }
     async fn catalog(&self) -> Result<Vec<ToolSpec>> {
-        self.snapshot()?.catalog().await
+        let generation = self.snapshot()?;
+        generation.view()?.catalog().await
     }
     async fn check_definition(&self, expected: &ToolSpec) -> Result<()> {
-        self.snapshot()?.check_definition(expected).await
+        let generation = self.snapshot()?;
+        generation.view()?.check_definition(expected).await
     }
     async fn execute_checked(
         &self,
@@ -178,11 +214,14 @@ impl Toolbox for ReloadableMcpTools {
         call: &ToolCall,
         cancel: CancellationToken,
     ) -> Result<ToolResult> {
-        self.snapshot()?
+        let generation = self.snapshot()?;
+        generation
+            .view()?
             .execute_checked(expected, call, cancel)
             .await
     }
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
-        self.snapshot()?.execute(call, cancel).await
+        let generation = self.snapshot()?;
+        generation.view()?.execute(call, cancel).await
     }
 }

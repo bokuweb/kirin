@@ -1,6 +1,7 @@
 //! Official MCP SDK adapter with allowlisted tools and scoped resource access.
 mod connection;
 mod discovery;
+mod generation;
 mod http;
 mod identity;
 mod lifecycle;
@@ -87,7 +88,16 @@ impl McpTools {
     }
     /// Open a complete, previously admitted configuration.
     pub async fn connect_configuration(configuration: McpConfiguration) -> Result<Self> {
+        Self::connect_admitted(configuration, false).await
+    }
+    async fn connect_admitted(
+        configuration: McpConfiguration,
+        topology_member: bool,
+    ) -> Result<Self> {
         let mut hub = Self::default();
+        if topology_member {
+            hub.catalog = std::sync::Arc::new(discovery::Catalog::topology_member());
+        }
         for (specification, policy) in configuration.connections {
             let opened = match specification.open().await {
                 Ok(value) => value,

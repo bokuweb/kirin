@@ -685,3 +685,87 @@ async fn disabled_reconnect_preserves_failing_tools_and_close_cancels_backoff() 
         "closed supervisor reconnected"
     );
 }
+
+#[tokio::test]
+async fn differential_topology_isolates_withdrawal_and_retains_live_supervisors() {
+    use kirin_mcp::{McpConfiguration, ReloadableMcpTools};
+    let failed = Fixture::start().await;
+    let retained = Fixture::start().await;
+    let policy = ReconnectPolicy::try_new(true, 10, 20, 1).unwrap();
+    let configuration = || {
+        McpConfiguration::try_new(
+            vec![failed.named_connection("failed"), retained.connection()],
+            BTreeMap::from([("failed".into(), policy.clone())]),
+        )
+        .unwrap()
+    };
+    let hub = ReloadableMcpTools::connect(configuration(), CancellationToken::new())
+        .await
+        .unwrap();
+    failed.reject.store(true, Ordering::SeqCst);
+    failed.disconnect().await;
+    assert!(
+        hub.execute(&call("failed__read"), CancellationToken::new())
+            .await
+            .is_err()
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while hub
+            .catalog()
+            .await
+            .unwrap()
+            .iter()
+            .any(|spec| spec.name.starts_with("failed__"))
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(hub.catalog().await.unwrap().len(), 5);
+    assert_eq!(
+        hub.reload_changed(configuration(), CancellationToken::new())
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        hub.reload_changed(
+            McpConfiguration::try_new(vec![retained.connection()], BTreeMap::new()).unwrap(),
+            CancellationToken::new()
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    assert_eq!(retained.generations.load(Ordering::SeqCst), 1);
+    retained.disconnect().await;
+    assert!(
+        hub.execute(&call("server__read"), CancellationToken::new())
+            .await
+            .is_err()
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if hub
+                .catalog()
+                .await
+                .unwrap()
+                .iter()
+                .any(|spec| spec.description == "generation-2")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let result = hub
+        .execute(&call("server__read"), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.data()["value"], 2);
+    assert_eq!(hub.revision().unwrap(), 1);
+    hub.close().unwrap();
+}

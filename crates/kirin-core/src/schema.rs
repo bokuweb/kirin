@@ -64,37 +64,27 @@ fn canonical_schema(schema: &mut Value) -> Result<()> {
     }
     Ok(())
 }
-pub fn canonical_catalog(mut tools: Vec<ToolSpec>) -> Result<Vec<ToolSpec>> {
-    let mut names = BTreeSet::new();
-    for instance in &mut tools {
-        let mut tool = instance.to_data();
-        if !valid_tool_name(&tool.name)
-            || !names.insert(tool.name.clone())
-            || !tool.input_schema.is_object()
-            || tool.input_schema.get("type").is_some_and(|v| v != "object")
-        {
-            return Err(Error::Invalid("tool catalog".into()));
-        }
-        canonical_schema(&mut tool.input_schema)?;
-        jsonschema::validator_for(&tool.input_schema)
-            .map_err(|_| Error::Invalid(format!("schema: {}", tool.name)))?;
-        if let Some(output) = &mut tool.output_schema {
-            canonical_schema(output)?;
-            jsonschema::validator_for(output)
-                .map_err(|_| Error::Invalid("output schema".into()))?;
-        }
-        if let ToolPolicy::Mutation { verification, .. } = &tool.policy
-            && (verification.expected.is_empty()
-                || !verification.arguments.is_object()
-                || verification
-                    .expected
-                    .keys()
-                    .any(|p| !p.is_empty() && !p.starts_with('/')))
-        {
-            return Err(Error::Invalid("mutation verification".into()));
-        }
-        *instance = ToolSpec::try_new(tool)?;
+/// Normalize one validated definition without resolving references to other tools.
+/// Use `canonical_catalog` when admitting a complete catalog.
+pub fn canonical_tool_definition(instance: ToolSpec) -> Result<ToolSpec> {
+    let mut tool = instance.to_data();
+    canonical_schema(&mut tool.input_schema)?;
+    if let Some(output) = &mut tool.output_schema {
+        canonical_schema(output)?;
     }
+    ToolSpec::try_new(tool)
+}
+pub fn canonical_catalog(tools: Vec<ToolSpec>) -> Result<Vec<ToolSpec>> {
+    let mut names = BTreeSet::new();
+    let mut tools = tools
+        .into_iter()
+        .map(|tool| {
+            if !names.insert(tool.name.clone()) {
+                return Err(Error::Invalid("tool catalog".into()));
+            }
+            canonical_tool_definition(tool)
+        })
+        .collect::<Result<Vec<_>>>()?;
     tools.sort_by(|a, b| a.name.cmp(&b.name));
     for tool in &tools {
         if let ToolPolicy::Mutation { verification, .. } = &tool.policy
