@@ -16,18 +16,18 @@ The inventory below is incomplete until the remaining subsystem review is done.
 
 | Area | Current evidence | Remaining acceptance work |
 | --- | --- | --- |
-| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit tool allowlist and schema/policy validation | Catalog notifications, reconnect/reload, current-schema dispatch and removed-tool behavior; reconnection must never replay a mutation |
+| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch | Reconnect/configuration reload and shared cross-implementation scenarios; reconnection must never replay a mutation; stable normalized names for arbitrary remote identities |
 | MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection | Shared cross-implementation scenarios; resource and template pagination boundary coverage; transport disconnect scenarios |
-| MCP pagination and freshness | Omitted cursor collects pages; explicit cursor returns one page unchanged; cycle detection, 64-page/2048-item/2 MB limits; raw SDK requests avoid stale fallback; wire regression for failed refresh | Generated pagination histories, server list-change and reconnect coverage |
-| MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach and engine constructor validation | Reload and multi-scope instruction visibility conformance |
-| MCP lifecycle and cancellation | In-flight resource cancellation reaches server; existing execution timeout and cancellation guards | Recovery policy, notifications and interactive protocol outcomes; no blanket claim of support for every MCP extension |
+| MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; malformed pages never publish a partial generation | Generated pagination graphs and reconnect coverage; shared cross-implementation scenarios |
+| MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh | Connection reload and multi-scope instruction visibility conformance |
+| MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; existing execution timeout/cancellation guards | Recovery policy, reconnect disposal and interactive protocol outcomes; no blanket claim of support for every MCP extension |
 | Skills discovery/loading | Local `SKILL.md`, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics | Shared conformance, cwd-aware async provider lookups and completed collection caching |
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests | Shared cross-implementation conformance; human command surfaces; scoped provider ownership has validation and deterministic interleaving coverage |
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT | Filesystem watchers, richer provider diagnostics and cancellation; flat files and default discovery roots; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package | Human `/name` invocation, portable path substitutions, arguments and helper script execution through approved adapters |
 | Skill distribution | Host supplies local roots; embedded skills and arbitrary provider/source registration APIs | Shipped remote provider adapters, installation/update/removal, provenance and trust controls; Hermes installation mechanisms still need a detailed comparison |
 | Models | Chat Completions text/function adapter and local HTTP wire tests | Streaming events, rich content, additional provider protocols, token accounting and cancellation conformance |
-| Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets | Dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
+| Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, independent stateful property tests and concurrent writers | Query/export/branching and reference session lifecycle scenarios not yet audited |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI, authenticated HTTP runtime, MCP server and disconnect-safe ownership tests | Streaming SDK/event APIs, ACP, interactive terminal and connection lifecycle comparison |
@@ -36,8 +36,18 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
 | Memory and observability | Checkpoint state and event sink | Memory providers, telemetry, observer hooks and debugging/export surfaces not yet audited |
 
-The next implementation focus is MCP dynamic catalogs and recovery, alongside
+The next implementation focus is MCP reconnection, configuration reload and stable names, alongside
 async/cwd-aware skill lookup and discovery caching. Broader subsystem comparison remains open.
+
+The MCP generation property executes 96 histories of 1–63 commands against two real
+duplex servers. Commands advertise a version, remove tools, fail a later discovery
+page, introduce duplicates/invalid schemas, refresh, retain an older definition and
+invoke it. An independent version-number model checks the complete visible tool set
+and per-server wire execution counts after every command, including rejected/no-op
+updates. The saved regression seed catches spurious stale-definition rejection from
+comparing canonical published schemas against unnormalized stored routes. Controlled
+interleavings separately check serialized refresh and shutdown with queued work;
+the sequential property does not establish concurrent correctness by itself.
 
 ## Behavioral references
 

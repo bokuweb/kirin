@@ -19,6 +19,22 @@ and 2 MB per result; the host's tool-result budget can impose a lower limit.
 Server instructions are literal, labeled guidance subordinate to host policy,
 limited to 32,768 UTF-8 bytes including attribution per server and 190 KB combined.
 
+MCP tool discovery fetches a fresh, bounded set of pages before publishing it.
+`McpTools::connect` processes tool-list change notifications automatically;
+`refresh(server)` also supports explicit refresh, including clients supplied through
+`attach`. Attached clients retain their caller-owned notification handler.
+A failed fetch, invalid schema, name collision or broken verification dependency
+preserves the complete previous generation. A server without the tools capability
+connects with an empty tool set. Remote tools still require explicit host policies.
+Automatic reconnection and configuration reload remain work in progress.
+
+The engine refreshes tools and literal adapter guidance before each model step and
+invalidates read caches when the catalog changes. MCP dispatch compares the complete
+canonical definition, including schemas and policy, while selecting its route.
+A changed or removed definition returns `TOOL_DEFINITION_CHANGED` without sending
+the request; the model must request a new call. Dynamic `Toolbox` implementations
+must override `execute_checked` to provide the same atomic selection guarantee.
+
 The [comparison ledger](docs/parity.md) records implemented behavior and remaining
 work against the reference harnesses. Complete feature parity is not yet verified.
 

@@ -78,6 +78,9 @@ pub enum Error {
     Transient,
     #[error("cancelled")]
     Cancelled,
+    /// The adapter guarantees no request was dispatched under the stale definition.
+    #[error("tool definition changed before dispatch")]
+    ToolDefinitionChanged,
 }
 pub type Result<T> = std::result::Result<T, Error>;
 pub fn digest(bytes: impl AsRef<[u8]>) -> String {
@@ -507,6 +510,33 @@ pub trait Toolbox: Send + Sync {
         Ok(String::new())
     }
     async fn catalog(&self) -> Result<Vec<ToolSpec>>;
+    /// Check the full definition, including policy, before using cached/local results.
+    async fn check_definition(&self, expected: &ToolSpec) -> Result<()> {
+        let catalog = crate::canonical_catalog(self.catalog().await?)?;
+        let current = catalog
+            .iter()
+            .find(|tool| tool.name == expected.name)
+            .ok_or(Error::ToolDefinitionChanged)?;
+        if serde_json::to_value(current)? != serde_json::to_value(expected)? {
+            return Err(Error::ToolDefinitionChanged);
+        }
+        Ok(())
+    }
+    /// Dynamic adapters must override this to select a route and check its definition
+    /// atomically. `ToolDefinitionChanged` guarantees that dispatch did not occur.
+    async fn execute_checked(
+        &self,
+        expected: &ToolSpec,
+        call: &ToolCall,
+        cancel: CancellationToken,
+    ) -> Result<ToolResult> {
+        if expected.name != call.name {
+            return Err(Error::ToolDefinitionChanged);
+        }
+        crate::validate_arguments(expected, &call.arguments)?;
+        self.check_definition(expected).await?;
+        self.execute(call, cancel).await
+    }
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult>;
 }
 pub trait SessionLease: Send + Sync {}

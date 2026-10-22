@@ -20,4 +20,5 @@ reqwest.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+proptest.workspace = true
 rmcp = { workspace = true, features = ["transport-streamable-http-server"] }

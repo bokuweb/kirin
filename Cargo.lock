@@ -1172,6 +1172,7 @@ dependencies = [
  "async-trait",
  "axum",
  "kirin-core",
+ "proptest",
  "reqwest",
  "rmcp",
  "serde",

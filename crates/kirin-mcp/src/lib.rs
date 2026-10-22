@@ -1,4 +1,6 @@
 //! Official MCP SDK adapter with allowlisted tools and scoped resource access.
+mod discovery;
+mod lifecycle;
 mod resources;
 use async_trait::async_trait;
 use kirin_core::*;
@@ -11,7 +13,7 @@ use rmcp::{
         streamable_http_client::StreamableHttpClientTransportConfig,
     },
 };
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 #[derive(serde::Deserialize, serde::Serialize, Clone)]
@@ -34,16 +36,21 @@ pub enum Connection {
         tools: BTreeMap<String, ToolPolicy>,
     },
 }
+#[derive(Clone)]
 struct Route {
     connection: usize,
     remote: String,
     spec: ToolSpec,
 }
+struct Server {
+    connection: usize,
+    policies: BTreeMap<String, ToolPolicy>,
+}
 #[derive(Default)]
 pub struct McpTools {
-    clients: Vec<RunningService<RoleClient, ()>>,
-    routes: BTreeMap<String, Route>,
-    servers: BTreeMap<String, usize>,
+    clients: Vec<lifecycle::Client>,
+    catalog: Arc<discovery::Catalog>,
+    servers: BTreeMap<String, Server>,
     instructions: BTreeMap<String, String>,
 }
 impl McpTools {
@@ -56,6 +63,7 @@ impl McpTools {
             if !valid_tool_name(prefix) || prefix.len() > 32 {
                 return Err(Error::Invalid("MCP namespace".into()));
             }
+            let (handler, changes) = lifecycle::CatalogClient::new();
             let (name, tools, client) = match connection {
                 Connection::Stdio {
                     name,
@@ -71,10 +79,11 @@ impl McpTools {
                     cmd.args(args).env_clear().envs(env).kill_on_drop(true);
                     let transport = TokioChildProcess::new(cmd)
                         .map_err(|_| Error::Adapter("MCP process launch failed".into()))?;
-                    let client = tokio::time::timeout(Duration::from_secs(15), ().serve(transport))
-                        .await
-                        .map_err(|_| Error::Transient)?
-                        .map_err(|_| Error::Adapter("MCP initialize failed".into()))?;
+                    let client =
+                        tokio::time::timeout(Duration::from_secs(15), handler.serve(transport))
+                            .await
+                            .map_err(|_| Error::Transient)?
+                            .map_err(|_| Error::Adapter("MCP initialize failed".into()))?;
                     (name, tools, client)
                 }
                 Connection::Http {
@@ -106,22 +115,35 @@ impl McpTools {
                         .build()
                         .map_err(|_| Error::Adapter("HTTP client".into()))?;
                     let transport = StreamableHttpClientTransport::with_client(http, config);
-                    let client = tokio::time::timeout(Duration::from_secs(15), ().serve(transport))
-                        .await
-                        .map_err(|_| Error::Transient)?
-                        .map_err(|_| Error::Adapter("MCP initialize failed".into()))?;
+                    let client =
+                        tokio::time::timeout(Duration::from_secs(15), handler.serve(transport))
+                            .await
+                            .map_err(|_| Error::Transient)?
+                            .map_err(|_| Error::Adapter("MCP initialize failed".into()))?;
                     (name, tools, client)
                 }
             };
-            hub.attach(&name, client, tools).await?;
+            hub.attach_client(&name, client, tools, Some(changes))
+                .await?;
         }
         Ok(hub)
     }
-    pub async fn attach(
+    /// Attach a caller-owned service without replacing its notification handler.
+    /// Call `refresh` when that handler observes a tool-list change.
+    pub async fn attach<S: rmcp::Service<RoleClient> + Send + Sync + 'static>(
         &mut self,
         prefix: &str,
-        client: RunningService<RoleClient, ()>,
+        client: RunningService<RoleClient, S>,
         policies: BTreeMap<String, ToolPolicy>,
+    ) -> Result<()> {
+        self.attach_client(prefix, client, policies, None).await
+    }
+    async fn attach_client<S: rmcp::Service<RoleClient> + Send + Sync + 'static>(
+        &mut self,
+        prefix: &str,
+        client: RunningService<RoleClient, S>,
+        policies: BTreeMap<String, ToolPolicy>,
+        changes: Option<tokio::sync::watch::Receiver<()>>,
     ) -> Result<()> {
         if !valid_tool_name(prefix) || prefix.len() > 32 || self.servers.contains_key(prefix) {
             return Err(Error::Invalid("MCP namespace".into()));
@@ -148,66 +170,48 @@ impl McpTools {
         {
             return Err(Error::Invalid("MCP instructions too large".into()));
         }
-        let advertised = if policies.is_empty() {
-            Vec::new()
-        } else {
-            tokio::time::timeout(Duration::from_secs(10), client.list_all_tools())
-                .await
-                .map_err(|_| Error::Transient)?
-                .map_err(|_| Error::Adapter("MCP catalog failed".into()))?
-        };
-        if advertised.len() > 2048 {
-            return Err(Error::Invalid("MCP catalog too large".into()));
-        }
-        let mut routes = BTreeMap::new();
-        for (remote, policy) in policies {
-            let tool = advertised
-                .iter()
-                .find(|t| t.name == remote)
-                .ok_or_else(|| {
-                    Error::Invalid(format!("configured MCP tool missing: {prefix}__{remote}"))
-                })?;
-            let name = format!("{prefix}__{remote}");
-            if !valid_tool_name(&name) || self.routes.contains_key(&name) {
-                return Err(Error::Invalid("MCP tool name collision".into()));
-            }
-            let spec = ToolSpec::try_new(ToolSpecData {
-                name: name.clone(),
-                description: tool.description.as_deref().unwrap_or_default().into(),
-                input_schema: serde_json::to_value(&tool.input_schema)?,
-                output_schema: tool
-                    .output_schema
-                    .as_ref()
-                    .map(serde_json::to_value)
-                    .transpose()?,
-                policy,
-                local: false,
-            })?;
-            routes.insert(
-                name,
-                Route {
-                    connection: self.clients.len(),
-                    remote,
-                    spec,
-                },
-            );
-        }
-        canonical_catalog(
-            self.routes
-                .values()
-                .chain(routes.values())
-                .map(|route| route.spec.clone())
-                .collect(),
-        )?;
-        self.routes.extend(routes);
-        self.servers.insert(prefix.into(), self.clients.len());
+        let index = self.clients.len();
+        self.catalog
+            .synchronize(prefix, index, client.peer(), &policies, true)
+            .await?;
+        let managed = lifecycle::Client::new(
+            client,
+            changes,
+            prefix.to_owned(),
+            index,
+            policies.clone(),
+            self.catalog.clone(),
+        );
+        self.servers.insert(
+            prefix.into(),
+            Server {
+                connection: index,
+                policies,
+            },
+        );
         self.instructions = proposed_instructions;
-        self.clients.push(client);
+        self.clients.push(managed);
         Ok(())
+    }
+    /// Atomically replace one server's tools. Failure preserves its last good generation.
+    pub async fn refresh(&self, server: &str) -> Result<()> {
+        let entry = self
+            .servers
+            .get(server)
+            .ok_or_else(|| Error::Invalid("unknown MCP server".into()))?;
+        self.catalog
+            .synchronize(
+                server,
+                entry.connection,
+                self.clients[entry.connection].peer(),
+                &entry.policies,
+                false,
+            )
+            .await
     }
     pub async fn close(self) {
         for client in self.clients {
-            let _ = client.cancel().await;
+            client.close().await;
         }
     }
 }
@@ -229,20 +233,85 @@ impl Toolbox for McpTools {
         ))
     }
     async fn catalog(&self) -> Result<Vec<ToolSpec>> {
-        let mut catalog: Vec<_> = self.routes.values().map(|r| r.spec.clone()).collect();
+        let mut catalog: Vec<_> = self
+            .catalog
+            .routes
+            .read()
+            .map_err(|_| Error::Integrity)?
+            .values()
+            .map(|r| r.spec.clone())
+            .collect();
         if !self.servers.is_empty() {
             catalog.extend(resources::catalog()?);
         }
         canonical_catalog(catalog)
+    }
+    async fn check_definition(&self, expected: &ToolSpec) -> Result<()> {
+        if resources::is_resource_tool(&expected.name) {
+            let current = self
+                .catalog()
+                .await?
+                .into_iter()
+                .find(|spec| spec.name == expected.name)
+                .ok_or(Error::ToolDefinitionChanged)?;
+            if serde_json::to_value(current)? != serde_json::to_value(expected)? {
+                return Err(Error::ToolDefinitionChanged);
+            }
+        } else {
+            self.checked_route(expected)?;
+        }
+        Ok(())
+    }
+    async fn execute_checked(
+        &self,
+        expected: &ToolSpec,
+        call: &ToolCall,
+        cancel: CancellationToken,
+    ) -> Result<ToolResult> {
+        if expected.name != call.name {
+            return Err(Error::ToolDefinitionChanged);
+        }
+        if resources::is_resource_tool(&call.name) {
+            self.check_definition(expected).await?;
+            return self.execute_resource(call, cancel).await;
+        }
+        // Clone the route and compare the complete definition under the same lock.
+        // Once selected it is an in-flight call; a later sync cannot retarget it.
+        let route = self.checked_route(expected)?;
+        self.execute_route(route, call, cancel).await
     }
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
         if resources::is_resource_tool(&call.name) {
             return self.execute_resource(call, cancel).await;
         }
         let route = self
+            .catalog
             .routes
+            .read()
+            .map_err(|_| Error::Integrity)?
             .get(&call.name)
+            .cloned()
             .ok_or_else(|| Error::Invalid("MCP tool not allowed".into()))?;
+        self.execute_route(route, call, cancel).await
+    }
+}
+impl McpTools {
+    fn checked_route(&self, expected: &ToolSpec) -> Result<Route> {
+        let routes = self.catalog.routes.read().map_err(|_| Error::Integrity)?;
+        let route = routes
+            .get(&expected.name)
+            .ok_or(Error::ToolDefinitionChanged)?;
+        if serde_json::to_value(&route.spec)? != serde_json::to_value(expected)? {
+            return Err(Error::ToolDefinitionChanged);
+        }
+        Ok(route.clone())
+    }
+    async fn execute_route(
+        &self,
+        route: Route,
+        call: &ToolCall,
+        cancel: CancellationToken,
+    ) -> Result<ToolResult> {
         validate_arguments(&route.spec, &call.arguments)?;
         let params = CallToolRequestParams::new(route.remote.clone()).with_arguments(
             call.arguments
@@ -250,7 +319,7 @@ impl Toolbox for McpTools {
                 .ok_or_else(|| Error::Invalid("MCP arguments".into()))?
                 .clone(),
         );
-        let result = tokio::select! {biased;_=cancel.cancelled()=>return Err(Error::Cancelled),r=tokio::time::timeout(Duration::from_secs(60),self.clients[route.connection].call_tool(params))=>r.map_err(|_|Error::Transient)?.map_err(|_|Error::Adapter("MCP call failed".into()))?};
+        let result = tokio::select! {biased;_=cancel.cancelled()=>return Err(Error::Cancelled),r=tokio::time::timeout(Duration::from_secs(60),self.clients[route.connection].peer().call_tool(params))=>r.map_err(|_|Error::Transient)?.map_err(|_|Error::Adapter("MCP call failed".into()))?};
         let result: ToolResult = serde_json::from_value(serde_json::to_value(result)?)?;
         validate_output(&route.spec, &result)?;
         Ok(result)

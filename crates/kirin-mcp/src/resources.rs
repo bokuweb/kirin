@@ -72,7 +72,7 @@ impl McpTools {
                 return Err(Error::Invalid("MCP resource argument too large".into()));
             }
         }
-        let future = self.resource_result(*index, call);
+        let future = self.resource_result(index.connection, call);
         let data = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(Error::Cancelled),
@@ -93,7 +93,7 @@ impl McpTools {
     }
 
     async fn resource_result(&self, index: usize, call: &ToolCall) -> Result<Value> {
-        let client = &self.clients[index];
+        let client = self.clients[index].peer();
         let mut cursor = call
             .arguments
             .get("cursor")
@@ -194,7 +194,7 @@ impl Drop for RequestGuard {
                     Duration::from_secs(1),
                     peer.notify_cancelled(CancelledNotificationParam::new(
                         Some(id),
-                        Some("resource request cancelled".into()),
+                        Some("MCP request cancelled".into()),
                     )),
                 )
                 .await;
@@ -202,18 +202,21 @@ impl Drop for RequestGuard {
         }
     }
 }
-async fn fresh_request(peer: &Peer<RoleClient>, request: ClientRequest) -> Result<ServerResult> {
+pub(super) async fn fresh_request(
+    peer: &Peer<RoleClient>,
+    request: ClientRequest,
+) -> Result<ServerResult> {
     let handle = peer
         .send_request_with_option(request, PeerRequestOptions::no_options())
         .await
-        .map_err(|_| Error::Adapter("MCP resource request failed".into()))?;
+        .map_err(|_| Error::Adapter("MCP request failed".into()))?;
     let mut guard = RequestGuard {
         peer: peer.clone(),
         id: Some(handle.id.clone()),
     };
     let result = handle.await_response().await;
     guard.id.take();
-    result.map_err(|_| Error::Adapter("MCP resource request failed".into()))
+    result.map_err(|_| Error::Adapter("MCP request failed".into()))
 }
 
 fn hide_binary(value: &mut Value) {
