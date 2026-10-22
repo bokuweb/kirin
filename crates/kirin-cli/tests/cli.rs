@@ -172,6 +172,15 @@ async fn executable_watches_mcp_addition_and_removal_without_restarting_stdio() 
 
 #[tokio::test]
 async fn executable_discovers_optional_skills_created_after_startup() {
+    optional_skills_after_startup(false).await;
+}
+
+#[tokio::test]
+async fn executable_watches_skills_without_delaying_invocation_validation() {
+    optional_skills_after_startup(true).await;
+}
+
+async fn optional_skills_after_startup(watch_skills: bool) {
     use kirin_core::*;
     use kirin_mcp::*;
     use serde_json::{Value, json};
@@ -181,7 +190,7 @@ async fn executable_discovers_optional_skills_created_after_startup() {
     let app = axum::Router::new().route(
         "/chat",
         axum::routing::post(|axum::Json(request): axum::Json<Value>| async move {
-            let messages = request["messages"].to_string();
+            let messages = request["messages"][0]["content"].to_string();
             let content = ["skill-body-v1", "skill-body-v2", "skill-body-v3"]
                 .into_iter()
                 .find(|body| messages.contains(body))
@@ -205,14 +214,18 @@ async fn executable_discovers_optional_skills_created_after_startup() {
         .unwrap(),
     )
     .unwrap();
+    let mut args = vec![
+        "mcp".into(),
+        "--config".into(),
+        config.to_str().unwrap().into(),
+    ];
+    if watch_skills {
+        args.push("--watch-skills".into());
+    }
     let hub = McpTools::connect(vec![Connection::Stdio {
         name: "agent".into(),
         command: env!("CARGO_BIN_EXE_kirin").into(),
-        args: vec![
-            "mcp".into(),
-            "--config".into(),
-            config.to_str().unwrap().into(),
-        ],
+        args,
         env: BTreeMap::new(),
         tools: BTreeMap::from([("kirin_run".into(), ToolPolicy::ReadOnly { poll: false })]),
     }])
@@ -251,6 +264,65 @@ async fn executable_discovers_optional_skills_created_after_startup() {
             version.map_or_else(|| "none".into(), |v| format!("skill-body-v{v}"))
         );
     }
+    // No sleeps: observation must not weaken per-invocation validation or allow
+    // a stale catalog to authorize edited instructions for an existing session.
+    std::fs::write(root.join("research/SKILL.md"), "invalid frontmatter").unwrap();
+    let invalid = ToolCall::try_call(
+        "invalid",
+        "agent__kirin_run",
+        json!({"session":"invalid","prompt":"report the active skill body"}),
+    )
+    .unwrap();
+    assert!(
+        hub.execute(&invalid, CancellationToken::new())
+            .await
+            .is_err()
+    );
+    std::fs::write(
+        root.join("research/SKILL.md"),
+        "---\nname: research\ndescription: Research\n---\nskill-body-v2",
+    )
+    .unwrap();
+    let resume = ToolCall::try_call(
+        "stale",
+        "agent__kirin_run",
+        json!({"session":"session4","prompt":"report the active skill body"}),
+    )
+    .unwrap();
+    assert!(
+        hub.execute(&resume, CancellationToken::new())
+            .await
+            .is_err()
+    );
+    let reactivate = ToolCall::try_call(
+        "reactivate",
+        "agent__kirin_run",
+        json!({"session":"session4","prompt":"report the active skill body","skills":["research"]}),
+    )
+    .unwrap();
+    let result = hub
+        .execute(&reactivate, CancellationToken::new())
+        .await
+        .unwrap();
+    let run: RunResult =
+        serde_json::from_value(result.structured_content.clone().unwrap()).unwrap();
+    assert_eq!(run.termination, Termination::FinalResponse);
+    assert!(!result.is_error);
+    assert_eq!(run.output, "skill-body-v2");
+    let deactivate = ToolCall::try_call(
+        "deactivate",
+        "agent__kirin_run",
+        json!({"session":"session4","prompt":"report the active skill body","deactivate_skills":["research"]}),
+    )
+    .unwrap();
+    let result = hub
+        .execute(&deactivate, CancellationToken::new())
+        .await
+        .unwrap();
+    let run: RunResult =
+        serde_json::from_value(result.structured_content.clone().unwrap()).unwrap();
+    assert_eq!(run.termination, Termination::FinalResponse);
+    assert_eq!(run.output, "none");
     hub.close().await;
     server.abort();
 }

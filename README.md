@@ -282,6 +282,22 @@ The server advertises `kirin_run`; arguments use the invocation JSON above. Resu
 contain a structured `RunResult`. Stdout is reserved for MCP messages. Tools used by
 the nested agent may mutate state, so apply the appropriate policy in the outer host.
 
+Add `--watch-skills` to `run`, `serve` or `mcp` for native observation of configured
+skill roots, including optional roots created after startup:
+
+```sh
+kirin mcp --config examples/config.json --watch-skills
+```
+
+The command retains the observer until shutdown. Native events are coalesced for
+50 ms, with a full scan every 500 ms as a fallback. Collection caching remains
+disabled: every invocation and engine step still validates the filesystem,
+including edits made before a notification arrives. Invalid packages fail that
+refresh while retaining the last complete snapshot. Changed active packages
+require explicit reactivation; observation does not replace active instructions.
+Changing configured root paths requires a restart. `--watch-skills` and
+`--watch-mcp` may be used together.
+
 Add `--watch-mcp` to `run`, `serve` or `mcp` to observe the configured JSON file:
 
 ```sh
@@ -441,8 +457,9 @@ notifications detect root removal, movement and recreation; changed directory
 identities cause bindings to be replaced. Scripts and assets are not recursively
 watched, and bindings do not follow symlinks. Watcher creation or initial binding
 failure rejects registration. Later binding failures leave periodic scans active
-and are retried on subsequent scans. The CLI's per-step filesystem refresh remains
-independent of this opt-in library observer.
+and are retried on subsequent scans. The CLI opts into native observation through
+`--watch-skills`, while retaining per-step filesystem refresh without collection
+caching.
 
 Body, policy, package addition/removal and reference changes invalidate the exact
 registration, clear shared catalogs and notify revision subscribers. The first

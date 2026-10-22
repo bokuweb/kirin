@@ -23,7 +23,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery; reload cancellation/drop cannot publish late, queued replacements serialize, accepted tool/resource requests retain their original hub after replacement/close | Interactive protocol outcomes and shared conformance; no blanket claim of support for every MCP extension |
 | Skills discovery/loading | Local `SKILL.md`, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration | Shared conformance, shipped remote providers and richer discovery diagnostics |
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests | Shared cross-implementation conformance; human command surfaces; scoped provider ownership has validation and deterministic interleaving coverage |
-| Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT | Shared watcher scenarios and non-macOS execution; richer provider diagnostics; flat files and default discovery roots; current-body loading semantics differ because active package hashes require reactivation |
+| Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal | Shared watcher scenarios and non-macOS execution; richer provider diagnostics; flat files and default discovery roots; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package | Human `/name` invocation, portable path substitutions, arguments and helper script execution through approved adapters |
 | Skill distribution | Host supplies local roots; embedded skills and arbitrary provider/source registration APIs | Shipped remote provider adapters, installation/update/removal, provenance and trust controls; Hermes installation mechanisms still need a detailed comparison |
 | Models | Chat Completions text/function adapter and local HTTP wire tests | Streaming events, rich content, additional provider protocols, token accounting and cancellation conformance |
@@ -164,7 +164,8 @@ successful scan. `discover_with_optional` captures their nearest existing ancest
 without creating directories; dangling links and redirection are rejected even
 when the leaf at the new destination is absent. The CLI exposes these through
 `optional_skill_roots`, with existing `skill_roots` retaining required semantics.
-Polling remains the default; native notifications are an explicit library option.
+Polling remains the library default; native notifications are opt-in through
+`SkillWatchOptions::try_native` or the CLI's `--watch-skills` flag.
 
 Its independent 96-history model uses real files and cache capacities 0–2, checking
 1–63 mixed body/policy/reference writes, corruption, package/root removal/recreation,
@@ -195,7 +196,14 @@ registration; later binding failures retry while periodic scans continue. Native
 events are hints: only a complete registry scan publishes a revision or failure,
 and invalid files preserve the last-good snapshot. Unlike the reference, Kirin
 observes reference contents because they are included in package activation
-digests; the CLI does not yet expose this native observer.
+digests. The CLI exposes the native observer through `--watch-skills` on `run`,
+`serve` and `mcp`, with a 500 ms full-scan fallback. Its command-owned guard retains
+the registration until shutdown, and its uncached view still validates files at
+each invocation and engine step. Required-root and native-backend admission runs
+before MCP connections are opened. Executable MCP tests cover immediate
+optional-root creation, edits, ancestor removal/recreation, corruption and repair,
+stale-session rejection, explicit reactivation and deactivation. Host tests cover
+idle observation and disposal of sources retained beyond the command guard.
 
 An independent native-event PBT runs 24 real-filesystem histories of 1–16
 write/corrupt/remove/observe commands and checks status, publication, last-good
