@@ -16,7 +16,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 
 | Area | Current evidence | Remaining acceptance work |
 | --- | --- | --- |
-| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI; explicit validated whole-configuration replacement with atomic publication, failure preservation and independent 96-history HTTP PBT | Optional background startup, CLI configuration observation, per-entry differential reload and shared cross-implementation scenarios |
+| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI; explicit validated whole-configuration replacement with atomic publication, failure preservation and independent 96-history HTTP PBT; opt-in CLI polling with independent 48-history file/wire PBT and nested stdio executable test | Optional background startup, per-entry differential reload and shared cross-implementation scenarios |
 | MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection; exact resource/template page and aggregate item boundaries; interrupted HTTP pagination fails without replay across sessions | Shared cross-implementation scenarios and remaining read/disconnect interleavings |
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; independent resource/template pagination graph PBT; malformed pages never publish a partial generation; failed recovery discovery preserves the last complete snapshot | Generated tool pagination graphs and shared cross-implementation scenarios |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh; whole-configuration replacement publishes new guidance and removes retired guidance | Multi-scope instruction visibility conformance |
@@ -70,13 +70,21 @@ The model covers replacement, failed discovery, cancelled/invalid preparation,
 closure and observation; concurrent behavior is tested separately.
 
 The reference client reloads changed entries; Kirin's explicit library API replaces
-the entire set, reconnecting even unchanged entries. It does not yet observe a CLI
-configuration file or support optional background startup. `close()` stops new
+the entire set, reconnecting even unchanged entries. CLI commands can opt into
+500 ms configuration polling with `--watch-mcp`. Only MCP settings participate in
+change detection; malformed/missing files and failed preparation preserve the last
+good set and retry unchanged bytes. Input is bounded to 1 MB. Independent PBT runs
+48 histories of 1–23 file operations and scans against real HTTP servers, checking
+last-good identities, policies, guidance, revisions, cache epochs and exact discovery
+counts after every step. Separate tests cover periodic recovery, disposal during
+discovery and a spawned executable adding/removing nested stdio tools without
+restarting its outer MCP session. Diagnostics omit configuration content and stay
+on stderr. Optional background startup is still open. `close()` stops new
 admission while accepted requests retain their hubs; it does not await transport
 quiescence. Shared lifecycle conformance remains open.
 
-The next implementation focus is optional background MCP startup and CLI
-configuration observation, alongside native skill filesystem events and shipped
+The next implementation focus is optional background MCP startup and per-entry
+differential reload, alongside native skill filesystem events and shipped
 async providers. Broader subsystem comparison remains open.
 
 Async skill lookups use an explicit validated lexical cwd; no process-global cwd is

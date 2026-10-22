@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+
+# Minimal nonempty configuration also exposes three shared resource tools.
+# Retained after correcting the test oracle to account for that public catalog.
+cc 90549f0817f525b44401c6d0bd71ad114273a6a9a07baf7d38b011e81d464245 # shrinks to history = [Replace(1, false)]

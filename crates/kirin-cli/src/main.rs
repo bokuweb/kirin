@@ -1,10 +1,12 @@
+mod mcp_watch;
 use clap::{Parser, Subcommand};
 use kirin_cli::{HostData, InvocationData, Runtime};
 use kirin_core::*;
-use kirin_mcp::{Connection, McpTools, ReconnectPolicy};
-use kirin_model::{OpenAiConfig, OpenAiModel};
+use kirin_mcp::{Connection, ReconnectPolicy, ReloadableMcpTools};
+use kirin_model::OpenAiConfig;
 use kirin_skills::SkillRegistry;
 use kirin_store::FileStore;
+use mcp_watch::{ConfigFile, McpWatcher};
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -20,6 +22,9 @@ enum Command {
     Run {
         #[arg(long)]
         config: PathBuf,
+        /// Observe MCP connection settings every 500 ms; other settings require restart.
+        #[arg(long)]
+        watch_mcp: bool,
         #[arg(long, default_value = "-")]
         input: PathBuf,
     },
@@ -27,6 +32,9 @@ enum Command {
     Serve {
         #[arg(long)]
         config: PathBuf,
+        /// Observe MCP connection settings every 500 ms; other settings require restart.
+        #[arg(long)]
+        watch_mcp: bool,
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: std::net::SocketAddr,
         #[arg(long, default_value = "KIRIN_HTTP_TOKEN")]
@@ -36,6 +44,9 @@ enum Command {
     Mcp {
         #[arg(long)]
         config: PathBuf,
+        /// Observe MCP connection settings every 500 ms; other settings require restart.
+        #[arg(long)]
+        watch_mcp: bool,
     },
     /// Run an offline approval, mutation, verification and persistence smoke workflow.
     Demo {
@@ -57,21 +68,24 @@ struct ConfigData {
     state_dir: PathBuf,
 }
 
-async fn runtime(path: PathBuf) -> Result<Runtime> {
-    let text = tokio::fs::read(path).await?;
-    let config: ConfigData = serde_json::from_slice(&text)?;
-    config.host.validate()?;
-    let model = OpenAiModel::try_new(config.model)?;
-    let skills = SkillRegistry::discover(&config.skill_roots)?;
-    let tools = McpTools::connect_with_reconnect_policies(config.mcp, config.mcp_reconnect).await?;
+async fn runtime(path: PathBuf, watch_mcp: bool) -> Result<(Runtime, Option<McpWatcher>)> {
+    let source = ConfigFile::try_new(path)?;
+    let loaded = source.load().await?;
+    let skills = SkillRegistry::discover(&loaded.config.skill_roots)?;
+    let tools =
+        Arc::new(ReloadableMcpTools::connect(loaded.mcp.clone(), CancellationToken::new()).await?);
     tools.catalog().await?;
-    Runtime::try_new(
-        config.host,
-        Arc::new(model),
-        Arc::new(tools),
-        Arc::new(FileStore::try_new(config.state_dir)?),
+    let watcher = watch_mcp
+        .then(|| McpWatcher::try_start(source, tools.clone(), &loaded))
+        .transpose()?;
+    let runtime = Runtime::try_new(
+        loaded.config.host,
+        Arc::new(loaded.model),
+        tools,
+        Arc::new(FileStore::try_new(loaded.config.state_dir)?),
         Some(Arc::new(skills)),
-    )
+    )?;
+    Ok((runtime, watcher))
 }
 #[tokio::main]
 async fn main() {
@@ -86,8 +100,12 @@ async fn execute() -> Result<()> {
             "{}",
             serde_json::to_string_pretty(&kirin_cli::demo(&state_dir).await?)?
         ),
-        Command::Run { config, input } => {
-            let runtime = runtime(config).await?;
+        Command::Run {
+            config,
+            watch_mcp,
+            input,
+        } => {
+            let (runtime, _watcher) = runtime(config, watch_mcp).await?;
             let bytes = if input.as_os_str() == "-" {
                 use tokio::io::AsyncReadExt;
                 let mut bytes = vec![];
@@ -115,17 +133,22 @@ async fn execute() -> Result<()> {
         }
         Command::Serve {
             config,
+            watch_mcp,
             bind,
             token_env,
         } => {
             let bearer = std::env::var(token_env)
                 .map_err(|_| Error::Invalid("HTTP token environment variable is missing".into()))?;
-            let app = runtime(config).await?.router(bearer)?;
+            let (runtime, _watcher) = runtime(config, watch_mcp).await?;
+            let app = runtime.router(bearer)?;
             let listener = tokio::net::TcpListener::bind(bind).await?;
             eprintln!("kirin listening on {}", listener.local_addr()?);
             axum::serve(listener, app).await?;
         }
-        Command::Mcp { config } => kirin_cli::serve_mcp(runtime(config).await?).await?,
+        Command::Mcp { config, watch_mcp } => {
+            let (runtime, _watcher) = runtime(config, watch_mcp).await?;
+            kirin_cli::serve_mcp(runtime).await?;
+        }
     }
     Ok(())
 }
@@ -133,6 +156,7 @@ async fn execute() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kirin_model::OpenAiModel;
 
     #[test]
     fn reconnect_configuration_validates_policies_and_keeps_legacy_defaults() {

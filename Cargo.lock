@@ -1140,6 +1140,7 @@ dependencies = [
  "kirin-model",
  "kirin-skills",
  "kirin-store",
+ "proptest",
  "reqwest",
  "rmcp",
  "serde",

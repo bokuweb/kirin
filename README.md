@@ -110,9 +110,8 @@ tool and resource requests finish on their original connections. Subsequent call
 use the replacement. The published revision also scopes engine read caches, even
 when the tool definitions are unchanged. Retired hubs begin transport teardown
 when their final operation releases them. `close()` permanently stops new operations
-and reloads;
-it allows accepted calls to finish and does not await transport teardown. This
-library API does not observe a configuration file or install a CLI reload route.
+and reloads; it allows accepted calls to finish and does not await transport teardown.
+The CLI can own a configuration observer through `--watch-mcp`, described below.
 
 The engine refreshes tools and literal adapter guidance before each model step and
 invalidates read caches when the catalog changes. MCP dispatch compares the complete
@@ -246,6 +245,31 @@ kirin mcp --config examples/config.json
 The server advertises `kirin_run`; arguments use the invocation JSON above. Results
 contain a structured `RunResult`. Stdout is reserved for MCP messages. Tools used by
 the nested agent may mutate state, so apply the appropriate policy in the outer host.
+
+Add `--watch-mcp` to `run`, `serve` or `mcp` to observe the configured JSON file:
+
+```sh
+kirin mcp --config examples/config.json --watch-mcp
+```
+
+The observer checks every 500 ms and serially applies changes to `mcp` and
+`mcp_reconnect`. Formatting, JSON object key order and changes only to other
+settings do not reconnect servers. Host identity, model, skills roots, persistence
+and HTTP authentication settings require a restart. Configuration reads are
+limited to 1 MB, including at startup. The observer retains the absolute lexical
+file path, so atomic file replacement and removal/recreation are supported.
+Use atomic replacement to avoid exposing intermediate valid configurations.
+Malformed, missing, oversized or invalid configuration and failed MCP discovery
+retain the last published set. Failed bytes are retried without another file edit,
+so a temporarily unavailable server can recover. A successful change replaces the
+whole connection set, including unchanged servers, and invalidates read caches.
+Accepted calls keep their original connections. One snapshot is prepared at a time;
+changes made during discovery are sampled on a subsequent poll.
+Dropping the command's observer cancels pending discovery and prevents late
+publication. Status and failure/recovery transitions go only to stderr, without
+configuration content; repeated failures remain quiet until state changes.
+Startup still waits for all initially configured servers. Background startup and
+per-server differential replacement remain open.
 
 ## Skills
 
@@ -447,6 +471,14 @@ resource requests, dropped reload futures, queued reload cancellation, serialize
 successful publication and closure during preparation. Engine regressions cover
 identical-definition route changes and results finishing after their cache epoch
 has retired.
+CLI configuration-file PBT runs 48 histories of 1–23 atomic replacements, policy
+changes, invalid or partial JSON, missing files, unchanged scans and unrelated
+settings against real HTTP MCP servers. An independent last-good model checks
+source identity, policies, guidance, revisions, cache epochs and exact discovery
+counts after every step; failed discovery is retried with unchanged bytes.
+Controlled tests cover observer drop during discovery, periodic retry and recovery.
+A spawned executable adds and removes a nested stdio MCP server through the
+observed file while its outer stdio session stays connected.
 Layered provider PBT generates 96 histories of 1–63 registration, disposal, drop,
 invalidation and observation operations across four scopes, comparing precedence,
 revision changes and both invocation policies with an independent model.
