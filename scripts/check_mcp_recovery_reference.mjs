@@ -345,6 +345,7 @@ for (const scenario of httpScenarios) {
           const gets = before.filter(e => typeof e.get === 'string').map(e => e.get);
           if (concurrent) gets.sort();
           assert.deepEqual(gets, concurrent ? ['stream-1-0', 'stream-2-0'] : scenario.resume_steps.map(step => `stream-1-${step}`));
+          assert.equal(before.filter(e => e.event === 'cursorless-resume').length, scenario.cursorless_steps ?? 0);
           assert.equal(before.filter(e => e.event === 'mutation-accepted').length, concurrent ? 2 : 1);
           expectedTrace.push(...(concurrent ? [[1, 'write', { slot: 'first' }], [1, 'write', { slot: 'second' }]] : [[1, 'write', {}]]));
           if (!scenario.failure.endsWith('dispose')) expectedTrace.push([1, 'read', {}]);

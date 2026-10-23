@@ -89,6 +89,29 @@ impl Drop for Held {
 }
 pub(super) async fn resume(State(wire): State<Wire>, headers: HeaderMap) -> Response {
     let Some(token) = headers.get("last-event-id") else {
+        // Distinguish resumed cursorless traffic from the independent startup
+        // notification stream. The first cursor-bearing GET must precede it.
+        if wire.scenario.cursorless_steps > 0
+            && events(&wire.directory).iter().any(|e| e["get"].is_string())
+        {
+            if wire.modern {
+                assert!(headers.get("mcp-session-id").is_none());
+            } else {
+                assert_eq!(headers.get("mcp-session-id").unwrap(), "generation-1");
+            }
+            record(
+                &wire.directory,
+                json!({"get":null,"event":"cursorless-resume"}),
+            );
+            let message = wire.streams.lock().unwrap()[0].clone();
+            return sse(
+                &wire,
+                format!(
+                    "data: {}\n\n",
+                    reply(&wire, &message["id"], &message["params"]["arguments"])
+                ),
+            );
+        }
         // The SDKs may also open an independent notification stream.
         record(&wire.directory, json!({"get":null}));
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
@@ -112,6 +135,29 @@ pub(super) async fn resume(State(wire): State<Wire>, headers: HeaderMap) -> Resp
         .filter(|e| e["get"] == token)
         .count();
     match wire.scenario.failure.as_str() {
+        "get_cursorless" | "get_cursorless_notification" => {
+            if attempts > 1 {
+                // A repeated old cursor cannot accidentally produce success.
+                return StatusCode::CONFLICT.into_response();
+            }
+            return sse(
+                &wire,
+                if wire.scenario.failure == "get_cursorless" {
+                    ": no event IDs in this stream\n\n".to_string()
+                } else {
+                    format!(
+                        "data: {}\n\n",
+                        json!({"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"still working"}})
+                    )
+                },
+            );
+        }
+        "get_ignored_cursor" if step == 0 => {
+            return sse(
+                &wire,
+                format!("event: ignored\nid: stream-{index}-1\ndata: not JSON\n\n"),
+            );
+        }
         "get_405" => return StatusCode::METHOD_NOT_ALLOWED.into_response(),
         "retry_cancel" | "retry_dispose" | "get_503_exhausted" => {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -311,6 +357,13 @@ pub(super) fn check_stream_trace(scenario: &Scenario, before: &[Value]) {
         gets.sort();
     }
     assert_eq!(gets, expected);
+    assert_eq!(
+        before
+            .iter()
+            .filter(|e| e["event"] == "cursorless-resume")
+            .count(),
+        scenario.cursorless_steps,
+    );
     let writes: Vec<_> = before
         .iter()
         .filter(|e| {

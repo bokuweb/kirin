@@ -35,6 +35,8 @@ struct Scenario {
     expected_initializations: usize,
     #[serde(default)]
     resume_steps: Vec<usize>,
+    #[serde(default)]
+    cursorless_steps: usize,
 }
 fn scenarios() -> Vec<Scenario> {
     let mut scenarios: Vec<Scenario> =

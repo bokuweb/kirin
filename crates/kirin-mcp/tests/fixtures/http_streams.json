@@ -185,5 +185,42 @@
     "outcome": "stream",
     "expected_initializations": 1,
     "resume_steps": []
+  },
+  {
+    "name": "sse_get_cursorless",
+    "failure": "get_cursorless",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ],
+    "cursorless_steps": 1
+  },
+  {
+    "name": "sse_get_cursorless_notification",
+    "failure": "get_cursorless_notification",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ],
+    "cursorless_steps": 1
+  },
+  {
+    "name": "sse_get_ignored_cursor",
+    "failure": "get_ignored_cursor",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0,
+      1
+    ],
+    "cursorless_steps": 0
   }
 ]
