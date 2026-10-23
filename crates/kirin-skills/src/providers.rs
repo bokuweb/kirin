@@ -18,8 +18,9 @@ struct LookupKey {
     lookup: Option<SkillLookup>,
 }
 
-/// A path from the global layer to an agent's nearest composition layer.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A composition identity with default prefix ancestry. Host-owned parent
+/// bindings can change ancestry without changing the identity of existing views.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SkillLayer(Vec<String>);
 impl SkillLayer {
     pub fn try_new(path: Vec<String>) -> Result<Self> {
@@ -113,14 +114,54 @@ struct Registry {
     revision: u64,
     next_id: u64,
     records: Vec<Record>,
+    parents: BTreeMap<SkillLayer, SkillLayer>,
     cache_limit: usize,
     cache: VecDeque<(LookupKey, SkillSnapshot)>,
+}
+impl Registry {
+    fn chain<'a>(&'a self, layer: &SkillLayer) -> impl Iterator<Item = SkillLayer> + 'a {
+        std::iter::successors(Some(layer.clone()), |cursor| {
+            if cursor.0.is_empty() {
+                return None;
+            }
+            Some(self.parents.get(cursor).cloned().unwrap_or_else(|| {
+                let mut parent = cursor.clone();
+                parent.0.pop();
+                parent
+            }))
+        })
+    }
 }
 struct Inner {
     state: RwLock<Registry>,
     changes: watch::Sender<u64>,
 }
 impl Inner {
+    fn reparent(&self, layer: &SkillLayer, parent: SkillLayer, initial: bool) -> Result<bool> {
+        let mut state = self.state.write().map_err(|_| Error::Integrity)?;
+        match (state.parents.get(layer), initial) {
+            (Some(_), true) => return Err(Error::Invalid("skill layer already bound".into())),
+            (None, false) => return Err(Error::Integrity),
+            (Some(current), false) if current == &parent => return Ok(false),
+            _ => {}
+        }
+        if layer.0.is_empty() || state.chain(&parent).any(|ancestor| &ancestor == layer) {
+            return Err(Error::Invalid("skill parent cycle or global layer".into()));
+        }
+        if initial && state.parents.len() == 256 {
+            return Err(Error::Invalid(
+                "skill parent binding capacity exceeded".into(),
+            ));
+        }
+        let revision = state.revision.checked_add(1).ok_or(Error::Integrity)?;
+        state.parents.insert(layer.clone(), parent);
+        let cached = std::mem::take(&mut state.cache);
+        state.revision = revision;
+        self.changes.send_replace(revision);
+        drop(state);
+        drop(cached);
+        Ok(true)
+    }
     fn change(&self, id: u64, remove: bool) -> Result<bool> {
         let mut state = self.state.write().map_err(|_| Error::Integrity)?;
         let Some(index) = state.records.iter().position(|r| r.id == id) else {
@@ -140,6 +181,25 @@ impl Inner {
         }
         drop(removed);
         Ok(true)
+    }
+}
+
+/// Exclusive authority to change one layer's parent. Dropping this capability
+/// retains the link and does not reopen initial binding. It holds a weak registry
+/// reference and cannot be cloned, deserialized or constructed independently.
+pub struct SkillParentBinding {
+    inner: Weak<Inner>,
+    layer: SkillLayer,
+}
+impl SkillParentBinding {
+    /// Publish a new ancestry, invalidating catalogs and in-progress selections.
+    /// Identical parents are no-ops; cycles fail atomically. The host must uphold
+    /// the blank-session contract documented on `SkillLayers::bind_parent`.
+    pub fn rebind(&self, parent: SkillLayer) -> Result<bool> {
+        self.inner
+            .upgrade()
+            .ok_or(Error::Cancelled)?
+            .reparent(&self.layer, parent, false)
     }
 }
 struct RegistrationLease {
@@ -222,6 +282,21 @@ impl SkillLayers {
     /// Changes are unfiltered. Subscribers refetch using their own view.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.inner.changes.subscribe()
+    }
+    /// Override a non-global layer's prefix parent once. Only the returned
+    /// capability may rebind it. At most 256 links are retained independently of
+    /// provider and cache capacity. Existing views and descendants follow the
+    /// current chain; registration ownership stays at its original identity.
+    ///
+    /// Host-only: before moving a session, ensure no context produced under its
+    /// old parent is retained (the blank-session contract). This registry cannot
+    /// inspect session history. No model argument can select or change a parent.
+    pub fn bind_parent(&self, layer: SkillLayer, parent: SkillLayer) -> Result<SkillParentBinding> {
+        self.inner.reparent(&layer, parent, true)?;
+        Ok(SkillParentBinding {
+            inner: Arc::downgrade(&self.inner),
+            layer,
+        })
     }
     pub fn view(&self, layer: SkillLayer) -> SkillView {
         SkillView {
@@ -406,7 +481,10 @@ impl SkillSnapshot {
 
 enum CollectionStart {
     Cached(SkillSnapshot),
-    Fresh { revision: u64, records: Vec<Record> },
+    Fresh {
+        revision: u64,
+        records: Vec<(Record, usize)>,
+    },
 }
 #[derive(Default)]
 struct Collection {
@@ -415,7 +493,12 @@ struct Collection {
     candidate_count: usize,
 }
 impl Collection {
-    fn add(&mut self, record: Record, observation: Result<SkillObservation>) -> Result<()> {
+    fn add(
+        &mut self,
+        record: Record,
+        depth: usize,
+        observation: Result<SkillObservation>,
+    ) -> Result<()> {
         let observation = match observation {
             Ok(value) => value,
             Err(_) => {
@@ -438,7 +521,7 @@ impl Collection {
             let selected = Selected {
                 candidate,
                 owner: record.id,
-                depth: record.layer.0.len(),
+                depth,
                 local_order,
                 provider: record.provider.clone(),
                 lifetime: record.lifetime.clone(),
@@ -483,9 +566,9 @@ impl SkillView {
                 CollectionStart::Fresh { revision, records } => (revision, records),
             };
             let mut collection = Collection::default();
-            for record in records {
+            for (record, depth) in records {
                 let observation = record.provider.list();
-                collection.add(record, observation)?;
+                collection.add(record, depth, observation)?;
             }
             if let Some(snapshot) = self.finish_collection(revision, collection, attempt)? {
                 return Ok(snapshot);
@@ -495,9 +578,16 @@ impl SkillView {
     }
     fn start_collection(&self, asynchronous: bool) -> Result<CollectionStart> {
         let mut state = self.inner.state.write().map_err(|_| Error::Integrity)?;
+        let chain: Vec<_> = state.chain(&self.key.layer).collect();
+        let ancestry: BTreeMap<_, _> = chain
+            .into_iter()
+            .rev()
+            .enumerate()
+            .map(|(depth, layer)| (layer, depth))
+            .collect();
         // Validate the entire visible set before cache access or adapter I/O.
         if state.records.iter().any(|r| {
-            self.key.layer.0.starts_with(&r.layer.0)
+            ancestry.contains_key(&r.layer)
                 && r.provider.is_async()
                 && (!asynchronous || self.key.lookup.is_none())
         }) {
@@ -516,8 +606,7 @@ impl SkillView {
             records: state
                 .records
                 .iter()
-                .filter(|r| self.key.layer.0.starts_with(&r.layer.0))
-                .cloned()
+                .filter_map(|r| ancestry.get(&r.layer).map(|depth| (r.clone(), *depth)))
                 .collect(),
         })
     }

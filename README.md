@@ -1030,6 +1030,17 @@ so a hidden child skill never exposes a shadowed parent. Immutable instruction-o
 skills can use `register_skill` at runtime rank 250; `runtime` is reserved for these
 registrations.
 
+Layers inherit path prefixes by default. Embedding hosts can call
+`bind_parent(layer, parent)` once and retain the exclusive `SkillParentBinding`
+to move that layer later. Existing views and descendants follow the new ancestry;
+provider ownership stays at the original layer. Cycles and duplicate initial
+bindings fail atomically. Effective changes advance the revision and invalidate
+catalogs and stale selections; same-parent rebinding is a no-op. Dropping the
+capability retains the link and does not permit another binder. At most 256
+parent links are retained independently of provider/cache capacity. The host must
+honor the blank-session contract: retain no context produced under the old parent
+when moving a session. Parent selection is a host API.
+
 The engine refreshes its `SkillSource` automatically. Embedding callers can use
 `refresh()` for synchronous providers or `refresh_async(cancel)` for either kind.
 An `observe()` skips

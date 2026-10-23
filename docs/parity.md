@@ -39,7 +39,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; independent resource/template pagination graph PBT; independent 96-history tool graph/publication PBT with exact request and execution traces; inclusive page/item/UTF-8 cursor/aggregate byte boundaries; malformed pages and dropped second-page refreshes never publish a partial generation; failed recovery discovery preserves the last complete snapshot; eight shared tool-generation scenarios executed against pinned DeepSeek `syncTools` | Shared upstream SDK pagination/transport scenarios and notification/disconnect interleavings |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh; whole-configuration replacement publishes new guidance and removes retired guidance | Shared upstream multi-scope instruction visibility conformance |
 | MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery; reload cancellation/drop cannot publish late, queued replacements serialize, accepted tool/resource requests retain their original hub after replacement/close; eight shared legacy stdio deadline/cancellation cases check exact requests, cancellation IDs and connection reuse | Interactive protocol outcomes and broader shared conformance; no blanket claim of support for every MCP extension |
-| Skills discovery/loading | Local `SKILL.md` bundles and direct `.md` files, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration | Shared conformance, shipped remote providers and richer discovery diagnostics |
+| Skills discovery/loading | Local `SKILL.md` bundles and direct `.md` files, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration; exclusive parent rebinding with independent 96-history graph PBT and six shared histories against actual hash-pinned Cordis/SkillRegistry | Broader shared conformance, shipped remote providers and richer discovery diagnostics |
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests; explicit user commands through CLI, HTTP and MCP with rejection atomicity and independent 48-history filesystem-backed PBT | Shared cross-implementation conformance; interactive terminal integration; scoped provider ownership has validation and deterministic interleaving coverage |
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT; ranked default discovery in library/CLI, independent 96-history six-source PBT and real executable precedence/isolation tests; automatic cwd-aware local filesystem provider with bounded project LRU, registration-owned observation, independent 96-history remount PBT and controlled cancellation/concurrency tests | Shared upstream watcher fixtures and non-macOS execution; richer provider diagnostics; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
@@ -654,6 +654,52 @@ model checks exact provider I/O, complete-cache behavior and last-good publicati
 after every operation across three cwd contexts; concurrent schedules remain
 separate controlled tests. These tests establish local contracts, not shared
 cross-implementation conformance.
+
+Skill layers now support host-owned parent bindings as well as default path-prefix
+ancestry. `SkillLayers::bind_parent` returns the exclusive non-cloneable
+`SkillParentBinding`; dropping it retains the link and never reopens authority.
+Bindings retain weak registry references. At most 256 links are retained, independently
+of provider and cache capacity. Duplicate initial binding, global-child binding and
+cycles through explicit or implicit parents reject atomically. Same-parent rebinding
+preserves the revision and notifications; effective changes invalidate complete
+caches and strict selections. Existing views and descendants follow the current
+chain, while registration ownership remains unchanged. Hosts must uphold the
+reference's blank-session recompose contract; the registry cannot inspect retained
+session context. This is a library capability, without model or CLI parent selection.
+
+An independent stateful model runs 96 histories of 1–72 public operations across
+six views, two providers per layer and cache capacities 0–8. It computes transitive
+closure rather than reproducing the production ancestry traversal or depth
+comparator. After every registration, disposal, initial binding, rebinding,
+capability drop or observation, it checks rejection/no-op semantics, revision,
+notifications, visible winner, digest and loaded body. It covers prefix ancestry,
+cycles, dropped authority and replacement ownership. Deterministic tests additionally
+cover the 256-link boundary and weak lifetime, plus parent changes during asynchronous
+discovery and body loading. Old discovery is retried against current ancestry;
+old body results fail the default strict revision guard. No generated counterexample
+was found. These are in-memory registry tests, without persistence or session migration.
+
+Six [shared histories](../crates/kirin-skills/tests/fixtures/deepseek_skill_parents.json)
+also execute against the actual pinned DeepSeek `SkillRegistry`, scope implementation,
+Cordis context/service/fiber runtime, schema and utility dependencies through
+[`check_skill_parents_reference.mjs`](../scripts/check_skill_parents_reference.mjs).
+All 22 executed source modules are SHA-256 pinned in the
+[source manifest](../scripts/fixtures/deepseek_skill_registry_sources.json), and
+unlisted imports or changed bytes fail closed. Run with Node 24 and
+`--experimental-vm-modules`, supplying a source root containing those paths from
+commit `687f282e8625c6b8d11ff58211a90524be2e4317`. No Cordis or service stub is used.
+The histories compare cached descendant inheritance, nearest-layer/rank/order
+selection, cycle rejection, scope disposal, exact stale disposer/invalidation
+ownership and incomplete catalogs. Actual Cordis fiber teardown must abort every
+provider lifecycle signal. Kirin adapts scope disposal to disposal of that scope's
+registration handles; this does not establish general Cordis plugin parity.
+Full agent/session recomposition, MCP scoped-service integration and changed-body
+loading without invalidation remain outside these shared histories. Kirin's active
+package digest/reactivation policy remains distinct.
+Upstream cache identity contains the ancestry chain. Kirin instead advances its
+global revision on effective parent changes, also invalidating strict selections
+and notifying subscribers. The shared histories compare resulting catalogs and
+bodies, rather than event counts or intermediate race behavior.
 
 Skill collection caching is opt-in through a validated 0–1,024-entry capacity.
 Unlike the reference's default of 128, Kirin defaults to zero to retain polling

@@ -216,7 +216,7 @@ impl SkillView {
                 CollectionStart::Fresh { revision, records } => (revision, records),
             };
             let mut collection = Collection::default();
-            for record in records {
+            for (record, depth) in records {
                 let observation = cancellable(&cancel, &record.lifetime, |token| {
                     record.provider.list_async(self.key.lookup.as_ref(), token)
                 })
@@ -224,7 +224,7 @@ impl SkillView {
                 if matches!(observation, Err(Error::Cancelled)) {
                     return Err(Error::Cancelled);
                 }
-                collection.add(record, observation)?;
+                collection.add(record, depth, observation)?;
             }
             check_cancel(&cancel)?;
             if let Some(snapshot) = self.finish_collection(revision, collection, attempt)? {

@@ -1,0 +1,188 @@
+//! Shared histories also execute against the actual pinned Cordis/SkillRegistry
+//! via scripts/check_skill_parents_reference.mjs. Scope disposal is adapted here
+//! to disposing registrations owned by that scope; Kirin has no Cordis fibers.
+use kirin_core::*;
+use kirin_skills::*;
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+fn layer(node: usize) -> SkillLayer {
+    let segments = match node {
+        0 => vec![],
+        1 => vec!["a"],
+        2 => vec!["b"],
+        3 => vec!["child"],
+        _ => vec!["leaf"],
+    };
+    SkillLayer::try_new(segments.into_iter().map(str::to_owned).collect()).unwrap()
+}
+fn definition(body: &str) -> ActiveSkill {
+    ActiveSkill::try_new(ActiveSkillData {
+        resource_directory: None,
+        info: SkillInfo::try_new(SkillInfoData {
+            display_name: None,
+            name: "research".into(),
+            description: body.into(),
+            digest: digest(body),
+            model_invocable: true,
+            user_invocable: true,
+        })
+        .unwrap(),
+        instructions: body.into(),
+        allowed_tools: vec![],
+        references: vec![],
+    })
+    .unwrap()
+}
+struct Provider {
+    name: String,
+    rank: f64,
+    state: Mutex<(ActiveSkill, bool)>,
+}
+impl SkillProvider for Provider {
+    fn list(&self) -> Result<SkillObservation> {
+        let state = self.state.lock().unwrap();
+        SkillObservation::try_new(
+            vec![SkillCandidate::try_new(
+                state.0.info.clone(),
+                self.name.clone(),
+                self.rank,
+                Value::Null,
+            )?],
+            state.1,
+        )
+    }
+    fn get(&self, _: &SkillCandidate) -> Result<ActiveSkill> {
+        Ok(self.state.lock().unwrap().0.clone())
+    }
+    fn reference(&self, _: &SkillCandidate, _: &str) -> Result<String> {
+        Err(Error::Integrity)
+    }
+}
+
+#[test]
+fn shared_upstream_skill_parent_and_provider_histories() {
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/deepseek_skill_parents.json")).unwrap();
+    assert_eq!(cases.len(), 6);
+    for case in cases {
+        let registry = SkillLayers::try_new(case["capacity"].as_u64().unwrap() as usize).unwrap();
+        let views: Vec<_> = (0..5).map(|node| registry.view(layer(node))).collect();
+        let mut bindings = BTreeMap::<usize, SkillParentBinding>::new();
+        let mut registrations =
+            BTreeMap::<String, (usize, Arc<Provider>, SkillRegistration)>::new();
+        for (step, command) in case["commands"].as_array().unwrap().iter().enumerate() {
+            let context = format!("{}, step {step}: {command}", case["name"]);
+            let node = command["scope"].as_u64().map(|n| n as usize);
+            let id = command["id"].as_str();
+            match command["op"].as_str().unwrap() {
+                "register" => {
+                    let provider = Arc::new(Provider {
+                        name: command["provider"].as_str().unwrap().into(),
+                        rank: command["rank"].as_f64().unwrap(),
+                        state: Mutex::new((
+                            definition(id.unwrap()),
+                            command["complete"].as_bool().unwrap_or(true),
+                        )),
+                    });
+                    let node = node.unwrap();
+                    let handle = registry
+                        .register_provider(layer(node), &provider.name, provider.clone())
+                        .unwrap();
+                    registrations.insert(id.unwrap().into(), (node, provider, handle));
+                }
+                "dispose" => {
+                    registrations[id.unwrap()].2.dispose().unwrap();
+                }
+                "dispose_scope" => {
+                    for (owner, _, handle) in registrations.values() {
+                        if Some(*owner) == node {
+                            handle.dispose().unwrap();
+                        }
+                    }
+                }
+                "update" => {
+                    let (_, provider, handle) = &registrations[id.unwrap()];
+                    *provider.state.lock().unwrap() = (
+                        definition(command["body"].as_str().unwrap()),
+                        command["complete"].as_bool().unwrap_or(true),
+                    );
+                    handle.invalidate().unwrap();
+                }
+                "bind" | "rebind" => {
+                    let child = node.unwrap();
+                    let parent = layer(command["parent"].as_u64().unwrap() as usize);
+                    let result = if command["op"] == "bind" {
+                        registry.bind_parent(layer(child), parent).map(|binding| {
+                            bindings.insert(child, binding);
+                        })
+                    } else {
+                        bindings[&child].rebind(parent).map(|_| ())
+                    };
+                    if command["error"].as_bool().unwrap_or(false) {
+                        assert!(matches!(result, Err(Error::Invalid(_))), "{context}");
+                    } else {
+                        result.unwrap();
+                    }
+                }
+                "drop_binding" => {
+                    bindings.remove(&node.unwrap());
+                }
+                "check" => {
+                    for (node, selected) in
+                        command["selected"].as_array().unwrap().iter().enumerate()
+                    {
+                        let view = &views[node];
+                        let snapshot = view.observe().unwrap();
+                        let complete = command["complete"][node].as_bool().unwrap_or(true);
+                        assert_eq!(snapshot.is_complete(), complete, "{context}, view {node}");
+                        let actual: Vec<_> = snapshot
+                            .catalog()
+                            .iter()
+                            .map(|info| {
+                                (
+                                    info.description.clone(),
+                                    snapshot.provider(&info.name).unwrap().to_owned(),
+                                )
+                            })
+                            .collect();
+                        let expected = if selected.is_null() {
+                            vec![]
+                        } else {
+                            vec![(
+                                selected[0].as_str().unwrap().to_owned(),
+                                selected[1].as_str().unwrap().to_owned(),
+                            )]
+                        };
+                        assert_eq!(actual, expected, "{context}, view {node}");
+                        if complete {
+                            view.refresh().unwrap();
+                            if let Some((body, _)) = expected.first() {
+                                assert_eq!(
+                                    &view.activate("research").unwrap().instructions,
+                                    body,
+                                    "{context}, view {node}"
+                                );
+                            } else {
+                                assert!(
+                                    matches!(view.activate("research"), Err(Error::Invalid(_))),
+                                    "{context}"
+                                );
+                            }
+                        }
+                    }
+                }
+                unknown => panic!("unknown fixture operation {unknown}"),
+            }
+        }
+        for (_, _, registration) in registrations.values() {
+            registration.dispose().unwrap();
+        }
+        for view in views {
+            assert!(view.observe().unwrap().catalog().is_empty());
+        }
+    }
+}
