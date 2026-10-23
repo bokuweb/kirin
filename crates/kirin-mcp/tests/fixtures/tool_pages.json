@@ -1,0 +1,10 @@
+[
+  {"name":"replace-across-pages","pages":[{"cursor":null,"tools":[2],"next":"tail"},{"cursor":"tail","tools":[0]}],"accepted":true,"expected":[0,2],"trace":[null,"tail"]},
+  {"name":"empty-generation","pages":[{"cursor":null,"tools":[]}],"accepted":true,"expected":[],"trace":[null]},
+  {"name":"empty-pages-and-empty-cursor","pages":[{"cursor":null,"tools":[],"next":""},{"cursor":"","tools":[],"next":"tail"},{"cursor":"tail","tools":[1]}],"accepted":true,"expected":[1],"trace":[null,"","tail"]},
+  {"name":"opaque-unicode-cursor","pages":[{"cursor":null,"tools":[0],"next":"雪 /? # opaque"},{"cursor":"雪 /? # opaque","tools":[2]}],"accepted":true,"expected":[0,2],"trace":[null,"雪 /? # opaque"]},
+  {"name":"second-page-error","pages":[{"cursor":null,"tools":[2],"next":"tail"},{"cursor":"tail","error":true}],"accepted":false,"expected":[0,1,2],"trace":[null,"tail"]},
+  {"name":"first-page-error","pages":[{"cursor":null,"error":true}],"accepted":false,"expected":[0,1,2],"trace":[null]},
+  {"name":"duplicate-across-pages","pages":[{"cursor":null,"tools":[0,1],"next":"tail"},{"cursor":"tail","tools":[1,2]}],"accepted":false,"expected":[0,1,2],"trace":[null,"tail"]},
+  {"name":"duplicate-after-empty-page","pages":[{"cursor":null,"tools":[2],"next":""},{"cursor":"","tools":[],"next":"tail"},{"cursor":"tail","tools":[2]}],"accepted":false,"expected":[0,1,2],"trace":[null,"","tail"]}
+]

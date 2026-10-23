@@ -1766,6 +1766,25 @@ fixtures exercise legacy negotiation and the SDK directly. Cycle/size limits,
 whole-operation deadlines and transport recovery have separate Kirin tests;
 these pagination fixtures do not establish upstream equivalence for those policies.
 
+Tool pagination has a separate 48-case comparison through the actual pinned
+DeepSeek `syncTools` bridge and SDK 2.2.0: eight histories over stdio, JSON HTTP
+and SSE HTTP, each with legacy and modern negotiation. Every history performs two
+refreshes after initial discovery. It checks exact cursor/request/call traces,
+empty catalogs and pages, empty/Unicode opaque cursors, cross-page duplicates,
+and first/second-page failures. Failed refreshes preserve the previous complete
+catalog and its callable tools. Modern responses advertise a cache TTL; the
+request traces verify that refresh still fetches every page. Build and run with:
+
+```sh
+cargo test --locked -p kirin-mcp --test shared_tool_pages
+node --experimental-vm-modules scripts/check_mcp_tool_pages_reference.mjs /path/to/tools.ts /path/to/sdk-project /path/to/shared_tool_pages-binary
+```
+
+Use the pinned `tools.ts`, SDK installation and executable path as above. The
+script checks the source hash and SDK version. The tool registry is a fixture
+boundary; these cases do not exercise the full harness notification loop or
+disconnect timing.
+
 Ten shared stdio recovery histories (five legacy and five modern) run the actual pinned DeepSeek
 `startConnection` supervisor and `syncTools` with SDK 2.2.0. They check an accepted
 mutation losing its reply, failed replacement discovery followed by recovery,
