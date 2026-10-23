@@ -50,7 +50,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
-| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins; checked lifetime-owned child scopes with recursive closure, descendant joins and independent 64-history tree PBT; owned async effect setup and reverse sequential cleanup, ancestor joins, rollback, failure aggregation, two shared actual Cordis histories and independent 64-history effect PBT | Automatic session ownership, a general plugin framework, layered profiles, general scoped registries, configuration reload and credentials integration |
+| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins; checked lifetime-owned child scopes with recursive closure, descendant joins and independent 64-history tree PBT; owned async effect setup and reverse sequential cleanup, ancestor joins, rollback, failure aggregation, two shared actual Cordis histories and independent 64-history effect PBT; automatic configured-command cleanup and shared permanent run shutdown, with independent 64-history durable invocation PBT and 64 controlled admission races | Per-session scope composition, a general plugin framework, layered profiles, general scoped registries, configuration reload and credentials integration |
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
 | Memory and observability | Checkpoint state and event sink | Memory providers, telemetry, observer hooks and debugging/export surfaces not yet audited |
 
@@ -719,9 +719,50 @@ routing epochs. Pending public waiters are deliberately dropped; the model still
 requires accepted work to finish after gate release. Setup failure/panic and true
 concurrency use the separate controlled tests above.
 
-Automatic CLI/session ownership, a general plugin framework, broader agent/session
+The CLI now attaches each configured `task`, `run`, `serve` and `mcp` command's
+shared runtime to one checked asynchronous effect owner. Cleanup callbacks run in
+reverse dependency order: stop and join the MCP configuration observer, cancel
+and join active runs, then close MCP admission and release skills registrations.
+Normal completion, command errors and MCP stdio EOF await this cleanup. Dropping
+a command future requests the same owned cleanup; errors cannot skip later
+callbacks. HTTP Ctrl-C closes invocation admission and joins active runs before
+its graceful server shutdown completes.
+
+`Runtime::shutdown().await` permanently closes invocation admission across clones.
+It cancels outside the registration mutex and joins accepted detached workers,
+including mutation read-back and persistence. Cancelling a waiter leaves the work
+owned, and concurrent/repeated calls join the same completion. Worker panic or
+executor shutdown, even before first poll, records stable `Error::Integrity`.
+Ordinary invocation failures still belong to their invocation; they do not turn a
+completed shutdown into an integrity failure. Library hosts explicitly call this
+API; merely dropping their last external runtime handle retains detached behavior.
+
+[Lifecycle tests](../crates/kirin-cli/tests/shutdown.rs) exercise 64 shrinkable
+histories of 1–60 commands over three aliasable runtime handles: invoke, invalid
+invoke, shutdown, clone and replacement. An independent model predicts exact
+admission errors and compares every generation's persisted user history after
+each step, including orphaned/replaced generations. Separate controlled tests
+cover 64 simultaneous admission/shutdown races, forgotten streams, multiple
+sessions, panicked workers and an executor stopped before first poll. The existing
+[mutation regression](../crates/kirin-cli/tests/runtime.rs) now cancels a shutdown
+waiter during a blocked write and requires its read-back and checkpoint to finish
+before a second shutdown returns. Binary-module tests exercise command success,
+error, worker panic and dropped-future cleanup with real skill files and both
+observers enabled. A real HTTP CLI subprocess verifies that Ctrl-C returns a
+cancelled result, persists its checkpoint and releases the listening socket before
+exit; a held real HTTP discovery test verifies explicit monitor stop joins its task
+without late publication. These are Rust host integration tests, not additional
+shared upstream comparator histories. The retained PBT seed minimizes to one
+invocation: it exposed the test adapter echoing injected harness context instead
+of its task prompt; that adapter was corrected before replaying the seed and all
+64 histories.
+
+Per-session scope composition, a general plugin framework, broader agent/session
 recomposition, programmatic-tool modes and transport/disconnect interleavings
-remain acceptance work.
+remain acceptance work. `ReloadableMcpTools::close` closes admission but does not
+join connection teardown; releasing skill guards requests observer shutdown but
+does not join every filesystem worker. Automatic command cleanup therefore does
+not establish complete transport or filesystem quiescence.
 
 ```sh
 node --experimental-vm-modules scripts/check_joint_scopes_reference.mjs \

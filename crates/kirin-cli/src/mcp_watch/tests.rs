@@ -279,6 +279,47 @@ async fn dropping_observer_during_discovery_cannot_publish_late() {
     observed(&hub, Some("b"), false, 1).await;
 }
 
+#[tokio::test]
+async fn stopping_observer_joins_discovery_and_prevents_late_publication() {
+    let a = Fixture::start("a").await;
+    let b = Fixture::start("b").await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    write(&path, &document(Some(&a.url), false));
+    let (hub, monitor) = setup(&path).await;
+    b.remote.hold.store(true, Ordering::SeqCst);
+    write(&path, &document(Some(&b.url), false));
+    let watcher = McpWatcher::try_with_interval(
+        monitor.source,
+        hub.clone(),
+        monitor.applied,
+        Duration::from_millis(10),
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), b.remote.entered.notified())
+        .await
+        .unwrap();
+    observed(&hub, Some("a"), false, 0).await;
+    let abort = watcher.task.abort_handle();
+    tokio::time::timeout(Duration::from_secs(5), watcher.stop())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(abort.is_finished());
+    b.remote.hold.store(false, Ordering::SeqCst);
+    b.remote.gate.notify_one();
+    observed(&hub, Some("a"), false, 0).await;
+    // The source itself remains usable; an explicit replacement can recover.
+    let loaded = ConfigFile::try_new(path).unwrap().load().await.unwrap();
+    assert_eq!(
+        hub.reload(loaded.mcp, CancellationToken::new())
+            .await
+            .unwrap(),
+        1
+    );
+    observed(&hub, Some("b"), false, 1).await;
+}
+
 #[derive(Clone, Debug)]
 enum Command {
     Replace(u8, bool),

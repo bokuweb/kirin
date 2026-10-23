@@ -1,17 +1,16 @@
+mod command_runtime;
 mod mcp_watch;
 mod session;
 mod skill_host;
 mod skills;
 use clap::{Parser, Subcommand};
-use kirin_cli::{HostData, InvocationData, Runtime};
+use command_runtime::{CommandRuntime, SignalHandler};
+use kirin_cli::{HostData, InvocationData};
 use kirin_core::*;
-use kirin_mcp::{Connection, McpRequestTimeout, McpStartup, ReconnectPolicy, ReloadableMcpTools};
+use kirin_mcp::{Connection, McpRequestTimeout, McpStartup, ReconnectPolicy};
 use kirin_model::ModelConfig;
-use kirin_store::FileStore;
-use mcp_watch::{ConfigFile, McpWatcher};
 use serde::Deserialize;
-use skill_host::SkillHost;
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf};
 use tokio_util::sync::CancellationToken;
 #[derive(Parser)]
 #[command(version, about = "Document-independent Rust agent harness")]
@@ -139,40 +138,6 @@ fn default_skill_roots() -> bool {
     true
 }
 
-struct RuntimeWatchers {
-    _mcp: Option<McpWatcher>,
-    _skills: SkillHost,
-}
-
-async fn runtime(
-    path: PathBuf,
-    watch_mcp: bool,
-    watch_skills: bool,
-) -> Result<(Runtime, RuntimeWatchers)> {
-    let source = ConfigFile::try_new(path)?;
-    let loaded = source.load().await?;
-    let skills = SkillHost::try_from_config(&loaded.config, watch_skills)?;
-    let tools =
-        Arc::new(ReloadableMcpTools::connect(loaded.mcp.clone(), CancellationToken::new()).await?);
-    tools.catalog().await?;
-    let watcher = watch_mcp
-        .then(|| McpWatcher::try_start(source, tools.clone(), &loaded))
-        .transpose()?;
-    let runtime = Runtime::try_new(
-        loaded.config.host,
-        Arc::new(loaded.model),
-        tools,
-        Arc::new(FileStore::try_new(loaded.config.state_dir)?),
-        Some(skills.source()),
-    )?;
-    Ok((
-        runtime,
-        RuntimeWatchers {
-            _mcp: watcher,
-            _skills: skills,
-        },
-    ))
-}
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
@@ -248,35 +213,35 @@ async fn execute(args: Args) -> Result<std::process::ExitCode> {
                 .to_str()
                 .ok_or_else(|| Error::Invalid("working directory UTF-8".into()))?
                 .to_owned();
-            let (runtime, _watchers) = runtime(config, watch_mcp, watch_skills).await?;
-            let data = kirin_cli::TaskData {
-                task,
-                session_id,
-                cwd,
-            };
-            let cancel = CancellationToken::new();
-            let signal = cancel.clone();
-            let handler = tokio::spawn(async move {
-                let _ = tokio::signal::ctrl_c().await;
-                signal.cancel();
-            });
-            let outcome = if json {
-                runtime
-                    .invoke_task_json(data, cancel, tokio::io::stdout())
-                    .await
-            } else {
-                runtime.write_task(data, cancel, tokio::io::stdout()).await
-            };
-            handler.abort();
-            return Ok(match outcome {
-                Ok(Termination::FinalResponse) => std::process::ExitCode::SUCCESS,
-                Ok(_) => std::process::ExitCode::FAILURE,
-                Err(error) => {
-                    // The JSON runtime already owns terminal error delivery.
-                    eprintln!("kirin: {error}");
-                    std::process::ExitCode::FAILURE
-                }
-            });
+            let host = CommandRuntime::try_new(config, watch_mcp, watch_skills).await?;
+            return host
+                .execute(move |runtime| async move {
+                    let data = kirin_cli::TaskData {
+                        task,
+                        session_id,
+                        cwd,
+                    };
+                    let cancel = CancellationToken::new();
+                    let handler = SignalHandler::try_new(cancel.clone())?;
+                    let outcome = if json {
+                        runtime
+                            .invoke_task_json(data, cancel, tokio::io::stdout())
+                            .await
+                    } else {
+                        runtime.write_task(data, cancel, tokio::io::stdout()).await
+                    };
+                    drop(handler);
+                    Ok(match outcome {
+                        Ok(Termination::FinalResponse) => std::process::ExitCode::SUCCESS,
+                        Ok(_) => std::process::ExitCode::FAILURE,
+                        Err(error) => {
+                            // The JSON runtime already owns terminal error delivery.
+                            eprintln!("kirin: {error}");
+                            std::process::ExitCode::FAILURE
+                        }
+                    })
+                })
+                .await;
         }
         Command::Demo { state_dir } => println!(
             "{}",
@@ -292,68 +257,69 @@ async fn execute(args: Args) -> Result<std::process::ExitCode> {
             session,
             skill_command,
         } => {
-            let (runtime, _watchers) = runtime(config, watch_mcp, watch_skills).await?;
-            let input = if let Some(skill_command) = skill_command {
-                InvocationData {
-                    session: session
-                        .ok_or_else(|| Error::Invalid("skill command session".into()))?,
-                    skill_command: Some(skill_command),
-                    ..Default::default()
-                }
-            } else {
-                let input = input.unwrap_or_else(|| PathBuf::from("-"));
-                let bytes = if input.as_os_str() == "-" {
-                    use tokio::io::AsyncReadExt;
-                    let mut bytes = vec![];
-                    tokio::io::stdin()
-                        .take(1_000_001)
-                        .read_to_end(&mut bytes)
-                        .await?;
-                    bytes
-                } else {
-                    tokio::fs::read(input).await?
-                };
-                if bytes.len() > 1_000_000 {
-                    return Err(Error::Invalid("request too large".into()));
-                }
-                serde_json::from_slice(&bytes)?
-            };
-            let cancel = CancellationToken::new();
-            let signal = cancel.clone();
-            let handler = tokio::spawn(async move {
-                let _ = tokio::signal::ctrl_c().await;
-                signal.cancel();
-            });
-            if json {
-                let outcome = runtime
-                    .invoke_headless_json(input, cancel, tokio::io::stdout())
-                    .await;
-                handler.abort();
-                return Ok(match outcome {
-                    Ok(Termination::FinalResponse) => std::process::ExitCode::SUCCESS,
-                    Ok(_) => std::process::ExitCode::FAILURE,
-                    Err(error) => {
-                        // The runtime owns JSON error delivery; never duplicate records here.
-                        eprintln!("kirin: {error}");
-                        std::process::ExitCode::FAILURE
+            let host = CommandRuntime::try_new(config, watch_mcp, watch_skills).await?;
+            return host
+                .execute(move |runtime| async move {
+                    let input = if let Some(skill_command) = skill_command {
+                        InvocationData {
+                            session: session
+                                .ok_or_else(|| Error::Invalid("skill command session".into()))?,
+                            skill_command: Some(skill_command),
+                            ..Default::default()
+                        }
+                    } else {
+                        let input = input.unwrap_or_else(|| PathBuf::from("-"));
+                        let bytes = if input.as_os_str() == "-" {
+                            use tokio::io::AsyncReadExt;
+                            let mut bytes = vec![];
+                            tokio::io::stdin()
+                                .take(1_000_001)
+                                .read_to_end(&mut bytes)
+                                .await?;
+                            bytes
+                        } else {
+                            tokio::fs::read(input).await?
+                        };
+                        if bytes.len() > 1_000_000 {
+                            return Err(Error::Invalid("request too large".into()));
+                        }
+                        serde_json::from_slice(&bytes)?
+                    };
+                    let cancel = CancellationToken::new();
+                    let handler = SignalHandler::try_new(cancel.clone())?;
+                    if json {
+                        let outcome = runtime
+                            .invoke_headless_json(input, cancel, tokio::io::stdout())
+                            .await;
+                        drop(handler);
+                        return Ok(match outcome {
+                            Ok(Termination::FinalResponse) => std::process::ExitCode::SUCCESS,
+                            Ok(_) => std::process::ExitCode::FAILURE,
+                            Err(error) => {
+                                // The runtime owns JSON error delivery; never duplicate records here.
+                                eprintln!("kirin: {error}");
+                                std::process::ExitCode::FAILURE
+                            }
+                        });
                     }
-                });
-            }
-            let result = if stream {
-                runtime
-                    .invoke_json_lines(input, cancel, tokio::io::stdout())
-                    .await
-            } else {
-                match runtime.invoke(input, cancel).await {
-                    Ok(result) => {
-                        println!("{}", serde_json::to_string_pretty(&result)?);
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
-            };
-            handler.abort();
-            result?;
+                    let result = if stream {
+                        runtime
+                            .invoke_json_lines(input, cancel, tokio::io::stdout())
+                            .await
+                    } else {
+                        match runtime.invoke(input, cancel).await {
+                            Ok(result) => {
+                                println!("{}", serde_json::to_string_pretty(&result)?);
+                                Ok(())
+                            }
+                            Err(error) => Err(error),
+                        }
+                    };
+                    drop(handler);
+                    result?;
+                    Ok(std::process::ExitCode::SUCCESS)
+                })
+                .await;
         }
         Command::Serve {
             config,
@@ -364,19 +330,36 @@ async fn execute(args: Args) -> Result<std::process::ExitCode> {
         } => {
             let bearer = std::env::var(token_env)
                 .map_err(|_| Error::Invalid("HTTP token environment variable is missing".into()))?;
-            let (runtime, _watchers) = runtime(config, watch_mcp, watch_skills).await?;
-            let app = runtime.router(bearer)?;
-            let listener = tokio::net::TcpListener::bind(bind).await?;
-            eprintln!("kirin listening on {}", listener.local_addr()?);
-            axum::serve(listener, app).await?;
+            let host = CommandRuntime::try_new(config, watch_mcp, watch_skills).await?;
+            return host
+                .execute(move |runtime| async move {
+                    let app = runtime.clone().router(bearer)?;
+                    let listener = tokio::net::TcpListener::bind(bind).await?;
+                    eprintln!("kirin listening on {}", listener.local_addr()?);
+                    axum::serve(listener, app)
+                        .with_graceful_shutdown(async move {
+                            let _ = tokio::signal::ctrl_c().await;
+                            if let Err(error) = runtime.shutdown().await {
+                                eprintln!("kirin: HTTP shutdown failed: {error}");
+                            }
+                        })
+                        .await?;
+                    Ok(std::process::ExitCode::SUCCESS)
+                })
+                .await;
         }
         Command::Mcp {
             config,
             watch_mcp,
             watch_skills,
         } => {
-            let (runtime, _watchers) = runtime(config, watch_mcp, watch_skills).await?;
-            kirin_cli::serve_mcp(runtime).await?;
+            let host = CommandRuntime::try_new(config, watch_mcp, watch_skills).await?;
+            return host
+                .execute(move |runtime| async move {
+                    kirin_cli::serve_mcp(runtime).await?;
+                    Ok(std::process::ExitCode::SUCCESS)
+                })
+                .await;
         }
     }
     Ok(std::process::ExitCode::SUCCESS)

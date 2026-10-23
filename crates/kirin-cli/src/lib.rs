@@ -66,7 +66,14 @@ struct Inner {
     tools: Arc<dyn Toolbox>,
     store: Arc<dyn CheckpointStore>,
     skills: Option<Arc<dyn SkillSource>>,
-    active: Mutex<BTreeMap<String, CancellationToken>>,
+    active: Mutex<Active>,
+    changes: tokio::sync::watch::Sender<()>,
+}
+#[derive(Default)]
+struct Active {
+    closed: bool,
+    failed: bool,
+    runs: BTreeMap<String, CancellationToken>,
 }
 #[derive(Clone)]
 pub struct Runtime {
@@ -75,12 +82,21 @@ pub struct Runtime {
 struct Registration {
     inner: Arc<Inner>,
     key: String,
+    completed: bool,
+}
+impl Registration {
+    fn complete(&mut self) {
+        self.completed = true;
+    }
 }
 impl Drop for Registration {
     fn drop(&mut self) {
-        if let Ok(mut active) = self.inner.active.lock() {
-            active.remove(&self.key);
+        {
+            let mut active = self.inner.active.lock().unwrap_or_else(|e| e.into_inner());
+            active.runs.remove(&self.key);
+            active.failed |= !self.completed;
         }
+        self.inner.changes.send_replace(());
     }
 }
 impl Runtime {
@@ -108,7 +124,8 @@ impl Runtime {
                 tools,
                 store,
                 skills,
-                active: Mutex::new(BTreeMap::new()),
+                active: Mutex::new(Active::default()),
+                changes: tokio::sync::watch::channel(()).0,
             }),
         })
     }
@@ -170,38 +187,82 @@ impl Runtime {
         let cancel = cancel.child_token();
         {
             let mut active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
-            if active.contains_key(&key) {
+            if active.closed {
+                return Err(Error::Cancelled);
+            }
+            if active.runs.contains_key(&key) {
                 return Err(Error::Conflict);
             }
-            active.insert(key.clone(), cancel.clone());
+            active.runs.insert(key.clone(), cancel.clone());
         }
         let registration = Registration {
             inner: self.inner.clone(),
             key,
+            completed: false,
         };
         let inner = self.inner.clone();
         // A disconnected client must not abort a mutation between dispatch and read-back.
         Ok(handle.spawn(async move {
-            let _registration = registration;
-            let engine = Engine::try_new(EngineOptions {
-                model: inner.model.as_ref(),
-                tools: inner.tools.as_ref(),
-                store: inner.store.as_ref(),
-                skills: inner.skills.as_deref(),
-                events: events.as_ref(),
-                budget: inner.host.budget.clone(),
-                system: inner.host.system.clone(),
-            })?;
-            match admission {
-                Some(admission) => engine.run_admitted(input, cancel, admission).await,
-                None => engine.run(input, cancel).await,
+            let mut registration = registration;
+            let result = async {
+                let engine = Engine::try_new(EngineOptions {
+                    model: inner.model.as_ref(),
+                    tools: inner.tools.as_ref(),
+                    store: inner.store.as_ref(),
+                    skills: inner.skills.as_deref(),
+                    events: events.as_ref(),
+                    budget: inner.host.budget.clone(),
+                    system: inner.host.system.clone(),
+                })?;
+                match admission {
+                    Some(admission) => engine.run_admitted(input, cancel, admission).await,
+                    None => engine.run(input, cancel).await,
+                }
             }
+            .await;
+            registration.complete();
+            result
         }))
+    }
+    /// Permanently close admission, cancel every run, and join durable completion.
+    /// Clones share shutdown. Dropping a waiter never aborts an accepted run.
+    /// A panicked or interrupted worker makes every shutdown return Integrity.
+    pub async fn shutdown(&self) -> Result<()> {
+        let mut changes = self.inner.changes.subscribe();
+        let tokens = {
+            let mut active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
+            active.closed = true;
+            active.runs.values().cloned().collect::<Vec<_>>()
+        };
+        for token in tokens {
+            token.cancel();
+        }
+        loop {
+            changes.borrow_and_update();
+            {
+                let active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
+                if active.runs.is_empty() {
+                    return if active.failed {
+                        Err(Error::Integrity)
+                    } else {
+                        Ok(())
+                    };
+                }
+            }
+            changes.changed().await.map_err(|_| Error::Integrity)?;
+        }
     }
     pub fn cancel(&self, session: String) -> Result<bool> {
         let key = self.scope(session)?.key()?;
-        let active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
-        if let Some(token) = active.get(&key) {
+        let token = self
+            .inner
+            .active
+            .lock()
+            .map_err(|_| Error::Integrity)?
+            .runs
+            .get(&key)
+            .cloned();
+        if let Some(token) = token {
             token.cancel();
             Ok(true)
         } else {

@@ -104,6 +104,11 @@ pub(super) struct McpWatcher {
     task: tokio::task::JoinHandle<()>,
 }
 impl McpWatcher {
+    /// Stop observation and wait for in-flight discovery to leave the monitor.
+    pub(super) async fn stop(mut self) -> Result<()> {
+        self.cancel.cancel();
+        (&mut self.task).await.map_err(|_| Error::Integrity)
+    }
     pub(super) fn try_start(
         source: ConfigFile,
         tools: Arc<ReloadableMcpTools>,

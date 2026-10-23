@@ -255,6 +255,65 @@ async fn executable_ctrl_c_settles_with_a_persisted_cancelled_result() {
 }
 
 #[tokio::test]
+async fn executable_http_ctrl_c_joins_cancelled_runs_and_saves_before_exit() {
+    let fixture = Fixture::new().await;
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"))
+        .args(["serve", "--config"])
+        .arg(&fixture.config)
+        .args(["--bind", "127.0.0.1:0", "--watch-mcp", "--watch-skills"])
+        .env("KIRIN_HTTP_TOKEN", "test-http-secret")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
+    let line = deadline(stderr.next_line()).await.unwrap().unwrap();
+    let address: std::net::SocketAddr = line
+        .strip_prefix("kirin listening on ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let request = tokio::spawn(async move {
+        reqwest::Client::new()
+            .post(format!("http://{address}/invocations"))
+            .bearer_auth("test-http-secret")
+            .json(&json!({"session":"live","prompt":"hello"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<RunResult>()
+            .await
+            .unwrap()
+    });
+    deadline(fixture.entered.notified()).await;
+    assert!(
+        tokio::process::Command::new("/bin/kill")
+            .args(["-INT", &child.id().unwrap().to_string()])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    let result = deadline(request).await.unwrap();
+    assert_eq!(result.termination, Termination::Cancelled);
+    let output = deadline(child.wait_with_output()).await.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let checkpoint = fixture.checkpoint().await.unwrap();
+    assert!(
+        matches!(checkpoint.messages.last(), Some(Message::Assistant { text, .. }) if text.contains("Execution cancelled"))
+    );
+    assert!(tokio::net::TcpStream::connect(address).await.is_err());
+}
+
+#[tokio::test]
 async fn executable_json_projects_committed_text_and_one_final_answer() {
     let fixture = Fixture::new().await;
     let mut child = fixture.spawn_mode(Some("--json"));

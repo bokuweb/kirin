@@ -1200,6 +1200,22 @@ disconnect does not abandon an in-flight mutation. Cancellation waits for a disp
 mutation and its read-back, bounded by the configured deadline. Abrupt process death
 is recovered conservatively at the next invocation, with no automatic mutation replay.
 
+Embedding hosts can call `Runtime::shutdown().await` to permanently close invocation
+admission across clones, cancel active sessions and join their mutation/read-back
+and checkpoint completion. Cancelling a shutdown waiter leaves accepted work
+owned; later callers join the same shutdown. A panicked or executor-interrupted
+worker records a stable `Error::Integrity`. Keep the executor alive until shutdown
+finishes. Dropping a library `Runtime` alone retains the existing detached-run
+behavior.
+
+Configured CLI commands own an asynchronous cleanup scope. On normal completion,
+errors or MCP stdio EOF they stop and join MCP configuration observation, shut down
+runs, then close MCP admission and release skills registrations. Dropping a command
+future requests the same owned cleanup. HTTP Ctrl-C also closes admission and waits
+for accepted runs before the server exits. MCP connection teardown and native skill
+observer termination are requested by their guards; command cleanup does not yet
+join every transport or filesystem worker.
+
 For live events, send the same JSON invocation to the SSE endpoint:
 
 ```sh
@@ -1309,8 +1325,9 @@ Changing routing parents does not move ownership. Scope closure aborts stale ski
 loads, while accepted MCP requests retain their provider and can finish. It leaves
 other owners and ancestor visibility intact. The registry accessors are privileged
 host APIs: registrations made directly through them are outside scope ownership.
-Automatic CLI session ownership and general plugin composition remain separate
-work. See the [comparison ledger](docs/parity.md).
+Per-session scope composition and a general plugin framework remain separate
+work; configured commands already own their shared runtime cleanup. See the
+[comparison ledger](docs/parity.md).
 
 ## Validation
 

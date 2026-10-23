@@ -187,7 +187,7 @@ async fn dropping_an_invocation_waiter_preserves_mutation_and_durable_readback()
             })
         }
     }
-    for mode in [0, 1, 2] {
+    for mode in [0, 1, 2, 3] {
         let tools = Arc::new(Tools::default());
         let store = Arc::new(MemoryStore::default());
         let runtime = Runtime::try_new(
@@ -255,20 +255,51 @@ async fn dropping_an_invocation_waiter_preserves_mutation_and_durable_readback()
             .unwrap();
         waiter.abort();
         assert!(waiter.await.unwrap_err().is_cancelled());
+        if mode == 3 {
+            let mut closing = Box::pin(runtime.shutdown());
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(20), &mut closing)
+                    .await
+                    .is_err()
+            );
+            assert!(matches!(
+                runtime.try_stream(
+                    InvocationData {
+                        session: "late".into(),
+                        prompt: Some("late".into()),
+                        ..Default::default()
+                    },
+                    CancellationToken::new()
+                ),
+                Err(Error::Cancelled)
+            ));
+            // Dropping this waiter must not interrupt mutation/read-back ownership.
+            drop(closing);
+        }
         tools.release.notify_one();
+        if mode == 3 {
+            tokio::time::timeout(std::time::Duration::from_secs(5), runtime.shutdown())
+                .await
+                .unwrap()
+                .unwrap();
+        }
         let scope = Scope::try_new(ScopeData {
             principal: "alice".into(),
             tenant: "team".into(),
             session: "disconnected".into(),
         })
         .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let checkpoint = store.load(&scope.key().unwrap()).await.unwrap().unwrap();
-            if matches!(checkpoint.messages.last(), Some(Message::Assistant { text, calls, .. }) if text == "done" && calls.is_empty()) { break; }
-            tokio::task::yield_now().await;
+        if mode != 3 {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let checkpoint = store.load(&scope.key().unwrap()).await.unwrap().unwrap();
+                    if matches!(checkpoint.messages.last(), Some(Message::Assistant { text, calls, .. }) if text == "done" && calls.is_empty()) {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
         }
-    }).await.unwrap();
         let checkpoint = store.load(&scope.key().unwrap()).await.unwrap().unwrap();
         assert!(checkpoint.pending.is_empty());
         assert!(checkpoint.verifications.is_empty());
