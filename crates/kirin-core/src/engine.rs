@@ -20,6 +20,7 @@ pub struct EngineOptions<'a> {
 }
 pub struct Engine<'a> {
     options: EngineOptions<'a>,
+    observer: Option<&'a dyn CheckpointObserver>,
 }
 impl<'a> std::ops::Deref for Engine<'a> {
     type Target = EngineOptions<'a>;
@@ -28,6 +29,21 @@ impl<'a> std::ops::Deref for Engine<'a> {
     }
 }
 impl<'a> Engine<'a> {
+    /// Observe validated initial and successfully committed checkpoints. The
+    /// observer never receives partial model responses or mutable engine state.
+    pub fn try_new_observed(
+        options: EngineOptions<'a>,
+        observer: &'a dyn CheckpointObserver,
+    ) -> Result<Self> {
+        let mut engine = Self::try_new(options)?;
+        engine.observer = Some(observer);
+        Ok(engine)
+    }
+    fn observe_checkpoint(&self, checkpoint: &Checkpoint) {
+        if let Some(observer) = self.observer {
+            observer.observe(checkpoint);
+        }
+    }
     pub fn try_new(options: EngineOptions<'a>) -> Result<Self> {
         options.budget.validate()?;
         if options.system.trim().is_empty() || options.system.len() > 100_000 {
@@ -37,7 +53,10 @@ impl<'a> Engine<'a> {
         if tool_instructions.len() > 200_000 {
             return Err(Error::Invalid("tool instructions too large".into()));
         }
-        Ok(Self { options })
+        Ok(Self {
+            options,
+            observer: None,
+        })
     }
 }
 
@@ -146,6 +165,7 @@ impl Engine<'_> {
             (None, cp) => cp.unwrap_or_default(),
         };
         cp = cp.try_bind_session(&input.scope)?;
+        self.observe_checkpoint(&cp);
         if let Some(skills) = self.skills
             && (self.tools.control_visible(HarnessControl::ActivateSkill)
                 || !cp.active_skills.is_empty()
@@ -323,6 +343,11 @@ impl Engine<'_> {
                 .store
                 .save(&s.key, recovered.revision, &recovered)
                 .await?;
+            if self.observer.is_some() {
+                let mut data = recovered.into_data();
+                data.revision = s.cp.revision;
+                self.observe_checkpoint(&Checkpoint::try_new(data)?);
+            }
             self.emit(&s, "checkpoint_committed", None);
         }
         self.commit(&mut s).await?;
@@ -804,6 +829,9 @@ impl Engine<'_> {
             .store
             .save(&s.key, s.cp.revision, &Checkpoint::try_new(s.cp.clone())?)
             .await?;
+        if self.observer.is_some() {
+            self.observe_checkpoint(&Checkpoint::try_new(s.cp.clone())?);
+        }
         self.emit(s, "checkpoint_committed", None);
         Ok(())
     }

@@ -175,8 +175,9 @@ async fn configured_mcp_exposes_scoped_read_only_queries_and_pinned_history() {
     let before = tree(&state);
     let listed = wire.request(2, "tools/list", json!({})).await;
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 7);
     for name in [
+        "kirin_session_observe",
         "kirin_session_get",
         "kirin_session_list",
         "kirin_session_search",
@@ -196,6 +197,11 @@ async fn configured_mcp_exposes_scoped_read_only_queries_and_pinned_history() {
         .call("kirin_session_get", json!({"session":"saved","revision":1}))
         .await;
     assert_eq!(content(&got)["checkpoint"]["revision"], 1);
+    let observed = wire
+        .call("kirin_session_observe", json!({"session":"saved"}))
+        .await;
+    assert_eq!(content(&observed)["source"], "durable");
+    assert_eq!(content(&observed)["scope"]["session"], "saved");
     let search = wire
         .call("kirin_session_search", json!({"text":"needle"}))
         .await;
@@ -238,6 +244,14 @@ async fn configured_mcp_exposes_scoped_read_only_queries_and_pinned_history() {
     );
     assert_eq!(tree(&state), before);
     for (tool, args) in [
+        (
+            "kirin_session_observe",
+            json!({"session":"saved","principal":"mallory"}),
+        ),
+        (
+            "kirin_session_observe",
+            json!({"session":"saved","revision":1}),
+        ),
         (
             "kirin_session_get",
             json!({"session":"saved","principal":"mallory"}),

@@ -890,7 +890,8 @@ To expose Kirin to an MCP client:
 kirin mcp --config examples/config.json
 ```
 
-The configured server advertises `kirin_run` and five committed-session query tools.
+The configured server advertises `kirin_run`, five committed-session query tools,
+and `kirin_session_observe` for live-preferred checkpoint reads.
 `kirin_run` arguments use the invocation JSON above and return a structured
 `RunResult`. Stdout is reserved for MCP messages. Tools used by
 the nested agent may mutate state, so apply the appropriate policy in the outer host.
@@ -903,6 +904,7 @@ Results use `structuredContent` and the matching JSON text content.
 
 | Tool | Arguments and result |
 | --- | --- |
+| `kirin_session_observe` | Required `session`. Returns a detached checkpoint with `source: live` during an active run, otherwise `source: durable`. Live reads bypass storage; cold reads recheck active runs before returning. |
 | `kirin_session_get` | Required `session`; optional positive `revision`. Returns one checkpoint snapshot; omitted revision reads the durable head. |
 | `kirin_session_list` | Optional `filters`, `order`, `after`, `after_created_at_ms`, `limit`. Returns session summaries; default order is `created_newest`, or choose `session_id`. Copy both `next_after` and `next_after_created_at_ms` into the corresponding continuation arguments. |
 | `kirin_session_search` | Required `text`; optional `filters`, `kinds`, `limit`, `snippet_chars`, `cursor`. Returns the strongest literal-phrase message match per current session. |
@@ -918,7 +920,22 @@ Copy a returned `next_cursor` unchanged into `cursor`, preserving all other quer
 options. Search continuation rejects changes to its observed corpus; history
 continuation excludes later commits. History reads saved revisions, including
 pre-compaction content, rather than a complete semantic event log. These tools
-query committed storage; they do not include live-only sessions or tentative text.
+query committed storage, except `kirin_session_observe`.
+
+`kirin_session_observe` reads the validated initial checkpoint or the latest
+successful commit retained by an active run. It excludes tentative model text
+and uncommitted transitions. A cut can have revision zero before the first save;
+this does not weaken `SessionSnapshot`'s committed-only invariant. While a run is
+initializing, observation waits for its first validated cut or completion. Dropping
+the query leaves that run running. At completion the live cut is released, and
+future reads use storage. Idle registered agents, live catalog/search projections,
+and complete semantic event logs are separate capabilities.
+
+Rust hosts use `Runtime::observe_session(session, reader)` with an explicit
+`SessionReader` adapter and receive checked `SessionObservation` values. Core
+embedders can use `Engine::try_new_observed` and `CheckpointObserver`; callbacks
+must return promptly and must not panic. Observations hold no adapter or writer
+lease and remain detached across later commits and shutdown.
 
 Session query cancellation is request-scoped: `notifications/cancelled` drops
 that query's future while leaving other queries and the connection usable. A

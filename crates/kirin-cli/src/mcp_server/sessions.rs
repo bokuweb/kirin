@@ -4,7 +4,7 @@ use kirin_core::*;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 
-/// Explicit capability for exposing committed session queries through MCP.
+/// Explicit read-only capability for MCP queries and durable observation fallback.
 /// Implementations must follow each portable reader's scope/integrity contract.
 pub trait McpSessionQueries:
     SessionReader + SessionCatalog + SessionSearch + SessionMessageSearch + SessionHistoryReader
@@ -61,6 +61,11 @@ impl Filters {
             limit,
         })
     }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Observe {
+    session: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -153,6 +158,16 @@ pub(super) async fn call(
     args: Value,
 ) -> std::result::Result<CallToolResponse, ErrorData> {
     match name {
+        "kirin_session_observe" => {
+            let args: Observe = arguments(args)?;
+            runtime.scope(args.session.clone()).map_err(invalid)?;
+            result(
+                runtime
+                    .observe_session(&args.session, reader)
+                    .await
+                    .and_then(|v| v.map(encode).transpose()),
+            )
+        }
         "kirin_session_get" => {
             let args: Get = arguments(args)?;
             let query = SessionQuery::try_new(SessionQueryData {
@@ -269,6 +284,12 @@ pub(super) fn tools() -> Vec<Tool> {
     let mut messages = search;
     messages["session"] = session.clone();
     vec![
+        tool(
+            "kirin_session_observe",
+            "Read a detached live-preferred checkpoint in this host's principal/tenant. Active runs bypass storage; otherwise read the durable head and recheck live attachment. Excludes tentative text and does not repair unfinished calls.",
+            json!({"session":session}),
+            json!(["session"]),
+        ),
         tool(
             "kirin_session_get",
             "Read one committed checkpoint in this host's principal/tenant. Omit revision for the current durable head. Does not repair unfinished calls.",

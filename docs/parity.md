@@ -639,8 +639,42 @@ tests cover a single-thread executor, cancelled queued and active workers, retai
 permits, interrupted/chunked I/O, missing-runtime errors, panic/error recovery and
 active SQLite interruption. This closes the local query-cancellation gap against
 the [MCP cancellation recommendation](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation);
-it is not shared upstream query-service conformance. Live-preferred observations
+it is not shared upstream query-service conformance. Broader live-preferred observations
 and complete semantic event logs remain separate gaps.
+
+Active-run point observations now follow the inspected pinned DeepSeek
+[`SessionObservationReader.read`](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query/src/observation.ts)
+in preferring a known live source without touching persistence and rechecking live
+attachment after a cold read, including cold absence or failure. The portable
+`SessionObservation` validates source, scope and checkpoint on construction and
+serde input. A live initial cut may have revision zero; durable observations retain
+the existing positive-revision `SessionSnapshot` contract.
+
+`Engine::try_new_observed` publishes the validated initial cut, successful recovery
+commits and successful regular commits. Runtime retains one cut per admitted run,
+releases it with that run, and provides `observe_session` without taking a writer
+lease. Reads admitted before initialization wait for publication or completion;
+dropping a read does not cancel the run. `kirin_session_observe` exposes the same
+host-scoped operation through MCP, with structured and matching text output. The
+five committed query tools preserve their existing contracts.
+
+Eight runtime tests cover failed-storage bypass, detached cuts, attachment during
+cold success/absence/failure, cancellation and failure during initialization, revision-zero reads
+before the first save, invalid construction/serde and foreign adapter results.
+A real FileStore test reads a live cut under its writer lease despite a corrupt
+durable head, verifies no repair, restores the fixture and completes the run.
+An independent 32-history PBT interleaves starts, completion, storage availability,
+invalid requests and reads, checking turn/message counts, source selection
+and storage call counts after every command. A retained minimized regression starts
+one run and immediately observes it. Real MCP wire tests exclude tentative model
+fragments, preserve running invocation completion and cancel the added query;
+executable tests also cover cold fallback and rejected scope/revision arguments.
+
+This narrows the live-preferred point-read gap; it does not provide upstream's full
+live corpus. Idle attached sessions, arbitrary uncommitted event cuts, live catalog
+and search projections, lazy event-log materialization, cold preparation caches,
+and cross-source immutable-header conflict checks remain open. The current
+checkpoint API does not claim semantic event-log or upstream service conformance.
 
 Resource scoping follows the inspected pinned DeepSeek
 [`mcp-resources` service](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-resources/src/index.ts)

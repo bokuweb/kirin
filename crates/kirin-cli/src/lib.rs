@@ -3,6 +3,7 @@ mod durable;
 mod lifecycle;
 mod lifecycle_registry;
 mod preparation;
+mod session_observation;
 mod session_registry;
 mod sessions;
 mod task;
@@ -91,6 +92,7 @@ struct Active {
     closed: bool,
     failed: bool,
     runs: BTreeMap<String, CancellationToken>,
+    observations: BTreeMap<String, Option<Arc<Checkpoint>>>,
     sessions: BTreeMap<String, Arc<Adapters>>,
     registry: session_registry::Registry,
     releasing_sessions: bool,
@@ -122,11 +124,13 @@ impl Registration {
 impl Drop for Registration {
     fn drop(&mut self) {
         let release_failed = self.release_adapters().is_err();
-        {
+        let observation = {
             let mut active = self.inner.active.lock().unwrap_or_else(|e| e.into_inner());
             active.runs.remove(&self.key);
             active.failed |= !self.completed || release_failed;
-        }
+            active.observations.remove(&self.key)
+        };
+        drop(observation);
         self.inner.changes.send_replace(());
     }
 }
@@ -267,6 +271,7 @@ impl Runtime {
                 return Err(Error::Conflict);
             }
             active.runs.insert(key.clone(), cancel.clone());
+            active.observations.insert(key.clone(), None);
             adapters
         };
         let registration = Registration {
@@ -281,15 +286,22 @@ impl Runtime {
             let mut registration = registration;
             let result = async {
                 let adapters = registration.adapters.as_ref().ok_or(Error::Integrity)?;
-                let engine = Engine::try_new(EngineOptions {
-                    model: adapters.model.as_ref(),
-                    tools: adapters.tools.as_ref(),
-                    store: adapters.store(inner.store.as_ref()),
-                    skills: adapters.skills.as_deref(),
-                    events: events.as_ref(),
-                    budget: inner.host.budget.clone(),
-                    system: inner.host.system.clone(),
-                })?;
+                let observer = session_observation::RunObserver {
+                    inner: &inner,
+                    key: &registration.key,
+                };
+                let engine = Engine::try_new_observed(
+                    EngineOptions {
+                        model: adapters.model.as_ref(),
+                        tools: adapters.tools.as_ref(),
+                        store: adapters.store(inner.store.as_ref()),
+                        skills: adapters.skills.as_deref(),
+                        events: events.as_ref(),
+                        budget: inner.host.budget.clone(),
+                        system: inner.host.system.clone(),
+                    },
+                    &observer,
+                )?;
                 match admission.or_else(|| adapters.durable.as_ref().map(|claim| claim.admission()))
                 {
                     Some(admission) => engine.run_admitted(input, cancel, admission).await,

@@ -61,7 +61,7 @@ async fn event(rx: &mut mpsc::UnboundedReceiver<&'static str>) -> &'static str {
 }
 async fn query(wire: &mut Wire, id: u32, kind: &str) {
     let args = match kind {
-        "get" | "history" => json!({"session":"a"}),
+        "get" | "observe" | "history" => json!({"session":"a"}),
         "list" => json!({}),
         "search" => json!({"text":"word"}),
         "search_messages" => json!({"session":"a", "text":"word"}),
@@ -105,15 +105,23 @@ async fn all_session_queries_release_cancelled_futures_and_keep_connection_usabl
     let (runtime, model, _) = setup();
     let (probe, mut entered, mut dropped) = probe();
     let mut wire = Wire::with_sessions(runtime.clone(), Some(probe.clone())).await;
-    for (index, kind) in ["get", "list", "search", "search_messages", "history"]
-        .into_iter()
-        .enumerate()
+    for (index, kind) in [
+        "get",
+        "observe",
+        "list",
+        "search",
+        "search_messages",
+        "history",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let id = index as u32 + 1;
         query(&mut wire, id, kind).await;
-        assert_eq!(event(&mut entered).await, kind);
+        let backend_kind = if kind == "observe" { "get" } else { kind };
+        assert_eq!(event(&mut entered).await, backend_kind);
         cancel_query(&mut wire, id).await;
-        assert_eq!(event(&mut dropped).await, kind);
+        assert_eq!(event(&mut dropped).await, backend_kind);
         ping(&mut wire, id + 100).await;
     }
     assert_eq!(model.entered.available_permits(), 0);
@@ -237,4 +245,27 @@ proptest::proptest! {
             runtime.shutdown().await.unwrap();
         });
     }
+}
+
+#[tokio::test]
+async fn wire_observation_reads_live_without_storage_or_tentative_fragments() {
+    let (runtime, model, _) = setup_preview(Some("tentative fragment".into()));
+    let (probe, mut entered, _) = probe();
+    let mut wire = Wire::with_sessions(runtime.clone(), Some(probe)).await;
+    wire.call(1, "a", None).await;
+    model.entered.acquire().await.unwrap().forget();
+    query(&mut wire, 2, "observe").await;
+    let response = wire.recv().await;
+    assert_eq!(response["id"], 2);
+    let cut = &response["result"]["structuredContent"];
+    assert_eq!(cut["source"], "live");
+    assert_eq!(cut["scope"]["session"], "a");
+    assert!(!cut.to_string().contains("tentative fragment"));
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), *cut);
+    assert!(entered.try_recv().is_err());
+    model.release.add_permits(1);
+    let final_result = wire.recv().await;
+    assert_eq!(final_result["id"], 1);
+    runtime.shutdown().await.unwrap();
 }
