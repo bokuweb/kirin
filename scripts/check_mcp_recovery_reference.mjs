@@ -212,7 +212,7 @@ for (const scenario of scenarios) {
 }
 console.log(`Pinned DeepSeek supervisor/SDK recovery: ${scenarios.length} shared histories passed`);
 
-const httpScenarios = (await Promise.all(['http_recovery.json', 'http_calls.json'].map(async name => JSON.parse(await readFile(new URL(`../crates/kirin-mcp/tests/fixtures/${name}`, import.meta.url), 'utf8'))))).flat();
+const httpScenarios = (await Promise.all(['http_recovery.json', 'http_calls.json', 'http_streams.json'].map(async name => JSON.parse(await readFile(new URL(`../crates/kirin-mcp/tests/fixtures/${name}`, import.meta.url), 'utf8'))))).flat();
 for (const scenario of httpScenarios) {
   for (const modern of [false, true]) {
     for (const sse of [false, true]) {
@@ -250,11 +250,36 @@ for (const scenario of httpScenarios) {
           await writeFile(join(directory, `release-${generation}`), '');
           if (generation === 1) {
             const ready = await handle.ready;
-            if (scenario.outcome === 'request_failed') assert.ok(!ready.error);
+            if (['request_failed', 'stream'].includes(scenario.outcome)) assert.ok(!ready.error);
             else assert.ok(ready.error, 'startup reports the initial failure');
           }
         }
-        if (['recovered', 'request_failed'].includes(scenario.outcome)) {
+        if (scenario.outcome === 'stream') {
+          await waitFor(() => handle.instructions().includes('guidance-1'));
+          snapshot(registered, handle, 1);
+          const execute = (args = {}, signal = new AbortController().signal) => registered.get('mcp__server__write').execute(args, { signal });
+          if (['cancel', 'dispose'].includes(scenario.failure)) {
+            const cancel = new AbortController();
+            const pending = execute({}, cancel.signal).then(value => ({ value }), error => ({ error }));
+            await waitFor(async () => (await events(directory)).some(e => e.get === 'stream-1-0'));
+            if (scenario.failure === 'cancel') cancel.abort();
+            else await handle.dispose();
+            assert.ok((await pending).error);
+            // Legacy cancellation can retain the response stream for protocol cleanup.
+            // Disposal below must close it, regardless of when cancellation settles.
+          } else if (scenario.failure === 'unprimed') {
+            await assert.rejects(execute());
+          } else if (scenario.failure === 'concurrent') {
+            const values = await Promise.all([execute({ slot: 'first' }), execute({ slot: 'second' })]);
+            assert.deepEqual(values, ['first', 'second'].map(slot => ({ content: [], structuredContent: { generation: 1, slot } })));
+          } else {
+            assert.deepEqual(await execute(), { content: [], structuredContent: { generation: 1 } });
+          }
+          if (scenario.failure !== 'dispose') {
+            snapshot(registered, handle, 1);
+            assert.deepEqual(await registered.get('mcp__server__read').execute({}, { signal: new AbortController().signal }), { content: [], structuredContent: { generation: 1 } });
+          }
+        } else if (['recovered', 'request_failed'].includes(scenario.outcome)) {
           const generation = scenario.expected_initializations;
           await waitFor(() => handle.instructions().includes(`guidance-${generation}`));
           snapshot(registered, handle, generation);
@@ -273,6 +298,9 @@ for (const scenario of httpScenarios) {
           assert.equal(handle.instructions(), '');
         }
         await handle.dispose();
+        if (scenario.outcome === 'stream' && ['cancel', 'dispose'].includes(scenario.failure)) {
+          await waitFor(async () => (await events(directory)).some(e => e.event === 'resume-closed'));
+        }
         assert.equal(registered.size, 0);
         assert.equal(handle.instructions(), '');
         const before = await events(directory);
@@ -285,14 +313,29 @@ for (const scenario of httpScenarios) {
         for (let generation = 1; generation <= scenario.expected_initializations; generation++) {
           const generationRequests = before.filter(event => event.generation === generation && event.request?.id !== undefined).map(event => event.request);
           const expected = [modern ? 'server/discover' : 'initialize', 'tools/list'];
-          if (scenario.outcome === 'request_failed') expected.push('tools/call');
+          if (scenario.outcome === 'stream') {
+            expected.push('tools/call');
+            if (scenario.failure === 'concurrent') expected.push('tools/call');
+            if (scenario.failure !== 'dispose') expected.push('tools/call');
+          } else if (scenario.outcome === 'request_failed') expected.push('tools/call');
           if (['recovered', 'request_failed'].includes(scenario.outcome) && generation === scenario.expected_initializations) expected.push('tools/call');
           assert.deepEqual(generationRequests.map(request => request.method), expected);
           assert.equal(new Set(generationRequests.map(request => JSON.stringify(request.id))).size, generationRequests.length);
         }
         const expectedTrace = scenario.outcome === 'request_failed' ? [[1, 'write', {}], [1, 'read', {}]] : scenario.outcome === 'recovered' ? [[scenario.expected_initializations, 'read', {}]] : [];
+        const trace = before.filter(event => event.request?.method === 'tools/call').map(event => [event.generation, event.request.params.name, event.request.params.arguments]);
+        if (scenario.outcome === 'stream') {
+          const concurrent = scenario.failure === 'concurrent';
+          const gets = before.filter(e => typeof e.get === 'string').map(e => e.get);
+          if (concurrent) gets.sort();
+          assert.deepEqual(gets, concurrent ? ['stream-1-0', 'stream-2-0'] : scenario.resume_steps.map(step => `stream-1-${step}`));
+          assert.equal(before.filter(e => e.event === 'mutation-accepted').length, concurrent ? 2 : 1);
+          expectedTrace.push(...(concurrent ? [[1, 'write', { slot: 'first' }], [1, 'write', { slot: 'second' }]] : [[1, 'write', {}]]));
+          if (scenario.failure !== 'dispose') expectedTrace.push([1, 'read', {}]);
+          if (concurrent) { const order = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)); trace.sort(order); expectedTrace.sort(order); }
+        }
         if (scenario.outcome === 'request_failed') assert.equal(before.filter(e => e.event === 'mutation-accepted').length, 1);
-        assert.deepEqual(before.filter(event => event.request?.method === 'tools/call').map(event => [event.generation, event.request.params.name, event.request.params.arguments]), expectedTrace);
+        assert.deepEqual(trace, expectedTrace);
       } finally {
         try { if (handle) await handle.dispose(); }
         finally { child.kill('SIGKILL'); await exited; await rm(directory, { recursive: true, force: true }); }

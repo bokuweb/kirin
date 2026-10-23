@@ -1,0 +1,77 @@
+[
+  {
+    "name": "sse_resume_once",
+    "failure": "resume_once",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_resume_twice",
+    "failure": "resume_twice",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0,
+      1
+    ]
+  },
+  {
+    "name": "sse_complete",
+    "failure": "complete",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": []
+  },
+  {
+    "name": "sse_unprimed",
+    "failure": "unprimed",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": []
+  },
+  {
+    "name": "sse_cancel",
+    "failure": "cancel",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_dispose",
+    "failure": "dispose",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_concurrent",
+    "failure": "concurrent",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0,
+      0
+    ]
+  }
+]

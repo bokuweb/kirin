@@ -62,7 +62,9 @@ impl Endpoint {
     pub(super) fn error(&self, error: rmcp::ServiceError) -> Error {
         let connection_failed = match &error {
             rmcp::ServiceError::TransportSend(error) => !super::http::is_request_local(error),
-            rmcp::ServiceError::TransportClosed => true,
+            // rmcp also uses this error for a single HTTP response stream
+            // ending before its final reply. Only the peer proves session closure.
+            rmcp::ServiceError::TransportClosed => self.peer.is_transport_closed(),
             _ => false,
         };
         if connection_failed {

@@ -137,8 +137,11 @@ The CLI accepts the same modes in `mcp_startup`; omitted namespaces remain requi
 
 Names must match configured servers. Optional first attempts retain the normal
 initialization/discovery deadlines; choose `background` to avoid awaiting them.
-HTTP status errors and invalid replies fail the individual request while retaining
-the current connection, tools and guidance. An expired HTTP session (404) still
+HTTP status errors, invalid replies and unresumable response stream endings fail
+the individual request while retaining the current connection, tools and guidance.
+SSE responses with event IDs resume using GET and `Last-Event-ID`; the original
+tool POST is never replayed. A response ending before any event ID fails without
+resuming. Completed responses stop resumption. An expired HTTP session (404) still
 starts recovery without replaying the uncertain call.
 Recovery does not replay tool calls. Exhausted or disabled initial recovery needs
 an explicit full reload or an effective entry change to start again.
@@ -1775,6 +1778,15 @@ legacy/modern and JSON/SSE. They verify unchanged tools/guidance, exactly one
 mutation, a subsequent read on the same generation, no additional handshake,
 unique request IDs and quiescence after disposal.
 
+Twenty-eight shared SSE response histories cover one or two resumptions, normal
+completion, EOF before an event ID, cancellation, disposal and concurrent calls,
+across legacy/modern and JSON/SSE catalog responses. Both runners check exact
+resume cursors, one accepted mutation per invocation, response correlation,
+retained tools/guidance and no traffic after disposal. Rust disposal abandons the
+borrowed request before consuming the hub; the reference disposes its shared
+handle with the request pending. Legacy cancellation may retain the open stream
+until disposal; both runners verify that disposal closes it.
+
 Nine additional shared stdio negotiation cases check the separate probe/session
 processes against the same supervisor and SDK. They cover modern discovery,
 legacy RPC error/exit, malformed discovery, version mismatch, legacy-only and
@@ -1802,8 +1814,8 @@ Kirin defaults to legacy while the supervisor selects auto; Kirin bounds stdio
 discovery at 15 seconds while the reference SDK defaults to 60 seconds.
 Established HTTP request rejection now has shared coverage. Session expiry remains
 an intentional difference: Kirin recovers from HTTP 404 without replaying the call,
-while the pinned supervisor does not reconnect on a POST error alone. SSE resumption
-and notification/disconnect interleavings remain open comparisons.
+while the pinned supervisor does not reconnect on a POST error alone. SSE GET
+rejection/retry and notification/disconnect interleavings remain open comparisons.
 
 MCP configuration PBT generates 96 histories per update mode (full and
 differential), each with 1–31 replacements, failed preparations, cancellations,

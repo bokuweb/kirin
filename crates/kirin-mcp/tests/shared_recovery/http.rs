@@ -8,7 +8,10 @@ use axum::{
     routing::post,
 };
 use kirin_core::{ToolCall, ToolPolicy, Toolbox};
-use kirin_mcp::{Connection, McpConfiguration, McpProtocol, McpStartup, McpTools, ReconnectPolicy};
+use kirin_mcp::{
+    Connection, McpConfiguration, McpProtocol, McpRequestTimeout, McpStartup, McpTools,
+    ReconnectPolicy,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -18,6 +21,9 @@ use std::{
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
+#[path = "http_streams.rs"]
+mod streams;
+use streams::{check_stream, check_stream_trace, resume, stream_call};
 
 #[derive(Clone, Deserialize)]
 struct Scenario {
@@ -27,12 +33,18 @@ struct Scenario {
     rejected_generations: Vec<usize>,
     outcome: String,
     expected_initializations: usize,
+    #[serde(default)]
+    resume_steps: Vec<usize>,
 }
 fn scenarios() -> Vec<Scenario> {
     let mut scenarios: Vec<Scenario> =
         serde_json::from_str(include_str!("../fixtures/http_recovery.json")).unwrap();
     scenarios.extend(
         serde_json::from_str::<Vec<Scenario>>(include_str!("../fixtures/http_calls.json")).unwrap(),
+    );
+    scenarios.extend(
+        serde_json::from_str::<Vec<Scenario>>(include_str!("../fixtures/http_streams.json"))
+            .unwrap(),
     );
     scenarios
 }
@@ -46,6 +58,7 @@ struct Wire {
     modern: bool,
     sse: bool,
     generation: Arc<Mutex<usize>>,
+    streams: Arc<Mutex<Vec<Value>>>,
 }
 async fn receive(
     State(wire): State<Wire>,
@@ -139,6 +152,9 @@ async fn receive(
         })))}),
         "tools/call" => {
             if message["params"]["name"] == "write" {
+                if wire.scenario.outcome == "stream" {
+                    return stream_call(&wire, &message);
+                }
                 assert_eq!(wire.scenario.outcome, "request_failed");
                 assert_eq!(message["params"]["arguments"], json!({}));
                 record(
@@ -210,11 +226,14 @@ async fn start(
         modern,
         sse,
         generation: Arc::default(),
+        streams: Arc::default(),
     };
     let app = axum::Router::new()
         .route(
             "/mcp",
-            post(receive).delete(|| async { StatusCode::NO_CONTENT }),
+            post(receive)
+                .get(resume)
+                .delete(|| async { StatusCode::NO_CONTENT }),
         )
         .with_state(wire);
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -252,7 +271,7 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
         "127.0.0.1:0",
     )
     .await;
-    let config = McpConfiguration::try_with_startup(
+    let config = McpConfiguration::try_with_timeouts(
         vec![Connection::Http {
             name: "server".into(),
             url,
@@ -267,6 +286,7 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
             ReconnectPolicy::try_new(scenario.enabled, 10, 30_000, 2).unwrap(),
         )]),
         BTreeMap::from([("server".into(), McpStartup::Background)]),
+        BTreeMap::from([("server".into(), McpRequestTimeout::try_new(3_000).unwrap())]),
     )
     .unwrap()
     .try_with_protocols(BTreeMap::from([(
@@ -278,7 +298,7 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
         },
     )]))
     .unwrap();
-    let hub = McpTools::connect_configuration(config).await.unwrap();
+    let hub = Arc::new(McpTools::connect_configuration(config).await.unwrap());
     for generation in 1..=scenario.expected_initializations {
         wait_for(|| {
             events(directory.path())
@@ -293,7 +313,10 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
         }
         std::fs::write(directory.path().join(format!("release-{generation}")), b"").unwrap();
     }
-    if matches!(scenario.outcome.as_str(), "recovered" | "request_failed") {
+    let hub = if scenario.outcome == "stream" {
+        wait_for(|| hub.instructions().unwrap().contains("guidance-1")).await;
+        check_stream(scenario, directory.path(), hub).await
+    } else if matches!(scenario.outcome.as_str(), "recovered" | "request_failed") {
         let generation = scenario.expected_initializations;
         wait_for(|| {
             hub.instructions()
@@ -322,12 +345,21 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
             .await
             .unwrap();
         assert_eq!(value.data(), json!({"generation":generation}));
-    } else if scenario.outcome != "disposed" {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(hub.catalog().await.unwrap().is_empty());
-        assert_eq!(hub.instructions().unwrap(), "");
+        Some(hub)
+    } else {
+        if scenario.outcome != "disposed" {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(hub.catalog().await.unwrap().is_empty());
+            assert_eq!(hub.instructions().unwrap(), "");
+        }
+        Some(hub)
+    };
+    if let Some(hub) = hub {
+        Arc::try_unwrap(hub)
+            .unwrap_or_else(|_| panic!("request retained hub"))
+            .close()
+            .await;
     }
-    hub.close().await;
     let before = events(directory.path());
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
@@ -361,7 +393,15 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
             .map(|e| &e["request"])
             .collect();
         let mut expected = vec![handshake, "tools/list"];
-        if scenario.outcome == "request_failed" {
+        if scenario.outcome == "stream" {
+            expected.push("tools/call");
+            if scenario.failure == "concurrent" {
+                expected.push("tools/call");
+            }
+            if scenario.failure != "dispose" {
+                expected.push("tools/call");
+            }
+        } else if scenario.outcome == "request_failed" {
             expected.push("tools/call");
         }
         if matches!(scenario.outcome.as_str(), "recovered" | "request_failed")
@@ -411,6 +451,9 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
                 (json!(1), json!("read"), json!({}))
             ]
         );
+    }
+    if scenario.outcome == "stream" {
+        check_stream_trace(scenario, &before);
     }
     task.abort();
     let _ = task.await;
