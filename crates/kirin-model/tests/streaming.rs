@@ -148,6 +148,54 @@ async fn byte_split_unicode_and_interleaved_calls_settle_only_after_done() {
 }
 
 #[tokio::test]
+async fn output_limit_discards_complete_and_incomplete_calls_after_terminal_marker() {
+    for empty in [false, true] {
+        let mut wire = String::new();
+        if !empty {
+            wire.push_str(&chunk(
+                json!({"content":"途中🌸","reasoning_content":"計画"}),
+                Value::Null,
+            ));
+            wire.push_str(&chunk(
+                json!({"tool_calls":[
+                    {"index":0,"id":"complete","function":{"name":"read","arguments":"{}"}},
+                    {"index":1,"id":"partial","function":{"name":"read","arguments":"{"}},
+                    {"index":7,"function":{"arguments":"["}}
+                ]}),
+                Value::Null,
+            ));
+        }
+        wire.push_str(&chunk(json!({}), json!("length")));
+        // Even explicit truncation needs the terminal marker to settle.
+        let (model, task) = server(vec![wire.clone().into_bytes()], false, 1000).await;
+        assert!(matches!(
+            model.complete(request(), CancellationToken::new()).await,
+            Err(Error::Transient)
+        ));
+        task.abort();
+        wire.push_str("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":17,\"completion_tokens\":9}}\n\ndata: [DONE]\n\n");
+        let (model, task) = server(wire.bytes().map(|b| vec![b]).collect(), true, 1000).await;
+        let observer = Observer::default();
+        let response = tokio::time::timeout(
+            Duration::from_secs(2),
+            model.complete_streaming(request(), CancellationToken::new(), &observer),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(response.finish, ModelFinish::MaxTokens);
+        assert_eq!(response.text, if empty { "" } else { "途中🌸" });
+        assert_eq!(
+            response.reasoning.as_ref().map(|r| r.text.as_str()),
+            if empty { None } else { Some("計画") }
+        );
+        assert!(response.calls.is_empty());
+        assert_eq!((response.input_tokens, response.output_tokens), (17, 9));
+        task.abort();
+    }
+}
+
+#[tokio::test]
 async fn incomplete_malformed_or_failed_streams_never_return_a_response() {
     let start = chunk(json!({"content":"partial"}), Value::Null);
     let stop = chunk(json!({}), json!("stop"));
@@ -158,7 +206,13 @@ async fn incomplete_malformed_or_failed_streams_never_return_a_response() {
         format!("{start}{stop}"),
         format!("{start}data: {{\n\n{done}"),
         format!("{start}data: {{\"error\":{{\"message\":\"private provider detail\"}}}}\n\n{done}"),
-        format!("{start}{}{done}", chunk(json!({}), json!("length"))),
+        format!("{start}{}{done}", chunk(json!({}), json!("content_filter"))),
+        format!("{start}{}{done}", chunk(json!({}), json!("unexpected"))),
+        format!(
+            "{start}{}{}{done}",
+            chunk(json!({}), json!("length")),
+            chunk(json!({"content":"late"}), Value::Null)
+        ),
         format!(
             "{start}{stop}{}{done}",
             chunk(json!({"content":"late"}), Value::Null)

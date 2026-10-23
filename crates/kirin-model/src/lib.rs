@@ -117,10 +117,11 @@ pub fn decode_response(value: Value) -> Result<ModelResponse> {
     // turn truncation, filtering or an unknown protocol outcome into completion.
     if choices[0]
         .get("finish_reason")
-        .is_some_and(|reason| !matches!(reason.as_str(), Some("stop" | "tool_calls")))
+        .is_some_and(|reason| !matches!(reason.as_str(), Some("stop" | "tool_calls" | "length")))
     {
         return Err(Error::Adapter("model response did not complete".into()));
     }
+    let truncated = choices[0]["finish_reason"] == "length";
     let message = choices[0]
         .get("message")
         .and_then(Value::as_object)
@@ -151,8 +152,17 @@ pub fn decode_response(value: Value) -> Result<ModelResponse> {
             .filter(|a| a.len() <= 128)
             .ok_or_else(invalid)?
         {
-            if call.get("type").is_some_and(|t| t != "function") {
+            if !call.is_object()
+                || call.get("type").is_some_and(|t| t != "function")
+                || !call["function"].is_object()
+            {
                 return Err(invalid());
+            }
+            // A length-limited response cannot authorize execution, even when
+            // some calls happen to be complete. Discard before parsing any
+            // truncated identity or argument fragments into domain values.
+            if truncated {
+                continue;
             }
             let id = call["id"]
                 .as_str()
@@ -176,7 +186,11 @@ pub fn decode_response(value: Value) -> Result<ModelResponse> {
     let usage = decode_usage(&value)?;
     ModelResponse::try_new(ModelResponseData {
         text,
-        finish: ModelFinish::Complete,
+        finish: if truncated {
+            ModelFinish::MaxTokens
+        } else {
+            ModelFinish::Complete
+        },
         replay: None,
         reasoning,
         calls,

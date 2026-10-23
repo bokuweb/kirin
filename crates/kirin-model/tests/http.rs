@@ -116,8 +116,63 @@ fn malformed_calls_and_multiple_choices_are_rejected() {
 }
 
 #[test]
-fn truncated_and_filtered_outputs_cannot_become_a_final_response() {
-    for reason in ["length", "content_filter", "unexpected"] {
+fn output_limit_retains_safe_content_and_discards_every_tool_call() {
+    for content in ["", "途中🌸"] {
+        for call in [
+            json!({"id":"discard","type":"function","function":{"name":"read","arguments":"{}"}}),
+            json!({"id":"discard","function":{"name":"read","arguments":"{"}}),
+            json!({"id":"discard","function":{"name":"read","arguments":"[]"}}),
+            json!({"function":{}}),
+        ] {
+            let result = decode_response(json!({
+                "choices":[{"finish_reason":"length","message":{
+                    "content":content,"reasoning_content":"計画","tool_calls":[call]
+                }}],"usage":{"prompt_tokens":17,"completion_tokens":9}
+            }))
+            .unwrap();
+            assert_eq!(result.finish, ModelFinish::MaxTokens);
+            assert_eq!(result.text, content);
+            assert_eq!(result.reasoning.as_ref().unwrap().text, "計画");
+            assert!(result.calls.is_empty());
+            assert!(result.replay.is_none());
+            assert_eq!((result.input_tokens, result.output_tokens), (17, 9));
+        }
+    }
+    let empty = decode_response(json!({"choices":[{
+        "finish_reason":"length","message":{}
+    }]}))
+    .unwrap();
+    assert_eq!(empty.finish, ModelFinish::MaxTokens);
+    assert!(empty.text.is_empty() && empty.calls.is_empty() && empty.reasoning.is_none());
+    for invalid_call in [
+        json!(null),
+        json!({"function":null}),
+        json!({"type":"custom","function":{}}),
+    ] {
+        assert!(
+            decode_response(json!({"choices":[{
+                "finish_reason":"length","message":{"tool_calls":[invalid_call]}
+            }]}))
+            .is_err()
+        );
+    }
+    for message in [
+        json!({"content":[{"type":"image"}]}),
+        json!({"reasoning_content":{"text":"unsupported"}}),
+        json!({"content":"partial","refusal":"filtered"}),
+    ] {
+        assert!(
+            decode_response(json!({"choices":[{
+                "finish_reason":"length","message":message
+            }]}))
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn filtered_and_unknown_outputs_cannot_become_a_final_response() {
+    for reason in ["content_filter", "unexpected"] {
         let response =
             json!({"choices":[{"finish_reason":reason,"message":{"content":"partial answer"}}]});
         assert!(decode_response(response).is_err(), "{reason}");

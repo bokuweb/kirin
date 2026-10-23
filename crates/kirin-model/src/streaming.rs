@@ -1,5 +1,6 @@
 //! Bounded SSE framing and Chat Completions assembly. No executable calls escape
 //! until both a successful finish reason and the terminal data marker arrive.
+//! Output limits settle safe text/reasoning only, after the same terminal marker.
 use kirin_core::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -207,12 +208,18 @@ impl ChatStream {
                     Some(Value::String(s)) => s.clone(),
                     _ => return Err(malformed()),
                 };
-                let event = ModelDelta::try_new(ModelDeltaData::ToolCall {
-                    index,
-                    id: id.clone(),
-                    name: name.clone(),
-                    arguments: arguments.clone(),
-                })?;
+                let event = if id.is_none() && name.is_none() && arguments.is_empty() {
+                    // Empty provider fragments still establish the wire slot,
+                    // but there is no validated presentation delta to emit.
+                    None
+                } else {
+                    Some(ModelDelta::try_new(ModelDeltaData::ToolCall {
+                        index,
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments: arguments.clone(),
+                    })?)
+                };
                 let call = self.calls.entry(index).or_default();
                 if let Some(id) = id {
                     if call.id.as_ref().is_some_and(|prior| prior != &id) {
@@ -227,13 +234,15 @@ impl ChatStream {
                 if call.name.len() > 128 || call.arguments.len() > 1_000_000 {
                     return Err(malformed());
                 }
-                observer.emit(event);
+                if let Some(event) = event {
+                    observer.emit(event);
+                }
             }
         }
         if let Some(reason) = choice.get("finish_reason").filter(|v| !v.is_null()) {
             let reason = reason
                 .as_str()
-                .filter(|s| matches!(*s, "stop" | "tool_calls"))
+                .filter(|s| matches!(*s, "stop" | "tool_calls" | "length"))
                 .ok_or_else(malformed)?;
             self.reason = Some(reason.into());
         }
@@ -241,18 +250,21 @@ impl ChatStream {
     }
     fn assemble(&self) -> Result<ModelResponse> {
         let reason = self.reason.as_deref().ok_or_else(malformed)?;
-        if (reason == "tool_calls") != !self.calls.is_empty() {
+        let truncated = reason == "length";
+        if !truncated && (reason == "tool_calls") != !self.calls.is_empty() {
             return Err(malformed());
         }
-        if self.text.is_empty() && self.calls.is_empty() {
+        if !truncated && self.text.is_empty() && self.calls.is_empty() {
             return Err(Error::Transient);
         }
         let mut calls = Vec::new();
-        for (expected, (&index, call)) in self.calls.iter().enumerate() {
-            if index as usize != expected {
-                return Err(malformed());
+        if !truncated {
+            for (expected, (&index, call)) in self.calls.iter().enumerate() {
+                if index as usize != expected {
+                    return Err(malformed());
+                }
+                calls.push(json!({"id":call.id.as_deref().ok_or_else(malformed)?, "type":"function", "function":{"name":call.name,"arguments":call.arguments}}));
             }
-            calls.push(json!({"id":call.id.as_deref().ok_or_else(malformed)?, "type":"function", "function":{"name":call.name,"arguments":call.arguments}}));
         }
         let mut response=super::decode_response(
             json!({"choices":[{"finish_reason":reason,"message":{"content":self.text,"reasoning_content":self.reasoning,"tool_calls":calls}}]}),
@@ -289,8 +301,85 @@ mod tests {
             .collect::<String>();
         format!(": heartbeat\r{data}\n")
     }
+    #[derive(Debug, Clone)]
+    enum LimitCommand {
+        Text(String),
+        Reasoning(String),
+        Arguments(u32, String),
+        Notice,
+    }
+    fn limit_command() -> impl Strategy<Value = LimitCommand> {
+        let text = prop::collection::vec(any::<char>(), 0..16)
+            .prop_map(|chars| chars.into_iter().collect::<String>());
+        prop_oneof![
+            3 => text.clone().prop_map(LimitCommand::Text),
+            3 => text.clone().prop_map(LimitCommand::Reasoning),
+            3 => (prop_oneof![Just(0), Just(127)], prop_oneof![Just("{}".into()), Just("{".into()), Just(String::new()), text])
+                .prop_map(|(index, text)| LimitCommand::Arguments(index, text)),
+            1 => Just(LimitCommand::Notice),
+        ]
+    }
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(128))]
+        #[test]
+        fn output_limit_histories_preserve_only_safe_content(
+            commands in prop::collection::vec(limit_command(), 0..=32),
+            width in 1usize..24,
+        ) {
+            let mut parser = ChatStream::try_new().unwrap();
+            let observer = Observer::default();
+            // Independent model of observer output, not parser internals.
+            let mut text = String::new();
+            let mut reasoning = String::new();
+            let mut arguments = Vec::new();
+            for (step, command) in commands.iter().enumerate() {
+                let wire = match command {
+                    LimitCommand::Text(s) => {
+                        text.push_str(s);
+                        event(json!({"content":s}), Value::Null)
+                    }
+                    LimitCommand::Reasoning(s) => {
+                        reasoning.push_str(s);
+                        event(json!({"reasoning_content":s}), Value::Null)
+                    }
+                    LimitCommand::Arguments(index, s) => {
+                        if !s.is_empty() {
+                            arguments.push((*index, s.clone()));
+                        }
+                        event(json!({"tool_calls":[{"index":index,"function":{"arguments":s}}]}), Value::Null)
+                    }
+                    LimitCommand::Notice => ": ping\n\n".into(),
+                };
+                for bytes in wire.as_bytes().chunks(width) {
+                    prop_assert!(parser.feed(bytes, &observer).is_ok(), "step {step}: {command:?}");
+                    prop_assert!(!parser.is_done() && parser.response.is_none());
+                }
+                let deltas = observer.0.lock().unwrap();
+                let seen_text: String = deltas.iter().filter_map(|d| match d.to_data() {
+                    ModelDeltaData::Text { text } => Some(text), _ => None,
+                }).collect();
+                let seen_reasoning: String = deltas.iter().filter_map(|d| match d.to_data() {
+                    ModelDeltaData::Reasoning { text } => Some(text), _ => None,
+                }).collect();
+                let seen_arguments: Vec<_> = deltas.iter().filter_map(|d| match d.to_data() {
+                    ModelDeltaData::ToolCall { index, arguments, .. } => Some((index, arguments)), _ => None,
+                }).collect();
+                prop_assert_eq!(&seen_text, &text, "step {}: {:?}", step, command);
+                prop_assert_eq!(&seen_reasoning, &reasoning, "step {}: {:?}", step, command);
+                prop_assert_eq!(&seen_arguments, &arguments, "step {}: {:?}", step, command);
+            }
+            parser.feed(event(json!({}), json!("length")).as_bytes(), &observer).unwrap();
+            prop_assert!(!parser.is_done() && parser.response.is_none());
+            parser.feed(b"data: [DONE]\n\n", &observer).unwrap();
+            prop_assert!(parser.is_done());
+            let result = parser.finish().unwrap();
+            prop_assert_eq!(result.finish, ModelFinish::MaxTokens);
+            prop_assert_eq!(&result.text, &text);
+            prop_assert_eq!(result.reasoning.as_ref().map(|r|r.text.as_str()), if reasoning.is_empty() {None} else {Some(reasoning.as_str())});
+            prop_assert!(result.calls.is_empty() && result.replay.is_none());
+            prop_assert!(result.usage.is_none());
+        }
+
         #[test]
         fn arbitrary_utf8_transport_partitions_preserve_response(
             fragments in prop::collection::vec(prop::collection::vec(any::<char>(),0..16),1..8),
@@ -355,6 +444,28 @@ mod tests {
             let reasoning_preview:String=observer.0.lock().unwrap().iter().filter_map(|d|match d.to_data() {ModelDeltaData::Reasoning {text}=>Some(text),_=>None}).collect();
             prop_assert_eq!(reasoning_preview,expected_reasoning);
         }
+    }
+    #[test]
+    fn empty_argument_fragments_preserve_calls_without_invalid_previews() {
+        let observer = Observer::default();
+        let mut parser = ChatStream::try_new().unwrap();
+        for delta in [
+            json!({"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{}"}}]}),
+            json!({"tool_calls":[{"index":0,"function":{"arguments":""}}]}),
+        ] {
+            parser
+                .feed(event(delta, Value::Null).as_bytes(), &observer)
+                .unwrap();
+        }
+        parser
+            .feed(event(json!({}), json!("tool_calls")).as_bytes(), &observer)
+            .unwrap();
+        parser.feed(b"data: [DONE]\n\n", &observer).unwrap();
+        let result = parser.finish().unwrap();
+        assert_eq!(result.finish, ModelFinish::Complete);
+        assert_eq!(result.calls.len(), 1);
+        assert_eq!(result.calls[0].arguments, json!({}));
+        assert_eq!(observer.0.lock().unwrap().len(), 1);
     }
     #[test]
     fn exact_wire_bound_and_excess_are_distinct() {

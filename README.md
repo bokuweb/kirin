@@ -234,9 +234,10 @@ Engine events group each attempt by `(revision, model_turns, model_attempt)`:
 `model_attempt_completed`, `model_attempt_failed` or `model_attempt_cancelled`.
 Observers should enqueue events without blocking. Reasoning, text and tool
 deltas are tentative previews; discard a failed/cancelled attempt's previews
-when retrying. Only a complete,
-validated response enters history or schedules tools, after both a successful
-finish reason and `[DONE]` (Chat Completions) or `message_stop` (Messages).
+when retrying. Executable tool calls settle only after a validated complete
+response, a successful finish reason and `[DONE]` (Chat Completions) or
+`message_stop` (Messages). Explicit output limits save safe partial text/reasoning
+after the terminal marker and return `model_output_limit` without dispatching tools.
 Usage reports can arrive before completion, including
 on failed attempts. Missing usage remains unknown; an explicit zero is preserved.
 Existing `Model`
@@ -334,11 +335,12 @@ tool results concatenate canonical text blocks. Attempt previews never enter thi
 projection. Each normal settlement ends with one `{"type":"final","text":...}`.
 Only `final_response` exits zero; cancelled, suspended and other unfinished tasks
 exit nonzero even when they have a final record. Check `status.phase: "turn_end"`
-and its `reason` to distinguish those outcomes. Messages `max_tokens` produces
-`model_output_limit`: the final record contains the retained partial text, while
-signed reasoning remains in the checkpoint. Every tool call is discarded, and a
-later invocation can continue from that saved history. No automatic retry or
-finalizer request runs for this outcome.
+and its `reason` to distinguish those outcomes. Messages `max_tokens` and
+Chat Completions `length` produce `model_output_limit`: the final record contains
+the retained partial text, while reasoning remains in the checkpoint (including
+native Messages signatures). Every tool call is discarded, and a later invocation
+can continue from that saved history. No automatic retry or finalizer request runs
+for this outcome.
 
 Nonterminal strings and keys are capped at 8 KiB of UTF-8, container depth at 64,
 and each complete line including its newline at 32 KiB. Truncation adds

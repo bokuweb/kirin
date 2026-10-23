@@ -366,7 +366,20 @@ async fn executable_json_ctrl_c_writes_final_and_exits_nonzero_after_saving() {
 
 #[tokio::test]
 async fn executable_json_reports_output_limit_with_saved_partial_text_and_failure_exit() {
-    let reply = json!({"type":"message","role":"assistant","content":[{"type":"text","text":"partial🌸"},{"type":"tool_use","id":"discard","name":"read","input":"{"}],"stop_reason":"max_tokens","usage":{"input_tokens":5,"output_tokens":9}});
+    output_limit("messages").await;
+}
+
+#[tokio::test]
+async fn executable_chat_reports_output_limit_with_saved_partial_text_and_failure_exit() {
+    output_limit("chat_completions").await;
+}
+
+async fn output_limit(protocol: &str) {
+    let reply = if protocol == "messages" {
+        json!({"type":"message","role":"assistant","content":[{"type":"text","text":"partial🌸"},{"type":"tool_use","id":"discard","name":"read","input":"{"}],"stop_reason":"max_tokens","usage":{"input_tokens":5,"output_tokens":9}})
+    } else {
+        json!({"choices":[{"finish_reason":"length","message":{"content":"partial🌸","tool_calls":[{"id":"discard","type":"function","function":{"name":"read","arguments":"{"}}]}}],"usage":{"prompt_tokens":5,"completion_tokens":9}})
+    };
     let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = requests.clone();
     let app = axum::Router::new().route(
@@ -383,7 +396,7 @@ async fn executable_json_reports_output_limit_with_saved_partial_text_and_failur
     let temp = tempfile::tempdir().unwrap();
     let config = temp.path().join("config.json");
     let state = temp.path().join("state");
-    std::fs::write(&config,serde_json::to_vec(&json!({"host":{"principal":"test","tenant":"local","system":"Help"},"model":{"protocol":"messages","endpoint":format!("http://{address}/"),"model":"test"},"state_dir":state,"include_default_skill_roots":false})).unwrap()).unwrap();
+    std::fs::write(&config,serde_json::to_vec(&json!({"host":{"principal":"test","tenant":"local","system":"Help"},"model":{"protocol":protocol,"endpoint":format!("http://{address}/"),"model":"test"},"state_dir":state,"include_default_skill_roots":false})).unwrap()).unwrap();
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"))
         .args(["run", "--json", "--config"])
         .arg(config)

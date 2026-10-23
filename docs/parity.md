@@ -122,9 +122,31 @@ retry or finalizer request. The HTTP/engine test checks empty and signed partial
 output through both transports, FileStore reopen and continuation replay; the
 executable JSON test checks one final record, explicit turn-end reason, no tool
 records and a nonzero exit. Empty output does not create empty replay metadata.
-Rich content, ordinary reasoning-only completion policy, Chat Completions length
-handling, SDK framing and wider shared cross-protocol lifecycle comparisons
-remain acceptance work.
+
+Chat Completions `length` now uses the same checked `max_tokens` finish and engine
+stop path for JSON and SSE. The pinned
+[`llm-pi-ai` terminal mapping](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/llm/llm-pi-ai/src/stream.ts)
+maps `length` to `max-tokens`, and the shared assembler prunes every tool block.
+This mapping was inspected; the pi-ai adapter, its overflow classification and
+underlying Chat wire framing were not executed against Kirin. Full Chat wire
+conformance remains open. Local decoder and byte-split HTTP tests retain safe
+text/reasoning, prune complete and partial calls (including missing identities),
+require `[DONE]`, and reject filtering, unsupported content and late choice data.
+Six HTTP/engine cases cover empty, text+reasoning and reasoning-only truncation
+through both transports, FileStore reopen and continuation without discarded calls.
+Both protocols' executable JSON tests require one final record, an explicit
+unfinished reason, zero tool records and a nonzero exit.
+
+A 128-case Chat limit history property interleaves up to 32 text, reasoning,
+argument-fragment and comment operations with 1–23 byte transport partitions.
+After every operation it checks independent accumulated previews and the absence
+of a settled response; after `length` plus `[DONE]` it checks safe content and zero
+executable calls. This is a parser/observer property, not a persistence property.
+Its retained regression seed shrank to one empty argument fragment at index zero,
+split into single bytes. Empty tool fragments now preserve their wire slot without
+emitting an invalid empty delta; ordinary complete-call behavior has a regression
+test too. Rich content, ordinary reasoning-only completion policy, SDK framing and
+wider shared cross-protocol lifecycle comparisons remain acceptance work.
 
 Real HTTP tests for both protocols cover JSON and byte-split SSE across local-tool
 suspension, FileStore reopen and a new user turn. Messages tests also switch models
@@ -147,11 +169,11 @@ native blocks. Finalization preserves complete signed text in history while
 bounding its user-facing output. Thinking/effort options are forwarded only when
 configured. Refusal, audio, rich content and other native formats remain unsupported.
 
-Text and tool arguments settle only after a successful stop reason and `[DONE]`
+Executable calls settle only after a successful stop reason and `[DONE]`
 (Chat Completions) or `message_stop` (Messages). Incomplete streams are transient;
-Messages max-token output settles safe partial content with an explicit unfinished
-termination; Chat Completions truncation and unsupported stop reasons remain errors.
-None dispatch tools. Usage can arrive before completion and preserves explicit cache read/write counters when
+explicit max-token output in either protocol settles safe partial content with an
+unfinished termination and no tool dispatch. Unsupported stop reasons remain errors.
+Usage can arrive before completion and preserves explicit cache read/write counters when
 present. Wire input is bounded to 4000000 bytes, with at most 128 tool calls and
 validated call names, IDs and object arguments. Messages additionally bounds its
 ordered content to 1024 blocks and rejects invalid block indexes, delta types and
