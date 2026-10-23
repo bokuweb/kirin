@@ -125,14 +125,22 @@ async fn connect_http(pages: Pages) -> (McpTools, tokio::task::JoinHandle<()>) {
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    let hub = McpTools::connect(vec![Connection::Http {
-        name: "test".into(),
-        url: format!("http://{addr}/mcp"),
-        bearer_env: None,
-        tools: policies(),
-    }])
-    .await
+    // This fixture emits session-scoped notifications over the legacy GET stream.
+    let configuration = McpConfiguration::try_new(
+        vec![Connection::Http {
+            name: "test".into(),
+            url: format!("http://{addr}/mcp"),
+            bearer_env: None,
+            tools: policies(),
+        }],
+        BTreeMap::new(),
+    )
+    .unwrap()
+    .try_with_protocols(BTreeMap::from([("test".into(), McpProtocol::Legacy)]))
     .unwrap();
+    let hub = McpTools::connect_configuration(configuration)
+        .await
+        .unwrap();
     (hub, server)
 }
 fn tool(name: &str) -> Tool {

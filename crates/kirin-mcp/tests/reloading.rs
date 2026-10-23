@@ -1,6 +1,7 @@
 use kirin_core::*;
 use kirin_mcp::{
-    Connection, McpConfiguration, McpRequestTimeout, ReconnectPolicy, ReloadableMcpTools,
+    Connection, McpConfiguration, McpProtocol, McpRequestTimeout, ReconnectPolicy,
+    ReloadableMcpTools,
 };
 use rmcp::{ErrorData, RoleServer, ServerHandler, model::*, service::RequestContext};
 use serde_json::json;
@@ -988,6 +989,23 @@ async fn differential_candidates_preserve_aggregate_instruction_limits() {
 
 #[tokio::test]
 async fn differential_updates_preserve_cross_server_verification_dependencies() {
+    // Only the primary emits session-scoped list-change notifications in this history.
+    let configuration = |connections: Vec<Connection>| {
+        let protocols = connections
+            .iter()
+            .filter_map(|connection| {
+                let (Connection::Http { name, .. } | Connection::Stdio { name, .. }) = connection;
+                if name == "primary" {
+                    Some((name.clone(), McpProtocol::Legacy))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        configuration(connections)
+            .try_with_protocols(protocols)
+            .unwrap()
+    };
     let a = Fixture::start("a").await;
     let b = Fixture::start("b").await;
     let mut mutation = b.connection("secondary");
@@ -1048,7 +1066,7 @@ async fn differential_updates_preserve_cross_server_verification_dependencies() 
     assert_eq!(a.remote.lists.load(Ordering::SeqCst), 3);
     assert_eq!(b.remote.lists.load(Ordering::SeqCst), 1);
     assert_eq!(
-        hub.reload_changed(a.configuration(), token())
+        hub.reload_changed(configuration(vec![a.connection("primary")]), token())
             .await
             .unwrap(),
         1

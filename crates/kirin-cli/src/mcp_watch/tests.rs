@@ -615,7 +615,7 @@ async fn protocol_updates_are_watched_and_invalid_overrides_preserve_last_good_s
     let mut config = document(Some(&server.url), false);
     write(&path, &config);
     let (hub, mut monitor) = setup(&path).await;
-    for (protocol, revision, lists) in [("legacy", 0, 1), ("auto", 1, 2), ("modern", 2, 3)] {
+    for (protocol, revision, lists) in [("auto", 0, 1), ("legacy", 1, 2), ("modern", 2, 3)] {
         config["mcp_protocols"] = json!({"primary": protocol});
         write(&path, &config);
         assert_eq!(

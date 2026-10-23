@@ -45,10 +45,10 @@ pub enum McpStartup {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum McpProtocol {
-    /// Preserve the legacy initialize handshake (the compatibility default).
-    #[default]
+    /// Require the legacy initialize handshake without modern discovery.
     Legacy,
     /// Probe modern discovery, using a disposable child for stdio negotiation.
+    #[default]
     Auto,
     /// Require modern discovery without a legacy fallback.
     Modern,

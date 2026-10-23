@@ -1,7 +1,7 @@
 use kirin_core::{
     Error, ToolCall, ToolCallData, ToolPolicy, Toolbox, Verification, VerificationData,
 };
-use kirin_mcp::{Connection, McpTools, ReconnectPolicy};
+use kirin_mcp::{Connection, McpConfiguration, McpProtocol, McpTools, ReconnectPolicy};
 use rmcp::{ErrorData, RoleServer, ServerHandler, model::*, service::RequestContext};
 use serde_json::json;
 use std::{
@@ -13,6 +13,40 @@ use std::{
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
+
+// These histories invalidate legacy HTTP sessions and count their generations.
+fn legacy_configuration(
+    connections: Vec<Connection>,
+    policies: BTreeMap<String, ReconnectPolicy>,
+) -> kirin_core::Result<McpConfiguration> {
+    let protocols = connections
+        .iter()
+        .map(|connection| {
+            let (Connection::Http { name, .. } | Connection::Stdio { name, .. }) = connection;
+            (name.clone(), McpProtocol::Legacy)
+        })
+        .collect();
+    McpConfiguration::try_new(connections, policies)?.try_with_protocols(protocols)
+}
+async fn connect_legacy_with_policy(
+    connections: Vec<Connection>,
+    policy: ReconnectPolicy,
+) -> kirin_core::Result<McpTools> {
+    let policies = connections
+        .iter()
+        .map(|connection| {
+            let (Connection::Http { name, .. } | Connection::Stdio { name, .. }) = connection;
+            (name.clone(), policy.clone())
+        })
+        .collect();
+    McpTools::connect_configuration(legacy_configuration(connections, policies)?).await
+}
+async fn connect_legacy_with_policies(
+    connections: Vec<Connection>,
+    policies: BTreeMap<String, ReconnectPolicy>,
+) -> kirin_core::Result<McpTools> {
+    McpTools::connect_configuration(legacy_configuration(connections, policies)?).await
+}
 
 #[test]
 fn reconnect_policy_is_admitted_before_use_or_deserialization() {
@@ -361,7 +395,7 @@ async fn await_withdrawal(hub: &McpTools) {
 async fn server_policy_override_is_isolated_and_unspecified_servers_keep_defaults() {
     let recovering = Fixture::start().await;
     let fixed = Fixture::start().await;
-    let hub = McpTools::connect_with_reconnect_policies(
+    let hub = connect_legacy_with_policies(
         vec![recovering.connection(), fixed.named_connection("fixed")],
         BTreeMap::from([(
             "fixed".into(),
@@ -407,7 +441,7 @@ async fn interrupted_resource_pagination_never_continues_on_a_replacement_sessio
         ),
     ] {
         let fixture = Fixture::start().await;
-        let hub = McpTools::connect_with_policy(
+        let hub = connect_legacy_with_policy(
             vec![fixture.connection()],
             ReconnectPolicy::try_new(true, 1, 100, 3).unwrap(),
         )
@@ -453,7 +487,7 @@ async fn interrupted_resource_pagination_never_continues_on_a_replacement_sessio
 #[tokio::test]
 async fn brief_successes_share_a_budget_and_exhaustion_is_terminal() {
     let fixture = Fixture::start().await;
-    let hub = McpTools::connect_with_policy(
+    let hub = connect_legacy_with_policy(
         vec![fixture.connection()],
         ReconnectPolicy::try_new(true, 1, 30_000, 2).unwrap(),
     )
@@ -474,7 +508,7 @@ async fn brief_successes_share_a_budget_and_exhaustion_is_terminal() {
 #[tokio::test]
 async fn stable_success_restores_the_outage_budget() {
     let fixture = Fixture::start().await;
-    let hub = McpTools::connect_with_policy(
+    let hub = connect_legacy_with_policy(
         vec![fixture.connection()],
         ReconnectPolicy::try_new(true, 1, 200, 1).unwrap(),
     )
@@ -492,7 +526,7 @@ async fn stable_success_restores_the_outage_budget() {
 #[tokio::test]
 async fn failed_candidate_discovery_keeps_the_last_complete_generation() {
     let fixture = Fixture::start().await;
-    let hub = McpTools::connect_with_policy(
+    let hub = connect_legacy_with_policy(
         vec![fixture.connection()],
         ReconnectPolicy::try_new(true, 100, 500, 5).unwrap(),
     )
@@ -545,7 +579,7 @@ async fn disposal_cancels_inflight_handshake_and_discovery_without_another_attem
         ("tools/list", false),
     ] {
         let fixture = Fixture::start().await;
-        let hub = McpTools::connect_with_policy(
+        let hub = connect_legacy_with_policy(
             vec![fixture.connection()],
             ReconnectPolicy::try_new(true, 1, 100, 5).unwrap(),
         )
@@ -576,7 +610,7 @@ async fn disposal_cancels_inflight_handshake_and_discovery_without_another_attem
 #[tokio::test]
 async fn transport_failure_recovers_atomically_without_replaying_a_mutation() {
     let fixture = Fixture::start().await;
-    let hub = McpTools::connect_with_policy(
+    let hub = connect_legacy_with_policy(
         vec![fixture.connection()],
         ReconnectPolicy::try_new(true, 50, 100, 3).unwrap(),
     )
@@ -620,7 +654,7 @@ async fn transport_failure_recovers_atomically_without_replaying_a_mutation() {
 #[tokio::test]
 async fn exhausted_recovery_removes_tools_and_guidance_and_stops() {
     let fixture = Fixture::start().await;
-    let hub = McpTools::connect_with_policy(
+    let hub = connect_legacy_with_policy(
         vec![fixture.connection()],
         ReconnectPolicy::try_new(true, 10, 20, 2).unwrap(),
     )
@@ -652,7 +686,7 @@ async fn exhausted_recovery_removes_tools_and_guidance_and_stops() {
 #[tokio::test]
 async fn disabled_reconnect_preserves_failing_tools_and_close_cancels_backoff() {
     let fixture = Fixture::start().await;
-    let hub = McpTools::connect_with_policy(
+    let hub = connect_legacy_with_policy(
         vec![fixture.connection()],
         ReconnectPolicy::try_new(false, 10, 20, 2).unwrap(),
     )
@@ -669,7 +703,7 @@ async fn disabled_reconnect_preserves_failing_tools_and_close_cancels_backoff() 
     assert_eq!(hub.catalog().await.unwrap().len(), 5);
     assert!(hub.instructions().unwrap().contains("guidance-1"));
     hub.close().await;
-    let hub = McpTools::connect_with_policy(
+    let hub = connect_legacy_with_policy(
         vec![fixture.connection()],
         ReconnectPolicy::try_new(true, 500, 500, 2).unwrap(),
     )
@@ -694,12 +728,12 @@ async fn disabled_reconnect_preserves_failing_tools_and_close_cancels_backoff() 
 
 #[tokio::test]
 async fn differential_topology_isolates_withdrawal_and_retains_live_supervisors() {
-    use kirin_mcp::{McpConfiguration, ReloadableMcpTools};
+    use kirin_mcp::ReloadableMcpTools;
     let failed = Fixture::start().await;
     let retained = Fixture::start().await;
     let policy = ReconnectPolicy::try_new(true, 10, 20, 1).unwrap();
     let configuration = || {
-        McpConfiguration::try_new(
+        legacy_configuration(
             vec![failed.named_connection("failed"), retained.connection()],
             BTreeMap::from([("failed".into(), policy.clone())]),
         )
@@ -738,7 +772,7 @@ async fn differential_topology_isolates_withdrawal_and_retains_live_supervisors(
     );
     assert_eq!(
         hub.reload_changed(
-            McpConfiguration::try_new(vec![retained.connection()], BTreeMap::new()).unwrap(),
+            legacy_configuration(vec![retained.connection()], BTreeMap::new()).unwrap(),
             CancellationToken::new()
         )
         .await

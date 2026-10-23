@@ -175,8 +175,8 @@ With `--watch-mcp`, a deadline change reconnects only the changed server; accept
 calls retain their original connection and deadline. Explicit and omitted default
 deadlines are equivalent.
 
-Lifecycle negotiation defaults to `legacy` for compatibility. Choose it per
-server with `mcp_protocols`:
+Lifecycle negotiation defaults to `auto`, matching the reference harness. Choose
+`legacy` to skip discovery or require `modern` per server with `mcp_protocols`:
 
 ```json
 {
@@ -193,14 +193,16 @@ a discovery result without a mutually supported modern version selects legacy
 initialization on the new process. An explicit unsupported-version error offering
 only incompatible modern revisions fails; a mutual revision permits one
 corrective discovery. `modern` never falls back to legacy. Cancellation or
-unconfirmed sibling cleanup never permits a session to start. Discovery and
-legacy initialization each have a 15-second bound, with separate cleanup bounds.
+unconfirmed sibling cleanup never permits a session to start. Each stdio discovery
+request (including a corrective request) has a 60-second bound. Session
+initialization has its own 60-second bound, with separate cleanup bounds.
 HTTP `auto` keeps the Rust SDK's same-transport fallback after a legacy RPC error
 or a 10-second discovery timeout; malformed discovery and transport failures fail
-the 15-second handshake. Unknown namespaces and unsupported mode names reject admission.
+the 60-second handshake. Unknown namespaces and unsupported mode names reject admission.
 Library callers apply `McpConfiguration::try_with_protocols` to an admitted
 configuration. `--watch-mcp` reconnects only entries whose admitted mode changed;
-explicit `legacy` and the omitted default are equivalent.
+explicit `auto` and the omitted default are equivalent. Changing an existing
+configuration to explicit `legacy` reconnects that entry without a discovery probe.
 
 Hosts can explicitly replace the complete configuration while sharing a
 `ReloadableMcpTools` as an `Arc<dyn Toolbox>` with the engine:
@@ -1837,9 +1839,13 @@ factory are fixture boundaries; the factory creates real SDK stdio and HTTP tran
 without replacing any SDK methods. Cordis/plugin/config admission, credential
 scrubbing and attachments are outside these cases. SDK-owned `_meta`, public
 name spelling, guidance attribution and canonical result wrapping retain their
-existing adapter differences. Default negotiation and probe timing still differ:
-Kirin defaults to legacy while the supervisor selects auto; Kirin bounds stdio
-discovery at 15 seconds while the reference SDK defaults to 60 seconds.
+existing adapter differences. Kirin now defaults to auto like the supervisor;
+the nine shared stdio negotiation cases use an omitted mode. A native HTTP
+matrix covers omitted and explicit modes against modern and legacy servers.
+Paused-clock regressions verify the full 60-second stdio probe and initialization
+deadlines, including a fresh corrective-request deadline, matching the SDK default.
+HTTP auto retains the Rust SDK's shorter 10-second discovery fallback within a
+60-second overall handshake bound.
 Established HTTP request rejection now has shared coverage. Session expiry remains
 an intentional difference: Kirin recovers from HTTP 404 without replaying the call,
 while the pinned supervisor does not reconnect on a POST error alone. Further

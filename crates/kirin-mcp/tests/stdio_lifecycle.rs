@@ -2,7 +2,8 @@
 //! `harness = false` keeps test-runner output off the child's JSON-RPC stdout.
 use kirin_core::{ToolCall, ToolPolicy, Toolbox, Verification, VerificationData};
 use kirin_mcp::{
-    Connection, McpConfiguration, McpStartup, McpTools, ReconnectPolicy, ReloadableMcpTools,
+    Connection, McpConfiguration, McpProtocol, McpStartup, McpTools, ReconnectPolicy,
+    ReloadableMcpTools,
 };
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use serde_json::json;
@@ -175,12 +176,20 @@ impl Fixture {
         }
     }
     async fn connect(&self, mode: &str, attempts: u32) -> McpTools {
-        McpTools::connect_with_policy(
+        let configuration = McpConfiguration::try_new(
             vec![self.connection(mode)],
-            ReconnectPolicy::try_new(true, 10, 1_000, attempts).unwrap(),
+            BTreeMap::from([(
+                "child".into(),
+                ReconnectPolicy::try_new(true, 10, 1_000, attempts).unwrap(),
+            )]),
         )
-        .await
         .unwrap()
+        // These histories count live legacy session generations, excluding discovery siblings.
+        .try_with_protocols(BTreeMap::from([("child".into(), McpProtocol::Legacy)]))
+        .unwrap();
+        McpTools::connect_configuration(configuration)
+            .await
+            .unwrap()
     }
     fn assert_all_children_gone(&self) {
         let _listener = TcpListener::bind(&self.address).expect("child still owns its socket");
@@ -277,6 +286,8 @@ async fn optional_initial_child_crash_recovers_without_overlapping_processes() {
         )]),
         BTreeMap::from([("child".into(), McpStartup::Optional)]),
     )
+    .unwrap()
+    .try_with_protocols(BTreeMap::from([("child".into(), McpProtocol::Legacy)]))
     .unwrap();
     let hub = McpTools::connect_configuration(configuration)
         .await
@@ -305,7 +316,10 @@ async fn reloadable_shutdown_joins_current_and_retired_children() {
     let retired = Fixture::new();
     let current = Fixture::new();
     let configuration = |fixture: &Fixture| {
-        McpConfiguration::try_new(vec![fixture.connection("ignore-eof")], BTreeMap::new()).unwrap()
+        McpConfiguration::try_new(vec![fixture.connection("ignore-eof")], BTreeMap::new())
+            .unwrap()
+            .try_with_protocols(BTreeMap::from([("child".into(), McpProtocol::Legacy)]))
+            .unwrap()
     };
     let hub = ReloadableMcpTools::connect(configuration(&retired), CancellationToken::new())
         .await

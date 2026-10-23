@@ -1,7 +1,7 @@
 //! One wire fixture is used by Kirin and the pinned upstream SDK executor.
 //! `harness = false` also lets this binary serve stdio or raw Streamable HTTP.
 use kirin_core::{Error, ToolCall, ToolPolicy, Toolbox};
-use kirin_mcp::{Connection, McpConfiguration, McpRequestTimeout, McpTools};
+use kirin_mcp::{Connection, McpConfiguration, McpProtocol, McpRequestTimeout, McpTools};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -272,6 +272,9 @@ async fn check(scenario: &Scenario, transport: Transport) {
         )]),
     )
     .unwrap();
+    let configuration = configuration
+        .try_with_protocols(BTreeMap::from([("alpha".into(), McpProtocol::Legacy)]))
+        .unwrap();
     let hub = McpTools::connect_configuration(configuration)
         .await
         .unwrap();

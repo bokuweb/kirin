@@ -1,6 +1,6 @@
 //! Raw JSON-RPC pagination fixtures also executed by the actual upstream SDK.
 use kirin_core::{Error, ToolCall, Toolbox};
-use kirin_mcp::{Connection, McpTools};
+use kirin_mcp::{Connection, McpConfiguration, McpProtocol, McpTools};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -163,7 +163,11 @@ async fn check(scenario: &Scenario, mode: &str) {
             Some(task),
         )
     };
-    let hub = McpTools::connect(vec![connection]).await.unwrap();
+    let config = McpConfiguration::try_new(vec![connection], BTreeMap::new())
+        .unwrap()
+        .try_with_protocols(BTreeMap::from([("alpha".into(), McpProtocol::Legacy)]))
+        .unwrap();
+    let hub = McpTools::connect_configuration(config).await.unwrap();
     let mut arguments = json!({"server":"alpha"});
     if let Some(start) = &scenario.start {
         arguments["cursor"] = json!(start);

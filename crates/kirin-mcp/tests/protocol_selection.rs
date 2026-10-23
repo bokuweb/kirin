@@ -87,7 +87,13 @@ async fn http_selects_modern_or_legacy_and_only_auto_falls_back() {
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     };
     for modern in [false, true] {
-        for protocol in [McpProtocol::Legacy, McpProtocol::Auto, McpProtocol::Modern] {
+        for selected in [
+            None,
+            Some(McpProtocol::Legacy),
+            Some(McpProtocol::Auto),
+            Some(McpProtocol::Modern),
+        ] {
+            let protocol = selected.unwrap_or(McpProtocol::Auto);
             let remote = Server {
                 modern,
                 discoveries: Arc::default(),
@@ -104,10 +110,14 @@ async fn http_selects_modern_or_legacy_and_only_auto_falls_back() {
             let url = format!("http://{}/mcp", listener.local_addr().unwrap());
             let app = axum::Router::new().nest_service("/mcp", service);
             let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let config = McpConfiguration::try_new(vec![connection(url)], BTreeMap::new())
-                .unwrap()
-                .try_with_protocols(BTreeMap::from([("server".into(), protocol)]))
-                .unwrap();
+            let config = McpConfiguration::try_new(vec![connection(url)], BTreeMap::new()).unwrap();
+            let config = if let Some(protocol) = selected {
+                config
+                    .try_with_protocols(BTreeMap::from([("server".into(), protocol)]))
+                    .unwrap()
+            } else {
+                config
+            };
             let result = McpTools::connect_configuration(config).await;
             let succeeds =
                 protocol == McpProtocol::Auto || modern == (protocol == McpProtocol::Modern);
@@ -143,6 +153,7 @@ async fn http_selects_modern_or_legacy_and_only_auto_falls_back() {
 }
 #[test]
 fn protocol_overrides_admit_only_known_namespaces_and_modes() {
+    assert_eq!(McpProtocol::default(), McpProtocol::Auto);
     for name in ["missing", "Server", "", "server "] {
         let config = McpConfiguration::try_new(
             vec![connection("http://127.0.0.1:9/mcp".into())],

@@ -69,7 +69,7 @@ async fn initialize<T: rmcp::transport::Transport<RoleClient> + 'static>(
     };
     let error = tokio::select! { biased;
         _ = stop.cancelled()=>Error::Cancelled,
-        value = tokio::time::timeout(Duration::from_secs(15),handler.serve_with_lifecycle(transport, lifecycle))=>match value {
+        value = tokio::time::timeout(Duration::from_secs(60),handler.serve_with_lifecycle(transport, lifecycle))=>match value {
             Ok(Ok(service))=>return Ok(Opened { service, changes, closed }),
             Ok(Err(_))=>Error::Adapter("MCP initialize failed".into()),
             Err(_)=>Error::Transient,
@@ -292,6 +292,33 @@ impl ConnectionSpec {
 mod tests {
     use super::*;
     use crate::transport::tests::Controlled;
+
+    #[tokio::test(start_paused = true)]
+    async fn initialize_uses_a_full_sixty_second_deadline_and_confirms_cleanup() {
+        for protocol in [McpProtocol::Legacy, McpProtocol::Modern] {
+            let transport = Controlled::default();
+            let entered = transport.entered.clone();
+            transport.release.add_permits(1);
+            let (handler, changes) = CatalogClient::new();
+            let started = tokio::time::Instant::now();
+            let Err(failure) = initialize(
+                handler,
+                transport,
+                changes,
+                CancellationToken::new(),
+                None,
+                protocol,
+            )
+            .await
+            else {
+                panic!("unanswered handshake succeeded")
+            };
+            assert_eq!(started.elapsed(), Duration::from_secs(60));
+            assert!(matches!(failure.error, Error::Transient));
+            assert!(failure.quiesced);
+            assert_eq!(entered.available_permits(), 1);
+        }
+    }
 
     #[tokio::test]
     async fn cancelled_initialize_waits_for_transport_owned_cleanup() {

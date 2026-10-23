@@ -67,7 +67,7 @@ impl McpConfiguration {
         )
     }
     /// Select lifecycle negotiation by exact namespace. Unspecified servers keep
-    /// their current mode (initially legacy). Unknown namespaces reject before I/O.
+    /// their current mode (initially auto). Unknown namespaces reject before I/O.
     pub fn try_with_protocols(mut self, protocols: BTreeMap<String, McpProtocol>) -> Result<Self> {
         if protocols.keys().any(|name| {
             !self

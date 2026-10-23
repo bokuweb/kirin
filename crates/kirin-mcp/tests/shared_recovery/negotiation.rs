@@ -1,7 +1,7 @@
 //! Disposable stdio negotiation against a raw server shared with SDK 2.2.0.
 use super::{events, record};
 use kirin_core::{ToolCall, ToolPolicy, Toolbox};
-use kirin_mcp::{Connection, McpConfiguration, McpProtocol, McpTools, ReconnectPolicy};
+use kirin_mcp::{Connection, McpConfiguration, McpTools, ReconnectPolicy};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -130,8 +130,6 @@ pub async fn check_all() {
                 ReconnectPolicy::try_new(false, 10, 30000, 2).unwrap(),
             )]),
         )
-        .unwrap()
-        .try_with_protocols(BTreeMap::from([("server".into(), McpProtocol::Auto)]))
         .unwrap();
         let result = McpTools::connect_configuration(config).await;
         if matches!(mode, "reject_modern" | "repeated_corrective") {

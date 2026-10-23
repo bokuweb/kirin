@@ -34,7 +34,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 
 | Area | Current evidence | Remaining acceptance work |
 | --- | --- | --- |
-| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI; explicit validated whole-configuration replacement with atomic publication, failure preservation and independent 96-history HTTP PBT; per-server differential updates with an additional independent 96-history HTTP PBT; opt-in CLI polling with independent 48-history file/wire PBT and nested stdio executable test; per-server required/optional/background startup with independent 64-history HTTP PBT and initial-crash stdio recovery; 32 shared legacy stdio/Streamable HTTP deadline/cancellation wire scenarios against the pinned SDK; ten shared legacy/modern stdio recovery histories, 24 shared HTTP startup recovery histories, sixteen established HTTP failure histories, 92 SSE response resumption/cancellation/concurrent histories, including GET rejection/exhaustion, server retry timing, backoff cancellation/disposal, session fallback, RPC errors, cursorless resumed streams, ignored-event IDs and shared retry preferences across completed responses, eight standalone notification reconnect/exhaustion histories and nine shared disposable stdio negotiation scenarios through the actual pinned DeepSeek supervisor and SDK; admitted per-server protocol selection in library and CLI with watched reload and a native HTTP negotiation matrix | Default negotiation mode, probe deadlines, further resumed-stream control/error, concurrent retry preference updates and additional notification error/disconnect interleavings; HTTP 404 recovery, strict GET content-type validation and terminal call-settlement timing differ (see README) |
+| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI; explicit validated whole-configuration replacement with atomic publication, failure preservation and independent 96-history HTTP PBT; per-server differential updates with an additional independent 96-history HTTP PBT; opt-in CLI polling with independent 48-history file/wire PBT and nested stdio executable test; per-server required/optional/background startup with independent 64-history HTTP PBT and initial-crash stdio recovery; 32 shared legacy stdio/Streamable HTTP deadline/cancellation wire scenarios against the pinned SDK; ten shared legacy/modern stdio recovery histories, 24 shared HTTP startup recovery histories, sixteen established HTTP failure histories, 92 SSE response resumption/cancellation/concurrent histories, including GET rejection/exhaustion, server retry timing, backoff cancellation/disposal, session fallback, RPC errors, cursorless resumed streams, ignored-event IDs and shared retry preferences across completed responses, eight standalone notification reconnect/exhaustion histories and nine shared disposable stdio negotiation scenarios through the actual pinned DeepSeek supervisor and SDK; admitted per-server protocol selection in library and CLI with watched reload and a native HTTP negotiation matrix | HTTP discovery fallback timing, further resumed-stream control/error, concurrent retry preference updates and additional notification error/disconnect interleavings; HTTP 404 recovery, strict GET content-type validation and terminal call-settlement timing differ (see README) |
 | MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection; exact resource/template page and aggregate item boundaries; interrupted HTTP pagination fails without replay across sessions; 24 shared legacy stdio/Streamable HTTP resource deadline/cancellation scenarios against the actual pinned SDK; host-bound global/ancestor/child resource providers with sibling isolation, exact-registration disposal, cache epochs and accepted-request retention; independent 64-history scoped registry PBT; ten shared resource mapping/projection fixtures; exclusive host parent-binding capability, atomic cycle rejection and live descendant inheritance with independent 96-history graph PBT and three shared upstream parent/merge histories; six shared histories through actual hash-pinned Cordis, ToolRuntime, SystemPrompt and McpResourceRuntime, including real scope disposal and an accepted read during reparenting; shared skills/resource topology with three actual runtime histories and independent 64-history joint PBT | Shared pagination timing, remaining read/disconnect interleavings and agent/programmatic-tool integration |
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; independent resource/template pagination graph PBT; independent 96-history tool graph/publication PBT with exact request and execution traces; inclusive page/item/UTF-8 cursor/aggregate byte boundaries; malformed pages and dropped second-page refreshes never publish a partial generation; failed recovery discovery preserves the last complete snapshot; eight shared tool-generation scenarios executed against pinned DeepSeek `syncTools`; 36 shared resource/template pagination scenarios over stdio/JSON HTTP/SSE HTTP against the actual SDK, including first-page metadata and repeated failures | Shared pagination timing, tool pagination transport scenarios and notification/disconnect interleavings |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh; whole-configuration replacement publishes new guidance and removes retired guidance | Shared upstream multi-scope instruction visibility conformance |
@@ -1414,10 +1414,10 @@ The admitted `McpProtocol` enum exposes `legacy`, `auto` and `modern` per namesp
 through `McpConfiguration::try_with_protocols` and CLI `mcp_protocols`. Unknown
 namespace overrides reject before I/O and invalid mode values fail deserialization.
 Effective connection equality includes the mode, so a watched change reconnects
-that entry while explicit and omitted legacy defaults compare equal. A CLI HTTP
-regression checks both transitions to modern and back to legacy, unchanged-file
+that entry while explicit and omitted auto defaults compare equal. A CLI HTTP
+regression checks transitions through legacy and modern and back to omitted auto, unchanged-file
 no-ops, and last-good publication after invalid namespace/mode overrides. A native
-HTTP matrix exercises all three modes against a modern-only server and a legacy
+HTTP matrix exercises omitted auto and all three explicit modes against a modern-only server and a legacy
 fixture rejecting discovery, including automatic legacy fallback and explicit-mode
 incompatibility. It also verifies tool execution and guidance after negotiation.
 
@@ -1433,7 +1433,7 @@ one corrective request. Explicit modern never falls back. Cancellation and
 unconfirmed cleanup stop the attempt, retaining cleanup ownership.
 
 Nine additional shared stdio cases execute the actual pinned supervisor/SDK and
-Kirin against one raw fixture: modern discovery, legacy RPC error, legacy exit,
+Kirin with omitted protocol selection against one raw fixture: modern discovery, legacy RPC error, legacy exit,
 malformed result, result without modern overlap, legacy-only and incompatible
 modern unsupported-version errors, and successful/repeated corrective discovery.
 Both runners assert exact probe/session process counts and request sequences,
@@ -1444,11 +1444,15 @@ timeout, cancellation joined with cleanup, and unconfirmed cleanup stopping
 negotiation while retaining ownership. These fixtures use the same executable
 and reference command documented above.
 
-Legacy remains Kirin's default while the supervisor explicitly selects auto;
-the reference SDK itself defaults to legacy. Kirin bounds a stdio probe at
-15 seconds versus the SDK's default 60 seconds. Unlike the reference SDK's
+Kirin defaults to auto like the supervisor; the bare reference SDK itself defaults
+to legacy. Paused-clock native regressions assert a full 60-second stdio probe
+and legacy/modern initialization deadline, matching the SDK default request bound.
+A delayed corrective-discovery regression verifies that the second probe receives
+a fresh 60-second deadline rather than sharing the first request’s remaining time.
+Unlike the reference SDK's
 best-effort sibling disposal, Kirin rejects cleanup that cannot be confirmed.
-HTTP auto still uses the Rust SDK's same-transport fallback and its distinct
+HTTP auto still uses the Rust SDK's same-transport fallback after a 10-second
+discovery timeout, within a 60-second overall handshake bound, and its distinct
 error classification. These
 differences, shared HTTP session-expiry recovery, pagination timing
 and broader disconnect interleavings remain open. The full scoped-resource runtime
@@ -1460,7 +1464,7 @@ namespace set before I/O. Unknown or case-mismatched names, including overrides
 without any configured servers, start no transport. A two-server HTTP test checks
 that disabling recovery for one server preserves its failed catalog while the
 other recovers under the default policy. CLI parsing rejects invalid bounds and
-unknown policy fields; omitted configuration retains legacy defaults.
+unknown policy fields; omitted recovery configuration retains the existing recovery defaults.
 
 Hosts can explicitly reload an immutable `McpConfiguration` through a shared
 `ReloadableMcpTools`. Full preparation succeeds before the publication swap;

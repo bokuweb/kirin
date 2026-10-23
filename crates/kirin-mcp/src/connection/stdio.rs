@@ -20,12 +20,7 @@ pub(super) async fn probe<T: Transport<RoleClient> + 'static>(
     let (mut transport, mut closed) = Tracked::try_tracked(transport, tracking)?;
     let result = tokio::select! { biased;
         _ = stop.cancelled() => Err(Error::Cancelled),
-        result = tokio::time::timeout(Duration::from_secs(15), exchange(&mut transport)) => {
-            match result {
-                Ok(result) => result,
-                Err(_) => Ok(Verdict::Legacy),
-            }
-        }
+        result = exchange(&mut transport) => result,
     };
     // Retain the tracked close future on timeout; never launch a session while
     // its sibling's cleanup is unconfirmed, including on cancellation/drop.
@@ -54,6 +49,9 @@ async fn exchange<T: Transport<RoleClient> + 'static>(transport: &mut T) -> Resu
     let (handler, _) = CatalogClient::new();
     let info = handler.get_info();
     for attempt in 0..2 {
+        // A corrective discovery gets a fresh request deadline, like the SDK.
+        // Ignored messages within a request never extend that deadline.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         let id = RequestId::Number(attempt);
         let mut request = DiscoverRequest::new(DiscoverRequestParams {});
         request
@@ -63,15 +61,24 @@ async fn exchange<T: Transport<RoleClient> + 'static>(transport: &mut T) -> Resu
                 info.client_info.clone(),
                 info.capabilities.clone(),
             ));
-        transport
-            .send(ClientJsonRpcMessage::request(
+        let sent = tokio::time::timeout_at(
+            deadline,
+            transport.send(ClientJsonRpcMessage::request(
                 ClientRequest::DiscoverRequest(request),
                 id.clone(),
-            ))
-            .await
-            .map_err(|_| Error::Adapter("MCP discovery send failed".into()))?;
+            )),
+        )
+        .await;
+        match sent {
+            Err(_) => return Ok(Verdict::Legacy),
+            Ok(sent) => sent.map_err(|_| Error::Adapter("MCP discovery send failed".into()))?,
+        }
         loop {
-            match transport.receive().await {
+            let message = match tokio::time::timeout_at(deadline, transport.receive()).await {
+                Err(_) => return Ok(Verdict::Legacy),
+                Ok(message) => message,
+            };
+            match message {
                 None => return Ok(Verdict::Legacy),
                 Some(ServerJsonRpcMessage::Response(response)) if response.id == id => {
                     return Ok(match response.result {
@@ -130,12 +137,71 @@ mod tests {
             let transport = Controlled::default();
             let entered = transport.entered.clone();
             transport.release.add_permits(1);
+            let started = tokio::time::Instant::now();
             let result = probe(transport, CancellationToken::new(), None, protocol).await;
+            assert_eq!(started.elapsed(), Duration::from_secs(60));
             assert_eq!(entered.available_permits(), 1);
             match (protocol, result) {
                 (McpProtocol::Auto, Ok(Verdict::Legacy)) => {}
                 (McpProtocol::Modern, Err(failure)) => assert!(failure.quiesced),
                 _ => panic!("unexpected timeout verdict"),
+            }
+        }
+    }
+
+    struct DelayedCorrection {
+        requests: usize,
+    }
+    impl Transport<RoleClient> for DelayedCorrection {
+        type Error = std::io::Error;
+        fn send(
+            &mut self,
+            message: ClientJsonRpcMessage,
+        ) -> impl Future<Output = std::io::Result<()>> + Send + 'static {
+            let ClientJsonRpcMessage::Request(request) = message else {
+                panic!("unexpected probe message")
+            };
+            assert_eq!(request.id, RequestId::Number(self.requests as i64));
+            self.requests += 1;
+            std::future::ready(Ok(()))
+        }
+        async fn receive(&mut self) -> Option<ServerJsonRpcMessage> {
+            if self.requests == 1 {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Some(
+                    serde_json::from_value(serde_json::json!({
+                        "jsonrpc":"2.0", "id":0,
+                        "error":{"code":-32022,"message":"retry with a supported revision",
+                            "data":{"supported":["2026-07-28"]}}
+                    }))
+                    .unwrap(),
+                )
+            } else {
+                std::future::pending().await
+            }
+        }
+        async fn close(&mut self) -> std::io::Result<()> {
+            assert_eq!(self.requests, 2);
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn corrective_probe_gets_its_own_full_deadline_before_cleanup_and_fallback() {
+        for protocol in [McpProtocol::Auto, McpProtocol::Modern] {
+            let started = tokio::time::Instant::now();
+            let result = probe(
+                DelayedCorrection { requests: 0 },
+                CancellationToken::new(),
+                None,
+                protocol,
+            )
+            .await;
+            assert_eq!(started.elapsed(), Duration::from_secs(90));
+            match (protocol, result) {
+                (McpProtocol::Auto, Ok(Verdict::Legacy)) => {}
+                (McpProtocol::Modern, Err(failure)) => assert!(failure.quiesced),
+                _ => panic!("unexpected corrective timeout verdict"),
             }
         }
     }
