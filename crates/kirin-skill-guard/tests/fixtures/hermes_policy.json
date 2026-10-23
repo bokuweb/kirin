@@ -1,0 +1,146 @@
+[
+  {
+    "trust": "builtin",
+    "verdict": "safe",
+    "force": false,
+    "decision": "allow"
+  },
+  {
+    "trust": "builtin",
+    "verdict": "safe",
+    "force": true,
+    "decision": "allow"
+  },
+  {
+    "trust": "builtin",
+    "verdict": "caution",
+    "force": false,
+    "decision": "allow"
+  },
+  {
+    "trust": "builtin",
+    "verdict": "caution",
+    "force": true,
+    "decision": "allow"
+  },
+  {
+    "trust": "builtin",
+    "verdict": "dangerous",
+    "force": false,
+    "decision": "allow"
+  },
+  {
+    "trust": "builtin",
+    "verdict": "dangerous",
+    "force": true,
+    "decision": "allow"
+  },
+  {
+    "trust": "trusted",
+    "verdict": "safe",
+    "force": false,
+    "decision": "allow"
+  },
+  {
+    "trust": "trusted",
+    "verdict": "safe",
+    "force": true,
+    "decision": "allow"
+  },
+  {
+    "trust": "trusted",
+    "verdict": "caution",
+    "force": false,
+    "decision": "allow"
+  },
+  {
+    "trust": "trusted",
+    "verdict": "caution",
+    "force": true,
+    "decision": "allow"
+  },
+  {
+    "trust": "trusted",
+    "verdict": "dangerous",
+    "force": false,
+    "decision": "block"
+  },
+  {
+    "trust": "trusted",
+    "verdict": "dangerous",
+    "force": true,
+    "decision": "block"
+  },
+  {
+    "trust": "community",
+    "verdict": "safe",
+    "force": false,
+    "decision": "allow"
+  },
+  {
+    "trust": "community",
+    "verdict": "safe",
+    "force": true,
+    "decision": "allow"
+  },
+  {
+    "trust": "community",
+    "verdict": "caution",
+    "force": false,
+    "decision": "block"
+  },
+  {
+    "trust": "community",
+    "verdict": "caution",
+    "force": true,
+    "decision": "allow"
+  },
+  {
+    "trust": "community",
+    "verdict": "dangerous",
+    "force": false,
+    "decision": "block"
+  },
+  {
+    "trust": "community",
+    "verdict": "dangerous",
+    "force": true,
+    "decision": "block"
+  },
+  {
+    "trust": "agent-created",
+    "verdict": "safe",
+    "force": false,
+    "decision": "allow"
+  },
+  {
+    "trust": "agent-created",
+    "verdict": "safe",
+    "force": true,
+    "decision": "allow"
+  },
+  {
+    "trust": "agent-created",
+    "verdict": "caution",
+    "force": false,
+    "decision": "allow"
+  },
+  {
+    "trust": "agent-created",
+    "verdict": "caution",
+    "force": true,
+    "decision": "allow"
+  },
+  {
+    "trust": "agent-created",
+    "verdict": "dangerous",
+    "force": false,
+    "decision": "ask"
+  },
+  {
+    "trust": "agent-created",
+    "verdict": "dangerous",
+    "force": true,
+    "decision": "allow"
+  }
+]

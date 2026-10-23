@@ -1,0 +1,22 @@
+[package]
+name = "kirin-skill-guard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kirin-core = { path = "../kirin-core" }
+kirin-skill-store = { path = "../kirin-skill-store" }
+serde.workspace = true
+serde_json.workspace = true
+fancy-regex = "0.19"
+regex = "1"
+
+[dev-dependencies]
+kirin-skills = { path = "../kirin-skills" }
+proptest.workspace = true
+tempfile.workspace = true

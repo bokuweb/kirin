@@ -2,7 +2,8 @@
 use clap::Subcommand;
 use kirin_core::{Result, digest};
 use kirin_skill_github::{GitHubSkill, GitHubSource};
-use kirin_skill_store::{PackageSource, ReviewedPackage, SkillPackage, SkillStore};
+use kirin_skill_guard::{SkillGuard, TrustLevel};
+use kirin_skill_store::{PackageSource, SkillPackage, SkillStore};
 use serde_json::json;
 use std::{collections::BTreeMap, path::PathBuf};
 use tokio::io::AsyncWriteExt;
@@ -35,7 +36,12 @@ pub(super) enum SkillsCommand {
         #[arg(long)]
         bundle: PathBuf,
     },
-    /// Install/update exact reviewed bytes. Hash approval is not a malware scan.
+    /// Statically scan every bundled file without installing or executing it.
+    Scan {
+        #[arg(long)]
+        bundle: PathBuf,
+    },
+    /// Scan and install/update exact digest-approved bytes.
     Install {
         #[arg(long)]
         store: PathBuf,
@@ -47,6 +53,9 @@ pub(super) enum SkillsCommand {
         /// Current store revision from list; use 0 for a new store.
         #[arg(long)]
         expected_revision: u64,
+        /// Permit a caution verdict after review; dangerous content remains blocked.
+        #[arg(long)]
+        force: bool,
     },
     /// Validate all active package bytes and print the installed provenance.
     List {
@@ -110,15 +119,23 @@ impl SkillsCommand {
                 json!({"name":package.name(), "source":package.source(), "revision":package.revision(), "digest":package.digest(),
                     "skill": std::str::from_utf8(&package.files()["SKILL.md"]).map_err(|_|kirin_core::Error::Integrity)?, "files":files})
             }
+            Self::Scan { bundle } => {
+                let package = SkillPackage::read_json(bundle)?;
+                serde_json::to_value(SkillGuard::try_new(TrustLevel::Community)?.scan(&package)?)?
+            }
             Self::Install {
                 store,
                 bundle,
                 approve_digest,
                 expected_revision,
+                force,
             } => {
                 // Invalid approval must not initialize or mutate storage.
-                let package =
-                    ReviewedPackage::try_new(SkillPackage::read_json(bundle)?, &approve_digest)?;
+                let package = SkillGuard::try_new(TrustLevel::Community)?.review(
+                    SkillPackage::read_json(bundle)?,
+                    &approve_digest,
+                    force,
+                )?;
                 let revision = SkillStore::try_new(store)?.install(&package, expected_revision)?;
                 json!({"revision":revision})
             }

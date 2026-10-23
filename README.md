@@ -777,6 +777,7 @@ reviewed bytes:
 ```sh
 kirin skills pack --directory ./research --provider local --identifier research-v1 > research.json
 kirin skills inspect --bundle research.json
+kirin skills scan --bundle research.json
 kirin skills install --store ./managed-skills --bundle research.json \
   --approve-digest <digest-from-inspect> --expected-revision 0
 kirin skills list --store ./managed-skills
@@ -785,8 +786,8 @@ kirin skills list --store ./managed-skills
 Review every bundled file before approving its digest. `inspect` prints the
 instruction text and per-file sizes/hashes; approval records your decision about
 the complete bundle. The declared provider/identifier and all paths/raw bytes are
-bound into a full SHA-256 digest. This is content approval, not publisher
-authentication or an automatic malware scan. Packaging rejects links, traversal,
+bound into a full SHA-256 digest. Approval does not authenticate a publisher.
+Installation also performs the static scan described below. Packaging rejects links, traversal,
 portable-path collisions, duplicate JSON keys, malformed instructions and excessive
 file counts/sizes; scripts and binary assets retain their bytes and never execute
 during packaging or installation. Packages allow at most 128 files, 1 MB per
@@ -817,8 +818,38 @@ without deleting retained versions; garbage collection is not implemented.
 
 The managed directory and its parents must be locally trusted. Link checks detect
 unexpected filesystem entries; they are not an OS sandbox against concurrent
-malicious filesystem replacement. Remote catalog search, publisher trust
-policies and automatic scanning remain separate adapters to implement.
+malicious filesystem replacement. Remote catalog search and publisher
+authentication remain separate adapters to implement.
+
+### Static skill scanning
+
+`skills scan --bundle research.json` reports findings, the full package digest,
+scanner version, trust level and verdict as JSON without opening a store. CLI
+installation always uses community trust, regardless of declared provider or origin.
+It checks the approved digest and freshly scans those exact bytes before opening
+the store. Safe verdicts proceed; caution requires explicit `--force` as well as
+digest approval; dangerous verdicts are blocked even with `--force`. Low/medium
+findings are informational and can accompany a safe verdict.
+
+The separate `kirin-skill-guard` crate adapts the pinned Hermes scanner's 134 rules
+and contextual handling of comments, denylists and Markdown links/code fences.
+It scans every installed UTF-8 file, including unknown extensions and ignore files;
+ignore declarations cannot hide installed content. Triple-quoted text exempts
+Python docstrings only, never Markdown instructions. CRLF/CR and Unicode/control
+line boundaries prevent a preceding comment from masking the following command.
+Non-UTF-8 text files fail;
+opaque binary assets require caution review and known executable extensions are
+dangerous. Scans bound line length/count, findings, regex backtracking, total
+checks and elapsed time; errors and exhausted limits reject installation without
+returning a partial safe verdict. This heuristic scan is not a guarantee that a
+skill is benign and does not replace reviewing all files.
+
+Library hosts explicitly choose validated trust levels through `SkillGuard::try_new`;
+its built-in/trusted/community/agent-created policy matches Hermes's 24 combinations.
+Reports cannot be deserialized as admission authority. `review` always rescans;
+the low-level store accepts explicit digest-approved packages independently, so
+library hosts must choose and apply their admission adapter before installation.
+See the crate's `LICENSE.hermes` for upstream attribution.
 
 ### GitHub skill acquisition
 
@@ -829,6 +860,7 @@ inspection and explicit digest approval workflow as local packages:
 kirin skills fetch --repository owner/repository --path skills/research \
   --commit <40-character-commit-sha> > research.json
 kirin skills inspect --bundle research.json
+kirin skills scan --bundle research.json
 kirin skills install --store ./managed-skills --bundle research.json \
   --approve-digest <digest-from-inspect> --expected-revision 0
 ```
@@ -858,7 +890,7 @@ same repository/path to update through the ordinary revision CAS workflow.
 
 Git object checks bind downloaded bytes to API metadata. They do not authenticate
 a publisher or make a malware verdict, and no source name automatically grants
-trust. Automatic scanning, signed provenance, remote catalog search, branch
+trust. Signed provenance, remote catalog search, branch
 resolution, automatic update checks, other registries and automatic retries remain
 open. Acquired packages require the same host review as local packages.
 
@@ -1091,6 +1123,7 @@ the final result. Custom sinks must avoid blocking the runtime.
 | `kirin-mcp` | Official Rust MCP SDK transports, allowlist, namespacing and routing |
 | `kirin-skills` | Metadata discovery, explicit activation and integrity-checked references |
 | `kirin-skill-store` | Reviewed local packages, provenance, immutable versions and process-locked revision updates |
+| `kirin-skill-guard` | Bounded static scans and explicit host-selected installation policy |
 | `kirin-skill-shell` | Opt-in trusted-root inline helpers, bounded output and process cleanup |
 | `kirin-cli` | CLI, host-bound HTTP/MCP invocation, cancellation and offline demo |
 
