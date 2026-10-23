@@ -213,6 +213,8 @@ for (const scenario of scenarios) {
 console.log(`Pinned DeepSeek supervisor/SDK recovery: ${scenarios.length} shared histories passed`);
 
 const httpScenarios = (await Promise.all(['http_recovery.json', 'http_calls.json', 'http_streams.json'].map(async name => JSON.parse(await readFile(new URL(`../crates/kirin-mcp/tests/fixtures/${name}`, import.meta.url), 'utf8'))))).flat();
+const streamCalls = scenario => scenario.failure === 'shared_retry_update' ? 3 :
+  ['concurrent', 'shared_retry', 'shared_retry_zero'].includes(scenario.failure) ? 2 : 1;
 for (const scenario of httpScenarios) {
   for (const modern of [false, true]) {
     for (const sse of [false, true]) {
@@ -258,7 +260,20 @@ for (const scenario of httpScenarios) {
           await waitFor(() => handle.instructions().includes('guidance-1'));
           snapshot(registered, handle, 1);
           const execute = (args = {}, signal = new AbortController().signal) => registered.get('mcp__server__write').execute(args, { signal });
-          if (scenario.failure.startsWith('get_')) {
+          if (scenario.failure.startsWith('shared_retry')) {
+            const cancel = new AbortController();
+            try {
+              for (let call = 0; call < streamCalls(scenario); call++) {
+                let timeout;
+                try {
+                  assert.deepEqual(await Promise.race([
+                    execute({}, cancel.signal),
+                    new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('SSE retry preference was not shared across responses')), 750); }),
+                  ]), { content: [], structuredContent: { generation: 1 } });
+                } finally { clearTimeout(timeout); }
+              }
+            } finally { cancel.abort(); }
+          } else if (scenario.failure.startsWith('get_')) {
             const cancel = new AbortController();
             const pending = execute({}, cancel.signal).then(value => ({ value }), error => ({ error }));
             let timeout;
@@ -330,8 +345,7 @@ for (const scenario of httpScenarios) {
           const generationRequests = before.filter(event => event.generation === generation && event.request?.id !== undefined).map(event => event.request);
           const expected = [modern ? 'server/discover' : 'initialize', 'tools/list'];
           if (scenario.outcome === 'stream') {
-            expected.push('tools/call');
-            if (scenario.failure === 'concurrent') expected.push('tools/call');
+            expected.push(...Array(streamCalls(scenario)).fill('tools/call'));
             if (!scenario.failure.endsWith('dispose')) expected.push('tools/call');
           } else if (scenario.outcome === 'request_failed') expected.push('tools/call');
           if (['recovered', 'request_failed'].includes(scenario.outcome) && generation === scenario.expected_initializations) expected.push('tools/call');
@@ -344,10 +358,10 @@ for (const scenario of httpScenarios) {
           const concurrent = scenario.failure === 'concurrent';
           const gets = before.filter(e => typeof e.get === 'string').map(e => e.get);
           if (concurrent) gets.sort();
-          assert.deepEqual(gets, concurrent ? ['stream-1-0', 'stream-2-0'] : scenario.resume_steps.map(step => `stream-1-${step}`));
+          assert.deepEqual(gets, concurrent ? ['stream-1-0', 'stream-2-0'] : scenario.resume_steps.map(step => `stream-${streamCalls(scenario)}-${step}`));
           assert.equal(before.filter(e => e.event === 'cursorless-resume').length, scenario.cursorless_steps ?? 0);
-          assert.equal(before.filter(e => e.event === 'mutation-accepted').length, concurrent ? 2 : 1);
-          expectedTrace.push(...(concurrent ? [[1, 'write', { slot: 'first' }], [1, 'write', { slot: 'second' }]] : [[1, 'write', {}]]));
+          assert.equal(before.filter(e => e.event === 'mutation-accepted').length, streamCalls(scenario));
+          expectedTrace.push(...(concurrent ? [[1, 'write', { slot: 'first' }], [1, 'write', { slot: 'second' }]] : Array.from({ length: streamCalls(scenario) }, () => [1, 'write', {}])));
           if (!scenario.failure.endsWith('dispose')) expectedTrace.push([1, 'read', {}]);
           if (concurrent) { const order = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)); trace.sort(order); expectedTrace.sort(order); }
         }

@@ -7,7 +7,11 @@ use rmcp::{
     },
 };
 use sse_stream::Sse;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio_util::sync::CancellationToken;
 
 type HttpResult<T> = Result<T, StreamableHttpError<reqwest::Error>>;
@@ -43,10 +47,39 @@ pub(super) fn is_request_local(error: &rmcp::transport::DynamicTransportError) -
 pub(super) struct CancellableClient {
     inner: reqwest::Client,
     stop: CancellationToken,
+    // Match the server preference across response/notification streams, but
+    // reset it when recovery constructs a fresh transport generation.
+    server_retry: Arc<Mutex<Option<Duration>>>,
 }
 impl CancellableClient {
     pub(super) fn new(inner: reqwest::Client, stop: CancellationToken) -> Self {
-        Self { inner, stop }
+        Self {
+            inner,
+            stop,
+            server_retry: Arc::new(Mutex::new(None)),
+        }
+    }
+    fn server_retry(&self) -> Option<Duration> {
+        *self
+            .server_retry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+    fn observe_retry(&self, events: Events) -> Events {
+        let server_retry = self.server_retry.clone();
+        events
+            .inspect(move |event| {
+                if let Ok(Sse {
+                    retry: Some(ms), ..
+                }) = event
+                {
+                    *server_retry
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) =
+                        Some(Duration::from_millis(*ms));
+                }
+            })
+            .boxed()
     }
     async fn request<T>(&self, request: impl Future<Output = HttpResult<T>>) -> HttpResult<T> {
         tokio::select! { biased;
@@ -108,7 +141,12 @@ impl StreamableHttpClient for CancellableClient {
             .await?;
         Ok(match response {
             StreamableHttpPostResponse::Sse(events, session) => {
-                let events = response::resumable(self.clone(), resume, session.clone(), events);
+                let events = response::resumable(
+                    self.clone(),
+                    resume,
+                    session.clone(),
+                    self.observe_retry(events),
+                );
                 StreamableHttpPostResponse::Sse(self.events(events), session)
             }
             response => response,
@@ -164,6 +202,6 @@ impl StreamableHttpClient for CancellableClient {
                 max_sse_event_size,
             ))
             .await?;
-        Ok(self.events(events))
+        Ok(self.events(self.observe_retry(events)))
     }
 }

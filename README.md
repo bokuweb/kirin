@@ -141,8 +141,10 @@ HTTP status errors, invalid replies and unresumable response stream endings fail
 the individual request while retaining the current connection, tools and guidance.
 SSE responses with event IDs resume using GET and `Last-Event-ID`; the original
 tool POST is never replayed. Resumption allows at most two consecutive GET
-failures, honors the latest server retry delay (otherwise 1 second, then 1.5
-seconds), and stops on HTTP 405. An omitted response session header retains the
+failures, honors the latest server retry delay shared within that transport
+(including zero; otherwise 1 second, then 1.5 seconds), and stops on HTTP 405.
+The preference survives completed responses and resets on a fresh connection.
+An omitted response session header retains the
 request session. A response ending before any event ID fails without resuming.
 A successful GET starts a new cursor scope: if that stream ends without a new
 event ID, the next GET omits `Last-Event-ID`. IDs on ignored event types still
@@ -1783,11 +1785,13 @@ legacy/modern and JSON/SSE. They verify unchanged tools/guidance, exactly one
 mutation, a subsequent read on the same generation, no additional handshake,
 unique request IDs and quiescence after disposal.
 
-Eighty shared SSE response histories cover one or two resumptions, normal
+Ninety-two shared SSE response histories cover one or two resumptions, normal
 completion, EOF before an event ID, cancellation, disposal, concurrent calls,
 503/404/401 GET failures, retry exhaustion, HTTP 405, invalid GET content, session
 header fallback, RPC errors, cursorless resumed streams and IDs on ignored event
-types, across legacy/modern and JSON/SSE catalog responses.
+types, across legacy/modern and JSON/SSE catalog responses. Sequential calls
+also check retry preferences retained after completion, zero delays and updates
+that replace an older preference; cursors and mutation counts stay per call.
 After disposal, backoff histories wait beyond the next retry deadline to verify
 that GET traffic stays stopped; successful retries check the server delay. Both
 runners check exact resume cursors, one accepted mutation per invocation, response
@@ -1829,8 +1833,8 @@ discovery at 15 seconds while the reference SDK defaults to 60 seconds.
 Established HTTP request rejection now has shared coverage. Session expiry remains
 an intentional difference: Kirin recovers from HTTP 404 without replaying the call,
 while the pinned supervisor does not reconnect on a POST error alone. Further
-resumed-stream control/error interleavings, transport-wide retry preference
-sharing, and standalone notification reconnect and disconnect behavior remain open
+resumed-stream control/error interleavings, concurrent retry preference updates,
+and standalone notification reconnect and disconnect behavior remain open
 comparisons.
 
 MCP configuration PBT generates 96 histories per update mode (full and

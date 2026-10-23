@@ -222,5 +222,38 @@
       1
     ],
     "cursorless_steps": 0
+  },
+  {
+    "name": "sse_shared_retry",
+    "failure": "shared_retry",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_shared_retry_zero",
+    "failure": "shared_retry_zero",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_shared_retry_update",
+    "failure": "shared_retry_update",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
   }
 ]

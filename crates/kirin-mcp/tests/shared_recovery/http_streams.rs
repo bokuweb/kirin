@@ -54,6 +54,25 @@ pub(super) fn stream_call(wire: &Wire, message: &Value) -> Response {
         &wire.directory,
         json!({"event":"mutation-accepted","generation":1}),
     );
+    if wire.scenario.failure.starts_with("shared_retry") {
+        return if index < wire.scenario.stream_calls() {
+            let retry = match (wire.scenario.failure.as_str(), index) {
+                ("shared_retry_zero", _) => 0,
+                ("shared_retry_update", 1) => 1_000,
+                _ => 5,
+            };
+            sse(
+                wire,
+                format!(
+                    "retry: {retry}\ndata: {}\n\n",
+                    reply(wire, &message["id"], &message["params"]["arguments"])
+                ),
+            )
+        } else {
+            // The next response has no retry directive of its own.
+            sse(wire, format!("id: stream-{index}-0\ndata:\n\n"))
+        };
+    }
     let mut response = match wire.scenario.failure.as_str() {
         "error" => sse(
             wire,
@@ -224,6 +243,17 @@ pub(super) async fn check_stream(
 ) -> Option<Arc<McpTools>> {
     snapshot(&hub, 1).await;
     match scenario.failure.as_str() {
+        failure if failure.starts_with("shared_retry") => {
+            for _ in 0..scenario.stream_calls() {
+                let result = tokio::time::timeout(
+                    Duration::from_millis(750),
+                    execute(&hub, json!({}), CancellationToken::new()),
+                )
+                .await
+                .expect("SSE retry preference was not shared across responses");
+                assert_eq!(result.unwrap(), json!({"generation":1}));
+            }
+        }
         failure if failure.starts_with("get_") => {
             // The server supplies retry: 5. Completion must come from its
             // bounded resumption policy, not the 3-second request deadline.
@@ -347,10 +377,11 @@ pub(super) fn check_stream_trace(scenario: &Scenario, before: &[Value]) {
     let expected: Vec<_> = if scenario.failure == "concurrent" {
         vec!["stream-1-0".to_string(), "stream-2-0".to_string()]
     } else {
+        let index = scenario.stream_calls();
         scenario
             .resume_steps
             .iter()
-            .map(|step| format!("stream-1-{step}"))
+            .map(|step| format!("stream-{index}-{step}"))
             .collect()
     };
     if scenario.failure == "concurrent" {
@@ -375,11 +406,7 @@ pub(super) fn check_stream_trace(scenario: &Scenario, before: &[Value]) {
             .iter()
             .filter(|e| e["event"] == "mutation-accepted")
             .count(),
-        if scenario.failure == "concurrent" {
-            2
-        } else {
-            1
-        }
+        scenario.stream_calls()
     );
     let mut arguments: Vec<_> = writes
         .iter()
@@ -394,7 +421,7 @@ pub(super) fn check_stream_trace(scenario: &Scenario, before: &[Value]) {
                 json!({"slot":"second"}).to_string(),
             ]
         } else {
-            vec!["{}".into()]
+            vec!["{}".to_string(); scenario.stream_calls()]
         }
     );
     assert!(writes.iter().all(|e| e["generation"] == 1));

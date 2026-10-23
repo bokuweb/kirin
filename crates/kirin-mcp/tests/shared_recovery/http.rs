@@ -38,6 +38,15 @@ struct Scenario {
     #[serde(default)]
     cursorless_steps: usize,
 }
+impl Scenario {
+    fn stream_calls(&self) -> usize {
+        match self.failure.as_str() {
+            "shared_retry_update" => 3,
+            "concurrent" | "shared_retry" | "shared_retry_zero" => 2,
+            _ => 1,
+        }
+    }
+}
 fn scenarios() -> Vec<Scenario> {
     let mut scenarios: Vec<Scenario> =
         serde_json::from_str(include_str!("../fixtures/http_recovery.json")).unwrap();
@@ -403,10 +412,7 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
             .collect();
         let mut expected = vec![handshake, "tools/list"];
         if scenario.outcome == "stream" {
-            expected.push("tools/call");
-            if scenario.failure == "concurrent" {
-                expected.push("tools/call");
-            }
+            expected.extend(std::iter::repeat_n("tools/call", scenario.stream_calls()));
             if !scenario.failure.ends_with("dispose") {
                 expected.push("tools/call");
             }
