@@ -1,11 +1,44 @@
 //! One wire fixture is used by Kirin and the pinned upstream SDK executor.
-//! `harness = false` also lets this binary serve newline-delimited JSON-RPC.
+//! `harness = false` also lets this binary serve stdio or raw Streamable HTTP.
 use kirin_core::{Error, ToolCall, ToolPolicy, Toolbox};
 use kirin_mcp::{Connection, McpConfiguration, McpRequestTimeout, McpTools};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io::Write, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Copy)]
+enum Transport {
+    Stdio,
+    HttpHeaders,
+    HttpJsonBody,
+    HttpSse,
+}
+impl Transport {
+    const ALL: [Self; 4] = [
+        Self::Stdio,
+        Self::HttpHeaders,
+        Self::HttpJsonBody,
+        Self::HttpSse,
+    ];
+    fn name(self) -> &'static str {
+        match self {
+            Self::Stdio => "stdio",
+            Self::HttpHeaders => "http-headers",
+            Self::HttpJsonBody => "http-json-body",
+            Self::HttpSse => "http-sse",
+        }
+    }
+    fn awaits_body(self) -> bool {
+        matches!(self, Self::HttpJsonBody | Self::HttpSse)
+    }
+}
 
 #[derive(Deserialize)]
 struct Scenario {
@@ -16,6 +49,7 @@ struct Scenario {
     timeout_ms: u64,
     expected_requests: usize,
     expected_cancellations: usize,
+    expected_result: Value,
 }
 
 fn journal(path: &Path) -> Vec<Value> {
@@ -27,26 +61,26 @@ fn journal(path: &Path) -> Vec<Value> {
         .collect()
 }
 
-// This fixture deliberately leaves the first requested operation pending. It
-// records raw cancellation IDs; no SDK or adapter implements the server side.
-fn serve(method: &str, path: &Path) {
-    let mut held = false;
-    let mut output = std::io::stdout().lock();
-    for line in std::io::stdin().lines() {
-        let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
+// Both transports use the same raw JSON-RPC state machine. No MCP server SDK
+// participates in the reference comparison.
+struct Wire {
+    method: String,
+    path: PathBuf,
+    held: bool,
+}
+impl Wire {
+    fn accept(&mut self, message: &Value) -> Option<Value> {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(path)
+            .open(&self.path)
             .unwrap();
         writeln!(file, "{message}").unwrap();
-        let Some(id) = message.get("id") else {
-            continue;
-        };
+        let id = message.get("id")?;
         let requested = message["method"].as_str().unwrap();
-        if requested == method && !held {
-            held = true;
-            continue;
+        if requested == self.method && !self.held {
+            self.held = true;
+            return None;
         }
         let response = match requested {
             "server/discover" => {
@@ -72,9 +106,120 @@ fn serve(method: &str, path: &Path) {
             }]}}),
             _ => panic!("unexpected request: {message}"),
         };
+        Some(response)
+    }
+}
+
+fn serve(method: &str, path: &Path) {
+    let mut wire = Wire {
+        method: method.into(),
+        path: path.into(),
+        held: false,
+    };
+    let mut output = std::io::stdout().lock();
+    for line in std::io::stdin().lines() {
+        let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let Some(response) = wire.accept(&message) else {
+            continue;
+        };
         writeln!(output, "{response}").unwrap();
         output.flush().unwrap();
     }
+}
+
+async fn http_server(
+    method: &str,
+    path: &Path,
+    transport: Transport,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use axum::{
+        Json,
+        body::{Body, Bytes},
+        extract::State,
+        http::{HeaderMap, StatusCode},
+        response::IntoResponse,
+        routing::post,
+    };
+    use futures::StreamExt;
+    async fn receive(
+        State((wire, transport)): State<(Arc<Mutex<Wire>>, Transport)>,
+        headers: HeaderMap,
+        Json(message): Json<Value>,
+    ) -> axum::response::Response {
+        if !matches!(
+            message["method"].as_str(),
+            Some("initialize" | "server/discover")
+        ) {
+            assert_eq!(headers.get("mcp-session-id").unwrap(), "deadline-session");
+        }
+        let response = wire.lock().unwrap().accept(&message);
+        if message.get("id").is_none() {
+            return StatusCode::ACCEPTED.into_response();
+        }
+        let Some(response) = response else {
+            if !transport.awaits_body() {
+                return std::future::pending().await;
+            }
+            let body = Body::from_stream(
+                futures::stream::once(async move {
+                    let path = wire.lock().unwrap().path.clone();
+                    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+                    writeln!(file, "{}", json!({"phase":"body-started"})).unwrap();
+                    Ok::<_, std::convert::Infallible>(Bytes::from_static(
+                        if matches!(transport, Transport::HttpSse) {
+                            b": waiting\n\n"
+                        } else {
+                            b" "
+                        },
+                    ))
+                })
+                .chain(futures::stream::pending()),
+            );
+            return (
+                [
+                    (
+                        "content-type",
+                        if matches!(transport, Transport::HttpSse) {
+                            "text/event-stream"
+                        } else {
+                            "application/json"
+                        },
+                    ),
+                    ("mcp-session-id", "deadline-session"),
+                ],
+                body,
+            )
+                .into_response();
+        };
+        if matches!(transport, Transport::HttpSse) {
+            return (
+                [
+                    ("content-type", "text/event-stream"),
+                    ("mcp-session-id", "deadline-session"),
+                ],
+                format!("event: message\ndata: {response}\n\n"),
+            )
+                .into_response();
+        }
+        ([("mcp-session-id", "deadline-session")], Json(response)).into_response()
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let app = axum::Router::new()
+        .route(
+            "/mcp",
+            post(receive).delete(|| async { axum::http::StatusCode::OK }),
+        )
+        .with_state((
+            Arc::new(Mutex::new(Wire {
+                method: method.into(),
+                path: path.into(),
+                held: false,
+            })),
+            transport,
+        ));
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, task)
 }
 
 async fn wait_for(path: &Path, predicate: impl Fn(&[Value]) -> bool) {
@@ -87,21 +232,38 @@ async fn wait_for(path: &Path, predicate: impl Fn(&[Value]) -> bool) {
     .expect("wire observation must arrive");
 }
 
-async fn check(scenario: &Scenario) {
+async fn check(scenario: &Scenario, transport: Transport) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wire.jsonl");
+    let (connection, server) = if !matches!(transport, Transport::Stdio) {
+        let (url, task) = http_server(&scenario.method, &path, transport).await;
+        (
+            Connection::Http {
+                name: "alpha".into(),
+                url,
+                bearer_env: None,
+                tools: BTreeMap::from([("wait".into(), ToolPolicy::ReadOnly { poll: false })]),
+            },
+            Some(task),
+        )
+    } else {
+        (
+            Connection::Stdio {
+                name: "alpha".into(),
+                command: std::env::current_exe().unwrap().to_str().unwrap().into(),
+                args: vec![
+                    "--wire-server".into(),
+                    scenario.method.clone(),
+                    path.to_str().unwrap().into(),
+                ],
+                env: BTreeMap::new(),
+                tools: BTreeMap::from([("wait".into(), ToolPolicy::ReadOnly { poll: false })]),
+            },
+            None,
+        )
+    };
     let configuration = McpConfiguration::try_with_timeouts(
-        vec![Connection::Stdio {
-            name: "alpha".into(),
-            command: std::env::current_exe().unwrap().to_str().unwrap().into(),
-            args: vec![
-                "--wire-server".into(),
-                scenario.method.clone(),
-                path.to_str().unwrap().into(),
-            ],
-            env: BTreeMap::new(),
-            tools: BTreeMap::from([("wait".into(), ToolPolicy::ReadOnly { poll: false })]),
-        }],
+        vec![connection],
         BTreeMap::new(),
         BTreeMap::new(),
         BTreeMap::from([(
@@ -130,7 +292,13 @@ async fn check(scenario: &Scenario) {
     let stop = async {
         if scenario.mode == "cancel" {
             wait_for(&path, |events| {
-                events.iter().any(|e| e["method"] == scenario.method)
+                events.iter().any(|e| {
+                    if transport.awaits_body() {
+                        e["phase"] == "body-started"
+                    } else {
+                        e["method"] == scenario.method
+                    }
+                })
             })
             .await;
             cancel.cancel();
@@ -152,9 +320,34 @@ async fn check(scenario: &Scenario) {
             .any(|e| e["method"] == "notifications/cancelled")
     })
     .await;
-    assert!(hub.execute(&call, CancellationToken::new()).await.is_ok());
+    let subsequent = tokio::time::timeout(
+        Duration::from_secs(3),
+        hub.execute(&call, CancellationToken::new()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!subsequent.is_error);
+    let canonical = if scenario.tool == "wait" {
+        assert!(subsequent.structured_content.is_none());
+        json!({"content":subsequent.content})
+    } else {
+        subsequent.structured_content.clone().unwrap()
+    };
+    assert_eq!(canonical, scenario.expected_result);
     hub.close().await;
+    if let Some(task) = server {
+        task.abort();
+        task.await.unwrap_err();
+    }
     let events = journal(&path);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["phase"] == "body-started")
+            .count(),
+        usize::from(transport.awaits_body())
+    );
     let calls: Vec<_> = events
         .iter()
         .filter(|e| e["method"] == scenario.method)
@@ -175,7 +368,11 @@ async fn check(scenario: &Scenario) {
         1,
         "timeout/cancel must not reconnect"
     );
-    println!("test shared_request_deadlines::{} ... ok", scenario.name);
+    println!(
+        "test shared_request_deadlines::{}::{} ... ok",
+        transport.name(),
+        scenario.name
+    );
 }
 
 fn main() {
@@ -189,15 +386,29 @@ fn main() {
         .build()
         .unwrap()
         .block_on(async {
+            if args.get(1).is_some_and(|arg| arg == "--http-wire-server") {
+                let transport = Transport::ALL
+                    .into_iter()
+                    .find(|mode| mode.name() == args[4])
+                    .unwrap();
+                assert!(!matches!(transport, Transport::Stdio));
+                let (url, task) = http_server(&args[2], Path::new(&args[3]), transport).await;
+                println!("{url}");
+                std::io::stdout().flush().unwrap();
+                task.await.unwrap();
+                return;
+            }
             let scenarios: Vec<Scenario> =
                 serde_json::from_str(include_str!("fixtures/request_deadlines.json")).unwrap();
-            println!("running {} tests", scenarios.len());
-            for scenario in &scenarios {
-                check(scenario).await;
+            println!("running {} tests", scenarios.len() * Transport::ALL.len());
+            for transport in Transport::ALL {
+                for scenario in &scenarios {
+                    check(scenario, transport).await;
+                }
             }
             println!(
                 "test result: ok. {} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
-                scenarios.len()
+                scenarios.len() * Transport::ALL.len()
             );
         });
 }

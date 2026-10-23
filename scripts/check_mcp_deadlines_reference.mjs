@@ -1,5 +1,5 @@
 /**
- * Shared legacy stdio deadline/cancellation scenarios, using the real pinned
+ * Shared legacy stdio/Streamable HTTP deadline/cancellation scenarios, using the real pinned
  * upstream MCP client SDK and DeepSeek syncTools bridge (for tool calls).
  *
  * node --experimental-vm-modules scripts/check_mcp_deadlines_reference.mjs \
@@ -9,16 +9,19 @@
  * used by DeepSeek 687f282e8625c6b8d11ff58211a90524be2e4317. The Rust fixture
  * binary is built by cargo test -p kirin-mcp --test shared_request_deadlines.
  * No SDK/transport methods are stubbed. Resource calls exercise the SDK directly;
- * this does not execute the upstream scoped resource service or HTTP transport.
+ * this does not execute the upstream scoped resource service or modern negotiation.
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { createRequire, stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { createInterface } from 'node:readline';
 import vm from 'node:vm';
 
 assert.equal(process.argv.length, 5, 'Pass pinned tools.ts, SDK project and Rust fixture binary');
@@ -66,14 +69,43 @@ async function waitFor(path, predicate) {
   }
 }
 
-for (const scenario of scenarios) {
+async function httpServer(scenario, path, mode) {
+  const child = spawn(fixturePath, ['--http-wire-server', scenario.method, path, mode], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const lines = createInterface({ input: child.stdout });
+  const exited = once(child, 'exit');
+  const close = async () => {
+    lines.close();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+  };
+  try {
+    const url = await Promise.race([
+      once(lines, 'line').then(([line]) => new URL(line)),
+      exited.then(() => { throw new Error('HTTP fixture exited before publishing its URL'); }),
+      delay(3000, undefined, { ref: false }).then(() => { throw new Error('HTTP fixture startup exceeded outer bound'); }),
+    ]);
+    return { url, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+const transports = ['stdio', 'http-headers', 'http-json-body', 'http-sse'];
+async function check(mode, scenario) {
   const dir = await mkdtemp(join(tmpdir(), 'kirin-sdk-deadlines-'));
   const path = join(dir, 'wire.jsonl');
   const client = new sdk.Client({ name: 'deadline-reference', version: '1' });
-  const transport = new StdioClientTransport({
-    command: fixturePath, args: ['--wire-server', scenario.method, path], stderr: 'pipe',
-  });
+  let server;
   try {
+    server = mode === 'stdio' ? undefined : await httpServer(scenario, path, mode);
+    const transport = server
+      ? new sdk.StreamableHTTPClientTransport(server.url)
+      : new StdioClientTransport({
+        command: fixturePath, args: ['--wire-server', scenario.method, path], stderr: 'pipe',
+      });
     // Both sides use the same legacy initialize handshake. Modern negotiation,
     // probe siblings and recovery are outside these shared cases.
     await client.connect(transport, { prior: { kind: 'legacy' }, timeout: 3000 });
@@ -100,7 +132,10 @@ for (const scenario of scenarios) {
     const abort = new AbortController();
     const result = invoke(abort.signal).then(value => ({ value }), error => ({ error }));
     if (scenario.mode === 'cancel') {
-      await waitFor(path, events => events.some(event => event.method === scenario.method));
+      await waitFor(path, events => events.some(event =>
+        mode === 'http-json-body' || mode === 'http-sse'
+          ? event.phase === 'body-started'
+          : event.method === scenario.method));
       abort.abort(new Error('fixture cancellation'));
     }
     const settled = await Promise.race([
@@ -118,9 +153,15 @@ for (const scenario of scenarios) {
       assert.ok(settled.error.message.includes(abort.signal.reason.message));
     }
     await waitFor(path, events => events.some(event => event.method === 'notifications/cancelled'));
-    await invoke(new AbortController().signal);
+    const subsequent = await Promise.race([
+      invoke(new AbortController().signal),
+      delay(3000, undefined, { ref: false }).then(() => { throw new Error('subsequent operation exceeded outer bound'); }),
+    ]);
+    assert.deepEqual(subsequent, scenario.expected_result);
     await client.close();
     const events = await journal(path);
+    assert.equal(events.filter(event => event.phase === 'body-started').length,
+      mode === 'http-json-body' || mode === 'http-sse' ? 1 : 0);
     const calls = events.filter(event => event.method === scenario.method);
     const cancellations = events.filter(event => event.method === 'notifications/cancelled');
     assert.equal(calls.length, scenario.expected_requests, `${scenario.name}: request count`);
@@ -128,10 +169,16 @@ for (const scenario of scenarios) {
     assert.equal(cancellations[0].params.requestId, calls[0].id);
     assert.notEqual(calls[0].id, calls[1].id);
     assert.equal(events.filter(event => event.method === 'initialize').length, 1, 'must not reconnect');
-    console.log(`Pinned MCP SDK deadline/cancellation: ${scenario.name} passed`);
+    console.log(`Pinned MCP SDK deadline/cancellation: ${mode}/${scenario.name} passed`);
   } finally {
-    await client.close();
-    await rm(dir, { recursive: true, force: true });
+    try { await client.close(); }
+    finally {
+      await server?.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 }
-console.log(`Pinned DeepSeek MCP SDK: ${scenarios.length} shared stdio scenarios passed`);
+for (const mode of transports) {
+  for (const scenario of scenarios) await check(mode, scenario);
+}
+console.log(`Pinned DeepSeek MCP SDK: ${scenarios.length * transports.length} shared stdio/HTTP scenarios passed`);

@@ -6,7 +6,15 @@
     "mode": "timeout",
     "timeout_ms": 200,
     "expected_requests": 2,
-    "expected_cancellations": 1
+    "expected_cancellations": 1,
+    "expected_result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "done"
+        }
+      ]
+    }
   },
   {
     "name": "wait_cancel",
@@ -15,7 +23,15 @@
     "mode": "cancel",
     "timeout_ms": 5000,
     "expected_requests": 2,
-    "expected_cancellations": 1
+    "expected_cancellations": 1,
+    "expected_result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "done"
+        }
+      ]
+    }
   },
   {
     "name": "list_mcp_resources_timeout",
@@ -24,7 +40,10 @@
     "mode": "timeout",
     "timeout_ms": 200,
     "expected_requests": 2,
-    "expected_cancellations": 1
+    "expected_cancellations": 1,
+    "expected_result": {
+      "resources": []
+    }
   },
   {
     "name": "list_mcp_resources_cancel",
@@ -33,7 +52,10 @@
     "mode": "cancel",
     "timeout_ms": 5000,
     "expected_requests": 2,
-    "expected_cancellations": 1
+    "expected_cancellations": 1,
+    "expected_result": {
+      "resources": []
+    }
   },
   {
     "name": "list_mcp_resource_templates_timeout",
@@ -42,7 +64,10 @@
     "mode": "timeout",
     "timeout_ms": 200,
     "expected_requests": 2,
-    "expected_cancellations": 1
+    "expected_cancellations": 1,
+    "expected_result": {
+      "resourceTemplates": []
+    }
   },
   {
     "name": "list_mcp_resource_templates_cancel",
@@ -51,7 +76,10 @@
     "mode": "cancel",
     "timeout_ms": 5000,
     "expected_requests": 2,
-    "expected_cancellations": 1
+    "expected_cancellations": 1,
+    "expected_result": {
+      "resourceTemplates": []
+    }
   },
   {
     "name": "read_mcp_resource_timeout",
@@ -60,7 +88,15 @@
     "mode": "timeout",
     "timeout_ms": 200,
     "expected_requests": 2,
-    "expected_cancellations": 1
+    "expected_cancellations": 1,
+    "expected_result": {
+      "contents": [
+        {
+          "uri": "note://value",
+          "text": "done"
+        }
+      ]
+    }
   },
   {
     "name": "read_mcp_resource_cancel",
@@ -69,6 +105,14 @@
     "mode": "cancel",
     "timeout_ms": 5000,
     "expected_requests": 2,
-    "expected_cancellations": 1
+    "expected_cancellations": 1,
+    "expected_result": {
+      "contents": [
+        {
+          "uri": "note://value",
+          "text": "done"
+        }
+      ]
+    }
   }
 ]
