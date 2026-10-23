@@ -50,7 +50,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
-| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins; checked lifetime-owned child scopes with recursive closure, descendant joins and independent 64-history tree PBT; owned async effect setup and reverse sequential cleanup, ancestor joins, rollback, failure aggregation, two shared actual Cordis histories and independent 64-history effect PBT; automatic configured-command cleanup and shared permanent run shutdown, with independent 64-history durable invocation PBT and 64 controlled admission races; typed named and anonymous registries with common topology/epochs and ownership, ordered shadows/accumulation, retained snapshots, exact-layer live cursors, eight actual upstream shared histories and independent 96-history PBT for each registry, plus 64 cursor/drain races; atomic bounded per-session adapter publication and invocation admission, real scoped MCP/skills Engine integration, independent 64-history registration PBT and 64 publication races; bounded unpublished async session preparation with checked final commit, adapter revalidation, isolated scope ownership, rollback and joined disposal, direct scope closure joined with setup/commit/accepted runs, independent 64-history preparation PBT, 64 commit/publication/shutdown races and 64 scope/publication races; durable create/adopt before unpublished setup with lifetime backing leases, FileStore reopen and controlled ownership/I/O cancellation tests, independent 64-history two-host persistence PBT | Prepare-time interrupted-run repair, caller-selected parent ownership and paired lifecycle events, a general plugin framework, layered profiles, configuration reload and credentials integration |
+| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins; checked lifetime-owned child scopes with recursive closure, descendant joins and independent 64-history tree PBT; owned async effect setup and reverse sequential cleanup, ancestor joins, rollback, failure aggregation, two shared actual Cordis histories and independent 64-history effect PBT; automatic configured-command cleanup and shared permanent run shutdown, with independent 64-history durable invocation PBT and 64 controlled admission races; typed named and anonymous registries with common topology/epochs and ownership, ordered shadows/accumulation, retained snapshots, exact-layer live cursors, eight actual upstream shared histories and independent 96-history PBT for each registry, plus 64 cursor/drain races; atomic bounded per-session adapter publication and invocation admission, real scoped MCP/skills Engine integration, independent 64-history registration PBT and 64 publication races; bounded unpublished async session preparation with checked final commit, adapter revalidation, isolated scope ownership, rollback and joined disposal, direct scope closure joined with setup/commit/accepted runs, independent 64-history preparation PBT, 64 commit/publication/shutdown races and 64 scope/publication races; durable create/adopt before unpublished setup with lifetime backing leases, committed interrupted-tool repair before adopted setup, FileStore reopen and controlled ownership/I/O cancellation tests, independent 64-history two-host persistence/recovery PBT | Caller-selected parent ownership, paired lifecycle events and event-log turn/step recovery, a general plugin framework, layered profiles, configuration reload and credentials integration |
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
 | Memory and observability | Checkpoint state and event sink | Memory providers, telemetry, observer hooks and debugging/export surfaces not yet audited |
 
@@ -819,7 +819,17 @@ a local publication boundary, not an atomic external storage transaction.
 ownership and loads/validates create/adopt admission before unpublished setup.
 A detached checked checkpoint is available to setup; creation stages revision
 zero with its binding. Only successful setup, final commit and adapter validation
-allow the initial save. Ordinary invocations inherit the checked admission.
+allow the initial creation save. Adoption repairs interrupted started/unstarted
+tool calls through the existing checked checkpoint operation, commits only when
+changed, and exposes the committed revision before setup. It preserves approval
+and local-result waits, bindings, turn count and other state, without dispatching
+models or tools. Admission mismatches never repair. Repeated repair is a no-op;
+a later setup/commit failure retains an already committed repair. Cancellation
+observed after loading skips repair; an accepted repair save is joined even when
+publication is subsequently cancelled. This follows the pinned upstream
+[resume ownership/repair/setup ordering](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/agent-loop/src/index.ts#L852-L930);
+Kirin recovers checkpoint tool state rather than upstream event-log turn/step
+closers. Ordinary invocations inherit the checked admission.
 Disposal joins accepted runs and scope cleanup before releasing backing ownership,
 including idle sessions and separate FileStore instances, and retains history.
 An accepted save is joined on cancellation; durable data can survive a cancelled
@@ -864,7 +874,13 @@ The [durable preparation suite](../crates/kirin-cli/tests/durable_preparation.rs
 creates and reopens actual FileStore history through separate store instances,
 checks admission failure before setup, staged creation, setup/commit/save failure,
 lease retention through rollback, cleanup failure, backing-lease destructor
-panic on rejected admission, and competing host creation.
+panic on rejected admission, and competing host creation. The
+[recovery tests](../crates/kirin-cli/tests/support/durable_repair.rs) check actual
+FileStore repair before setup, preservation through setup/commit failure,
+approval/local waits, immutable old revisions, repeated adoption and competing
+adoptions that commit one repair. Controlled load cancellation skips repair,
+accepted repair-save cancellation joins persistence, and failed repair saves
+leave the original history without dispatching setup.
 Controlled blocked loads and saves verify cancelled disposal waiters and direct
 scope closure join accepted I/O without late publication. Successful accepted
 saves survive cancellation without an invoked turn. The existing provider suite
@@ -873,15 +889,19 @@ invocations, including sibling isolation and automatic cleanup.
 
 An independent [durable history model](../crates/kirin-cli/tests/support/durable_model.rs)
 generates 64 histories of up to 48 create/adopt, failed setup/commit, invoke,
-dispose, stale-handle disposal and host restart commands across two hosts and
-three identities. After every command it checks setup dispatch, actual stored
-turns/bindings/messages, unchanged heads on rejection, immutable earlier revisions
+dispose, stale-handle disposal, host restart and offline interrupted-checkpoint
+fixture commands across two hosts and three identities. The fixture writes valid
+started/unstarted tool batches through the public store only while unowned.
+After every command it checks setup dispatch, actual stored
+turns/bindings/messages/pending calls, unchanged heads on admission rejection or
+no-op, committed recovery even when later setup fails, immutable earlier revisions
 and exclusive backing leases. This MemoryStore model and separate FileStore race
 tests do not establish process-crash or shared upstream factory conformance.
 
 This is a Rust host composition transaction, not full upstream factory parity.
-Prepare-time interrupted-run repair, caller-selected parent ownership and paired
-lifecycle events remain missing; adopted runs repair on first invocation.
+Caller-selected parent ownership and paired session lifecycle events remain
+missing. Durable adoption now commits interrupted-tool repair before setup;
+upstream event-log turn/step reconstruction is not represented by checkpoint repair.
 Configured CLI commands still use shared adapters. A general plugin framework, broader agent/session recomposition, programmatic-tool
 modes and transport/disconnect interleavings remain acceptance work. Generic provider adapters and custom host effects still
 own any work they start outside the joined filesystem and MCP adapters.

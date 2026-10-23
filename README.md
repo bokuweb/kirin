@@ -1435,18 +1435,23 @@ For persisted sessions, use
 and profile on an existing bound checkpoint. The host acquires the backing
 store's exclusive session lease and loads/validates history before calling setup.
 `setup.checkpoint()` exposes a detached checkpoint: revision zero for creation,
-or the loaded durable head for adoption. Setup and final commit stay unpublished;
-only successful creation then saves an empty bound checkpoint. Setup/commit
-failure leaves no new history. Regular `invoke` automatically uses the prepared
-admission binding, and disposal retains history for later adoption.
+or the committed, repaired durable head for adoption. Setup and final commit stay
+unpublished; only successful creation then saves an empty bound checkpoint.
+Creation setup/commit failure leaves no new history. Adoption commits interrupted
+started/unstarted tool results before setup, without dispatching tools. Approval
+and local-result waits remain pending; already repaired history is a no-op.
+A later adoption setup/commit failure retains the repair. Regular `invoke`
+automatically uses the prepared admission binding, and disposal retains history
+for later adoption.
 
 Write ownership spans idle periods, accepted runs and scope cleanup, including
 other hosts and separate FileStore instances. Cancellation during an accepted
 save joins that operation before rollback: committed history may remain even
 when publication is cancelled. This boundary is not a transaction over external
-side effects and disk. Resume repairs interrupted runs on the first invocation,
-not during preparation. As with ordinary preparation, asynchronous admission,
-load and setup failures surface through `ready` as `Error::Integrity`.
+side effects and disk. Cancellation observed after loading skips repair; once a
+repair save is accepted, cancellation joins it before releasing ownership. As
+with ordinary preparation, asynchronous admission, load, repair-save and setup
+failures surface through `ready` as `Error::Integrity`.
 
 Direct `setup.scope().dispose().await` also closes host invocation admission,
 cancels the preparation and accepted run, and joins setup, the final commit and

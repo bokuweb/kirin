@@ -263,7 +263,9 @@ impl Runtime {
     /// calling unpublished setup. Create persists its empty bound checkpoint only
     /// after setup and final commit succeed. Disposal retains history and releases
     /// ownership after runs and scope cleanup finish. Setup failures surface through
-    /// `ready` as Integrity. Resume does not repair interrupted runs until invocation.
+    /// `ready` as Integrity. Resume commits interrupted-tool repair before setup;
+    /// later setup/commit failure retains that repair. Waiting approval/local calls
+    /// remain pending. Reopening already repaired history does not advance revision.
     /// Cancellation during an accepted save joins it and may leave committed history.
     pub fn try_prepare_durable_session<F, Fut>(
         &self,
@@ -443,7 +445,22 @@ async fn run<F, Fut>(
             // Retain backing ownership before fallible load/validation, so even
             // a rejected admission reports lease-release failures during cleanup.
             durable = Some(claim.clone());
-            Some(admission.try_checkpoint(claim.load(&guard.key).await?)?)
+            let mut checkpoint = admission.try_checkpoint(claim.load(&guard.key).await?)?;
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            if admission.mode == SessionMode::Adopt && checkpoint.repair_interrupted() > 0 {
+                // Repair belongs to recovery, before unpublished user setup. Never
+                // dispatch uncertain calls. Keep the accepted write joined even if
+                // cancellation arrives, then expose its committed revision to setup.
+                let revision = claim
+                    .save(&guard.key, checkpoint.revision, &checkpoint)
+                    .await?;
+                let mut data = checkpoint.into_data();
+                data.revision = revision;
+                checkpoint = Checkpoint::try_new(data)?;
+            }
+            Some(checkpoint)
         } else {
             None
         };

@@ -11,9 +11,9 @@ async fn admission_failure_never_calls_setup_or_changes_history() {
         let initial = if mode == 0 {
             None
         } else {
-            let mut data = Checkpoint::default().into_data();
-            if mode > 1 {
-                data.session_binding = Some(admission(SessionMode::Create, "/a").binding.clone());
+            let mut data = super::durable_repair::interrupted_checkpoint().into_data();
+            if mode == 1 {
+                data.session_binding = None;
             }
             let checkpoint = Checkpoint::try_new(data).unwrap();
             store.save(&key(&session), 0, &checkpoint).await.unwrap();
@@ -222,6 +222,110 @@ async fn cancellation_joins_owned_load_and_save_before_cleanup_and_lease_release
         drop(store.store.acquire(&key("one")).await.unwrap());
         host.shutdown().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn cancelled_adoption_skips_repair_after_load_but_joins_an_accepted_repair_save() {
+    for operation in [0, 1] {
+        let store = Arc::new(BlockingStore {
+            store: MemoryStore::default(),
+            entered: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+            operation,
+            fail: false,
+        });
+        store
+            .store
+            .save(
+                &key("one"),
+                0,
+                &super::durable_repair::interrupted_checkpoint(),
+            )
+            .await
+            .unwrap();
+        let before = store.store.load(&key("one")).await.unwrap().unwrap();
+        let host = runtime(store.clone());
+        let called = Arc::new(AtomicBool::new(false));
+        let preparation = host
+            .try_prepare_durable_session("one".into(), admission(SessionMode::Adopt, "/a"), {
+                let called = called.clone();
+                move |setup| async move {
+                    called.store(true, Ordering::SeqCst);
+                    setup.try_adapters(Arc::new(Answer), Arc::new(McpTools::default()), None)
+                }
+            })
+            .unwrap();
+        deadline(store.entered.notified()).await;
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), preparation.dispose())
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            store.store.acquire(&key("one")).await,
+            Err(Error::Conflict)
+        ));
+        assert_eq!(
+            store.store.load(&key("one")).await.unwrap(),
+            Some(before.clone())
+        );
+        store.release.notify_one();
+        assert!(matches!(
+            deadline(preparation.ready()).await,
+            Err(Error::Cancelled)
+        ));
+        preparation.dispose().await.unwrap();
+        assert!(!called.load(Ordering::SeqCst));
+        let after = store.store.load(&key("one")).await.unwrap().unwrap();
+        if operation == 0 {
+            assert_eq!(after, before);
+        } else {
+            super::durable_repair::assert_repaired(&before, &after);
+        }
+        drop(store.store.acquire(&key("one")).await.unwrap());
+        host.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn failed_repair_save_preserves_history_and_never_calls_setup() {
+    let store = Arc::new(BlockingStore {
+        store: MemoryStore::default(),
+        entered: Arc::new(Notify::new()),
+        release: Arc::new(Notify::new()),
+        operation: 2,
+        fail: true,
+    });
+    store
+        .store
+        .save(
+            &key("one"),
+            0,
+            &super::durable_repair::interrupted_checkpoint(),
+        )
+        .await
+        .unwrap();
+    let before = store.store.load(&key("one")).await.unwrap().unwrap();
+    let host = runtime(store.clone());
+    let called = Arc::new(AtomicBool::new(false));
+    let preparation = host
+        .try_prepare_durable_session("one".into(), admission(SessionMode::Adopt, "/a"), {
+            let called = called.clone();
+            move |setup| async move {
+                called.store(true, Ordering::SeqCst);
+                setup.try_adapters(Arc::new(Answer), Arc::new(McpTools::default()), None)
+            }
+        })
+        .unwrap();
+    assert!(matches!(
+        deadline(preparation.ready()).await,
+        Err(Error::Integrity)
+    ));
+    assert!(!called.load(Ordering::SeqCst));
+    assert_eq!(store.store.load(&key("one")).await.unwrap(), Some(before));
+    drop(store.store.acquire(&key("one")).await.unwrap());
+    preparation.dispose().await.unwrap();
+    host.shutdown().await.unwrap();
 }
 
 #[tokio::test]

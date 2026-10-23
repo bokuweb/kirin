@@ -19,6 +19,7 @@ enum Command {
     Close(usize, usize),
     Stale(usize),
     Restart(usize),
+    Interrupt(usize, bool),
 }
 fn command() -> impl Strategy<Value = Command> {
     prop_oneof![
@@ -27,12 +28,15 @@ fn command() -> impl Strategy<Value = Command> {
         3 => (0usize..2, 0usize..3).prop_map(|(h,s)| Command::Close(h,s)),
         2 => (0usize..48).prop_map(Command::Stale),
         1 => (0usize..2).prop_map(Command::Restart),
+        3 => (0usize..3, any::<bool>()).prop_map(|(s, started)| Command::Interrupt(s, started)),
     ]
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Record {
     cwd: u8,
     turns: u64,
+    repaired: u64,
+    pending: Option<bool>,
 }
 #[derive(Clone, Copy, Debug)]
 struct Live {
@@ -75,11 +79,22 @@ impl StateModel {
                 if !valid {
                     return ("failed", 0);
                 }
+                if adopt {
+                    let record = self.records[session].as_mut().unwrap();
+                    if record.pending.take().is_some() {
+                        record.repaired += 1;
+                    }
+                }
                 if failure > 0 {
                     return ("failed", 1);
                 }
                 if !adopt {
-                    self.records[session] = Some(Record { cwd, turns: 0 });
+                    self.records[session] = Some(Record {
+                        cwd,
+                        turns: 0,
+                        repaired: 0,
+                        pending: None,
+                    });
                 }
                 self.live[session] = Some(Live { host, id });
                 self.receipts.insert(id, session);
@@ -118,6 +133,19 @@ impl StateModel {
                     }
                 }
                 ("restarted", 0)
+            }
+            Command::Interrupt(session, started) => {
+                if self.live[session].is_some() {
+                    return ("noop", 0);
+                }
+                if let Some(record) = &mut self.records[session]
+                    && record.pending.is_none()
+                {
+                    record.turns += 1;
+                    record.pending = Some(started);
+                    return ("interrupted", 0);
+                }
+                ("noop", 0)
             }
         }
     }
@@ -197,6 +225,32 @@ proptest! {
                         hosts[host] = runtime(store.clone());
                         "restarted"
                     }
+                    Command::Interrupt(session, started) => {
+                        // Seed the public store with a physically valid crash
+                        // checkpoint while offline. Live ownership and existing
+                        // unfinished batches make this fixture operation a no-op.
+                        let key = key(&format!("s{session}"));
+                        match store.acquire(&key).await {
+                            Err(Error::Conflict) => "noop",
+                            Err(error) => panic!("unexpected fixture claim {error:?}"),
+                            Ok(_lease) => match store.load(&key).await.unwrap() {
+                                Some(cp) if cp.pending.is_empty() => {
+                                    let mut data = cp.into_data();
+                                    data.turn += 1;
+                                    let call = ToolCall::try_call(&format!("crash{step}"), "write", serde_json::json!({})).unwrap();
+                                    data.messages.push(Message::User { text: "interrupted".into() });
+                                    data.messages.push(Message::Assistant { replay: None, reasoning: None, text: String::new(), calls: vec![call.clone()] });
+                                    data.pending.insert(call.id.clone(), PendingCall::try_new(PendingCallData {
+                                        call, state: if started { PendingState::Started } else { PendingState::Unstarted },
+                                    }).unwrap());
+                                    let cp = Checkpoint::try_new(data).unwrap();
+                                    store.save(&key, cp.revision, &cp).await.unwrap();
+                                    "interrupted"
+                                }
+                                _ => "noop",
+                            }
+                        }
+                    }
                 };
                 assert_eq!(actual, expected, "step {step}: {command:?}; model {model:?}");
                 assert_eq!(calls.load(Ordering::SeqCst), expected_calls, "setup dispatch at {step}: {command:?}");
@@ -210,7 +264,11 @@ proptest! {
                         (Some(record), Some(cp)) => {
                             assert_eq!(cp.turn, record.turns, "step {step}: {command:?}");
                             assert_eq!(cp.session_binding.as_ref().unwrap().cwd, if record.cwd == 0 { "/a" } else { "/b" });
-                            assert_eq!(cp.messages.len() as u64, record.turns * 2);
+                            assert_eq!(cp.messages.len() as u64, record.turns * 2 + record.repaired);
+                            assert_eq!(cp.pending.len(), usize::from(record.pending.is_some()));
+                            if let Some(started) = record.pending {
+                                assert_eq!(cp.pending.values().next().unwrap().state, if started { PendingState::Started } else { PendingState::Unstarted });
+                            }
                             if before[session] == model.records[session] { assert_eq!(actual, previous[session]); }
                             else { assert!(cp.revision > previous[session].as_ref().map_or(0, |cp| cp.revision)); }
                         }
