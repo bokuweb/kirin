@@ -55,6 +55,29 @@ impl Runtime {
             host,
             store,
             Composition::Sessions { capacity },
+            None,
+        ))
+    }
+
+    /// Prepare sessions with automatically bound global and session-local lifecycle
+    /// listeners. Each preparation receives a fresh routing subject, including
+    /// same-name replacements and hosts sharing a registry. Synchronous
+    /// `register_session` does not emit lifecycle events.
+    pub fn try_new_scoped_with_lifecycle(
+        host: HostData,
+        store: Arc<dyn CheckpointStore>,
+        capacity: usize,
+        lifecycle: crate::SessionLifecycleRegistry,
+    ) -> Result<Self> {
+        host.validate()?;
+        if !(1..=4096).contains(&capacity) {
+            return Err(Error::Invalid("session adapter capacity".into()));
+        }
+        Ok(Self::from_validated(
+            host,
+            store,
+            Composition::Sessions { capacity },
+            Some(lifecycle),
         ))
     }
 

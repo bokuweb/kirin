@@ -1486,6 +1486,28 @@ callbacks. Keep Tokio running and let callbacks finish cooperatively. These are
 process-local host notifications, not a persisted event log or replay protocol;
 the synchronous `register_session` API does not dispatch them.
 
+For automatic composition, construct a checked `SessionLifecycleRegistry` and
+pass it to `Runtime::try_new_scoped_with_lifecycle(host, store, capacity, registry)`.
+`registry.try_listen(observer)?` registers a global listener across configured
+hosts. Inside preparation, `setup.try_listen_lifecycle(observer)?` registers only
+for that exact preparation. `setup.try_adapters(...)` automatically installs the
+dispatcher; adding `try_with_lifecycle` again is rejected. Ordinary and durable
+preparations, including their `_in` variants, use the same automatic wiring.
+Unconfigured hosts reject `try_listen_lifecycle`.
+
+Each preparation receives a fresh root routing subject, even across same-name
+replacement, durable adoption or hosts sharing the registry. Listener order is
+publication order. Returned receipts support explicit removal; dropping them
+keeps listeners registered until owner cleanup. Closing the preparation removes
+its local listeners before disposal announcements, while global listeners remain
+available for those announcements. Already accepted event snapshots finish after
+removal. Global registrations last while a registry clone or configured host
+retains them. Capacity is checked at construction (1..=256) and covers all global
+and local listeners together; each preparation has 256 owner slots with one
+reserved for its close barrier. Configured hosts share the scope runtime's bounded
+Skills/MCP registries, with distinct subject paths. Lifetime parents (`_in`) and
+registry parent metadata do not change routing ancestry.
+
 To share scoped lifecycle listeners, create a bounded anonymous registry of
 `dyn SessionLifecycle` with a `kirin_runtime::ScopedRuntime`. Append observers
 using each listener owner's `append_value`; its returned `ScopeRegistration`

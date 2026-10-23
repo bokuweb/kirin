@@ -1,6 +1,7 @@
 //! Host-bound invocation API. Configuration and request DTOs are untrusted until validated.
 mod durable;
 mod lifecycle;
+mod lifecycle_registry;
 mod preparation;
 mod session_registry;
 mod sessions;
@@ -18,6 +19,7 @@ pub use lifecycle::{
     ScopedSessionLifecycle, SessionLifecycle, SessionLifecycleEvent, SessionLifecycleKind,
     SessionStartSource,
 };
+pub use lifecycle_registry::SessionLifecycleRegistry;
 pub use preparation::{PreparedSessionAdapters, SessionPreparation, SessionSetup};
 use serde::{Deserialize, Serialize};
 pub use session_registry::SessionRef;
@@ -76,6 +78,7 @@ pub struct InvocationData {
 struct Inner {
     host: HostData,
     composition: Composition,
+    lifecycle: Option<SessionLifecycleRegistry>,
     store: Arc<dyn CheckpointStore>,
     active: Mutex<Active>,
     changes: tokio::sync::watch::Sender<()>,
@@ -151,17 +154,20 @@ impl Runtime {
                 skills,
                 durable: None,
             })),
+            None,
         ))
     }
     fn from_validated(
         host: HostData,
         store: Arc<dyn CheckpointStore>,
         composition: Composition,
+        lifecycle: Option<SessionLifecycleRegistry>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 host,
                 composition,
+                lifecycle,
                 store,
                 active: Mutex::new(Active::default()),
                 changes: tokio::sync::watch::channel(()).0,

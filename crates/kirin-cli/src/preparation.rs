@@ -118,6 +118,20 @@ impl SessionSetup {
     pub fn checkpoint(&self) -> Option<&Checkpoint> {
         self.checkpoint.as_ref()
     }
+    /// Register a listener for this exact preparation's automatic routing subject.
+    /// Requires a host configured with `try_new_scoped_with_lifecycle`. Scope
+    /// closure removes local listeners before disposal announcements; global
+    /// listeners remain available for those announcements. Accepted snapshots
+    /// finish even after removal. Dropping the receipt does not unregister it.
+    pub fn try_listen_lifecycle(
+        &self,
+        listener: Arc<dyn SessionLifecycle>,
+    ) -> Result<kirin_runtime::ScopeRegistration> {
+        let registry = self.inner.lifecycle.as_ref().ok_or_else(|| {
+            Error::Invalid("automatic session lifecycle is not configured".into())
+        })?;
+        registry.listen_in(&self.scope, listener)
+    }
     /// Validate the complete adapter set against this host. The private result is
     /// bound to this exact preparation; it is revalidated immediately before publication.
     pub fn try_adapters(
@@ -138,7 +152,12 @@ impl SessionSetup {
             identity: Arc::downgrade(&self.identity),
             adapters,
             commit: None,
-            lifecycle: None,
+            lifecycle: self
+                .inner
+                .lifecycle
+                .as_ref()
+                .map(|registry| registry.observer(&self.scope))
+                .transpose()?,
             parent: None,
         })
     }
@@ -391,8 +410,11 @@ impl Runtime {
         };
         let executor = tokio::runtime::Handle::try_current()
             .map_err(|_| Error::Invalid("session preparation requires a Tokio runtime".into()))?;
-        let owner =
-            ScopedRuntime::try_new(256, 0)?.try_scope(kirin_skills::SkillLayer::default(), 256)?;
+        let owner = match &self.inner.lifecycle {
+            Some(registry) => registry.try_scope()?,
+            None => ScopedRuntime::try_new(256, 0)?
+                .try_scope(kirin_skills::SkillLayer::default(), 256)?,
+        };
         let cancel = CancellationToken::new();
         let identity = Arc::new(());
         let reference = SessionRef::try_new(&self.inner, scope.clone(), identity.clone())?;

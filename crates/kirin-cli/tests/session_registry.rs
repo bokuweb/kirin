@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use kirin_cli::{
     HostData, Runtime, SessionLifecycle, SessionLifecycleEvent, SessionLifecycleKind,
-    SessionPreparation, SessionRef,
+    SessionLifecycleRegistry, SessionPreparation, SessionRef,
 };
 use kirin_core::*;
 use kirin_mcp::McpTools;
@@ -450,10 +450,18 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
     #[test]
     fn registry_matches_generation_model(commands in prop::collection::vec(command(), 1..65)) {
+        for automatic in [false, true] {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             let store = Arc::new(MemoryStore::default());
-            let host = runtime_on(store.clone());
             let events = Arc::new(EventLog::default());
+            let host = if automatic {
+                let registry = SessionLifecycleRegistry::try_new(8).unwrap();
+                registry.try_listen(events.clone()).unwrap();
+                Runtime::try_new_scoped_with_lifecycle(HostData {
+                    principal: "alice".into(), tenant: "team".into(), system: "Help".into(), budget: Budget::default(),
+                }, store.clone(), 4, registry).unwrap()
+            } else { runtime_on(store.clone()) };
+            let mut local_logs: Vec<Arc<EventLog>> = vec![];
             let mut closed = false;
             let mut expected: Vec<Expected> = vec![];
             let mut preparations: Vec<(u8, SessionPreparation)> = vec![];
@@ -465,8 +473,14 @@ proptest! {
                         let owner = if parent < 4 { references.get(usize::from(parent)).cloned() } else { None };
                         let selected = owner.as_ref().and_then(|r| references.iter().position(|v| v == r));
                         let observer = events.clone();
+                        let local = Arc::new(EventLog::default());
+                        let local_observer = local.clone();
                         let result = host.try_prepare_session(format!("s{id}"), move |setup| async move {
-                            let adapters = setup.try_adapters(Arc::new(Answer), Arc::new(McpTools::default()), None)?.try_with_lifecycle(observer)?;
+                            let adapters = setup.try_adapters(Arc::new(Answer), Arc::new(McpTools::default()), None)?;
+                            let adapters = if automatic {
+                                setup.try_listen_lifecycle(local_observer)?;
+                                adapters
+                            } else { adapters.try_with_lifecycle(observer)? };
                             match owner { Some(owner) => adapters.try_with_parent(&owner), None => Ok(adapters) }
                         });
                         if closed {
@@ -479,6 +493,7 @@ proptest! {
                             expected.push(Expected { id, generation: references.len(), parent: selected });
                             references.push(host.get_session(&format!("s{id}")).unwrap().unwrap());
                             preparations.push((id, preparation));
+                            local_logs.push(local);
                         }
                     }
                     Command::Close(id) => {
@@ -513,6 +528,13 @@ proptest! {
                         prop_assert_eq!(actual, wanted, "step {}: {:?}; generation {}", step, command, generation);
                     }
                 }
+                if automatic {
+                    for (generation, local) in local_logs.iter().enumerate() {
+                        let log = local.0.lock().unwrap();
+                        prop_assert!(log.iter().all(|event| event.session() == &references[generation]), "foreign local event at step {step}");
+                        prop_assert_eq!(log.iter().map(SessionLifecycleEvent::kind).collect::<Vec<_>>(), vec![SessionLifecycleKind::SessionCreated, SessionLifecycleKind::AgentCreated], "local generation {} at step {}", generation, step);
+                    }
+                }
                 let wanted: Vec<_> = expected.iter().map(|entry| references[entry.generation].clone()).collect();
                 prop_assert_eq!(&actual, &wanted, "step {}: {:?}; model {:?}", step, command, expected);
                 let roots: Vec<_> = expected.iter().filter(|entry| entry.parent.is_none()).map(|entry| references[entry.generation].clone()).collect();
@@ -533,5 +555,6 @@ proptest! {
             deadline(host.shutdown()).await.unwrap();
             Ok(())
         })?;
+        }
     }
 }
