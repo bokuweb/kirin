@@ -128,6 +128,9 @@ fn decode_revision_at(
     Ok(cp)
 }
 fn check_scope(key: &str, cp: &Checkpoint, previous: Option<&Checkpoint>) -> Result<()> {
+    if previous.is_some_and(|saved| saved.created_at_ms != cp.created_at_ms) {
+        return Err(Error::Integrity);
+    }
     if cp
         .session_scope
         .as_ref()

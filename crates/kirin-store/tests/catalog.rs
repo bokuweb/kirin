@@ -15,6 +15,10 @@ fn query() -> SessionListQuery {
         tenant: "t".into(),
         session_ids: None,
         cwds: None,
+        created_from_ms: None,
+        created_to_ms: None,
+        order: SessionOrder::SessionId,
+        after_created_at_ms: None,
         min_turn: None,
         max_turn: None,
         after: None,
@@ -187,6 +191,7 @@ fn checked_summaries_and_pages_reject_invalid_projection_data() {
         revision: 1,
         turn: 0,
         cwd: None,
+        created_at_ms: None,
     };
     for bad in [
         SessionSummaryData {
@@ -216,22 +221,32 @@ fn checked_summaries_and_pages_reject_invalid_projection_data() {
     .unwrap();
     for bad in [
         SessionPageData {
+            order: SessionOrder::SessionId,
+            next_after_created_at_ms: None,
             sessions: vec![a.clone(), a.clone()],
             next_after: None,
         },
         SessionPageData {
+            order: SessionOrder::SessionId,
+            next_after_created_at_ms: None,
             sessions: vec![b, a.clone()],
             next_after: None,
         },
         SessionPageData {
+            order: SessionOrder::SessionId,
+            next_after_created_at_ms: None,
             sessions: vec![a.clone(), other],
             next_after: None,
         },
         SessionPageData {
+            order: SessionOrder::SessionId,
+            next_after_created_at_ms: None,
             sessions: vec![a],
             next_after: Some("b".into()),
         },
         SessionPageData {
+            order: SessionOrder::SessionId,
+            next_after_created_at_ms: None,
             sessions: vec![],
             next_after: Some("a".into()),
         },

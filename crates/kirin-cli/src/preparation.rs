@@ -610,6 +610,9 @@ async fn run<F, Fut>(
             // a rejected admission reports lease-release failures during cleanup.
             durable = Some(claim.clone());
             let mut checkpoint = admission.try_checkpoint(claim.load(&guard.key).await?)?;
+            if admission.mode == SessionMode::Create {
+                checkpoint = checkpoint.try_bind_session(guard.reference.scope())?;
+            }
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }

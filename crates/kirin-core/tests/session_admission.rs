@@ -125,6 +125,8 @@ async fn adoption_requires_a_known_matching_binding_and_never_writes_on_rejectio
         .await
         .unwrap();
     let after = store.load(&key).await.unwrap().unwrap();
+    assert!(before.created_at_ms.is_some());
+    assert_eq!(after.created_at_ms, before.created_at_ms);
     assert_eq!(after.turn, 2);
     assert_eq!(after.messages.len(), 4);
     assert_eq!(
@@ -244,4 +246,25 @@ async fn rejection_precedes_all_skill_preprocessing_including_legacy_bypass() {
             .is_err()
     );
     assert_eq!(model.0.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn session_binding_captures_time_once_and_preserves_committed_unknown_time() {
+    let identity = input("clock").scope.clone();
+    let bound = Checkpoint::default().try_bind_session(&identity).unwrap();
+    assert!(bound.created_at_ms.is_some());
+    assert_eq!(bound.try_bind_session(&identity).unwrap(), bound);
+    assert!(matches!(
+        bound.try_bind_session(&input("other").scope),
+        Err(Error::Integrity)
+    ));
+    let legacy = Checkpoint::try_new(CheckpointData {
+        revision: 1,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        legacy.try_bind_session(&identity).unwrap().created_at_ms,
+        None
+    );
 }

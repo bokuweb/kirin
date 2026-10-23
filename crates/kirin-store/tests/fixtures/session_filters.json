@@ -1,0 +1,183 @@
+{
+  "records": [
+    {
+      "id": "a",
+      "time": 0,
+      "cwd": null
+    },
+    {
+      "id": "b",
+      "time": 10,
+      "cwd": "/one"
+    },
+    {
+      "id": "c",
+      "time": 10,
+      "cwd": "/two"
+    },
+    {
+      "id": "d",
+      "time": 30,
+      "cwd": "/one"
+    }
+  ],
+  "cases": [
+    {
+      "name": "all",
+      "query": {},
+      "expected": [
+        "a",
+        "b",
+        "c",
+        "d"
+      ]
+    },
+    {
+      "name": "ids",
+      "query": {
+        "ids": [
+          "c",
+          "a"
+        ]
+      },
+      "expected": [
+        "a",
+        "c"
+      ]
+    },
+    {
+      "name": "empty_ids",
+      "query": {
+        "ids": []
+      },
+      "expected": []
+    },
+    {
+      "name": "cwd_null",
+      "query": {
+        "cwds": [
+          null
+        ]
+      },
+      "expected": [
+        "a"
+      ]
+    },
+    {
+      "name": "cwd_or",
+      "query": {
+        "cwds": [
+          "/one",
+          null
+        ]
+      },
+      "expected": [
+        "a",
+        "b",
+        "d"
+      ]
+    },
+    {
+      "name": "empty_cwds",
+      "query": {
+        "cwds": []
+      },
+      "expected": []
+    },
+    {
+      "name": "from",
+      "query": {
+        "from": 10
+      },
+      "expected": [
+        "b",
+        "c",
+        "d"
+      ]
+    },
+    {
+      "name": "to",
+      "query": {
+        "to": 10
+      },
+      "expected": [
+        "a",
+        "b",
+        "c"
+      ]
+    },
+    {
+      "name": "inclusive_equal",
+      "query": {
+        "from": 10,
+        "to": 10
+      },
+      "expected": [
+        "b",
+        "c"
+      ]
+    },
+    {
+      "name": "epoch",
+      "query": {
+        "from": 0,
+        "to": 0
+      },
+      "expected": [
+        "a"
+      ]
+    },
+    {
+      "name": "outside",
+      "query": {
+        "from": 31
+      },
+      "expected": []
+    },
+    {
+      "name": "fields_and",
+      "query": {
+        "ids": [
+          "b",
+          "c",
+          "d"
+        ],
+        "cwds": [
+          "/one"
+        ],
+        "from": 10,
+        "to": 10
+      },
+      "expected": [
+        "b"
+      ]
+    },
+    {
+      "name": "null_and_range",
+      "query": {
+        "cwds": [
+          null
+        ],
+        "from": 1
+      },
+      "expected": []
+    },
+    {
+      "name": "absent",
+      "query": {
+        "ids": [
+          "absent"
+        ]
+      },
+      "expected": []
+    },
+    {
+      "name": "reversed",
+      "query": {
+        "from": 30,
+        "to": 10
+      },
+      "expected": null
+    }
+  ]
+}

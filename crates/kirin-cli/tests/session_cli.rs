@@ -84,6 +84,16 @@ async fn lists_committed_sessions_offline_and_never_prints_partial_results() {
     }
     for extra in [
         vec!["--limit", "0"],
+        vec!["--created-from-ms", "2", "--created-to-ms", "1"],
+        vec!["--after-created-at-ms", "1"],
+        vec![
+            "--order",
+            "session-id",
+            "--after",
+            "a",
+            "--after-created-at-ms",
+            "1",
+        ],
         vec!["--min-turn", "3", "--max-turn", "2"],
         vec!["--max-snapshot-bytes", "1"],
     ] {
@@ -225,4 +235,92 @@ async fn scope_options_never_fall_back_to_another_identity() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("session or revision not found"));
     }
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn lists_newest_with_composite_cursor_and_inclusive_dates() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::try_new(dir.path()).unwrap();
+    for (id, time) in [
+        ("a", Some(10)),
+        ("b", Some(20)),
+        ("c", Some(20)),
+        ("d", None),
+    ] {
+        let identity = Scope::try_new(ScopeData {
+            session: id.into(),
+            ..scope().to_data()
+        })
+        .unwrap();
+        store
+            .save(
+                &identity.key().unwrap(),
+                0,
+                &Checkpoint::try_new(CheckpointData {
+                    session_scope: Some(identity),
+                    created_at_ms: time,
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    for (extra, expected, cursor) in [
+        (vec!["--limit", "1"], vec!["b"], Some(20)),
+        (
+            vec!["--after", "b", "--after-created-at-ms", "20"],
+            vec!["c", "a", "d"],
+            None,
+        ),
+        (
+            vec!["--created-from-ms", "20", "--created-to-ms", "20"],
+            vec!["b", "c"],
+            None,
+        ),
+        (
+            vec![
+                "--after",
+                "c",
+                "--after-created-at-ms",
+                "20",
+                "--limit",
+                "1",
+            ],
+            vec!["a"],
+            Some(10),
+        ),
+        (vec!["--after", "d"], vec![], None),
+        (
+            vec!["--order", "session-id"],
+            vec!["a", "b", "c", "d"],
+            None,
+        ),
+    ] {
+        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .args(["session", "list", "--state-dir"])
+            .arg(dir.path())
+            .args(["--principal", "local", "--tenant", "workspace"])
+            .args(extra)
+            .env("OPENAI_API_KEY", "")
+            .env("KIRIN_HOME", dir.path().join("absent"))
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let page: SessionPage = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            page.sessions
+                .iter()
+                .map(|s| s.scope.session.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(page.next_after_created_at_ms, cursor);
+    }
+    assert!(!dir.path().join("absent").exists());
 }

@@ -46,7 +46,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition with explicit branch/tag/default resolution, blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries/catalogs, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
 | Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; twenty-five shared stream fixtures against the pinned translator/replay/assembler plus real HTTP adapter; explicit max-token partial output without tool dispatch; reasoning-only completion with empty answer text; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Broader Chat/Messages streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
-| Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export; checked durable scope binding, scoped ID-ordered catalog/filter/cursor CLI, independent stateful property tests and concurrent readers/writers | Creation-time ordering/filters, ranked search, live-preferred query projections, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
+| Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, independent stateful property tests and concurrent readers/writers | Ranked search, live-preferred query projections, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
@@ -361,7 +361,7 @@ operation. Separate thread interleavings race 16 actual atomic publications agai
 reads and check that each result is a complete old or new revision. These are local
 contract tests; no shared reference query fixtures have been run. Kirin exposes
 retained checkpoints, not the upstream event log. Live-preferred observations,
-creation-time ordering/filtering, tracing/search, and the upstream
+live-preferred corpus projections, tracing/search, and the upstream
 [tree/attachment ZIP export](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-log-export/README.md)
 remain open. The CLI's JSON checkpoint export does not establish parity for those
 surfaces or for the query subsystem as a whole.
@@ -379,16 +379,25 @@ Missing heads (including lease-only directories) are absent observations.
 Queries require a principal and tenant; exact session-ID and nullable cwd lists
 are OR clauses, different fields are ANDed and empty lists match nothing. Turn
 ranges are inclusive; reversed ranges and invalid filter members fail checked
-construction/deserialization. Results use ascending UTF-8 session IDs with an
-exclusive `after` cursor and a bounded 1..=1000 page. The implementation retains
+construction/deserialization. Results support ascending UTF-8 session IDs or
+newest known creation time with UTF-8 ID ties, followed by unknown legacy times.
+The CLI defaults to newest; omitted Rust query order retains ID ordering. Pages
+are bounded to 1..=1000. Newest pagination carries both the exclusive ID and its
+nullable timestamp; ID ordering uses only the ID. The implementation retains
 at most one extra matching summary while scanning at most 10,000 root entries;
 per-file bounds match exact reads. Corrupt encountered heads, oversized files,
 hashed directory symlinks or exceeding the traversal bound fail the whole query
 before CLI output. Filtering is trusted local projection, not an authorization
 barrier against filesystem access. Each session is observed at its own head cut;
 the catalog and page sequence are not a global transaction and do not prefer live
-state. The upstream newest-first creation-time corpus and created-range/parent
-filters remain open, alongside ranked search, live projections, traces and archives.
+state. New sessions capture Unix millisecond creation time once, including durable
+preparation before the first turn. Both stores preserve it across updates and reject
+adding it to committed legacy checkpoints. Inclusive creation ranges exclude unknown
+times, without inferring them from file metadata. The upstream live-preferred corpus,
+parent/availability filters, ranked search, traces and archives remain open. UTF-8
+ID ties intentionally differ from the reference corpus's locale-dependent comparison;
+Rust timestamps/range bounds are nonnegative integer milliseconds, while upstream
+accepts finite numeric bounds. Rust also rejects blank/oversized filter strings.
 
 Catalog coverage includes offline executable success/failure with empty stdout,
 AND/OR/null/empty-list/range/cursor semantics, detached results, immutable scope
@@ -399,7 +408,23 @@ interleavings. An independent 64-history model generates up to 32 mixed saves,
 legacy upgrades/removal rejections, stale CAS, filter/page queries and reopen
 operations across eight principal/tenant/session slots. It reopens and compares
 the real FileStore catalog and every persisted slot after each operation. This is
-local conformance evidence; the reference filter module has not been executed.
+local persistence evidence. A second independent 64-history model generates up to
+32 saves (new, stale, unchanged and altered timestamps), date/order/page queries
+and reopen operations, comparing every durable slot after each step and collecting
+all pages against a logical model. Eight controlled two-writer interleavings assert
+one CAS winner, immutable timestamp, error precedence and unchanged rejected state.
+
+The pinned upstream `session-query/src/filters.ts` module now executes 15 shared
+ID/cwd/created-at fixtures through `scripts/check_session_filters_reference.mjs`;
+the same JSON cases run against checked Rust queries. This covers AND/OR/null/empty
+lists, inclusive/open/equal date bounds, no matches and reversed-range rejection.
+The script SHA-256 pins the complete source and stubs only its error-class import.
+It does not execute upstream corpus ordering, storage, live projections or event
+filters and does not establish query-subsystem parity. Reproduce with Node 26:
+
+```sh
+node --experimental-vm-modules scripts/check_session_filters_reference.mjs /path/to/filters.ts
+```
 
 Core events now carry validated `turn_start`, `step_start`, `step_end` and
 `turn_end` records. The lease-protected checkpoint turn counter survives resume;

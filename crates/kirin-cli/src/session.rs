@@ -1,14 +1,20 @@
 //! Standalone durable-session reads. Deliberately independent of runtime config:
 //! offline history remains available without provider credentials or host startup.
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use kirin_core::*;
 use kirin_store::FileStoreReader;
 use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
 
+#[derive(Clone, Copy, ValueEnum)]
+pub(super) enum ListOrder {
+    SessionId,
+    CreatedNewest,
+}
+
 #[derive(Subcommand)]
 pub(super) enum SessionCommand {
-    /// List durable sessions in ascending session ID order, without host startup.
+    /// List durable sessions without host startup; newest known creation time first.
     List {
         #[arg(long)]
         state_dir: PathBuf,
@@ -29,6 +35,15 @@ pub(super) enum SessionCommand {
         min_turn: Option<u64>,
         #[arg(long)]
         max_turn: Option<u64>,
+        #[arg(long)]
+        created_from_ms: Option<u64>,
+        #[arg(long)]
+        created_to_ms: Option<u64>,
+        #[arg(long, value_enum, default_value = "created-newest")]
+        order: ListOrder,
+        /// For newest ordering, copy next_after_created_at_ms from the preceding page.
+        #[arg(long)]
+        after_created_at_ms: Option<u64>,
         /// Exclusive session ID cursor from the preceding page's next_after.
         #[arg(long)]
         after: Option<String>,
@@ -67,6 +82,10 @@ impl SessionCommand {
                 unbound,
                 min_turn,
                 max_turn,
+                created_from_ms,
+                created_to_ms,
+                order,
+                after_created_at_ms,
                 after,
                 limit,
                 max_snapshot_bytes,
@@ -86,6 +105,13 @@ impl SessionCommand {
                     cwds: if cwds.is_empty() { None } else { Some(cwds) },
                     min_turn,
                     max_turn,
+                    created_from_ms,
+                    created_to_ms,
+                    order: match order {
+                        ListOrder::SessionId => SessionOrder::SessionId,
+                        ListOrder::CreatedNewest => SessionOrder::CreatedNewest,
+                    },
+                    after_created_at_ms,
                     after,
                     limit,
                 })?;

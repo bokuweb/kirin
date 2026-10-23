@@ -386,7 +386,7 @@ kirin session show --state-dir .kirin/state --principal local --tenant workspace
 kirin session list --state-dir .kirin/state --principal local --tenant workspace \
   --limit 20
 kirin session list --state-dir .kirin/state --principal local --tenant workspace \
-  --cwd /absolute/project --min-turn 1 --after session-UUID
+  --cwd /absolute/project --min-turn 1 --order session-id --after session-UUID
 ```
 
 Use the same state directory, principal and tenant as the host that saved the
@@ -408,15 +408,28 @@ calls, reasoning and canonical tool results. It is a snapshot of retained state;
 ranked search, complete event-log/attachment archives and branching remain separate
 work.
 
-`session list` returns `sessions` (scope, revision, turn, nullable cwd) and a nullable
-`next_after` cursor. Results are sorted by session ID in ascending UTF-8 order;
-pass the returned cursor as `--after` with the same filters to continue. Repeat
-`--session-id` or `--cwd` to match any listed value; different filter fields are
-ANDed. `--unbound` includes sessions without a persisted cwd in the cwd filter.
-Turn bounds are inclusive and the page limit is 1 through 1000 (default 100).
-The Rust `SessionCatalog` trait accepts checked `SessionListQuery` values; optional
-empty filter lists match nothing. `SessionSummary` and `SessionPage` also validate
-before construction or deserialization.
+`session list` returns `sessions` (scope, revision, turn, nullable cwd and
+`created_at_ms`), `order`, and the nullable `next_after` / `next_after_created_at_ms`
+cursor. The default CLI order is `created-newest`: descending known Unix millisecond
+creation time, ascending UTF-8 session ID for ties, followed by unknown creation
+times. To continue, pass `next_after` as `--after` and its non-null timestamp as
+`--after-created-at-ms`, keeping the same order and filters. When the timestamp is
+null, omit that flag. `--order session-id` selects the previous ascending ID order
+and requires only `--after`. Rust queries that omit `order` retain ID ordering.
+
+Repeat `--session-id` or `--cwd` to match any listed value; different filter fields
+are ANDed. `--unbound` includes sessions without a persisted cwd in the cwd filter.
+Turn bounds and `--created-from-ms` / `--created-to-ms` are inclusive. Creation-time
+bounds exclude sessions whose creation time is unknown. The page limit is 1 through
+1000 (default 100). The Rust `SessionCatalog` trait accepts checked `SessionListQuery`
+values; optional empty filter lists match nothing. `SessionSummary` and `SessionPage`
+also validate before construction or deserialization.
+
+Engine-created and durably prepared sessions capture creation time once before
+their first checkpoint is committed,
+including durable host preparation. Both stores reject changing/removing it, or
+adding a guessed timestamp to already committed legacy data. Legacy creation times
+remain unknown; file modification times are never used as creation times.
 
 New engine checkpoints include a validated logical scope. Stores reject saving
 it under another key, changing it, or removing it after binding. Legacy snapshots
@@ -427,7 +440,7 @@ committed head cut; the whole catalog and subsequent pages are not one transacti
 and can reflect concurrent updates. Listing validates every encountered head,
 including legacy and other scopes, before returning output. It fails without
 partial stdout on corruption, per-file read limits or more than 10,000 root
-entries. It reads no live host state and does not establish creation-time ordering
+entries. It reads no live host state and does not establish live-preferred corpus parity
 or full upstream session-query parity.
 
 `run --json` flushes an opening `session` record (`sessionId`, `cwd`), then `status`,

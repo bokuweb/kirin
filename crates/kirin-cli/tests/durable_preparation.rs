@@ -78,6 +78,8 @@ async fn create_then_resume_preserves_history_and_excludes_other_store_instances
                 let checkpoint = setup.checkpoint().expect("detached creation checkpoint");
                 assert_eq!(checkpoint.revision, 0);
                 assert_eq!(checkpoint.turn, 0);
+                assert!(checkpoint.created_at_ms.is_some());
+                assert_eq!(checkpoint.session_scope.as_ref().unwrap().session, "one");
                 setup.try_adapters(Arc::new(Answer), Arc::new(McpTools::default()), None)
             },
         )
@@ -86,6 +88,7 @@ async fn create_then_resume_preserves_history_and_excludes_other_store_instances
     let initial = store.load(&key("one")).await.unwrap().unwrap();
     assert_eq!(initial.revision, 1);
     assert_eq!(initial.turn, 0);
+    assert!(initial.created_at_ms.is_some());
     assert_eq!(initial.session_binding.as_ref().unwrap().cwd, "/a");
     assert!(matches!(
         other_store.acquire(&key("one")).await,
@@ -100,6 +103,7 @@ async fn create_then_resume_preserves_history_and_excludes_other_store_instances
     );
     let saved = store.load(&key("one")).await.unwrap().unwrap();
     assert_eq!(saved.turn, 1);
+    assert_eq!(saved.created_at_ms, initial.created_at_ms);
     deadline(created.dispose()).await.unwrap();
     assert_eq!(store.load(&key("one")).await.unwrap(), Some(saved.clone()));
     host.shutdown().await.unwrap();

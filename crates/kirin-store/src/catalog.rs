@@ -6,7 +6,7 @@ use super::{
 };
 use async_trait::async_trait;
 use kirin_core::*;
-use std::collections::BTreeMap;
+use std::{cmp::Reverse, collections::BTreeMap};
 
 // Bound traversal as well as each physical file. Never return an incomplete
 // result that appears complete when this safety bound is exceeded.
@@ -50,9 +50,14 @@ impl SessionCatalog for FileStoreReader {
                 revision: cp.revision,
                 turn: cp.turn,
                 cwd: cp.session_binding.as_ref().map(|b| b.cwd.clone()),
+                created_at_ms: cp.created_at_ms,
             })?;
             if query.matches(&summary) {
-                selected.insert(summary.scope.session.clone(), summary);
+                let time = match query.order {
+                    SessionOrder::SessionId => None,
+                    SessionOrder::CreatedNewest => summary.created_at_ms,
+                };
+                selected.insert((Reverse(time), summary.scope.session.clone()), summary);
                 if selected.len() > query.limit + 1 {
                     selected.pop_last();
                 }
@@ -63,11 +68,21 @@ impl SessionCatalog for FileStoreReader {
             selected.pop_last();
         }
         let next_after = if more {
-            selected.last_key_value().map(|(id, _)| id.clone())
+            selected
+                .last_key_value()
+                .map(|(_, summary)| summary.scope.session.clone())
         } else {
             None
         };
         SessionPage::try_new(SessionPageData {
+            next_after_created_at_ms: if more && query.order == SessionOrder::CreatedNewest {
+                selected
+                    .last_key_value()
+                    .and_then(|(_, summary)| summary.created_at_ms)
+            } else {
+                None
+            },
+            order: query.order,
             sessions: selected.into_values().collect(),
             next_after,
         })

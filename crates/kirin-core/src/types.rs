@@ -400,6 +400,9 @@ pub struct CheckpointData {
     /// Logical identity for catalog discovery. Legacy checkpoints omit it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_scope: Option<Scope>,
+    /// Unix milliseconds captured at initial creation; unknown for legacy state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at_ms: Option<u64>,
     /// Durable invocation counter; old checkpoints start at zero.
     pub turn: u64,
     /// Boundaries for the latest turn, atomically persisted with its state.
@@ -418,6 +421,31 @@ pub struct CheckpointData {
     pub last_input_tokens: u64,
 }
 validated_type!(Checkpoint, CheckpointData);
+impl Checkpoint {
+    /// Bind identity and, only for a new uncommitted session, its creation time.
+    /// Restoring a legacy committed checkpoint never invents a creation timestamp.
+    pub fn try_bind_session(&self, scope: &Scope) -> Result<Self> {
+        if self
+            .session_scope
+            .as_ref()
+            .is_some_and(|saved| saved != scope)
+        {
+            return Err(Error::Integrity);
+        }
+        let mut data = self.to_data();
+        data.session_scope = Some(scope.clone());
+        if data.revision == 0 && data.created_at_ms.is_none() {
+            let elapsed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| Error::Invalid("session creation clock".into()))?;
+            data.created_at_ms = Some(
+                u64::try_from(elapsed.as_millis())
+                    .map_err(|_| Error::Invalid("session creation clock".into()))?,
+            );
+        }
+        Self::try_new(data)
+    }
+}
 
 /// Exact durable-session lookup. None selects the latest committed revision.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -464,7 +492,8 @@ impl Validate for SessionSnapshotData {
 
 /// Durable catalog query. Filter fields are ANDed; each optional list is ORed,
 /// with an empty list matching nothing. Ranges are inclusive. The cursor is an
-/// exclusive session ID in ascending UTF-8 order, within one principal/tenant.
+/// exclusive (creation time, ID) or ID cursor within one principal/tenant.
+/// IDs break ties in ascending UTF-8 order; unknown times sort last.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SessionListQueryData {
@@ -475,7 +504,16 @@ pub struct SessionListQueryData {
     pub cwds: Option<Vec<Option<String>>>,
     pub min_turn: Option<u64>,
     pub max_turn: Option<u64>,
+    #[serde(default)]
+    pub created_from_ms: Option<u64>,
+    #[serde(default)]
+    pub created_to_ms: Option<u64>,
+    #[serde(default)]
+    pub order: SessionOrder,
     pub after: Option<String>,
+    /// With CreatedNewest, the preceding page's timestamp (None means unknown).
+    #[serde(default)]
+    pub after_created_at_ms: Option<u64>,
     pub limit: usize,
 }
 validated_type!(SessionListQuery, SessionListQueryData);
@@ -489,6 +527,9 @@ impl Validate for SessionListQueryData {
         invalid_if(
             !(1..=1000).contains(&self.limit)
                 || matches!((self.min_turn, self.max_turn), (Some(a), Some(b)) if a > b)
+                || matches!((self.created_from_ms, self.created_to_ms), (Some(a), Some(b)) if a > b)
+                || (self.after_created_at_ms.is_some()
+                    && (self.after.is_none() || self.order == SessionOrder::SessionId))
                 || self
                     .after
                     .as_ref()
@@ -507,10 +548,14 @@ impl SessionListQuery {
     pub fn matches(&self, session: &SessionSummary) -> bool {
         session.scope.principal == self.principal
             && session.scope.tenant == self.tenant
-            && self
-                .after
-                .as_ref()
-                .is_none_or(|id| session.scope.session > *id)
+            && self.after.as_ref().is_none_or(|id| match self.order {
+                SessionOrder::SessionId => session.scope.session > *id,
+                SessionOrder::CreatedNewest => {
+                    session.created_at_ms < self.after_created_at_ms
+                        || (session.created_at_ms == self.after_created_at_ms
+                            && session.scope.session > *id)
+                }
+            })
             && self
                 .session_ids
                 .as_ref()
@@ -521,6 +566,12 @@ impl SessionListQuery {
                 .is_none_or(|cwds| cwds.contains(&session.cwd))
             && self.min_turn.is_none_or(|min| session.turn >= min)
             && self.max_turn.is_none_or(|max| session.turn <= max)
+            && self
+                .created_from_ms
+                .is_none_or(|min| session.created_at_ms.is_some_and(|time| time >= min))
+            && self
+                .created_to_ms
+                .is_none_or(|max| session.created_at_ms.is_some_and(|time| time <= max))
     }
 }
 
@@ -531,6 +582,8 @@ pub struct SessionSummaryData {
     pub revision: u64,
     pub turn: u64,
     pub cwd: Option<String>,
+    #[serde(default)]
+    pub created_at_ms: Option<u64>,
 }
 validated_type!(SessionSummary, SessionSummaryData);
 impl Validate for SessionSummaryData {
@@ -554,25 +607,63 @@ fn valid_session_cwd(s: &str) -> bool {
 pub struct SessionPageData {
     pub sessions: Vec<SessionSummary>,
     pub next_after: Option<String>,
+    #[serde(default)]
+    pub next_after_created_at_ms: Option<u64>,
+    #[serde(default)]
+    pub order: SessionOrder,
+}
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionOrder {
+    #[default]
+    SessionId,
+    /// Known creation times descending, then unknown times; ties use UTF-8 IDs.
+    CreatedNewest,
+}
+impl SessionOrder {
+    fn compare(self, a: &SessionSummary, b: &SessionSummary) -> std::cmp::Ordering {
+        match self {
+            Self::SessionId => a.scope.session.cmp(&b.scope.session),
+            Self::CreatedNewest => b
+                .created_at_ms
+                .cmp(&a.created_at_ms)
+                .then_with(|| a.scope.session.cmp(&b.scope.session)),
+        }
+    }
 }
 validated_type!(SessionPage, SessionPageData);
 impl Validate for SessionPageData {
     fn check(&self) -> Result<()> {
+        let mut ids = BTreeSet::new();
         for session in &self.sessions {
             session.validate()?;
+            invalid_if(
+                !ids.insert(&session.scope.session),
+                "duplicate session summary",
+            )?;
         }
         invalid_if(
             self.sessions.len() > 1000
                 || self.sessions.windows(2).any(|pair| {
                     pair[0].scope.principal != pair[1].scope.principal
                         || pair[0].scope.tenant != pair[1].scope.tenant
-                        || pair[0].scope.session >= pair[1].scope.session
+                        || self.order.compare(&pair[0], &pair[1]) != std::cmp::Ordering::Less
                 })
                 || self
                     .next_after
                     .as_ref()
                     .is_some_and(|id| self.sessions.last().is_none_or(|s| &s.scope.session != id)),
             "session page",
+        )?;
+        invalid_if(
+            match (self.order, self.next_after.as_ref()) {
+                (SessionOrder::CreatedNewest, Some(_)) => {
+                    self.next_after_created_at_ms
+                        != self.sessions.last().and_then(|s| s.created_at_ms)
+                }
+                _ => self.next_after_created_at_ms.is_some(),
+            },
+            "session page cursor",
         )
     }
 }
