@@ -86,6 +86,15 @@ impl Model for Observer {
 
 #[tokio::test]
 async fn prepared_skills_and_mcp_resources_are_isolated_and_automatically_disposed() {
+    check_prepared_providers(false).await;
+}
+
+#[tokio::test]
+async fn durable_prepared_skills_and_mcp_resources_use_bound_invocations() {
+    check_prepared_providers(true).await;
+}
+
+async fn check_prepared_providers(durable: bool) {
     let host = runtime(2);
     let mut handles = vec![];
     let mut scopes = vec![];
@@ -95,26 +104,42 @@ async fn prepared_skills_and_mcp_resources_are_isolated_and_automatically_dispos
             requests: Mutex::new(vec![]),
         });
         let (send, receive) = tokio::sync::oneshot::channel();
-        let preparation = host
-            .try_prepare_session(session.into(), {
-                let model = model.clone();
-                move |setup| async move {
-                    let scope = setup.scope().clone();
-                    setup
-                        .try_adapters(
-                            model,
-                            Arc::new(setup.scope().resources()?),
-                            Some(Arc::new(setup.scope().skills())),
-                        )?
-                        .try_with_commit(move || {
-                            scope.register_skill_provider("shared", Arc::new(Provider(body)))?;
-                            scope.register_resource("docs", Arc::new(Provider(body)))?;
-                            assert!(send.send(scope).is_ok());
-                            Ok(())
-                        })
-                }
-            })
-            .unwrap();
+        let setup = {
+            let model = model.clone();
+            move |setup: kirin_cli::SessionSetup| async move {
+                let scope = setup.scope().clone();
+                setup
+                    .try_adapters(
+                        model,
+                        Arc::new(setup.scope().resources()?),
+                        Some(Arc::new(setup.scope().skills())),
+                    )?
+                    .try_with_commit(move || {
+                        scope.register_skill_provider("shared", Arc::new(Provider(body)))?;
+                        scope.register_resource("docs", Arc::new(Provider(body)))?;
+                        assert!(send.send(scope).is_ok());
+                        Ok(())
+                    })
+            }
+        };
+        let preparation = if durable {
+            host.try_prepare_durable_session(
+                session.into(),
+                SessionAdmission::try_new(SessionAdmissionData {
+                    mode: SessionMode::Create,
+                    binding: SessionBinding::try_new(SessionBindingData {
+                        cwd: "/project".into(),
+                        profile: digest("providers"),
+                    })
+                    .unwrap(),
+                })
+                .unwrap(),
+                setup,
+            )
+        } else {
+            host.try_prepare_session(session.into(), setup)
+        }
+        .unwrap();
         preparation.ready().await.unwrap();
         scopes.push(receive.await.unwrap());
         let mut data = input(session);

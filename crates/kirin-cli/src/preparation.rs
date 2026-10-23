@@ -95,6 +95,8 @@ pub struct SessionSetup {
     scope: RuntimeScope,
     cancel: CancellationToken,
     identity: Arc<()>,
+    durable: Option<Arc<crate::durable::ClaimedStore>>,
+    checkpoint: Option<Checkpoint>,
 }
 impl SessionSetup {
     /// Scope closure cancels and joins setup, commit and accepted invocations
@@ -106,6 +108,11 @@ impl SessionSetup {
     /// Cooperative cancellation, requested by scope closure, final handle drop, dispose or shutdown.
     pub fn cancellation(&self) -> &CancellationToken {
         &self.cancel
+    }
+    /// Detached validated checkpoint loaded before setup. New durable sessions
+    /// expose a bound revision-zero checkpoint; ordinary preparations return None.
+    pub fn checkpoint(&self) -> Option<&Checkpoint> {
+        self.checkpoint.as_ref()
     }
     /// Validate the complete adapter set against this host. The private result is
     /// bound to this exact preparation; it is revalidated immediately before publication.
@@ -119,6 +126,7 @@ impl SessionSetup {
             model,
             tools,
             skills,
+            durable: self.durable.clone(),
         });
         validate(&self.inner, &adapters)?;
         Ok(PreparedSessionAdapters {
@@ -161,7 +169,7 @@ fn validate(inner: &Inner, adapters: &Adapters) -> Result<()> {
         model: adapters.model.as_ref(),
         tools: adapters.tools.as_ref(),
         skills: adapters.skills.as_deref(),
-        store: inner.store.as_ref(),
+        store: adapters.store(inner.store.as_ref()),
         events: &NoEvents,
         budget: inner.host.budget.clone(),
         system: inner.host.system.clone(),
@@ -248,6 +256,38 @@ impl Runtime {
         F: FnOnce(SessionSetup) -> Fut + Send + 'static,
         Fut: Future<Output = Result<PreparedSessionAdapters>> + Send + 'static,
     {
+        self.prepare(session, None, setup)
+    }
+
+    /// Acquire durable write ownership and validate create/resume admission before
+    /// calling unpublished setup. Create persists its empty bound checkpoint only
+    /// after setup and final commit succeed. Disposal retains history and releases
+    /// ownership after runs and scope cleanup finish. Setup failures surface through
+    /// `ready` as Integrity. Resume does not repair interrupted runs until invocation.
+    /// Cancellation during an accepted save joins it and may leave committed history.
+    pub fn try_prepare_durable_session<F, Fut>(
+        &self,
+        session: String,
+        admission: SessionAdmission,
+        setup: F,
+    ) -> Result<SessionPreparation>
+    where
+        F: FnOnce(SessionSetup) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<PreparedSessionAdapters>> + Send + 'static,
+    {
+        self.prepare(session, Some(admission), setup)
+    }
+
+    fn prepare<F, Fut>(
+        &self,
+        session: String,
+        admission: Option<SessionAdmission>,
+        setup: F,
+    ) -> Result<SessionPreparation>
+    where
+        F: FnOnce(SessionSetup) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<PreparedSessionAdapters>> + Send + 'static,
+    {
         let key = self.scope(session)?.key()?;
         let Composition::Sessions { capacity } = self.inner.composition else {
             return Err(Error::Invalid("runtime uses shared adapters".into()));
@@ -308,7 +348,7 @@ impl Runtime {
             completed: false,
         };
         executor.spawn(async move {
-            run(guard, owner, cancel, setup).await;
+            run(guard, owner, cancel, admission, setup).await;
         });
         Ok(preparation)
     }
@@ -375,6 +415,7 @@ async fn run<F, Fut>(
     mut guard: Completion,
     owner: RuntimeScope,
     cancel: CancellationToken,
+    admission: Option<SessionAdmission>,
     setup: F,
 ) where
     F: FnOnce(SessionSetup) -> Fut + Send + 'static,
@@ -386,8 +427,26 @@ async fn run<F, Fut>(
         key: guard.key.clone(),
         identity: guard.slot_identity.clone(),
     };
+    let mut durable = None;
     // Catch both factory and future panics, retaining ownership of rollback.
     let prepared = AssertUnwindSafe(async {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let checkpoint = if let Some(admission) = admission.as_ref() {
+            let claim = crate::durable::ClaimedStore::try_new(
+                guard.inner.store.clone(),
+                guard.key.clone(),
+                admission.clone(),
+            )
+            .await?;
+            // Retain backing ownership before fallible load/validation, so even
+            // a rejected admission reports lease-release failures during cleanup.
+            durable = Some(claim.clone());
+            Some(admission.try_checkpoint(claim.load(&guard.key).await?)?)
+        } else {
+            None
+        };
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -396,6 +455,8 @@ async fn run<F, Fut>(
             scope: owner.clone(),
             cancel: cancel.clone(),
             identity: identity.clone(),
+            durable: durable.clone(),
+            checkpoint: checkpoint.clone(),
         })
         .await?;
         if !Weak::ptr_eq(&prepared.identity, &Arc::downgrade(&identity)) {
@@ -419,6 +480,17 @@ async fn run<F, Fut>(
             // A commit can finish wiring mutable providers. Check the resulting
             // adapter set before admitting invocations, not just its setup state.
             validate(&guard.inner, &prepared.adapters)?;
+        }
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if admission
+            .as_ref()
+            .is_some_and(|admission| admission.mode == SessionMode::Create)
+        {
+            let claim = durable.as_ref().ok_or(Error::Integrity)?;
+            let checkpoint = checkpoint.as_ref().ok_or(Error::Integrity)?;
+            claim.save(&guard.key, 0, checkpoint).await?;
         }
         {
             let mut active = guard.inner.active.lock().map_err(|_| Error::Integrity)?;
@@ -486,12 +558,18 @@ async fn run<F, Fut>(
         .catch_unwind()
         .await
         .map_or(true, |result| result.is_err());
+    let claim_failed = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(claim) = durable {
+            claim.close();
+        }
+    }))
+    .is_err();
     guard.finish(
-        if cleanup_failed || release_failed || removed_failed {
+        if cleanup_failed || release_failed || removed_failed || claim_failed {
             SetupResult::Failed
         } else {
             outcome
         },
-        release_failed || removed_failed || cleanup_failed,
+        release_failed || removed_failed || cleanup_failed || claim_failed,
     );
 }

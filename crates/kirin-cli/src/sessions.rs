@@ -11,6 +11,12 @@ pub(super) struct Adapters {
     pub model: Arc<dyn Model>,
     pub tools: Arc<dyn Toolbox>,
     pub skills: Option<Arc<dyn SkillSource>>,
+    pub durable: Option<Arc<crate::durable::ClaimedStore>>,
+}
+impl Adapters {
+    pub fn store<'a>(&'a self, fallback: &'a dyn CheckpointStore) -> &'a dyn CheckpointStore {
+        self.durable.as_deref().map_or(fallback, |claim| claim)
+    }
 }
 pub(super) enum Composition {
     Shared(Arc<Adapters>),
@@ -83,6 +89,7 @@ impl Runtime {
             model,
             tools,
             skills,
+            durable: None,
         });
         let registration = SessionRegistration {
             inner: Arc::downgrade(&self.inner),

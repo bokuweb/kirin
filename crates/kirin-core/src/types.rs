@@ -360,6 +360,33 @@ pub struct SessionAdmissionData {
     pub binding: SessionBinding,
 }
 validated_type!(SessionAdmission, SessionAdmissionData);
+impl SessionAdmission {
+    /// Validate a loaded checkpoint against this admission, or stage a new bound
+    /// checkpoint. This does not persist or acquire write ownership.
+    pub fn try_checkpoint(&self, saved: Option<Checkpoint>) -> Result<Checkpoint> {
+        match (self.mode, saved) {
+            (SessionMode::Create, Some(_)) => Err(Error::Conflict),
+            (SessionMode::Adopt, None) => Err(Error::Invalid("unknown session".into())),
+            (SessionMode::Adopt, Some(cp)) => {
+                let binding = cp
+                    .session_binding
+                    .as_ref()
+                    .ok_or_else(|| Error::Invalid("session has no admission binding".into()))?;
+                if binding.cwd != self.binding.cwd {
+                    return Err(Error::Invalid("session working directory mismatch".into()));
+                }
+                if binding.profile != self.binding.profile {
+                    return Err(Error::Invalid("session profile mismatch".into()));
+                }
+                Ok(cp)
+            }
+            (SessionMode::Create, None) => Checkpoint::try_new(CheckpointData {
+                session_binding: Some(self.binding.clone()),
+                ..Default::default()
+            }),
+        }
+    }
+}
 impl Validate for SessionAdmissionData {
     fn check(&self) -> Result<()> {
         self.binding.validate()

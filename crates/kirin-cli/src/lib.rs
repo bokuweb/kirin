@@ -1,4 +1,5 @@
 //! Host-bound invocation API. Configuration and request DTOs are untrusted until validated.
+mod durable;
 mod preparation;
 mod sessions;
 mod task;
@@ -140,6 +141,7 @@ impl Runtime {
                 model,
                 tools,
                 skills,
+                durable: None,
             })),
         ))
     }
@@ -255,13 +257,14 @@ impl Runtime {
                 let engine = Engine::try_new(EngineOptions {
                     model: adapters.model.as_ref(),
                     tools: adapters.tools.as_ref(),
-                    store: inner.store.as_ref(),
+                    store: adapters.store(inner.store.as_ref()),
                     skills: adapters.skills.as_deref(),
                     events: events.as_ref(),
                     budget: inner.host.budget.clone(),
                     system: inner.host.system.clone(),
                 })?;
-                match admission {
+                match admission.or_else(|| adapters.durable.as_ref().map(|claim| claim.admission()))
+                {
                     Some(admission) => engine.run_admitted(input, cancel, admission).await,
                     None => engine.run(input, cancel).await,
                 }

@@ -1426,9 +1426,27 @@ joins all admitted preparations and cleanup. Setup errors/panics roll back befor
 `Error::Cancelled`. Cleanup failure persistently fails host shutdown. Setup must
 finish cooperatively, and the Tokio executor must remain alive through explicit
 shutdown. Each scope has 255 user ownership slots plus one internal closure
-barrier, and 256 resource slots. This is a trusted composition API; it does not
-create or resume durable history, provide lifecycle events, or select a
-caller-owned parent scope.
+barrier, and 256 resource slots. This trusted composition API does not provide
+session lifecycle events or select a caller-owned parent scope.
+
+For persisted sessions, use
+`runtime.try_prepare_durable_session(session, admission, setup)?` with a checked
+`SessionAdmission`. Create rejects existing history; adopt requires matching cwd
+and profile on an existing bound checkpoint. The host acquires the backing
+store's exclusive session lease and loads/validates history before calling setup.
+`setup.checkpoint()` exposes a detached checkpoint: revision zero for creation,
+or the loaded durable head for adoption. Setup and final commit stay unpublished;
+only successful creation then saves an empty bound checkpoint. Setup/commit
+failure leaves no new history. Regular `invoke` automatically uses the prepared
+admission binding, and disposal retains history for later adoption.
+
+Write ownership spans idle periods, accepted runs and scope cleanup, including
+other hosts and separate FileStore instances. Cancellation during an accepted
+save joins that operation before rollback: committed history may remain even
+when publication is cancelled. This boundary is not a transaction over external
+side effects and disk. Resume repairs interrupted runs on the first invocation,
+not during preparation. As with ordinary preparation, asynchronous admission,
+load and setup failures surface through `ready` as `Error::Integrity`.
 
 Direct `setup.scope().dispose().await` also closes host invocation admission,
 cancels the preparation and accepted run, and joins setup, the final commit and

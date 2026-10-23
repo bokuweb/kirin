@@ -137,28 +137,7 @@ impl Engine<'_> {
         let _lease = self.store.acquire(&key).await?;
         let saved = self.store.load(&key).await?;
         let mut cp = match (admission.as_ref(), saved) {
-            (Some(admission), saved) => match (admission.mode, saved) {
-                (SessionMode::Create, Some(_)) => return Err(Error::Conflict),
-                (SessionMode::Adopt, None) => return Err(Error::Invalid("unknown session".into())),
-                (SessionMode::Adopt, Some(cp)) => {
-                    let binding = cp
-                        .session_binding
-                        .as_ref()
-                        .ok_or_else(|| Error::Invalid("session has no admission binding".into()))?;
-                    if binding.cwd != admission.binding.cwd {
-                        return Err(Error::Invalid("session working directory mismatch".into()));
-                    }
-                    if binding.profile != admission.binding.profile {
-                        return Err(Error::Invalid("session profile mismatch".into()));
-                    }
-                    cp
-                }
-                (SessionMode::Create, None) => {
-                    let mut data = Checkpoint::default().into_data();
-                    data.session_binding = Some(admission.binding.clone());
-                    Checkpoint::try_new(data)?
-                }
-            },
+            (Some(admission), saved) => admission.try_checkpoint(saved)?,
             (None, Some(cp)) if cp.session_binding.is_some() => {
                 return Err(Error::Invalid(
                     "bound session requires admission context".into(),
