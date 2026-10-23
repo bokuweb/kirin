@@ -11,6 +11,9 @@ use std::{collections::BTreeMap, sync::Arc, sync::Mutex, time::Duration};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+#[path = "common/prompt_snapshots.rs"]
+mod prompt_snapshots;
+
 type Trace = Arc<Mutex<Vec<Value>>>;
 const DEADLINE: Duration = Duration::from_secs(5);
 const TOOLS: [&str; 3] = [
@@ -153,27 +156,19 @@ async fn assert_visible(
             }
         );
         let guidance = view.instructions().unwrap();
-        if names.is_empty() {
-            assert!(guidance.is_empty());
-        } else {
-            let listed = guidance
-                .strip_prefix("MCP resource servers: ")
-                .unwrap()
-                .split_once(". Use ")
-                .unwrap()
-                .0;
-            assert_eq!(serde_json::from_str::<Vec<String>>(listed).unwrap(), names);
+        let mut sections = vec![];
+        if !names.is_empty() {
+            sections.push(format!(
+                "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: {}.",
+                serde_json::to_string(&names).unwrap()
+            ));
+            sections.extend(
+                names
+                    .iter()
+                    .map(|name| instruction_text(servers[name].as_str().unwrap())),
+            );
         }
-        let mut expected_bodies: Vec<_> = servers
-            .as_object()
-            .unwrap()
-            .values()
-            .map(|id| instruction_text(id.as_str().unwrap()))
-            .collect();
-        expected_bodies.sort();
-        let mut actual_bodies: Vec<_> = guidance.lines().skip(1).map(str::to_owned).collect();
-        actual_bodies.sort();
-        assert_eq!(actual_bodies, expected_bodies);
+        assert_eq!(guidance, sections.join("\n\n"));
         assert!(
             trace.lock().unwrap().is_empty(),
             "catalog/guidance must not read resources"
@@ -265,6 +260,11 @@ async fn shared_upstream_resource_runtime_histories() {
                     .rebind(scopes[command["parent"].as_u64().unwrap() as usize].clone())
                     .map(|_| ()),
                 "check" => {
+                    prompt_snapshots::check(
+                        case["name"].as_str().unwrap(),
+                        &step.to_string(),
+                        &views,
+                    );
                     assert_visible(
                         &views,
                         &command["visible"],
@@ -331,5 +331,6 @@ async fn shared_upstream_resource_runtime_histories() {
             handle.dispose().unwrap();
         }
         assert_visible(&views, &json!([{}, {}, {}, {}, {}]), None, &trace).await;
+        prompt_snapshots::check(case["name"].as_str().unwrap(), "disposed", &views);
     }
 }

@@ -11,7 +11,7 @@
  * upstream compiler family); decorators require its transformation, not Node's stripper.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadMcpResourceRuntime } from './pinned_mcp_resource_runtime.mjs';
@@ -21,6 +21,25 @@ const root = resolve(process.argv[2]);
 const { default: ts } = await import(pathToFileURL(resolve(process.argv[3])).href);
 const { resource, prompt, serverContext, namespace, manifest } = await loadMcpResourceRuntime(root, ts);
 const { registerServerContext } = serverContext.namespace;
+const snapshotPath = new URL('../crates/kirin-mcp/tests/fixtures/deepseek_mcp_prompt_snapshots.json', import.meta.url);
+// Record only when explicitly updating the checked fixture against verified actual
+// sources. Ordinary runs compare every rendered MCP contribution byte-for-byte.
+const updateSnapshots = process.env.KIRIN_UPDATE_MCP_PROMPT_SNAPSHOTS === '1';
+const expectedSnapshots = updateSnapshots ? undefined : JSON.parse(readFileSync(snapshotPath, 'utf8'));
+const snapshots = { commit: manifest.commit, prompts: [], histories: {} };
+const promptIndices = new Map();
+function recordPrompt(history, step, scope, text) {
+  if (!promptIndices.has(text)) {
+    promptIndices.set(text, snapshots.prompts.length);
+    snapshots.prompts.push(text);
+  }
+  (snapshots.histories[history] ??= {})[step] ??= [];
+  snapshots.histories[history][step][scope] = promptIndices.get(text);
+  if (expectedSnapshots) {
+    const index = expectedSnapshots.histories[history]?.[step]?.[scope];
+    assert.equal(text, expectedSnapshots.prompts[index], `${history}, step ${step}, scope ${scope}: rendered MCP prompt`);
+  }
+}
 const instructionText = id => `Literal ${'${value}'} {{secret}} 日本語 [provider:${id}]`;
 const { Context } = namespace('@deepseek-ai/cordis');
 const { bindScopeParent, createScope } = namespace('@deepseek-ai/dsh-scope');
@@ -99,7 +118,7 @@ for (const test of cases) {
   const checkTrace = command => assert.deepEqual(trace, command.provider === null ? [] : [{
     ...expectedValue(command), scope: command.scope,
   }]);
-  const checkVisible = async (visible, guidanceNames) => {
+  const checkVisible = async (visible, guidanceNames, step = 'disposed') => {
     assert.equal(visible.length, keys.length);
     for (const [scope, servers] of visible.entries()) {
       trace.length = 0;
@@ -107,6 +126,10 @@ for (const test of cases) {
       if (guidanceNames) assert.deepEqual(names, guidanceNames[scope], 'shared literal guidance order');
       assert.deepEqual(ctx.tools.schemas(keys[scope]).map(tool => tool.name).sort(), names.length ? resourceTools : []);
       const assembly = await ctx.systemPrompt.assemble({ scope: keys[scope] });
+      const mcpSections = assembly.sections.filter(section =>
+        section.name === 'mcp-resource-servers' || section.name.startsWith('mcp:'));
+      recordPrompt(test.name, String(step), scope,
+        prompt.namespace.renderPrompt({ ...assembly, sections: mcpSections }));
       assert.deepEqual(assembly.tools.map(tool => tool.name).sort(), names.length ? resourceTools : [],
         'model-facing tool schemas must follow the same caller scope');
       const guidance = assembly.sections.filter(section => section.name === 'mcp-resource-servers' && section.text !== '');
@@ -179,7 +202,7 @@ for (const test of cases) {
           case 'bind': bindings.set(command.scope, bindScopeParent(keys[command.scope], keys[command.parent])); break;
           case 'rebind': bindings.get(command.scope).rebind(keys[command.parent]); break;
           case 'drop_binding': bindings.delete(command.scope); break;
-          case 'check': await checkVisible(command.visible, command.guidance_names); break;
+          case 'check': await checkVisible(command.visible, command.guidance_names, step); break;
           case 'call': {
             trace.length = 0;
             checkResult(await bounded(invoke(command)), command);
@@ -224,3 +247,7 @@ for (const test of cases) {
   }
 }
 console.log(`${cases.length} shared MCP runtime histories passed against ${Object.keys(manifest.sha256).length} hash-pinned actual source modules, actual Node builtins and one checked package.json`);
+
+if (updateSnapshots) writeFileSync(snapshotPath, `${JSON.stringify(snapshots, null, 2)}\n`);
+else assert.deepEqual(snapshots, expectedSnapshots, 'all checked MCP prompt snapshots must be consumed');
+console.log(`Actual SystemPrompt rendered ${Object.values(snapshots.histories).reduce((sum, steps) => sum + Object.values(steps).reduce((count, scopes) => count + scopes.length, 0), 0)} exact MCP prompt snapshots`);

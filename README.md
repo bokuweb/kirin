@@ -23,6 +23,11 @@ text. Trailing ECMAScript whitespace is removed before admission; leading and
 internal whitespace is preserved. This trims trailing BOM but retains NEL.
 Missing or entirely trimmed text contributes no body. Oversized bodies are
 rejected before tool discovery, and published bodies retain their validated type.
+The MCP prompt contribution uses the reference heading, UTF-16 server-name/body
+order and blank-line section separators; template-like text remains literal.
+Seven shared lifecycle histories compare 190 exact rendered MCP snapshots against
+the actual pinned reference runtime. Other sections of the full agent prompt have
+separate comparison coverage described in [the parity ledger](docs/parity.md).
 The complete guidance, including the escaped server-name list, is limited to
 200,000 bytes and validated before publishing an attachment.
 

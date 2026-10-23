@@ -1,0 +1,309 @@
+{
+  "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "prompts": [
+    "",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"docs\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:g]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"docs\",\"notes\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:g]\n\nLiteral ${value} {{secret}} 日本語 [provider:a-note]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"docs\",\"notes\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:g]\n\nLiteral ${value} {{secret}} 日本語 [provider:b-note]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"notes\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:a-note]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"notes\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:b-note]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"docs\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:a-doc]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"docs\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:a2]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"docs\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:b]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"a\\\"\\\\{{secret}}\",\"🦀\",\"\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:literal]\n\nLiteral ${value} {{secret}} 日本語 [provider:global-crab]\n\nLiteral ${value} {{secret}} 日本語 [provider:global-private]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"a\\\"\\\\{{secret}}\",\"z\",\"🦀\",\"\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:literal]\n\nLiteral ${value} {{secret}} 日本語 [provider:branch-a]\n\nLiteral ${value} {{secret}} 日本語 [provider:global-crab]\n\nLiteral ${value} {{secret}} 日本語 [provider:global-private]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"a\\\"\\\\{{secret}}\",\"日本語\",\"🦀\",\"\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:literal]\n\nLiteral ${value} {{secret}} 日本語 [provider:branch-b]\n\nLiteral ${value} {{secret}} 日本語 [provider:global-crab]\n\nLiteral ${value} {{secret}} 日本語 [provider:global-private]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"a\\\"\\\\{{secret}}\",\"z\",\"🦀\",\"\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:literal]\n\nLiteral ${value} {{secret}} 日本語 [provider:branch-a]\n\nLiteral ${value} {{secret}} 日本語 [provider:shadow-crab]\n\nLiteral ${value} {{secret}} 日本語 [provider:global-private]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"a\\\"\\\\{{secret}}\",\"日本語\",\"🦀\",\"\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:literal]\n\nLiteral ${value} {{secret}} 日本語 [provider:branch-b]\n\nLiteral ${value} {{secret}} 日本語 [provider:shadow-crab]\n\nLiteral ${value} {{secret}} 日本語 [provider:global-private]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"a\\\"\\\\{{secret}}\",\"\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:literal]\n\nLiteral ${value} {{secret}} 日本語 [provider:global-private]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"a\\\"\\\\{{secret}}\",\"z\",\"\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:literal]\n\nLiteral ${value} {{secret}} 日本語 [provider:branch-a]\n\nLiteral ${value} {{secret}} 日本語 [provider:global-private]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"a\\\"\\\\{{secret}}\",\"日本語\",\"\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:literal]\n\nLiteral ${value} {{secret}} 日本語 [provider:branch-b]\n\nLiteral ${value} {{secret}} 日本語 [provider:global-private]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"z\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:branch-a]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"z\",\"\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:branch-a]\n\nLiteral ${value} {{secret}} 日本語 [provider:child-private]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"docs\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:global]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"docs\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:a]",
+    "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"docs\"].\n\nLiteral ${value} {{secret}} 日本語 [provider:child]"
+  ],
+  "histories": {
+    "tool publication and guidance follow visible servers through actual scope disposal": {
+      "0": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "6": [
+        1,
+        2,
+        3,
+        2,
+        2
+      ],
+      "8": [
+        0,
+        4,
+        5,
+        4,
+        4
+      ],
+      "11": [
+        0,
+        6,
+        5,
+        6,
+        6
+      ],
+      "14": [
+        0,
+        0,
+        5,
+        5,
+        5
+      ],
+      "16": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "disposed": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "provider failure never falls back and stale disposers cannot remove replacement registrations": {
+      "9": [
+        1,
+        7,
+        1,
+        7,
+        7
+      ],
+      "disposed": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "accepted calls retain their provider while reparenting and scope disposal reroute new calls": {
+      "9": [
+        0,
+        0,
+        8,
+        8,
+        8
+      ],
+      "14": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "disposed": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "literal Unicode guidance order follows scoped registration replacement and reparenting": {
+      "0": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "9": [
+        9,
+        10,
+        11,
+        12,
+        12
+      ],
+      "11": [
+        9,
+        10,
+        11,
+        13,
+        13
+      ],
+      "13": [
+        9,
+        10,
+        11,
+        11,
+        11
+      ],
+      "15": [
+        14,
+        15,
+        16,
+        16,
+        16
+      ],
+      "17": [
+        14,
+        15,
+        14,
+        14,
+        14
+      ],
+      "20": [
+        0,
+        17,
+        0,
+        0,
+        0
+      ],
+      "23": [
+        0,
+        17,
+        0,
+        18,
+        18
+      ],
+      "26": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "disposed": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "descendants follow reparenting, shadow removal and ancestor restoration": {
+      "5": [
+        19,
+        20,
+        8,
+        20,
+        20
+      ],
+      "7": [
+        19,
+        20,
+        8,
+        8,
+        8
+      ],
+      "9": [
+        19,
+        20,
+        8,
+        21,
+        21
+      ],
+      "11": [
+        19,
+        20,
+        8,
+        8,
+        8
+      ],
+      "13": [
+        19,
+        20,
+        19,
+        19,
+        19
+      ],
+      "15": [
+        19,
+        20,
+        19,
+        20,
+        20
+      ],
+      "disposed": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "cycles and duplicate binds retain the previous ancestry": {
+      "8": [
+        19,
+        20,
+        19,
+        20,
+        20
+      ],
+      "11": [
+        19,
+        20,
+        20,
+        20,
+        20
+      ],
+      "13": [
+        19,
+        20,
+        20,
+        20,
+        20
+      ],
+      "15": [
+        19,
+        19,
+        19,
+        19,
+        19
+      ],
+      "disposed": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "losing a parent capability does not revert or reopen its binding": {
+      "8": [
+        19,
+        20,
+        8,
+        8,
+        8
+      ],
+      "10": [
+        19,
+        20,
+        19,
+        19,
+        19
+      ],
+      "13": [
+        19,
+        20,
+        19,
+        21,
+        21
+      ],
+      "disposed": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  }
+}

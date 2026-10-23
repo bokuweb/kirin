@@ -315,15 +315,20 @@ fn instructions_for<'a>(
     if names.is_empty() {
         return Ok(String::new());
     }
-    let text = format!(
-        "MCP resource servers: {}. Use list_mcp_resources, list_mcp_resource_templates or read_mcp_resource with an explicit server argument.\n{}",
+    let mut rendered = vec![format!(
+        "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: {}.",
         serde_json::to_string(&names)?,
-        sections
-            .values()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
+    )];
+    // MCP_SERVERS sections share the same order. The resource-server heading
+    // precedes mcp:<server> sections; their names use UTF-16 code-unit order.
+    // Preserve literal bodies, omit only empty sections, and join with blank lines
+    // just as SystemPrompt.renderPrompt does (no interpolation or trimming).
+    for name in names {
+        if let Some(body) = sections.get(name).filter(|body| !body.is_empty()) {
+            rendered.push(body.clone());
+        }
+    }
+    let text = rendered.join("\n\n");
     if text.len() > 200_000 {
         return Err(Error::Invalid("MCP combined instructions too large".into()));
     }

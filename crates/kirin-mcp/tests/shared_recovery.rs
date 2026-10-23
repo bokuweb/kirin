@@ -207,9 +207,9 @@ async fn snapshot(hub: &McpTools, generation: usize) {
         ])
     );
     assert_eq!(
-        hub.instructions().unwrap().trim(),
+        hub.instructions().unwrap(),
         format!(
-            "MCP resource servers: [\"server\"]. Use list_mcp_resources, list_mcp_resource_templates or read_mcp_resource with an explicit server argument.\n### MCP server: server\n\nguidance-{generation}"
+            "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"server\"].\n\n### MCP server: server\n\nguidance-{generation}"
         )
     );
 }
@@ -218,10 +218,15 @@ fn scoped_snapshot(view: &ScopedMcpResourceView, generation: Option<usize>) {
         .map(|generation| format!("### MCP server: server\n\nguidance-{generation}"))
         .unwrap_or_default();
     assert_eq!(
-        view.instructions().unwrap().trim(),
+        view.instructions().unwrap(),
         format!(
-            "MCP resource servers: [\"server\"]. Use list_mcp_resources, list_mcp_resource_templates or read_mcp_resource with an explicit server argument.\n{body}"
-        ).trim(),
+            "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"server\"].{}",
+            if body.is_empty() {
+                String::new()
+            } else {
+                format!("\n\n{body}")
+            }
+        ),
         "a configured server retains its resource registration when its body is withdrawn"
     );
 }

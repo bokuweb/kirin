@@ -143,10 +143,13 @@ pub async fn check_all() {
                 let scope = McpResourceScope::try_new(vec![]).unwrap();
                 let view = registry.view(scope.clone()).unwrap();
                 let _registration = registry.register(scope, "server", hub.clone()).unwrap();
-                assert_eq!(
-                    view.instructions().unwrap().split_once('\n').unwrap().1,
-                    expected
-                );
+                let heading = "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"server\"].";
+                let rendered = if expected.is_empty() {
+                    heading.to_owned()
+                } else {
+                    format!("{heading}\n\n{expected}")
+                };
+                assert_eq!(view.instructions().unwrap(), rendered);
                 registry.close().unwrap();
                 assert!(view.instructions().unwrap().is_empty());
                 Arc::try_unwrap(hub).ok().unwrap().close().await;

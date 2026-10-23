@@ -212,11 +212,14 @@ async fn connected_server_guidance_uses_literal_reference_name_order_without_res
     }
     let guidance = hub.instructions().unwrap();
     let listed = guidance
-        .strip_prefix("MCP resource servers: ")
+        .split_once("as the server argument: ")
         .unwrap()
-        .split_once(". Use ")
+        .1
+        .lines()
+        .next()
         .unwrap()
-        .0;
+        .strip_suffix('.')
+        .unwrap();
     assert_eq!(
         serde_json::from_str::<Vec<String>>(listed).unwrap(),
         ["a\"\\{{secret}}", "🦀", "\u{e000}"]

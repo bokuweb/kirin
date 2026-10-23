@@ -126,6 +126,10 @@ async function scopedPrompt(handle) {
   const { createScope } = scopedRuntime.namespace('@deepseek-ai/dsh-scope');
   const tools = scopedRuntime.namespace('@deepseek-ai/dsh-tools');
   const { registerServerContext } = scopedRuntime.serverContext.namespace;
+  const mcpPrompt = assembly => scopedRuntime.prompt.namespace.renderPrompt({
+    ...assembly, sections: assembly.sections.filter(section =>
+      section.name === 'mcp-resource-servers' || section.name.startsWith('mcp:')),
+  });
   const ctx = new Context();
   const key = {};
   const nestedKey = {};
@@ -144,6 +148,7 @@ async function scopedPrompt(handle) {
     await registration;
     async function isolated(scope) {
       const assembly = await ctx.systemPrompt.assemble({ scope });
+      assert.equal(mcpPrompt(assembly), '', 'unrelated and retired scopes have no MCP prompt contribution');
       assert.deepEqual(assembly.tools, [], 'a connection must not expose resource tools outside its scope');
       assert.equal(assembly.sections.filter(section =>
         (section.name === 'mcp-resource-servers' || section.name.startsWith('mcp:')) && section.text !== '').length, 0,
@@ -166,6 +171,10 @@ async function scopedPrompt(handle) {
           assert.deepEqual(bodies.map(section => [section.name, section.text]), body === '' ? [] :
             [['mcp:server', body]],
             'scoped prompt must consume the current successful connection snapshot');
+          assert.equal(mcpPrompt(assembly),
+            '## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: ["server"].'
+            + (body === '' ? '' : `\n\n${body}`),
+            'complete MCP contribution preserves literal whitespace and section separators');
         }));
         await Promise.all([undefined, siblingKey].map(isolated));
       },

@@ -211,8 +211,8 @@ async fn scoped_guidance_survives_optional_and_background_startup() {
         let view = registry.view(scope.clone()).unwrap();
         let _registration = registry.register(scope, "server", tools.clone()).unwrap();
         assert_eq!(
-            view.instructions().unwrap().trim(),
-            "MCP resource servers: [\"server\"]. Use list_mcp_resources, list_mcp_resource_templates or read_mcp_resource with an explicit server argument."
+            view.instructions().unwrap(),
+            "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"server\"]."
         );
         assert!(matches!(
             tools.server_instructions("missing"),
@@ -497,9 +497,9 @@ proptest::proptest! {
                     assert!(matches!(scoped_guidance, Err(Error::Invalid(_))), "step {step}: {command:?}, {model:?}");
                 } else {
                     let text = scoped_guidance.unwrap();
-                    let body: Vec<_> = text.lines().skip(1).collect();
-                    let expected = if model.visible { vec!["### MCP server: server", "", "startup guidance"] } else { vec![] };
-                    assert_eq!(body, expected, "step {step}: {command:?}, {model:?}");
+                    let heading = "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"server\"].";
+                    let expected = if model.visible { format!("{heading}\n\n### MCP server: server\n\nstartup guidance") } else { heading.to_owned() };
+                    assert_eq!(text, expected, "step {step}: {command:?}, {model:?}");
                 }
                 assert_eq!(tools.catalog().await.unwrap().len(), if model.visible { 4 } else { 0 }, "step {step}: {command:?}, {model:?}");
                 assert_eq!(!tools.instructions().unwrap().is_empty(), model.visible, "step {step}: {command:?}, {model:?}");

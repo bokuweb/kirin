@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+#[path = "common/prompt_snapshots.rs"]
+mod prompt_snapshots;
+
 fn scope(path: &[&str]) -> McpResourceScope {
     McpResourceScope::try_new(path.iter().map(|s| (*s).into()).collect()).unwrap()
 }
@@ -335,17 +338,12 @@ mod history {
                         assert_eq!(view.catalog().await.unwrap().len(),if visible.is_empty(){0}else{3},"step {step}: {command:?}");
                         let guidance = view.instructions().unwrap();
                         let expected_names:Vec<_> = visible.iter().map(|&n| NAMES[n]).collect();
-                        if expected_names.is_empty() {
-                            assert!(guidance.is_empty(),"step {step}: {command:?}");
-                        } else {
-                            let listed = guidance.strip_prefix("MCP resource servers: ").unwrap().split_once(". Use ").unwrap().0;
-                            assert_eq!(serde_json::from_str::<Vec<String>>(listed).unwrap(),expected_names,"step {step}: {command:?}");
+                        let mut sections = vec![];
+                        if !expected_names.is_empty() {
+                            sections.push(format!("## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: {}.",serde_json::to_string(&expected_names).unwrap()));
+                            sections.extend(visible.iter().map(|&n| format!("literal ${{value}} {{{{secret}}}} provider:{}", selected(&entries,&reach,caller,n).unwrap().id)));
                         }
-                        let mut expected_bodies:Vec<_> = visible.iter().map(|&n| format!("literal ${{value}} {{{{secret}}}} provider:{}", selected(&entries,&reach,caller,n).unwrap().id)).collect();
-                        expected_bodies.sort();
-                        let mut actual_bodies:Vec<_> = guidance.lines().skip(1).map(str::to_owned).collect();
-                        actual_bodies.sort();
-                        assert_eq!(actual_bodies,expected_bodies,"step {step}: {command:?}");
+                        assert_eq!(guidance,sections.join("\n\n"),"step {step}: {command:?}");
                         for (n,name) in NAMES.iter().enumerate() {
                             assert_eq!(guidance.contains(&format!("\"{name}\"")),visible.contains(&n),"step {step}: {command:?}");
                             observe(view,selected(&entries,&reach,caller,n),closed,name,false,&journal).await;
@@ -360,6 +358,12 @@ mod history {
 struct LabelProvider(String);
 #[async_trait]
 impl McpResourceProvider for LabelProvider {
+    fn server_instructions(&self, _: &str) -> kirin_core::Result<kirin_mcp::McpServerInstructions> {
+        kirin_mcp::McpServerInstructions::try_new(format!(
+            "Literal ${{value}} {{{{secret}}}} 日本語 [provider:{}]",
+            self.0
+        ))
+    }
     async fn request(
         &self,
         _: &McpResourceRequest,
@@ -416,6 +420,11 @@ async fn shared_upstream_parent_binding_histories() {
                     Ok(())
                 }
                 "check" => {
+                    prompt_snapshots::check(
+                        case["name"].as_str().unwrap(),
+                        &step.to_string(),
+                        &views,
+                    );
                     let mut selected = vec![];
                     for view in &views {
                         selected.push(match read(view).await {
@@ -444,5 +453,9 @@ async fn shared_upstream_parent_binding_histories() {
                 result.unwrap();
             }
         }
+        for registration in registrations.iter().flatten() {
+            registration.dispose().unwrap();
+        }
+        prompt_snapshots::check(case["name"].as_str().unwrap(), "disposed", &views);
     }
 }
