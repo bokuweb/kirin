@@ -46,6 +46,26 @@ contract: do not resume a session carrying old-parent context under a new
 parent. These library APIs do not expose scope selection or parent changes to
 model arguments or CLI configuration.
 
+Hosts that compose MCP resources and skills together can construct one checked
+`kirin_core::ScopeTopology::try_new(binding_capacity)` and pass clones to
+`ScopedMcpResources::try_with_topology(capacity, topology)` and
+`SkillLayers::try_with_topology(cache_max_entries, topology)`. Equal literal
+paths then identify the same scope. Bind its parent once through either adapter
+or the host topology; existing views in both adapters follow later changes.
+Binding authority and the configured link limit are shared. Provider registrations
+retain their original owner: moving a caller never moves or disposes providers,
+and disposing a skill does not remove that owner's MCP resources.
+
+All mutations in a shared topology advance one publication epoch. This
+conservatively invalidates skills selections and cached catalogs even when the
+change only affects MCP resources, and advances MCP toolbox epochs for skills
+changes. A refresh cannot publish an old ancestry after a concurrent parent
+change. An already accepted MCP request still completes with its selected
+provider. Closing one MCP registry retains ancestry needed by other adapters.
+The default `try_new` constructors keep independent topologies. Shared ancestry
+does not enforce the host's blank-session precondition or provide automatic
+session lifecycle management.
+
 The complete transport configuration is validated before launching any subprocess
 or contacting a server: invalid identities, duplicate namespaces, excessive server
 counts, invalid process arguments/environment bindings and invalid HTTP settings

@@ -1,7 +1,10 @@
 //! Host-bound resource scopes. Model arguments never choose the caller's scope.
 use super::{McpTools, ReloadableMcpTools, identity::validate_namespace, resources};
 use async_trait::async_trait;
-use kirin_core::{Error, Result, ToolCall, ToolResult, ToolSpec, Toolbox};
+use kirin_core::{
+    Error, Result, ScopeParentBinding, ScopePath, ScopeTopology, ScopeTopologyRead, ToolCall,
+    ToolResult, ToolSpec, Toolbox,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -15,20 +18,13 @@ use tokio_util::sync::CancellationToken;
 /// Components are literal identifiers, never filesystem paths or model inputs.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "Vec<String>", into = "Vec<String>")]
-pub struct McpResourceScope(Vec<String>);
+pub struct McpResourceScope(ScopePath);
 impl McpResourceScope {
     pub fn try_new(components: Vec<String>) -> Result<Self> {
-        if components.len() > 32
-            || components
-                .iter()
-                .any(|s| s.trim().is_empty() || s.len() > 128 || s.chars().any(char::is_control))
-        {
-            return Err(Error::Invalid("MCP resource scope".into()));
-        }
-        Ok(Self(components))
+        Ok(Self(ScopePath::try_new(components)?))
     }
     pub fn components(&self) -> &[String] {
-        &self.0
+        self.0.components()
     }
 }
 impl TryFrom<Vec<String>> for McpResourceScope {
@@ -39,7 +35,7 @@ impl TryFrom<Vec<String>> for McpResourceScope {
 }
 impl From<McpResourceScope> for Vec<String> {
     fn from(value: McpResourceScope) -> Self {
-        value.0
+        value.0.into()
     }
 }
 
@@ -102,39 +98,13 @@ struct Entry {
 }
 struct State {
     layers: BTreeMap<McpResourceScope, BTreeMap<String, Entry>>,
-    parents: BTreeMap<McpResourceScope, McpResourceScope>,
-    revision: u64,
     count: usize,
     closed: bool,
-}
-impl State {
-    fn chain<'a>(
-        &'a self,
-        scope: &McpResourceScope,
-    ) -> impl Iterator<Item = McpResourceScope> + 'a {
-        std::iter::successors(Some(scope.clone()), |cursor| {
-            if cursor.0.is_empty() {
-                return None;
-            }
-            Some(self.parents.get(cursor).cloned().unwrap_or_else(|| {
-                let mut parent = cursor.clone();
-                parent.0.pop();
-                parent
-            }))
-        })
-    }
-    fn check_parent(&self, scope: &McpResourceScope, parent: &McpResourceScope) -> Result<()> {
-        if scope.0.is_empty() || self.chain(parent).any(|ancestor| &ancestor == scope) {
-            return Err(Error::Invalid(
-                "MCP resource parent cycle or global scope".into(),
-            ));
-        }
-        Ok(())
-    }
 }
 struct Registry {
     state: RwLock<State>,
     capacity: usize,
+    topology: ScopeTopology,
 }
 
 /// Bounded, dynamically owned providers. A scope view can be passed directly to
@@ -148,6 +118,10 @@ impl ScopedMcpResources {
     /// Admit a maximum of 1..=256 registrations across all scopes. This also
     /// bounds generated server guidance and the memory retained by the registry.
     pub fn try_new(capacity: usize) -> Result<Self> {
+        Self::try_with_topology(capacity, ScopeTopology::try_new(256)?)
+    }
+    /// Share ancestry and publication epochs with other host adapters.
+    pub fn try_with_topology(capacity: usize, topology: ScopeTopology) -> Result<Self> {
         if !(1..=256).contains(&capacity) {
             return Err(Error::Invalid("MCP resource registration capacity".into()));
         }
@@ -155,12 +129,11 @@ impl ScopedMcpResources {
             registry: Arc::new(Registry {
                 state: RwLock::new(State {
                     layers: BTreeMap::new(),
-                    parents: BTreeMap::new(),
-                    revision: 0,
                     count: 0,
                     closed: false,
                 }),
                 capacity,
+                topology,
             }),
         })
     }
@@ -181,7 +154,8 @@ impl ScopedMcpResources {
     }
     /// Override a non-global scope's default prefix parent, once. Only the
     /// returned capability can rebind that identity. At most 256 bindings are
-    /// retained per registry, independently of provider capacity. Dropping the
+    /// retained per topology, independently of provider capacity. A shared
+    /// topology may set a lower limit. Dropping the
     /// capability does not undo the link. Bindings are host-only, never tools.
     ///
     /// The host must uphold the blank-session contract before changing ancestry:
@@ -192,25 +166,15 @@ impl ScopedMcpResources {
         scope: McpResourceScope,
         parent: McpResourceScope,
     ) -> Result<McpResourceParentBinding> {
-        let mut state = self.registry.state.write().map_err(|_| Error::Integrity)?;
+        let mut topology = self.registry.topology.write()?;
+        let state = self.registry.state.read().map_err(|_| Error::Integrity)?;
         if state.closed {
             return Err(Error::Cancelled);
         }
-        if state.parents.contains_key(&scope) {
-            return Err(Error::Invalid("MCP resource scope already bound".into()));
-        }
-        state.check_parent(&scope, &parent)?;
-        if state.parents.len() == 256 {
-            return Err(Error::Invalid(
-                "MCP resource parent binding capacity exceeded".into(),
-            ));
-        }
-        let revision = state.revision.checked_add(1).ok_or(Error::Integrity)?;
-        state.parents.insert(scope.clone(), parent);
-        state.revision = revision;
+        let binding = topology.bind_parent(scope.0, parent.0)?;
         Ok(McpResourceParentBinding {
             registry: Arc::downgrade(&self.registry),
-            scope,
+            binding,
         })
     }
     /// Duplicate names in one scope fail without changing ownership or epoch.
@@ -223,6 +187,7 @@ impl ScopedMcpResources {
     ) -> Result<McpResourceRegistration> {
         let server = server.into();
         validate_namespace(&server)?;
+        let mut topology = self.registry.topology.write()?;
         let mut state = self.registry.state.write().map_err(|_| Error::Integrity)?;
         if state.closed {
             return Err(Error::Cancelled);
@@ -241,14 +206,13 @@ impl ScopedMcpResources {
                 "MCP resource registration capacity exceeded".into(),
             ));
         }
-        let id = state.revision.checked_add(1).ok_or(Error::Integrity)?;
+        let id = topology.advance()?;
         state
             .layers
             .entry(scope.clone())
             .or_default()
             .insert(server.clone(), Entry { id, provider });
         state.count += 1;
-        state.revision = id;
         Ok(McpResourceRegistration {
             registry: Arc::downgrade(&self.registry),
             scope,
@@ -260,10 +224,14 @@ impl ScopedMcpResources {
     /// provider and may finish; this does not cancel an accepted network request.
     pub fn close(&self) -> Result<()> {
         let retired = {
+            let mut topology = self.registry.topology.write()?;
             let mut state = self.registry.state.write().map_err(|_| Error::Integrity)?;
+            if state.closed {
+                return Ok(());
+            }
+            topology.advance()?;
             state.closed = true;
             state.count = 0;
-            state.parents.clear();
             std::mem::take(&mut state.layers)
         };
         drop(retired);
@@ -276,26 +244,19 @@ impl ScopedMcpResources {
 /// link on drop. A caller must honor `bind_parent`'s blank-session contract.
 pub struct McpResourceParentBinding {
     registry: Weak<Registry>,
-    scope: McpResourceScope,
+    binding: ScopeParentBinding,
 }
 impl McpResourceParentBinding {
     /// Atomically publish a new ancestry and cache epoch. Same-parent no-ops
     /// return false; cycles and closed registries leave the old state intact.
     pub fn rebind(&self, parent: McpResourceScope) -> Result<bool> {
         let registry = self.registry.upgrade().ok_or(Error::Cancelled)?;
-        let mut state = registry.state.write().map_err(|_| Error::Integrity)?;
+        let mut topology = registry.topology.write()?;
+        let state = registry.state.read().map_err(|_| Error::Integrity)?;
         if state.closed {
             return Err(Error::Cancelled);
         }
-        let current = state.parents.get(&self.scope).ok_or(Error::Integrity)?;
-        if current == &parent {
-            return Ok(false);
-        }
-        state.check_parent(&self.scope, &parent)?;
-        let revision = state.revision.checked_add(1).ok_or(Error::Integrity)?;
-        state.parents.insert(self.scope.clone(), parent);
-        state.revision = revision;
-        Ok(true)
+        topology.rebind(&self.binding, parent.0)
     }
 }
 
@@ -314,6 +275,7 @@ impl McpResourceRegistration {
             return Ok(false);
         };
         let removed = {
+            let mut topology = registry.topology.write()?;
             let mut state = registry.state.write().map_err(|_| Error::Integrity)?;
             let Some(layer) = state.layers.get_mut(&self.scope) else {
                 return Ok(false);
@@ -324,16 +286,12 @@ impl McpResourceRegistration {
             {
                 return Ok(false);
             }
+            topology.advance()?;
             let removed = layer.remove(&self.server);
             if layer.is_empty() {
                 state.layers.remove(&self.scope);
             }
             state.count -= 1;
-            if let Some(next) = state.revision.checked_add(1) {
-                state.revision = next;
-            } else {
-                state.closed = true;
-            }
             removed
         };
         // Provider destructors must never run while holding the publication lock.
@@ -355,10 +313,15 @@ pub struct ScopedMcpResourceView {
     scope: McpResourceScope,
 }
 impl ScopedMcpResourceView {
-    fn visible<'a>(&self, state: &'a State) -> BTreeMap<&'a str, &'a Entry> {
+    fn visible<'a>(
+        &self,
+        state: &'a State,
+        topology: &ScopeTopologyRead<'_>,
+    ) -> BTreeMap<&'a str, &'a Entry> {
         let mut visible = BTreeMap::new();
         if !state.closed {
-            for scope in state.chain(&self.scope) {
+            for path in topology.chain(&self.scope.0) {
+                let scope = McpResourceScope(path);
                 if let Some(layer) = state.layers.get(&scope) {
                     for (name, entry) in layer {
                         visible.entry(name.as_str()).or_insert(entry);
@@ -387,6 +350,7 @@ impl ScopedMcpResourceView {
             }
         }
         let provider = {
+            let topology = self.registry.topology.read()?;
             let state = self.registry.state.read().map_err(|_| Error::Integrity)?;
             if state.closed {
                 return Err(if expected.is_some() {
@@ -395,7 +359,7 @@ impl ScopedMcpResourceView {
                     Error::Cancelled
                 });
             }
-            self.visible(&state)
+            self.visible(&state, &topology)
                 .get(request.server())
                 .map(|entry| entry.provider.clone())
                 .ok_or_else(|| {
@@ -416,19 +380,25 @@ impl ScopedMcpResourceView {
 #[async_trait]
 impl Toolbox for ScopedMcpResourceView {
     fn cache_epoch(&self) -> Result<u64> {
+        let topology = self.registry.topology.read()?;
         let state = self.registry.state.read().map_err(|_| Error::Integrity)?;
         if state.closed {
             return Err(Error::Cancelled);
         }
-        Ok(state.revision)
+        Ok(topology.revision())
     }
     fn instructions(&self) -> Result<String> {
+        let topology = self.registry.topology.read()?;
         let state = self.registry.state.read().map_err(|_| Error::Integrity)?;
-        super::instructions_for(self.visible(&state).keys().copied(), &BTreeMap::new())
+        super::instructions_for(
+            self.visible(&state, &topology).keys().copied(),
+            &BTreeMap::new(),
+        )
     }
     async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        let topology = self.registry.topology.read()?;
         let state = self.registry.state.read().map_err(|_| Error::Integrity)?;
-        if self.visible(&state).is_empty() {
+        if self.visible(&state, &topology).is_empty() {
             Ok(vec![])
         } else {
             resources::catalog()

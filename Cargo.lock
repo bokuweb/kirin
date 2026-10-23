@@ -1321,6 +1321,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "kirin-core",
+ "kirin-mcp",
  "notify",
  "proptest",
  "serde",

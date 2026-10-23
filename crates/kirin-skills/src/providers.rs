@@ -21,16 +21,16 @@ struct LookupKey {
 /// A composition identity with default prefix ancestry. Host-owned parent
 /// bindings can change ancestry without changing the identity of existing views.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SkillLayer(Vec<String>);
+pub struct SkillLayer(ScopePath);
 impl SkillLayer {
     pub fn try_new(path: Vec<String>) -> Result<Self> {
         if path.len() > 32 || path.iter().any(|s| !valid_skill_name(s)) {
             return Err(Error::Invalid("skill layer path".into()));
         }
-        Ok(Self(path))
+        Ok(Self(ScopePath::try_new(path)?))
     }
     pub fn path(&self) -> &[String] {
-        &self.0
+        self.0.components()
     }
 }
 
@@ -111,70 +111,29 @@ struct Record {
 }
 #[derive(Default)]
 struct Registry {
-    revision: u64,
     next_id: u64,
     records: Vec<Record>,
-    parents: BTreeMap<SkillLayer, SkillLayer>,
     cache_limit: usize,
     cache: VecDeque<(LookupKey, SkillSnapshot)>,
 }
-impl Registry {
-    fn chain<'a>(&'a self, layer: &SkillLayer) -> impl Iterator<Item = SkillLayer> + 'a {
-        std::iter::successors(Some(layer.clone()), |cursor| {
-            if cursor.0.is_empty() {
-                return None;
-            }
-            Some(self.parents.get(cursor).cloned().unwrap_or_else(|| {
-                let mut parent = cursor.clone();
-                parent.0.pop();
-                parent
-            }))
-        })
-    }
-}
 struct Inner {
     state: RwLock<Registry>,
-    changes: watch::Sender<u64>,
+    topology: ScopeTopology,
 }
 impl Inner {
-    fn reparent(&self, layer: &SkillLayer, parent: SkillLayer, initial: bool) -> Result<bool> {
-        let mut state = self.state.write().map_err(|_| Error::Integrity)?;
-        match (state.parents.get(layer), initial) {
-            (Some(_), true) => return Err(Error::Invalid("skill layer already bound".into())),
-            (None, false) => return Err(Error::Integrity),
-            (Some(current), false) if current == &parent => return Ok(false),
-            _ => {}
-        }
-        if layer.0.is_empty() || state.chain(&parent).any(|ancestor| &ancestor == layer) {
-            return Err(Error::Invalid("skill parent cycle or global layer".into()));
-        }
-        if initial && state.parents.len() == 256 {
-            return Err(Error::Invalid(
-                "skill parent binding capacity exceeded".into(),
-            ));
-        }
-        let revision = state.revision.checked_add(1).ok_or(Error::Integrity)?;
-        state.parents.insert(layer.clone(), parent);
-        let cached = std::mem::take(&mut state.cache);
-        state.revision = revision;
-        self.changes.send_replace(revision);
-        drop(state);
-        drop(cached);
-        Ok(true)
-    }
     fn change(&self, id: u64, remove: bool) -> Result<bool> {
+        let mut topology = self.topology.write()?;
         let mut state = self.state.write().map_err(|_| Error::Integrity)?;
         let Some(index) = state.records.iter().position(|r| r.id == id) else {
             return Ok(false);
         };
-        let next = state.revision.checked_add(1).ok_or(Error::Integrity)?;
+        topology.advance()?;
         let removed = remove.then(|| state.records.remove(index));
         let cached = std::mem::take(&mut state.cache);
-        state.revision = next;
-        self.changes.send_replace(next);
         // A provider's destructor can notify or unregister other providers.
         // Never run adapter teardown while holding the registry lock.
         drop(state);
+        drop(topology);
         drop(cached);
         if let Some(record) = &removed {
             record.lifetime.cancel();
@@ -189,17 +148,15 @@ impl Inner {
 /// reference and cannot be cloned, deserialized or constructed independently.
 pub struct SkillParentBinding {
     inner: Weak<Inner>,
-    layer: SkillLayer,
+    binding: ScopeParentBinding,
 }
 impl SkillParentBinding {
     /// Publish a new ancestry, invalidating catalogs and in-progress selections.
     /// Identical parents are no-ops; cycles fail atomically. The host must uphold
     /// the blank-session contract documented on `SkillLayers::bind_parent`.
     pub fn rebind(&self, parent: SkillLayer) -> Result<bool> {
-        self.inner
-            .upgrade()
-            .ok_or(Error::Cancelled)?
-            .reparent(&self.layer, parent, false)
+        let inner = self.inner.upgrade().ok_or(Error::Cancelled)?;
+        inner.topology.write()?.rebind(&self.binding, parent.0)
     }
 }
 struct RegistrationLease {
@@ -257,34 +214,33 @@ impl SkillLayers {
     /// Zero (the default) polls providers on every observation. With caching,
     /// mutable providers must call their registration's `invalidate()` on change.
     pub fn try_new(cache_max_entries: usize) -> Result<Self> {
+        Self::try_with_topology(cache_max_entries, ScopeTopology::try_new(256)?)
+    }
+    /// Share ancestry and publication epochs with other host adapters.
+    pub fn try_with_topology(cache_max_entries: usize, topology: ScopeTopology) -> Result<Self> {
         if cache_max_entries > 1024 {
             return Err(Error::Invalid("skill collection cache limit".into()));
         }
-        let (changes, _) = watch::channel(0);
         Ok(Self {
             inner: Arc::new(Inner {
                 state: RwLock::new(Registry {
                     cache_limit: cache_max_entries,
                     ..Registry::default()
                 }),
-                changes,
+                topology,
             }),
         })
     }
     pub fn revision(&self) -> Result<u64> {
-        Ok(self
-            .inner
-            .state
-            .read()
-            .map_err(|_| Error::Integrity)?
-            .revision)
+        self.inner.topology.revision()
     }
     /// Changes are unfiltered. Subscribers refetch using their own view.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
-        self.inner.changes.subscribe()
+        self.inner.topology.subscribe()
     }
     /// Override a non-global layer's prefix parent once. Only the returned
-    /// capability may rebind it. At most 256 links are retained independently of
+    /// capability may rebind it. At most 256 links per topology are retained (a
+    /// shared topology may set a lower limit), independently of
     /// provider and cache capacity. Existing views and descendants follow the
     /// current chain; registration ownership stays at its original identity.
     ///
@@ -292,10 +248,10 @@ impl SkillLayers {
     /// old parent is retained (the blank-session contract). This registry cannot
     /// inspect session history. No model argument can select or change a parent.
     pub fn bind_parent(&self, layer: SkillLayer, parent: SkillLayer) -> Result<SkillParentBinding> {
-        self.inner.reparent(&layer, parent, true)?;
+        let binding = self.inner.topology.bind_parent(layer.0, parent.0)?;
         Ok(SkillParentBinding {
             inner: Arc::downgrade(&self.inner),
-            layer,
+            binding,
         })
     }
     pub fn view(&self, layer: SkillLayer) -> SkillView {
@@ -357,6 +313,7 @@ impl SkillLayers {
         if !valid_skill_name(name) || (name == "runtime") != runtime {
             return Err(Error::Invalid("skill provider name".into()));
         }
+        let mut topology = self.inner.topology.write()?;
         let mut state = self.inner.state.write().map_err(|_| Error::Integrity)?;
         if state.records.len() >= 1024
             || (!runtime
@@ -370,7 +327,7 @@ impl SkillLayers {
             ));
         }
         let id = state.next_id.checked_add(1).ok_or(Error::Integrity)?;
-        let revision = state.revision.checked_add(1).ok_or(Error::Integrity)?;
+        topology.advance()?;
         state.records.push(Record {
             id,
             layer,
@@ -380,9 +337,8 @@ impl SkillLayers {
         });
         let cached = std::mem::take(&mut state.cache);
         state.next_id = id;
-        state.revision = revision;
-        self.inner.changes.send_replace(revision);
         drop(state);
+        drop(topology);
         drop(cached);
         Ok(SkillRegistration(Arc::new(RegistrationLease {
             inner: Arc::downgrade(&self.inner),
@@ -577,17 +533,19 @@ impl SkillView {
         unreachable!("bounded collection returns on its second observation")
     }
     fn start_collection(&self, asynchronous: bool) -> Result<CollectionStart> {
+        let topology = self.inner.topology.read()?;
         let mut state = self.inner.state.write().map_err(|_| Error::Integrity)?;
-        let chain: Vec<_> = state.chain(&self.key.layer).collect();
+        // Other adapters admit identities outside the skill-name grammar. Keep
+        // ancestry as checked common paths; never construct unchecked layers.
+        let chain = topology.chain(&self.key.layer.0).into_iter();
         let ancestry: BTreeMap<_, _> = chain
-            .into_iter()
             .rev()
             .enumerate()
             .map(|(depth, layer)| (layer, depth))
             .collect();
         // Validate the entire visible set before cache access or adapter I/O.
         if state.records.iter().any(|r| {
-            ancestry.contains_key(&r.layer)
+            ancestry.contains_key(&r.layer.0)
                 && r.provider.is_async()
                 && (!asynchronous || self.key.lookup.is_none())
         }) {
@@ -595,18 +553,20 @@ impl SkillView {
                 "async skill providers require an async lookup with cwd".into(),
             ));
         }
-        if let Some(index) = state.cache.iter().position(|(key, _)| *key == self.key) {
+        if let Some(index) = state.cache.iter().position(|(key, snapshot)| {
+            *key == self.key && snapshot.revision == topology.revision()
+        }) {
             let entry = state.cache.remove(index).ok_or(Error::Integrity)?;
             let snapshot = entry.1.clone();
             state.cache.push_back(entry);
             return Ok(CollectionStart::Cached(snapshot));
         }
         Ok(CollectionStart::Fresh {
-            revision: state.revision,
+            revision: topology.revision(),
             records: state
                 .records
                 .iter()
-                .filter_map(|r| ancestry.get(&r.layer).map(|depth| (r.clone(), *depth)))
+                .filter_map(|r| ancestry.get(&r.layer.0).map(|depth| (r.clone(), *depth)))
                 .collect(),
         })
     }
@@ -616,8 +576,9 @@ impl SkillView {
         collection: Collection,
         attempt: usize,
     ) -> Result<Option<SkillSnapshot>> {
+        let topology = self.inner.topology.read()?;
         let mut state = self.inner.state.write().map_err(|_| Error::Integrity)?;
-        let current = state.revision;
+        let current = topology.revision();
         if current != revision && attempt == 0 {
             // Collection owns adapters; release the lock before dropping it.
             drop(state);
@@ -644,6 +605,7 @@ impl SkillView {
             (None, None)
         };
         drop(state);
+        drop(topology);
         drop(evicted);
         Ok(Some(snapshot))
     }
@@ -651,8 +613,8 @@ impl SkillView {
         if !observation.complete {
             return Err(Error::Transient);
         }
-        let state = self.inner.state.read().map_err(|_| Error::Integrity)?;
-        if state.revision != observation.revision {
+        let topology = self.inner.topology.read()?;
+        if topology.revision() != observation.revision {
             return Err(Error::Transient);
         }
         let previous = self
@@ -660,7 +622,7 @@ impl SkillView {
             .write()
             .map_err(|_| Error::Integrity)?
             .replace(observation);
-        drop(state);
+        drop(topology);
         drop(previous);
         Ok(())
     }
@@ -687,8 +649,10 @@ impl SkillView {
         Ok((revision, selected))
     }
     fn check_selection(&self, revision: u64, selected: &Selected) -> Result<()> {
+        let topology = self.inner.topology.read()?;
         let state = self.inner.state.read().map_err(|_| Error::Integrity)?;
-        if state.revision != revision || !state.records.iter().any(|r| r.id == selected.owner) {
+        if topology.revision() != revision || !state.records.iter().any(|r| r.id == selected.owner)
+        {
             return Err(Error::Integrity);
         }
         Ok(())

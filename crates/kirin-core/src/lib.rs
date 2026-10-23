@@ -2,12 +2,14 @@
 mod context;
 mod engine;
 mod schema;
+mod scope_topology;
 mod skill_commands;
 mod skill_templates;
 mod types;
 pub use context::*;
 pub use engine::*;
 pub use schema::*;
+pub use scope_topology::*;
 pub use skill_commands::*;
 pub use skill_templates::RenderedSkillInstructions;
 pub use types::*;
