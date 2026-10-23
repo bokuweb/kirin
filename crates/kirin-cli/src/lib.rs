@@ -2,6 +2,7 @@
 mod durable;
 mod lifecycle;
 mod preparation;
+mod session_registry;
 mod sessions;
 mod task;
 use axum::{
@@ -18,6 +19,7 @@ pub use lifecycle::{
 };
 pub use preparation::{PreparedSessionAdapters, SessionPreparation, SessionSetup};
 use serde::{Deserialize, Serialize};
+pub use session_registry::SessionRef;
 pub use sessions::SessionRegistration;
 use sessions::{Adapters, Composition};
 use std::{
@@ -83,6 +85,7 @@ struct Active {
     failed: bool,
     runs: BTreeMap<String, CancellationToken>,
     sessions: BTreeMap<String, Arc<Adapters>>,
+    registry: session_registry::Registry,
     releasing_sessions: bool,
     preparations: BTreeMap<String, preparation::Slot>,
 }
@@ -296,6 +299,7 @@ impl Runtime {
         let (tokens, sessions) = {
             let mut active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
             active.closed = true;
+            active.registry.detach_registrations();
             active.releasing_sessions |= !active.sessions.is_empty();
             (
                 active

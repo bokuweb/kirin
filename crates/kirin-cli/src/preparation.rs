@@ -1,6 +1,6 @@
 //! Unpublished, cancellation-safe session composition with owned async rollback.
 use crate::{
-    Inner, Runtime,
+    Inner, Runtime, SessionRef,
     lifecycle::{Announcements, SessionLifecycle, SessionStartSource},
     sessions::{Adapters, Composition, occupied},
 };
@@ -134,21 +134,40 @@ impl SessionSetup {
         });
         validate(&self.inner, &adapters)?;
         Ok(PreparedSessionAdapters {
+            inner: Arc::downgrade(&self.inner),
             identity: Arc::downgrade(&self.identity),
             adapters,
             commit: None,
             lifecycle: None,
+            parent: None,
         })
     }
 }
 /// Checked setup result bound to one preparation. Construction requires a SessionSetup.
 pub struct PreparedSessionAdapters {
+    inner: Weak<Inner>,
     identity: Weak<()>,
     adapters: Arc<Adapters>,
     commit: Option<Box<dyn FnOnce() -> Result<()> + Send>>,
     lifecycle: Option<Arc<dyn SessionLifecycle>>,
+    parent: Option<SessionRef>,
 }
 impl PreparedSessionAdapters {
+    /// Declare one exact host-local agent owner. This registry relation does not
+    /// inherit Skills/MCP providers, join lifetimes or change persisted lineage.
+    /// Use `try_prepare_session_in` for caller-owned lifetime. A detached parent's
+    /// checked reference remains valid and never retargets a replacement with the
+    /// same session id. Foreign-host references and duplicate parents are invalid.
+    pub fn try_with_parent(mut self, parent: &SessionRef) -> Result<Self> {
+        if self.parent.is_some() {
+            return Err(Error::Invalid("duplicate session parent".into()));
+        }
+        if !parent.belongs_to(&self.inner) {
+            return Err(Error::Invalid("foreign session parent".into()));
+        }
+        self.parent = Some(parent.clone());
+        Ok(self)
+    }
     /// Attach one host lifecycle adapter. Creation announcements run serially
     /// after commit and durable creation, before `ready` or invocation admission.
     /// Every announcement begun is paired during rollback/disposal, after runs,
@@ -376,6 +395,7 @@ impl Runtime {
             ScopedRuntime::try_new(256, 0)?.try_scope(kirin_skills::SkillLayer::default(), 256)?;
         let cancel = CancellationToken::new();
         let identity = Arc::new(());
+        let reference = SessionRef::try_new(&self.inner, scope.clone(), identity.clone())?;
         owner.try_before_close({
             let inner = Arc::downgrade(&self.inner);
             let key = key.clone();
@@ -423,6 +443,7 @@ impl Runtime {
             inner: self.inner.clone(),
             key,
             scope,
+            reference,
             slot_identity: identity,
             changes,
             completed: false,
@@ -475,6 +496,7 @@ struct Completion {
     inner: Arc<Inner>,
     key: String,
     scope: Scope,
+    reference: SessionRef,
     slot_identity: Arc<()>,
     changes: watch::Sender<State>,
     completed: bool,
@@ -484,6 +506,7 @@ impl Completion {
         {
             let mut active = self.inner.active.lock().unwrap_or_else(|e| e.into_inner());
             active.preparations.remove(&self.key);
+            active.registry.detach(&self.reference);
             active.failed |= failed;
         }
         self.changes.send_modify(|state| {
@@ -657,6 +680,9 @@ async fn run<F, Fut>(
             active
                 .sessions
                 .insert(guard.key.clone(), prepared.adapters.clone());
+            active
+                .registry
+                .publish(guard.reference.clone(), prepared.parent.take(), true);
         }
         if let Some(announcements) = &mut announcements {
             announcements.create().await?;
@@ -735,6 +761,10 @@ async fn run<F, Fut>(
         }
     }))
     .is_err();
+    {
+        let mut active = guard.inner.active.lock().unwrap_or_else(|e| e.into_inner());
+        active.registry.detach(&guard.reference);
+    }
     let announcement_failed = if let Some(announcements) = &announcements {
         announcements.dispose().await.is_err()
     } else {

@@ -1440,6 +1440,26 @@ session still uses isolated Skills/MCP registries; lifetime ownership does not
 change routing ancestry. Inside setup/commit, request parent closure and return
 instead of awaiting the parent disposal that joins that work.
 
+For declared agent ownership, return
+`setup.try_adapters(model, tools, skills)?.try_with_parent(&parent_ref)?`.
+Obtain the checked, read-only `SessionRef` from
+`runtime.get_session("session-id")?` or `registration.session()`.
+`runtime.sessions()?` and `runtime.root_sessions()?` return snapshots in publication
+order; `runtime.is_session_owned_by(&child_ref, &parent_ref)?` compares exact host
+and publication identities. Another host's reference is rejected. A detached
+parent still identifies its independently live children; replacing the same
+session ID neither reparents nor promotes them. A detached child returns false.
+Duplicate parent attachment is rejected. This relation is separate from lifetime
+ownership, Skills/MCP routing and persisted history; use the `_in` preparation
+methods when a scope should own and join the child's lifetime.
+
+Published references are visible during creation announcements, when invocation
+still returns `Error::Conflict`, and during joined teardown. They are removed
+after scope cleanup and physical durable lease release, before disposal callbacks.
+References retain no adapters, leases or host lifetime and cannot dispose a
+session. Synchronous registrations are roots and detach on registration disposal
+or host shutdown. Shared-adapter runtimes have no published session agents.
+
 Attach an optional host `SessionLifecycle` adapter using
 `prepared.try_with_lifecycle(observer)?`. After setup, commit and any initial
 durable save, the host inserts the session and awaits `SessionCreated` then

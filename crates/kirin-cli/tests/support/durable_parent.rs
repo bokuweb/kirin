@@ -91,12 +91,14 @@ async fn parent_joins_physical_lease_release_after_scope_closure_and_retains_fai
             )
             .unwrap();
         deadline(preparation.ready()).await.unwrap();
+        let reference = host.get_session("one").unwrap().unwrap();
         let scope = deadline(receive).await.unwrap();
         let closing = tokio::spawn({
             let parent = parent.clone();
             async move { parent.dispose().await }
         });
         deadline(gate.entered.notified()).await;
+        assert_eq!(host.get_session("one").unwrap(), Some(reference));
         // The isolated scope has already closed. Parent ownership must still join
         // the backing lease and host slot, rather than only this scope's closure.
         deadline(scope.dispose()).await.unwrap();
@@ -107,6 +109,7 @@ async fn parent_joins_physical_lease_release_after_scope_closure_and_retains_fai
         assert!(excluded, "backing write ownership released prematurely");
         let result = deadline(closing).await.unwrap();
         assert_eq!(result.is_err(), fail);
+        assert!(host.get_session("one").unwrap().is_none());
         assert_eq!(deadline(preparation.dispose()).await.is_err(), fail);
         assert_eq!(deadline(parent.dispose()).await.is_err(), fail);
         drop(other.acquire(&key("one")).await.unwrap());

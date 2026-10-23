@@ -1,5 +1,5 @@
 //! Atomic publication of host-prepared per-session adapters.
-use crate::{HostData, Inner, Runtime};
+use crate::{HostData, Inner, Runtime, SessionRef};
 use kirin_core::*;
 use std::{
     collections::BTreeMap,
@@ -71,7 +71,9 @@ impl Runtime {
         tools: Arc<dyn Toolbox>,
         skills: Option<Arc<dyn SkillSource>>,
     ) -> Result<SessionRegistration> {
-        let key = self.scope(session)?.key()?;
+        let scope = self.scope(session)?;
+        let key = scope.key()?;
+        let reference = SessionRef::try_new(&self.inner, scope, Arc::new(()))?;
         let Composition::Sessions { capacity } = self.inner.composition else {
             return Err(Error::Invalid("runtime uses shared adapters".into()));
         };
@@ -95,6 +97,7 @@ impl Runtime {
             inner: Arc::downgrade(&self.inner),
             key: key.clone(),
             adapters: Arc::downgrade(&adapters),
+            reference: reference.clone(),
         };
         {
             let mut active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
@@ -108,6 +111,7 @@ impl Runtime {
                 return Err(Error::Invalid("session adapter capacity exceeded".into()));
             }
             active.sessions.insert(key, adapters);
+            active.registry.publish(reference, None, false);
         }
         Ok(registration)
     }
@@ -121,8 +125,13 @@ pub struct SessionRegistration {
     inner: Weak<Inner>,
     key: String,
     adapters: Weak<Adapters>,
+    reference: SessionRef,
 }
 impl SessionRegistration {
+    /// Read-only identity; cloning it does not keep this registration alive.
+    pub fn session(&self) -> &SessionRef {
+        &self.reference
+    }
     pub fn dispose(&self) -> Result<bool> {
         let Some(inner) = self.inner.upgrade() else {
             return Ok(false);
@@ -134,6 +143,7 @@ impl SessionRegistration {
                 .get(&self.key)
                 .is_some_and(|current| Weak::ptr_eq(&self.adapters, &Arc::downgrade(current)))
             {
+                active.registry.detach(&self.reference);
                 active.sessions.remove(&self.key)
             } else {
                 None
