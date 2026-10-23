@@ -1,0 +1,34 @@
+[
+  {
+    "name": "request_http_error",
+    "failure": "http",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
+  },
+  {
+    "name": "request_invalid_json",
+    "failure": "malformed_body",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
+  },
+  {
+    "name": "request_rpc_error",
+    "failure": "rpc",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
+  },
+  {
+    "name": "request_error_recovery_disabled",
+    "failure": "http",
+    "enabled": false,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
+  }
+]

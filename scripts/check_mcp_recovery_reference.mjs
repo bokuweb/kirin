@@ -212,7 +212,7 @@ for (const scenario of scenarios) {
 }
 console.log(`Pinned DeepSeek supervisor/SDK recovery: ${scenarios.length} shared histories passed`);
 
-const httpScenarios = JSON.parse(await readFile(new URL('../crates/kirin-mcp/tests/fixtures/http_recovery.json', import.meta.url), 'utf8'));
+const httpScenarios = (await Promise.all(['http_recovery.json', 'http_calls.json'].map(async name => JSON.parse(await readFile(new URL(`../crates/kirin-mcp/tests/fixtures/${name}`, import.meta.url), 'utf8'))))).flat();
 for (const scenario of httpScenarios) {
   for (const modern of [false, true]) {
     for (const sse of [false, true]) {
@@ -248,12 +248,21 @@ for (const scenario of httpScenarios) {
           assert.equal(handle.instructions(), '');
           if (scenario.outcome === 'disposed' && generation > 1) break;
           await writeFile(join(directory, `release-${generation}`), '');
-          if (generation === 1) assert.ok((await handle.ready).error, 'startup reports the initial failure');
+          if (generation === 1) {
+            const ready = await handle.ready;
+            if (scenario.outcome === 'request_failed') assert.ok(!ready.error);
+            else assert.ok(ready.error, 'startup reports the initial failure');
+          }
         }
-        if (scenario.outcome === 'recovered') {
+        if (['recovered', 'request_failed'].includes(scenario.outcome)) {
           const generation = scenario.expected_initializations;
           await waitFor(() => handle.instructions().includes(`guidance-${generation}`));
           snapshot(registered, handle, generation);
+          if (scenario.outcome === 'request_failed') {
+            await assert.rejects(registered.get('mcp__server__write').execute({}, { signal: new AbortController().signal }));
+            await delay(100);
+            snapshot(registered, handle, generation);
+          }
           assert.deepEqual(await registered.get('mcp__server__read').execute({}, { signal: new AbortController().signal }), {
             content: [], structuredContent: { generation },
           });
@@ -276,11 +285,13 @@ for (const scenario of httpScenarios) {
         for (let generation = 1; generation <= scenario.expected_initializations; generation++) {
           const generationRequests = before.filter(event => event.generation === generation && event.request?.id !== undefined).map(event => event.request);
           const expected = [modern ? 'server/discover' : 'initialize', 'tools/list'];
-          if (scenario.outcome === 'recovered' && generation === scenario.expected_initializations) expected.push('tools/call');
+          if (scenario.outcome === 'request_failed') expected.push('tools/call');
+          if (['recovered', 'request_failed'].includes(scenario.outcome) && generation === scenario.expected_initializations) expected.push('tools/call');
           assert.deepEqual(generationRequests.map(request => request.method), expected);
           assert.equal(new Set(generationRequests.map(request => JSON.stringify(request.id))).size, generationRequests.length);
         }
-        const expectedTrace = scenario.outcome === 'recovered' ? [[scenario.expected_initializations, 'read', {}]] : [];
+        const expectedTrace = scenario.outcome === 'request_failed' ? [[1, 'write', {}], [1, 'read', {}]] : scenario.outcome === 'recovered' ? [[scenario.expected_initializations, 'read', {}]] : [];
+        if (scenario.outcome === 'request_failed') assert.equal(before.filter(e => e.event === 'mutation-accepted').length, 1);
         assert.deepEqual(before.filter(event => event.request?.method === 'tools/call').map(event => [event.generation, event.request.params.name, event.request.params.arguments]), expectedTrace);
       } finally {
         try { if (handle) await handle.dispose(); }

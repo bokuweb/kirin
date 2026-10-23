@@ -137,6 +137,9 @@ The CLI accepts the same modes in `mcp_startup`; omitted namespaces remain requi
 
 Names must match configured servers. Optional first attempts retain the normal
 initialization/discovery deadlines; choose `background` to avoid awaiting them.
+HTTP status errors and invalid replies fail the individual request while retaining
+the current connection, tools and guidance. An expired HTTP session (404) still
+starts recovery without replaying the uncertain call.
 Recovery does not replay tool calls. Exhausted or disabled initial recovery needs
 an explicit full reload or an effective entry change to start again.
 
@@ -1766,6 +1769,12 @@ discovery. Barriers verify that incomplete tools and guidance are never publishe
 Both runners check exact request order and IDs, the recovered generation's read
 result and no further traffic after disposal.
 
+Sixteen shared established HTTP request histories cover an accepted mutation with
+an HTTP 503, invalid JSON reply or RPC error, plus disabled recovery, across
+legacy/modern and JSON/SSE. They verify unchanged tools/guidance, exactly one
+mutation, a subsequent read on the same generation, no additional handshake,
+unique request IDs and quiescence after disposal.
+
 Nine additional shared stdio negotiation cases check the separate probe/session
 processes against the same supervisor and SDK. They cover modern discovery,
 legacy RPC error/exit, malformed discovery, version mismatch, legacy-only and
@@ -1791,9 +1800,10 @@ name spelling, guidance attribution and canonical result wrapping retain their
 existing adapter differences. Default negotiation and probe timing still differ:
 Kirin defaults to legacy while the supervisor selects auto; Kirin bounds stdio
 discovery at 15 seconds while the reference SDK defaults to 60 seconds.
-Established-session HTTP recovery
-remains open: these HTTP histories begin with a failed initial catalog and do not
-establish equivalent handling of later session loss or ambiguous mutations.
+Established HTTP request rejection now has shared coverage. Session expiry remains
+an intentional difference: Kirin recovers from HTTP 404 without replaying the call,
+while the pinned supervisor does not reconnect on a POST error alone. SSE resumption
+and notification/disconnect interleavings remain open comparisons.
 
 MCP configuration PBT generates 96 histories per update mode (full and
 differential), each with 1–31 replacements, failed preparations, cancellations,

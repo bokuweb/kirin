@@ -60,10 +60,12 @@ impl Endpoint {
         Ok(())
     }
     pub(super) fn error(&self, error: rmcp::ServiceError) -> Error {
-        if matches!(
-            error,
-            rmcp::ServiceError::TransportSend(_) | rmcp::ServiceError::TransportClosed
-        ) {
+        let connection_failed = match &error {
+            rmcp::ServiceError::TransportSend(error) => !super::http::is_request_local(error),
+            rmcp::ServiceError::TransportClosed => true,
+            _ => false,
+        };
+        if connection_failed {
             // HTTP session loss need not close the SDK service loop itself.
             self.failed.cancel();
         }

@@ -1,4 +1,4 @@
-//! Shared raw HTTP startup recovery, deliberately independent of the server SDK.
+//! Shared raw HTTP startup and request failure recovery, deliberately independent of the server SDK.
 use super::{events, record, snapshot, wait_for};
 use axum::{
     Json,
@@ -29,7 +29,12 @@ struct Scenario {
     expected_initializations: usize,
 }
 fn scenarios() -> Vec<Scenario> {
-    serde_json::from_str(include_str!("../fixtures/http_recovery.json")).unwrap()
+    let mut scenarios: Vec<Scenario> =
+        serde_json::from_str(include_str!("../fixtures/http_recovery.json")).unwrap();
+    scenarios.extend(
+        serde_json::from_str::<Vec<Scenario>>(include_str!("../fixtures/http_calls.json")).unwrap(),
+    );
+    scenarios
 }
 pub fn count() -> usize {
     scenarios().len() * 4
@@ -133,6 +138,26 @@ async fn receive(
             "name":name,"description":format!("generation-{generation}"),"inputSchema":{"type":"object"}
         })))}),
         "tools/call" => {
+            if message["params"]["name"] == "write" {
+                assert_eq!(wire.scenario.outcome, "request_failed");
+                assert_eq!(message["params"]["arguments"], json!({}));
+                record(
+                    &wire.directory,
+                    json!({"event":"mutation-accepted","generation":generation}),
+                );
+                return match wire.scenario.failure.as_str() {
+                    "http" => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    "malformed_body" => {
+                        ([("content-type", "application/json")], "{").into_response()
+                    }
+                    "rpc" => encode(
+                        &wire,
+                        generation,
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"accepted but reply unavailable"}}),
+                    ),
+                    kind => panic!("unexpected call failure: {kind}"),
+                };
+            }
             assert_eq!(message["params"]["name"], "read");
             assert_eq!(message["params"]["arguments"], json!({}));
             json!({"content":[],"structuredContent":{"generation":generation}})
@@ -268,7 +293,7 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
         }
         std::fs::write(directory.path().join(format!("release-{generation}")), b"").unwrap();
     }
-    if scenario.outcome == "recovered" {
+    if matches!(scenario.outcome.as_str(), "recovered" | "request_failed") {
         let generation = scenario.expected_initializations;
         wait_for(|| {
             hub.instructions()
@@ -277,6 +302,18 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
         })
         .await;
         snapshot(&hub, generation).await;
+        if scenario.outcome == "request_failed" {
+            assert!(
+                hub.execute(
+                    &ToolCall::try_call("uncertain", "server__write", json!({})).unwrap(),
+                    CancellationToken::new(),
+                )
+                .await
+                .is_err()
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            snapshot(&hub, generation).await;
+        }
         let value = hub
             .execute(
                 &ToolCall::try_call("fresh", "server__read", json!({})).unwrap(),
@@ -324,7 +361,12 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
             .map(|e| &e["request"])
             .collect();
         let mut expected = vec![handshake, "tools/list"];
-        if scenario.outcome == "recovered" && generation == scenario.expected_initializations {
+        if scenario.outcome == "request_failed" {
+            expected.push("tools/call");
+        }
+        if matches!(scenario.outcome.as_str(), "recovered" | "request_failed")
+            && generation == scenario.expected_initializations
+        {
             expected.push("tools/call");
         }
         assert_eq!(
@@ -341,6 +383,33 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
                 .collect::<BTreeSet<_>>()
                 .len(),
             requests.len()
+        );
+    }
+    if scenario.outcome == "request_failed" {
+        assert_eq!(
+            before
+                .iter()
+                .filter(|e| e["event"] == "mutation-accepted")
+                .count(),
+            1
+        );
+        let calls: Vec<_> = before
+            .iter()
+            .filter(|e| e["request"]["method"] == "tools/call")
+            .map(|e| {
+                (
+                    e["generation"].clone(),
+                    e["request"]["params"]["name"].clone(),
+                    e["request"]["params"]["arguments"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            vec![
+                (json!(1), json!("write"), json!({})),
+                (json!(1), json!("read"), json!({}))
+            ]
         );
     }
     task.abort();

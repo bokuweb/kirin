@@ -1393,12 +1393,22 @@ disposal. Modern requests carry self-contained metadata and never initialize.
 The reference also checks that `ready` reports the initial failure; Kirin selects
 background startup so the recovering hub remains available for observation.
 
-These cases establish startup recovery only. Source inspection shows that the
-pinned supervisor observes generation `onclose`, while SDK HTTP request failures
-generally report `onerror` without closing the transport. Established-session HTTP
-loss therefore remains a separate comparison, including expired sessions,
-ambiguous accepted mutations and notification/disconnect interleavings; the new
-histories do not establish equivalent outcomes for them.
+Another 16 shared established HTTP request histories cover an accepted mutation
+followed by HTTP 503, invalid JSON or an RPC error, and HTTP 503 with recovery
+disabled. Each runs with legacy/modern negotiation and JSON/SSE replies. Both
+runners retain the complete catalog/guidance, make exactly one mutation attempt,
+and explicitly read the same generation afterward without a new handshake. Exact
+call arguments, per-generation request order and unique IDs, and disposal
+quiescence are checked against the same raw fixture and actual pinned supervisor.
+
+The pinned supervisor observes generation `onclose`; SDK HTTP POST errors report
+`onerror` without closing the transport. Kirin retains its endpoint on typed HTTP
+status errors and invalid response errors, while expired-session (404), closed
+channel and unknown transport failures still trigger recovery. HTTP 404 recovery
+without replaying an uncertain call is an intentional difference from the pinned
+supervisor, covered by native session-loss regressions rather than asserted as
+shared parity. SSE resumption and notification/disconnect interleavings remain
+open comparisons.
 
 The admitted `McpProtocol` enum exposes `legacy`, `auto` and `modern` per namespace
 through `McpConfiguration::try_with_protocols` and CLI `mcp_protocols`. Unknown
@@ -1440,7 +1450,7 @@ the reference SDK itself defaults to legacy. Kirin bounds a stdio probe at
 best-effort sibling disposal, Kirin rejects cleanup that cannot be confirmed.
 HTTP auto still uses the Rust SDK's same-transport fallback and its distinct
 error classification. These
-differences, shared established-session HTTP recovery, pagination timing
+differences, shared HTTP session-expiry recovery, pagination timing
 and broader disconnect interleavings remain open. The full scoped-resource runtime
 histories described above exercise provider routing and Cordis teardown
 independently of transport.

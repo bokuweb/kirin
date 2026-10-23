@@ -13,6 +13,27 @@ use tokio_util::sync::CancellationToken;
 type HttpResult<T> = Result<T, StreamableHttpError<reqwest::Error>>;
 type Events = BoxStream<'static, Result<Sse, SseError>>;
 
+/// A rejected POST or invalid reply does not establish that its session closed.
+/// Keep the SDK's typed session-expiry and channel errors on the recovery path.
+pub(super) fn is_request_local(error: &rmcp::transport::DynamicTransportError) -> bool {
+    use super::transport::TransportError;
+    let Some(TransportError::Inner(error)) = error
+        .error
+        .downcast_ref::<TransportError<StreamableHttpError<reqwest::Error>>>()
+    else {
+        return false;
+    };
+    match error {
+        StreamableHttpError::Client(error) => error.status().is_some(),
+        StreamableHttpError::UnexpectedServerResponse(_)
+        | StreamableHttpError::UnexpectedContentType(_)
+        | StreamableHttpError::Deserialize(_)
+        | StreamableHttpError::AuthRequired(_)
+        | StreamableHttpError::InsufficientScope(_) => true,
+        _ => false,
+    }
+}
+
 /// The SDK bootstrap awaits HTTP outside its worker's cancellation select.
 /// Bind HTTP futures and response bodies to that same transport lifetime.
 #[derive(Clone)]

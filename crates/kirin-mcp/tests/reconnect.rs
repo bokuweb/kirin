@@ -189,18 +189,23 @@ impl Fixture {
                     move |request: axum::extract::Request, next: axum::middleware::Next| {
                         let (session, calls, lose_reply, reject, pause) = captured.clone();
                         async move {
-                            if reject.load(Ordering::SeqCst) {
-                                return axum::response::Response::builder()
-                                    .status(503)
-                                    .body(axum::body::Body::empty())
-                                    .unwrap();
-                            }
                             let (parts, body) = request.into_parts();
                             let bytes = axum::body::to_bytes(body, 1_000_000).await.unwrap();
                             let message = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
                             let method = message
                                 .as_ref()
                                 .and_then(|value| value["method"].as_str().map(str::to_owned));
+                            // An explicit lost-session reply must reach the client before
+                            // subsequent recovery handshakes are rejected.
+                            if reject.load(Ordering::SeqCst)
+                                && !(method.as_deref() == Some("tools/call")
+                                    && lose_reply.load(Ordering::SeqCst))
+                            {
+                                return axum::response::Response::builder()
+                                    .status(503)
+                                    .body(axum::body::Body::empty())
+                                    .unwrap();
+                            }
                             if matches!(
                                 method.as_deref(),
                                 Some("resources/list" | "resources/templates/list")
@@ -621,6 +626,7 @@ async fn exhausted_recovery_removes_tools_and_guidance_and_stops() {
     )
     .await
     .unwrap();
+    fixture.lose_reply.store(true, Ordering::SeqCst);
     fixture.reject.store(true, Ordering::SeqCst);
     fixture.disconnect().await;
     assert!(
@@ -702,6 +708,7 @@ async fn differential_topology_isolates_withdrawal_and_retains_live_supervisors(
     let hub = ReloadableMcpTools::connect(configuration(), CancellationToken::new())
         .await
         .unwrap();
+    failed.lose_reply.store(true, Ordering::SeqCst);
     failed.reject.store(true, Ordering::SeqCst);
     failed.disconnect().await;
     assert!(
