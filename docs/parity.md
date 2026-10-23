@@ -50,7 +50,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
-| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins; checked lifetime-owned child scopes with recursive closure, descendant joins and independent 64-history tree PBT; owned async effect setup and reverse sequential cleanup, ancestor joins, rollback, failure aggregation, two shared actual Cordis histories and independent 64-history effect PBT; automatic configured-command cleanup and shared permanent run shutdown, with independent 64-history durable invocation PBT and 64 controlled admission races; typed named and anonymous registries with common topology/epochs and ownership, ordered shadows/accumulation, retained snapshots, exact-layer live cursors, eight actual upstream shared histories and independent 96-history PBT for each registry, plus 64 cursor/drain races; atomic bounded per-session adapter publication and invocation admission, real scoped MCP/skills Engine integration, independent 64-history registration PBT and 64 publication races; bounded unpublished async session preparation with checked final commit, adapter revalidation, isolated scope ownership, rollback and joined disposal, direct scope closure joined with setup/commit/accepted runs, independent 64-history preparation PBT, 64 commit/publication/shutdown races and 64 scope/publication races; durable create/adopt before unpublished setup with lifetime backing leases, committed interrupted-tool repair before adopted setup, FileStore reopen and controlled ownership/I/O cancellation tests, independent 64-history two-host persistence/recovery PBT; caller-selected parent ownership for ordinary/durable preparation, joined physical lease release, sticky cleanup failure and parent replacement histories; serial rollback-paired session/agent lifecycle announcements with joined disposal, invocation barriers, real FileStore ordering and per-instance PBT observations; read-only live agent references and exact parent ownership queries with publication ordering and independent 64-history PBT | Scope-filtered lifecycle listeners and event-log turn/step recovery, a general plugin framework, layered profiles, configuration reload and credentials integration |
+| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins; checked lifetime-owned child scopes with recursive closure, descendant joins and independent 64-history tree PBT; owned async effect setup and reverse sequential cleanup, ancestor joins, rollback, failure aggregation, two shared actual Cordis histories and independent 64-history effect PBT; automatic configured-command cleanup and shared permanent run shutdown, with independent 64-history durable invocation PBT and 64 controlled admission races; typed named and anonymous registries with common topology/epochs and ownership, ordered shadows/accumulation, retained snapshots, exact-layer live cursors, eight actual upstream shared histories and independent 96-history PBT for each registry, plus 64 cursor/drain races; atomic bounded per-session adapter publication and invocation admission, real scoped MCP/skills Engine integration, independent 64-history registration PBT and 64 publication races; bounded unpublished async session preparation with checked final commit, adapter revalidation, isolated scope ownership, rollback and joined disposal, direct scope closure joined with setup/commit/accepted runs, independent 64-history preparation PBT, 64 commit/publication/shutdown races and 64 scope/publication races; durable create/adopt before unpublished setup with lifetime backing leases, committed interrupted-tool repair before adopted setup, FileStore reopen and controlled ownership/I/O cancellation tests, independent 64-history two-host persistence/recovery PBT; caller-selected parent ownership for ordinary/durable preparation, joined physical lease release, sticky cleanup failure and parent replacement histories; serial rollback-paired session/agent lifecycle announcements with joined disposal, invocation barriers, real FileStore ordering and per-instance PBT observations; read-only live agent references and exact parent ownership queries with publication ordering and independent 64-history PBT; checked scope-filtered lifecycle adapter with live routing, ordered snapshots, contained disposal failures and independent 64-history PBT | Automatic lifecycle routing composition and event-log turn/step recovery, a general plugin framework, layered profiles, configuration reload and credentials integration |
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
 | Memory and observability | Checkpoint state and event sink | Memory providers, telemetry, observer hooks and debugging/export surfaces not yet audited |
 
@@ -851,8 +851,8 @@ contains/logs asynchronous listener failures. A failed disposal callback cannot
 skip the next notification; cancellation of a waiter cannot abandon delivery.
 Callbacks must finish cooperatively and request closure then return instead of
 awaiting their own teardown. The callback adapter remains alive until delivery
-completes, including after session scope cleanup; this is not a scope-filtered
-Cordis listener registry, an event log, or replay of past announcements.
+completes, including after session scope cleanup. The optional scoped adapter
+below adds listener selection; neither adapter persists or replays announcements.
 Synchronous `register_session` does not dispatch these notifications.
 
 The [lifecycle tests](../crates/kirin-cli/tests/session_lifecycle.rs) exercise
@@ -981,7 +981,33 @@ ordering and independent 64-history models of up to 64 public commands. The mode
 also reloads each checkpoint after every command to check that these process-local
 operations never create durable history. These
 Rust tests do not establish shared upstream factory/registry conformance.
-A scope-filtered lifecycle listener registry remains missing.
+`ScopedSessionLifecycle::try_new` now adapts a common-runtime anonymous listener
+registry to these notifications. It validates the subject's runtime identity,
+uses live topology to select global/ancestor/exact listeners, and captures them
+in overall registration order for each event. The selected callbacks remain
+accepted across concurrent removal; subsequent events see registry/topology
+changes. Creation is serial and stops on failure. Disposal catches each callback
+factory/future panic or error independently, awaits the remaining observers and
+reports sticky failure. Views retain routing identity, not scope ownership.
+Listener registration and exact removal use existing `append_value` and
+`ScopeRegistration` capabilities, with shared owner/registry bounds.
+
+This follows the upward filtering contract in the pinned
+[scope carrier](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/scope/src/index.ts).
+The host explicitly selects the subject routing scope when building this adapter;
+Kirin does not automatically couple an agent identity to an event carrier as the
+upstream dispatcher does. This is a scoped notification adapter, not general
+Cordis event middleware or shared executable lifecycle conformance.
+
+The [scoped lifecycle tests](../crates/kirin-cli/tests/scoped_lifecycle.rs) cover
+routing/rebinding, registration order across layers, foreign subject rejection,
+exact stale removal, owner release during an accepted dispatch, and callback
+errors/factory panics/future panics without disposal starvation. An independent
+64-history PBT generates up to 32 append/remove/close/replace/rebind commands,
+checks all four routing subjects after each command and reloads the actual
+MemoryStore to ensure process-local notifications create no durable history.
+Automatic routing composition and event-log turn/step recovery remain open.
+
 Durable adoption now commits interrupted-tool repair before setup;
 upstream event-log turn/step reconstruction is not represented by checkpoint repair.
 Configured CLI commands still use shared adapters. A general plugin framework, broader agent/session recomposition, programmatic-tool

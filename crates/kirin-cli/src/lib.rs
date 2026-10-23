@@ -15,7 +15,8 @@ use axum::{
 };
 use kirin_core::*;
 pub use lifecycle::{
-    SessionLifecycle, SessionLifecycleEvent, SessionLifecycleKind, SessionStartSource,
+    ScopedSessionLifecycle, SessionLifecycle, SessionLifecycleEvent, SessionLifecycleKind,
+    SessionStartSource,
 };
 pub use preparation::{PreparedSessionAdapters, SessionPreparation, SessionSetup};
 use serde::{Deserialize, Serialize};

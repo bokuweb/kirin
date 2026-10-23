@@ -1480,6 +1480,24 @@ callbacks. Keep Tokio running and let callbacks finish cooperatively. These are
 process-local host notifications, not a persisted event log or replay protocol;
 the synchronous `register_session` API does not dispatch them.
 
+To share scoped lifecycle listeners, create a bounded anonymous registry of
+`dyn SessionLifecycle` with a `kirin_runtime::ScopedRuntime`. Append observers
+using each listener owner's `append_value`; its returned `ScopeRegistration`
+supports exact removal, and owner closure removes its registrations. Build
+`ScopedSessionLifecycle::try_new(&registry, &subject_scope)?` and pass it to
+`try_with_lifecycle(Arc::new(observer))` during preparation. The checked constructor
+rejects subjects from another runtime. The caller explicitly selects the routing
+subject; session parent ownership and the setup cleanup scope do not select it.
+
+Each event captures global, ancestor and exact listeners in overall registration
+order. Siblings and descendants are excluded. Accepted callbacks finish even when
+removed during that event; later events observe removal, additions and topology
+rebinding. Creation stops on the first error. Disposal awaits every selected
+observer, containing errors and panics individually and reporting failure after
+all have run. A retained adapter keeps no scope owner alive. Registering late
+replays no history, so a newly registered listener can receive disposal without
+having received creation.
+
 For persisted sessions, use
 `runtime.try_prepare_durable_session(session, admission, setup)?` with a checked
 `SessionAdmission`. Create rejects existing history; adopt requires matching cwd

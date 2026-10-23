@@ -2,6 +2,7 @@
 use async_trait::async_trait;
 use futures::FutureExt;
 use kirin_core::{Error, Result, Scope};
+use kirin_runtime::{RuntimeScope, ScopedAnonymousRegistry, ScopedAnonymousView};
 use std::{panic::AssertUnwindSafe, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
@@ -51,6 +52,64 @@ impl SessionLifecycleEvent {
 pub trait SessionLifecycle: Send + Sync {
     async fn on_event(&self, event: SessionLifecycleEvent, cancel: CancellationToken)
     -> Result<()>;
+}
+
+/// A checked routing adapter over the common scope topology. Register listeners
+/// with `RuntimeScope::append_value` on a `dyn SessionLifecycle` anonymous registry.
+/// The caller selects the subject routing scope when wiring a preparation; it is
+/// independent of session parent ownership and the preparation's cleanup scope.
+///
+/// Each event captures the current global/ancestor/exact listeners in publication
+/// order. Accepted listeners finish even if removed meanwhile. Later events see
+/// removals, additions and routing changes, including during rollback. No past
+/// events are replayed. This adapter retains neither the subject nor its owners.
+#[derive(Clone)]
+pub struct ScopedSessionLifecycle {
+    view: ScopedAnonymousView<dyn SessionLifecycle>,
+}
+impl ScopedSessionLifecycle {
+    pub fn try_new(
+        registry: &ScopedAnonymousRegistry<dyn SessionLifecycle>,
+        subject: &RuntimeScope,
+    ) -> Result<Self> {
+        Ok(Self {
+            view: registry.view(subject)?,
+        })
+    }
+}
+#[async_trait]
+impl SessionLifecycle for ScopedSessionLifecycle {
+    async fn on_event(
+        &self,
+        event: SessionLifecycleEvent,
+        cancel: CancellationToken,
+    ) -> Result<()> {
+        let listeners = self.view.snapshot_registration_order()?;
+        let disposing = matches!(
+            event.kind(),
+            SessionLifecycleKind::AgentDisposed | SessionLifecycleKind::SessionDisposed
+        );
+        let mut failed = false;
+        for listener in listeners.values() {
+            if disposing {
+                // Contain both callback factory and future panics independently;
+                // disposal of one observer cannot starve another observer.
+                failed |= AssertUnwindSafe(async {
+                    listener.on_event(event.clone(), cancel.clone()).await
+                })
+                .catch_unwind()
+                .await
+                .map_or(true, |result| result.is_err());
+            } else {
+                listener.on_event(event.clone(), cancel.clone()).await?;
+            }
+        }
+        if failed {
+            Err(Error::Integrity)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 pub(super) struct Announcements {

@@ -50,6 +50,8 @@ async fn equal_values_keep_independent_order_and_ownership() {
     a.append_value(&registry, Arc::new(4)).unwrap();
     assert!(!first.dispose().unwrap());
     assert_eq!(observed(&view.snapshot().unwrap()), [0, 1, 4, 3]);
+    let publication_order = view.snapshot_registration_order().unwrap();
+    assert_eq!(observed(&publication_order), [0, 1, 3, 4]);
     binding
         .rebind(kirin_core::ScopePath::try_new(vec!["b".into()]).unwrap())
         .unwrap();
@@ -57,6 +59,7 @@ async fn equal_values_keep_independent_order_and_ownership() {
     a.dispose().await.unwrap();
     assert_eq!(observed(&view.snapshot().unwrap()), [0, 2]);
     assert_eq!(observed(&retained), [0, 1, 1, 3]);
+    assert_eq!(observed(&publication_order), [0, 1, 3, 4]);
     assert!(matches!(
         child.append_value(&registry, Arc::new(9)),
         Err(Error::Cancelled)

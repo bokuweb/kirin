@@ -313,6 +313,15 @@ impl<T: ?Sized + Send + Sync + 'static> ScopedAnonymousView<T> {
     /// Capture global, farthest-to-nearest ancestor, then exact contributions
     /// in insertion order. Equal values are preserved. No layer is allocated.
     pub fn snapshot(&self) -> Result<ScopedAnonymousSnapshot<T>> {
+        self.capture(false)
+    }
+    /// Capture the same visible contributions in registry-wide publication order,
+    /// independent of their layer. Suitable for serial scoped event listeners.
+    /// The snapshot retains accepted values across removal during dispatch.
+    pub fn snapshot_registration_order(&self) -> Result<ScopedAnonymousSnapshot<T>> {
+        self.capture(true)
+    }
+    fn capture(&self, publication_order: bool) -> Result<ScopedAnonymousSnapshot<T>> {
         let topology = self.registry.inner.topology.read()?;
         let layers = self
             .registry
@@ -323,12 +332,18 @@ impl<T: ?Sized + Send + Sync + 'static> ScopedAnonymousView<T> {
         let mut values = Vec::new();
         for path in topology.chain(&self.path).into_iter().rev() {
             if let Some(layer) = layers.get(&path) {
-                values.extend(layer.entries.iter().map(|stored| stored.value.clone()));
+                values.extend(layer.entries.iter());
             }
+        }
+        if publication_order {
+            values.sort_unstable_by_key(|stored| stored.id);
         }
         Ok(ScopedAnonymousSnapshot {
             revision: topology.revision(),
-            values,
+            values: values
+                .into_iter()
+                .map(|stored| stored.value.clone())
+                .collect(),
         })
     }
 }
