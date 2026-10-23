@@ -1396,6 +1396,18 @@ return `setup.try_adapters(model, tools, skills)?`. `preparation.ready().await?`
 waits for publication. No invocation can use the session during preparation;
 the exact slot counts against capacity through rollback and cleanup.
 
+When provisioning needs final validation or wiring, return
+`setup.try_adapters(model, tools, skills)?.try_with_commit(move || { ... })`.
+This checked builder permits one synchronous `FnOnce() -> Result<()>`. The host
+verifies the exact preparation identity, revalidates the adapters, checks
+cancellation, and calls commit outside host locks while the session is still
+unpublished. It then revalidates the resulting adapters and atomically checks
+cancellation plus publishes. Failure or panic rolls back before `ready` reports
+failure. Cancellation during commit joins the callback and rollback without late
+publication. Commit must finish promptly; register compensating scope cleanup
+before external mutations. The callback can register scoped Skills/MCP providers
+before the first invocation.
+
 `preparation.dispose().await?` closes invocation admission, cancels and joins the
 session's accepted run, then disposes its scope. Final handle drop requests the
 same cleanup; clones and cancelled waiters share completion. Runtime shutdown
@@ -1405,7 +1417,9 @@ joins all admitted preparations and cleanup. Setup errors/panics roll back befor
 finish cooperatively, and the Tokio executor must remain alive through explicit
 shutdown. The scope has 256 ownership slots and 256 resource slots. This is a
 trusted composition API; it does not create or resume durable history, provide
-lifecycle events, or implement a final publication commit callback.
+lifecycle events, or select a caller-owned parent scope.
+Coordinate session closure through its preparation handle: direct disposal of
+the setup scope currently does not revoke host admission or join accepted runs.
 
 `RuntimeScope::try_effect` admits asynchronous setup and owns its collected cleanup
 callbacks. It requires a current Tokio executor and spends one owner slot until

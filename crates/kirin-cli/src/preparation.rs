@@ -48,6 +48,7 @@ impl SessionSetup {
         Ok(PreparedSessionAdapters {
             identity: Arc::downgrade(&self.identity),
             adapters,
+            commit: None,
         })
     }
 }
@@ -55,6 +56,29 @@ impl SessionSetup {
 pub struct PreparedSessionAdapters {
     identity: Weak<()>,
     adapters: Arc<Adapters>,
+    commit: Option<Box<dyn FnOnce() -> Result<()> + Send>>,
+}
+impl PreparedSessionAdapters {
+    /// Attach one synchronous final validation/wiring callback. It runs once,
+    /// after awaited setup and initial revalidation, while still unpublished and
+    /// outside host locks. Duplicate attachment is rejected without executing it.
+    ///
+    /// Failure or panic rolls the scope back. Cancellation already observed before
+    /// commit skips it; cancellation during commit prevents publication and waits
+    /// for commit plus rollback. Register compensating cleanup in the setup scope
+    /// before external mutations. Commit must finish promptly and cannot await.
+    pub fn try_with_commit<F>(mut self, commit: F) -> Result<Self>
+    where
+        F: FnOnce() -> Result<()> + Send + 'static,
+    {
+        if self.commit.is_some() {
+            return Err(Error::Invalid(
+                "duplicate session publication commit".into(),
+            ));
+        }
+        self.commit = Some(Box::new(commit));
+        Ok(self)
+    }
 }
 fn validate(inner: &Inner, adapters: &Adapters) -> Result<()> {
     Engine::try_new(EngineOptions {
@@ -247,7 +271,7 @@ async fn run<F, Fut>(
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let prepared = setup(SessionSetup {
+        let mut prepared = setup(SessionSetup {
             inner: guard.inner.clone(),
             scope: owner.clone(),
             cancel: cancel.clone(),
@@ -258,6 +282,18 @@ async fn run<F, Fut>(
             return Err(Error::Invalid("foreign session preparation".into()));
         }
         validate(&guard.inner, &prepared.adapters)?;
+        {
+            let active = guard.inner.active.lock().map_err(|_| Error::Integrity)?;
+            if active.closed || cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+        }
+        if let Some(commit) = prepared.commit.take() {
+            commit()?;
+            // A commit can finish wiring mutable providers. Check the resulting
+            // adapter set before admitting invocations, not just its setup state.
+            validate(&guard.inner, &prepared.adapters)?;
+        }
         {
             let mut active = guard.inner.active.lock().map_err(|_| Error::Integrity)?;
             if active.closed || cancel.is_cancelled() {

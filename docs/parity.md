@@ -50,7 +50,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
-| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins; checked lifetime-owned child scopes with recursive closure, descendant joins and independent 64-history tree PBT; owned async effect setup and reverse sequential cleanup, ancestor joins, rollback, failure aggregation, two shared actual Cordis histories and independent 64-history effect PBT; automatic configured-command cleanup and shared permanent run shutdown, with independent 64-history durable invocation PBT and 64 controlled admission races; typed named and anonymous registries with common topology/epochs and ownership, ordered shadows/accumulation, retained snapshots, exact-layer live cursors, eight actual upstream shared histories and independent 96-history PBT for each registry, plus 64 cursor/drain races; atomic bounded per-session adapter publication and invocation admission, real scoped MCP/skills Engine integration, independent 64-history registration PBT and 64 publication races; bounded unpublished async session preparation with isolated scope ownership, rollback and joined disposal, independent 64-history preparation PBT and 64 preparation/shutdown races | Durable agent/session factory transactions, final publication hooks and lifecycle events, a general plugin framework, layered profiles, configuration reload and credentials integration |
+| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins; checked lifetime-owned child scopes with recursive closure, descendant joins and independent 64-history tree PBT; owned async effect setup and reverse sequential cleanup, ancestor joins, rollback, failure aggregation, two shared actual Cordis histories and independent 64-history effect PBT; automatic configured-command cleanup and shared permanent run shutdown, with independent 64-history durable invocation PBT and 64 controlled admission races; typed named and anonymous registries with common topology/epochs and ownership, ordered shadows/accumulation, retained snapshots, exact-layer live cursors, eight actual upstream shared histories and independent 96-history PBT for each registry, plus 64 cursor/drain races; atomic bounded per-session adapter publication and invocation admission, real scoped MCP/skills Engine integration, independent 64-history registration PBT and 64 publication races; bounded unpublished async session preparation with checked final commit, adapter revalidation, isolated scope ownership, rollback and joined disposal, independent 64-history preparation PBT and 64 commit/publication/shutdown races | Durable agent/session factory transactions and lifecycle events, a general plugin framework, layered profiles, configuration reload and credentials integration |
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
 | Memory and observability | Checkpoint state and event sink | Memory providers, telemetry, observer hooks and debugging/export surfaces not yet audited |
 
@@ -798,6 +798,17 @@ scope cleanup. Host shutdown cancels preparations and joins setup plus rollback;
 cleanup failure is sticky. Setup must finish cooperatively. The preparation keeps
 its exact slot through cleanup, so stale handles cannot affect a replacement.
 
+The checked `PreparedSessionAdapters::try_with_commit` builder accepts one
+synchronous `FnOnce() -> Result<()>` callback; duplicate attachment is rejected.
+After awaited setup, the host rejects foreign preparation results, revalidates
+adapters and checks cancellation before calling commit while still unpublished,
+outside host locks. It revalidates the resulting adapters, then checks closure
+and cancellation again under the publication/admission lock. Error or panic
+joins scope rollback before reporting failure; cancellation during commit joins
+the callback and cleanup without late publication. Compensation for external
+mutations belongs in scope cleanups registered before those mutations. This is
+a local publication boundary, not an atomic external storage transaction.
+
 The [preparation integration suite](../crates/kirin-cli/tests/session_preparation.rs)
 checks reservation/conflict/capacity, unpublished setup, reverse rollback, checked
 result identity, revalidation before publication, setup factory/future panics,
@@ -805,22 +816,29 @@ cleanup panic aggregation, cancelled disposal waiters, final handle drop, stale
 handles, executor shutdown and failed-run teardown. One test blocks an actual
 checkpoint load: disposal keeps the scope alive until that accepted operation
 finishes. The [provider integration](../crates/kirin-cli/tests/support/prepared_providers.rs)
-uses actual scoped Skills and MCP resource tools through Engine, with sibling
-isolation and automatic scope disposal. Sixty-four controlled publication/shutdown
-races each join exactly one cleanup. These are local Rust histories, not replayed
-upstream factory histories.
+registers actual scoped Skills and MCP resource providers in the publication
+commit and exercises them through Engine, with sibling isolation and automatic
+scope disposal. The [commit tests](../crates/kirin-cli/tests/support/preparation_commit.rs)
+check unpublished visibility, exactly-once execution, reentry outside locks,
+failure/panic rollback, duplicate attachment, cancellation before/during commit
+and post-commit adapter revalidation. Foreign results never execute their commit.
+Sixty-four controlled commit/publication/shutdown races each join exactly one
+cleanup and execute commit at most once. These are local Rust histories, not
+replayed upstream factory histories.
 
 An independent [preparation history model](../crates/kirin-cli/tests/support/session_preparation_model.rs)
 generates 64 histories of up to 64 start, complete/reject, dispose, stale-dispose,
-invalid and shutdown commands. It predicts logical visibility and capacity, then
+invalid and shutdown commands, including setup rejection, commit rejection/panic
+and successful commits. It predicts logical visibility and capacity, then
 observes actual invocation outputs and MemoryStore checkpoints after every command,
 including absence of writes for unpublished sessions. It models sequential host
 composition; it does not prove external transport rollback or crash durability.
 
 This is a Rust host composition transaction, not full upstream factory parity.
-Durable create/resume, the optional final publication commit hook, caller-selected
-parent ownership and paired lifecycle events remain missing. Configured CLI
-commands still use shared adapters. A general plugin framework, broader agent/session
+Durable create/resume, caller-selected parent ownership and paired lifecycle
+events remain missing. Direct setup-scope disposal is not yet coupled to host
+publication/admission and accepted-run draining. Configured CLI commands still
+use shared adapters. A general plugin framework, broader agent/session
 recomposition, programmatic-tool modes and transport/disconnect interleavings
 remain acceptance work. Generic provider adapters and custom host effects still
 own any work they start outside the joined filesystem and MCP adapters.

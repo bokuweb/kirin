@@ -7,6 +7,9 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+#[path = "support/preparation_commit.rs"]
+mod preparation_commit;
+
 async fn deadline<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::time::timeout(std::time::Duration::from_secs(5), future)
         .await
@@ -263,15 +266,24 @@ async fn final_handle_drop_cleans_up_and_stale_handles_cannot_remove_replacement
 
 #[tokio::test]
 async fn prepared_adapters_cannot_cross_preparation_boundaries_in_the_same_host() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let host = runtime(2);
+    let calls = Arc::new(AtomicUsize::new(0));
     let (send, receive) = tokio::sync::oneshot::channel();
     let first = host
-        .try_prepare_session("one".into(), move |setup| async move {
-            let prepared =
-                setup.try_adapters(Arc::new(Answer), Arc::new(McpTools::default()), None)?;
-            assert!(send.send(prepared).is_ok());
-            setup.cancellation().cancelled().await;
-            Err(Error::Cancelled)
+        .try_prepare_session("one".into(), {
+            let calls = calls.clone();
+            move |setup| async move {
+                let prepared = setup
+                    .try_adapters(Arc::new(Answer), Arc::new(McpTools::default()), None)?
+                    .try_with_commit(move || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    })?;
+                assert!(send.send(prepared).is_ok());
+                setup.cancellation().cancelled().await;
+                Err(Error::Cancelled)
+            }
         })
         .unwrap();
     let prepared = receive.await.unwrap();
@@ -282,6 +294,7 @@ async fn prepared_adapters_cannot_cross_preparation_boundaries_in_the_same_host(
     second.dispose().await.unwrap();
     first.dispose().await.unwrap();
     host.shutdown().await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(
         matches!(result, Err(Error::Integrity)),
         "foreign preparation published: {result:?}"
@@ -430,11 +443,13 @@ async fn publication_and_shutdown_races_always_join_exactly_one_cleanup() {
         let entered = Arc::new(Notify::new());
         let gate = Arc::new(tokio::sync::Barrier::new(2));
         let cleaned = Arc::new(AtomicUsize::new(0));
+        let commits = Arc::new(AtomicUsize::new(0));
         let preparation = host
             .try_prepare_session("one".into(), {
                 let entered = entered.clone();
                 let gate = gate.clone();
                 let cleaned = cleaned.clone();
+                let commits = commits.clone();
                 move |setup| async move {
                     setup
                         .scope()
@@ -449,7 +464,12 @@ async fn publication_and_shutdown_races_always_join_exactly_one_cleanup() {
                         .await?;
                     entered.notify_one();
                     gate.wait().await;
-                    setup.try_adapters(Arc::new(Answer), Arc::new(McpTools::default()), None)
+                    setup
+                        .try_adapters(Arc::new(Answer), Arc::new(McpTools::default()), None)?
+                        .try_with_commit(move || {
+                            commits.fetch_add(1, Ordering::SeqCst);
+                            Ok(())
+                        })
                 }
             })
             .unwrap();
@@ -465,6 +485,10 @@ async fn publication_and_shutdown_races_always_join_exactly_one_cleanup() {
         assert!(ready.is_ok() || matches!(ready, Err(Error::Cancelled)));
         shutdown.await.unwrap().unwrap();
         preparation.dispose().await.unwrap();
+        assert!(commits.load(Ordering::SeqCst) <= 1);
+        if ready.is_ok() {
+            assert_eq!(commits.load(Ordering::SeqCst), 1);
+        }
         assert_eq!(cleaned.load(Ordering::SeqCst), 1);
         assert!(matches!(
             host.invoke(input("one"), CancellationToken::new()).await,

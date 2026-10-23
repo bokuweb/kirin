@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
 enum Command {
-    Start(usize, bool),
+    Start(usize, u8),
     Complete(usize),
     Dispose(usize),
     Stale(usize),
@@ -14,7 +14,7 @@ enum Command {
 }
 fn command() -> impl Strategy<Value = Command> {
     prop_oneof![
-        6 => (0usize..3, any::<bool>()).prop_map(|(s, fail)| Command::Start(s, fail)),
+        6 => (0usize..3, 0u8..5).prop_map(|(s, mode)| Command::Start(s, mode)),
         5 => (0usize..3).prop_map(Command::Complete),
         3 => (0usize..3).prop_map(Command::Dispose),
         2 => (0usize..64).prop_map(Command::Stale),
@@ -40,7 +40,7 @@ impl ModelState {
     // constructors, adapters, synchronization or persistence implementation.
     fn apply(&mut self, command: &Command, step: usize) -> &'static str {
         match *command {
-            Command::Start(session, fail) => {
+            Command::Start(session, mode) => {
                 if self.closed {
                     "cancelled"
                 } else if self.live[session].is_some() {
@@ -51,7 +51,7 @@ impl ModelState {
                     self.live[session] = Some(Binding {
                         id: step,
                         published: false,
-                        fail,
+                        fail: matches!(mode, 1..=3),
                     });
                     self.receipts.insert(step, session);
                     "accepted"
@@ -137,7 +137,7 @@ proptest! {
             for (step, command) in commands.iter().enumerate() {
                 let expected = model.apply(command, step);
                 let actual = match *command {
-                    Command::Start(session, fail) => {
+                    Command::Start(session, mode) => {
                         let release = Arc::new(Notify::new());
                         let result = host.try_prepare_session(format!("s{session}"), {
                             let release = release.clone();
@@ -147,8 +147,14 @@ proptest! {
                                     _ = setup.cancellation().cancelled() => return Err(Error::Cancelled),
                                     _ = release.notified() => {},
                                 }
-                                if fail { return Err(Error::Adapter("rejected setup".into())); }
-                                setup.try_adapters(Arc::new(Tagged(step)), Arc::new(McpTools::default()), None)
+                                if mode == 1 { return Err(Error::Adapter("rejected setup".into())); }
+                                let prepared = setup.try_adapters(Arc::new(Tagged(step)), Arc::new(McpTools::default()), None)?;
+                                if mode == 0 { return Ok(prepared); }
+                                prepared.try_with_commit(move || match mode {
+                                    2 => Err(Error::Adapter("rejected commit".into())),
+                                    3 => panic!("commit panic"),
+                                    _ => Ok(()),
+                                })
                             }
                         });
                         match result {

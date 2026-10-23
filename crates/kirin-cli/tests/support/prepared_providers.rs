@@ -99,18 +99,19 @@ async fn prepared_skills_and_mcp_resources_are_isolated_and_automatically_dispos
             .try_prepare_session(session.into(), {
                 let model = model.clone();
                 move |setup| async move {
+                    let scope = setup.scope().clone();
                     setup
-                        .scope()
-                        .register_skill_provider("shared", Arc::new(Provider(body)))?;
-                    setup
-                        .scope()
-                        .register_resource("docs", Arc::new(Provider(body)))?;
-                    assert!(send.send(setup.scope().clone()).is_ok());
-                    setup.try_adapters(
-                        model,
-                        Arc::new(setup.scope().resources()?),
-                        Some(Arc::new(setup.scope().skills())),
-                    )
+                        .try_adapters(
+                            model,
+                            Arc::new(setup.scope().resources()?),
+                            Some(Arc::new(setup.scope().skills())),
+                        )?
+                        .try_with_commit(move || {
+                            scope.register_skill_provider("shared", Arc::new(Provider(body)))?;
+                            scope.register_resource("docs", Arc::new(Provider(body)))?;
+                            assert!(send.send(scope).is_ok());
+                            Ok(())
+                        })
                 }
             })
             .unwrap();
