@@ -21,7 +21,7 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Inspect and explicitly approve local managed skill packages.
+    /// Acquire, inspect and explicitly approve managed skill packages.
     Skills {
         #[command(subcommand)]
         command: skills::SkillsCommand,

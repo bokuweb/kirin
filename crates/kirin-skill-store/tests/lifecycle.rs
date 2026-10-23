@@ -453,3 +453,55 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn source_revision_is_checked_bound_to_approval_and_persisted() {
+    let old = package(1, "publisher/research");
+    let pinned =
+        SkillPackage::try_new_at_revision(old.source().clone(), old.files().clone(), "abc123")
+            .unwrap();
+    assert_eq!(pinned.revision(), Some("abc123"));
+    assert_ne!(pinned.digest(), old.digest());
+    assert!(ReviewedPackage::try_new(pinned.clone(), &old.digest()).is_err());
+    let encoded = serde_json::to_value(&pinned).unwrap();
+    assert_eq!(encoded["version"], 2);
+    assert_eq!(
+        serde_json::from_value::<SkillPackage>(encoded.clone())
+            .unwrap()
+            .digest(),
+        pinned.digest()
+    );
+    for revision in ["", " ", "x/y", "x\nx", &"x".repeat(129)] {
+        assert!(
+            SkillPackage::try_new_at_revision(old.source().clone(), old.files().clone(), revision)
+                .is_err()
+        );
+    }
+    for (version, revision) in [
+        (1, serde_json::json!("abc")),
+        (2, serde_json::Value::Null),
+        (3, serde_json::json!("abc")),
+    ] {
+        let mut invalid = encoded.clone();
+        invalid["version"] = serde_json::json!(version);
+        invalid["revision"] = revision;
+        assert!(serde_json::from_value::<SkillPackage>(invalid).is_err());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = SkillStore::try_new(dir.path()).unwrap();
+    store.install(&reviewed(old), 0).unwrap();
+    store.install(&reviewed(pinned.clone()), 1).unwrap();
+    let reopened = SkillStore::try_open(dir.path()).unwrap();
+    assert_eq!(
+        reopened.snapshot().unwrap().packages()["research"].digest(),
+        pinned.digest()
+    );
+    let persisted = SkillPackage::read_json(
+        dir.path()
+            .join("objects")
+            .join(pinned.digest())
+            .join("package.json"),
+    )
+    .unwrap();
+    assert_eq!(persisted.revision(), Some("abc123"));
+}

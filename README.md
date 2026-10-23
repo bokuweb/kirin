@@ -768,7 +768,7 @@ modified bodies cannot load under its older digest. `--watch-skills` retains nat
 watchers for the current project and ranked sources; each watcher has the binding
 limits below.
 
-### Managed local packages
+### Managed skill packages
 
 The offline `skills` commands need no model credentials. Package an existing
 skill directory, inspect its origin and content digest, then install the exact
@@ -817,8 +817,50 @@ without deleting retained versions; garbage collection is not implemented.
 
 The managed directory and its parents must be locally trusted. Link checks detect
 unexpected filesystem entries; they are not an OS sandbox against concurrent
-malicious filesystem replacement. Remote registry acquisition, publisher trust
+malicious filesystem replacement. Remote catalog search, publisher trust
 policies and automatic scanning remain separate adapters to implement.
+
+### GitHub skill acquisition
+
+Fetch a repository directory at a full lowercase commit SHA, then use the same
+inspection and explicit digest approval workflow as local packages:
+
+```sh
+kirin skills fetch --repository owner/repository --path skills/research \
+  --commit <40-character-commit-sha> > research.json
+kirin skills inspect --bundle research.json
+kirin skills install --store ./managed-skills --bundle research.json \
+  --approve-digest <digest-from-inspect> --expected-revision 0
+```
+
+Omit `--path` for a repository-root skill. Branch and tag names are rejected.
+`KIRIN_GITHUB_TOKEN` optionally supplies a GitHub API credential; it is sent only
+to the fixed HTTPS API origin. Redirects and response-provided download URLs are
+not followed. Acquisition has a 120-second total deadline and 20-second request
+deadlines, and the library accepts a cancellation token. No partial bundle is
+written to stdout or installed when acquisition fails. An explicit fetch retry is
+required after network errors or rate limits.
+
+The adapter requires a complete recursive Git tree, rejects links/submodules in
+the selected directory and its ancestors, checks file count/size limits before
+blob downloads, and verifies each raw blob against its Git object hash and declared
+size. Tree responses are limited to 8 MB and 20,000 entries; oversized repositories
+fail explicitly. Package limits and portable path rules still apply. All files
+come from the selected commit's tree; scripts and binary assets remain inert.
+
+The repository/path remains the stable update origin, while the immutable commit
+is stored separately in version-2 package metadata and included in its SHA-256
+approval digest. Version-1 offline bundles remain readable without changing their
+digests. Identical files at different commits require fresh approval and create a
+new installed version. `inspect` reports the source revision; the exact package
+metadata is retained in the immutable store object. Fetch a new commit from the
+same repository/path to update through the ordinary revision CAS workflow.
+
+Git object checks bind downloaded bytes to API metadata. They do not authenticate
+a publisher or make a malware verdict, and no source name automatically grants
+trust. Automatic scanning, signed provenance, remote catalog search, branch
+resolution, automatic update checks, other registries and automatic retries remain
+open. Acquired packages require the same host review as local packages.
 
 ### Activation and refresh
 

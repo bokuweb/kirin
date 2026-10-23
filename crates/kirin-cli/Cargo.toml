@@ -12,6 +12,7 @@ workspace = true
 kirin-core = { path = "../kirin-core" }
 kirin-store = { path = "../kirin-store" }
 kirin-skill-shell = { path = "../kirin-skill-shell" }
+kirin-skill-github = { path = "../kirin-skill-github" }
 kirin-skill-store = { path = "../kirin-skill-store" }
 kirin-skills = { path = "../kirin-skills" }
 kirin-mcp = { path = "../kirin-mcp" }

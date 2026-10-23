@@ -1,13 +1,26 @@
-//! Offline managed package operations, independent of runtime/provider config.
+//! Managed package acquisition/review, independent of runtime/provider config.
 use clap::Subcommand;
 use kirin_core::{Result, digest};
+use kirin_skill_github::{GitHubSkill, GitHubSource};
 use kirin_skill_store::{PackageSource, ReviewedPackage, SkillPackage, SkillStore};
 use serde_json::json;
 use std::{collections::BTreeMap, path::PathBuf};
 use tokio::io::AsyncWriteExt;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Subcommand)]
 pub(super) enum SkillsCommand {
+    /// Fetch an exact GitHub commit without installing or executing its contents.
+    /// Optional API credential: KIRIN_GITHUB_TOKEN environment variable.
+    Fetch {
+        #[arg(long)]
+        repository: String,
+        #[arg(long, default_value = "")]
+        path: String,
+        /// Full lowercase 40-character commit SHA; branch/tag names are rejected.
+        #[arg(long)]
+        commit: String,
+    },
     /// Write a validated byte-preserving directory bundle as JSON to stdout.
     Pack {
         #[arg(long)]
@@ -54,8 +67,29 @@ impl SkillsCommand {
     pub(super) async fn execute(self) -> Result<()> {
         // Pretty-printed byte arrays can exceed the bounded bundle reader even
         // when the raw package is valid. Keep the distributable encoding compact.
-        let compact = matches!(&self, Self::Pack { .. });
+        let compact = matches!(&self, Self::Pack { .. } | Self::Fetch { .. });
         let value = match self {
+            Self::Fetch {
+                repository,
+                path,
+                commit,
+            } => {
+                let address = GitHubSkill::try_new(repository, path, commit)?;
+                let token = match std::env::var("KIRIN_GITHUB_TOKEN") {
+                    Ok(token) => Some(token),
+                    Err(std::env::VarError::NotPresent) => None,
+                    Err(_) => {
+                        return Err(kirin_core::Error::Invalid("GitHub token encoding".into()));
+                    }
+                };
+                let source = GitHubSource::try_new(token.as_deref())?;
+                let package = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.fetch(&address, CancellationToken::new()) => result?,
+                };
+                serde_json::to_value(package)?
+            }
             Self::Pack {
                 directory,
                 provider,
@@ -73,7 +107,7 @@ impl SkillsCommand {
                         (path, json!({"bytes":bytes.len(), "sha256":digest(bytes)}))
                     })
                     .collect();
-                json!({"name":package.name(), "source":package.source(), "digest":package.digest(),
+                json!({"name":package.name(), "source":package.source(), "revision":package.revision(), "digest":package.digest(),
                     "skill": std::str::from_utf8(&package.files()["SKILL.md"]).map_err(|_|kirin_core::Error::Integrity)?, "files":files})
             }
             Self::Install {

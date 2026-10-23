@@ -210,9 +210,13 @@ async fn cancellation_drop_and_timeout_terminate_background_children() {
         let tail = if mode == "success" { "" } else { "wait" };
         let inner = source(
             dir.path(),
-            &format!("!`(sleep 0.5; touch sentinel) & echo $$ > started; {tail}`"),
+            &format!(
+                "!`(while [ ! -f release ]; do sleep 0.01; done; touch sentinel) & echo $$ > started; {tail}`"
+            ),
         );
-        let timeout = if mode == "timeout" { 100 } else { 3000 };
+        // Give a real shell time to start under workspace load. The child waits
+        // on a test-controlled gate, so it cannot finish before termination.
+        let timeout = if mode == "timeout" { 1000 } else { 10_000 };
         let adapter = InlineShellSource::try_new(inner, options(dir.path(), timeout)).unwrap();
         let skill = adapter.activate("research").unwrap();
         let cancel = CancellationToken::new();
@@ -224,6 +228,17 @@ async fn cancellation_drop_and_timeout_terminate_background_children() {
         if mode == "success" {
             future.await.unwrap();
             wait_for(&started).await;
+        } else if mode == "timeout" {
+            // Completion may win the filesystem polling race. Check the actual
+            // startup marker after completion rather than asserting poll order.
+            assert!(
+                future
+                    .await
+                    .unwrap()
+                    .as_str()
+                    .contains("timeout after 1000ms")
+            );
+            assert!(started.exists(), "timeout must exercise a started shell");
         } else {
             tokio::select! { result = &mut future => panic!("completed early: {result:?}"), _ = wait_for(&started) => {} }
             match mode {
@@ -232,16 +247,11 @@ async fn cancellation_drop_and_timeout_terminate_background_children() {
                     assert!(matches!(future.await, Err(Error::Cancelled)));
                 }
                 "drop" => drop(future),
-                "timeout" => assert!(
-                    future
-                        .await
-                        .unwrap()
-                        .as_str()
-                        .contains("timeout after 100ms")
-                ),
                 _ => unreachable!(),
             }
         }
+        // A surviving descendant can now create the sentinel immediately.
+        fs::write(dir.path().join("research/release"), b"release").unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         assert!(!dir.path().join("research/sentinel").exists(), "{mode}");
     }

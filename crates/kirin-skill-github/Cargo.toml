@@ -1,0 +1,26 @@
+[package]
+name = "kirin-skill-github"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kirin-core = { path = "../kirin-core" }
+kirin-skill-store = { path = "../kirin-skill-store" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1 = "0.10"
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+futures.workspace = true
+axum.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+kirin-skills = { path = "../kirin-skills" }

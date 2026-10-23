@@ -315,3 +315,34 @@ async fn executable_activates_managed_packages_through_the_runtime() {
             .contains("managed skill activated")
     );
 }
+
+#[test]
+fn remote_acquisition_command_requires_an_immutable_commit_and_inspects_revision() {
+    let help = invoke(&["skills", "fetch", "--help"]);
+    assert!(help.status.success(), "{:?}", help);
+    let rejected = invoke(&[
+        "skills",
+        "fetch",
+        "--repository",
+        "owner/repo",
+        "--path",
+        "skills/research",
+        "--commit",
+        "main",
+    ]);
+    assert!(!rejected.status.success());
+    assert!(rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("immutable commit"));
+    let old = document(1);
+    let pinned =
+        SkillPackage::try_new_at_revision(old.source().clone(), old.files().clone(), "abc123")
+            .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let bundle = root.path().join("package.json");
+    fs::write(&bundle, serde_json::to_vec(&pinned).unwrap()).unwrap();
+    let inspection = invoke(&["skills", "inspect", "--bundle", bundle.to_str().unwrap()]);
+    assert!(inspection.status.success(), "{:?}", inspection);
+    let value: Value = serde_json::from_slice(&inspection.stdout).unwrap();
+    assert_eq!(value["revision"], "abc123");
+    assert_eq!(value["digest"], pinned.digest());
+}

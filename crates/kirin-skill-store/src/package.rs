@@ -68,16 +68,51 @@ pub struct SkillPackage {
     files: BTreeMap<String, Vec<u8>>,
     name: String,
     digest: String,
+    revision: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PackageData {
     version: u8,
     source: PackageSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
     #[serde(deserialize_with = "crate::unique_map")]
     files: BTreeMap<String, Vec<u8>>,
 }
 impl SkillPackage {
+    /// Validate a portable package-relative path before acquisition or staging.
+    pub fn check_path(path: &str) -> Result<()> {
+        checked_path(path).map(|_| ())
+    }
+    /// Bind an opaque immutable source revision to the origin and exact bytes.
+    /// A revision label alone is not authenticated publisher identity.
+    pub fn try_new_at_revision(
+        source: PackageSource,
+        files: BTreeMap<String, Vec<u8>>,
+        revision: impl Into<String>,
+    ) -> Result<Self> {
+        let revision = revision.into();
+        if revision.is_empty()
+            || revision.len() > 128
+            || !revision
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        {
+            return Err(Error::Invalid("skill package source revision".into()));
+        }
+        let mut package = Self::try_new(source, files)?;
+        let mut encoded = b"kirin-skill-package-v2\0".to_vec();
+        encoded.extend_from_slice(package.digest.as_bytes());
+        encoded.extend_from_slice(&(revision.len() as u64).to_be_bytes());
+        encoded.extend_from_slice(revision.as_bytes());
+        package.digest = digest(encoded);
+        package.revision = Some(revision);
+        Ok(package)
+    }
+    pub fn revision(&self) -> Option<&str> {
+        self.revision.as_deref()
+    }
     pub fn try_new(source: PackageSource, files: BTreeMap<String, Vec<u8>>) -> Result<Self> {
         if files.is_empty()
             || files.len() > 128
@@ -146,6 +181,7 @@ impl SkillPackage {
             files,
             name,
             digest,
+            revision: None,
         })
     }
     pub fn read_json(path: impl AsRef<Path>) -> Result<Self> {
@@ -184,18 +220,22 @@ impl SkillPackage {
 impl TryFrom<PackageData> for SkillPackage {
     type Error = Error;
     fn try_from(value: PackageData) -> Result<Self> {
-        if value.version != 1 {
-            return Err(Error::Invalid("skill package format version".into()));
+        match (value.version, value.revision) {
+            (1, None) => Self::try_new(value.source, value.files),
+            (2, Some(revision)) => Self::try_new_at_revision(value.source, value.files, revision),
+            _ => Err(Error::Invalid(
+                "skill package format version/revision".into(),
+            )),
         }
-        Self::try_new(value.source, value.files)
     }
 }
 impl From<SkillPackage> for PackageData {
     fn from(value: SkillPackage) -> Self {
         Self {
-            version: 1,
+            version: if value.revision.is_some() { 2 } else { 1 },
             source: value.source,
             files: value.files,
+            revision: value.revision,
         }
     }
 }
