@@ -1327,8 +1327,7 @@ previous snapshot or returned `Arc` retains its selected values after removal.
 Removal joins an immediately released value's destructor, not callers still
 retaining that value. Destructors run outside registry/owner locks; a destructor
 panic records cleanup failure while older registrations continue to close. These
-are trusted host composition APIs, not model-selected registry access. Snapshots
-are stable observations rather than JavaScript live iterators.
+are trusted host composition APIs. Snapshots retain a stable observation.
 
 `ScopedRuntime::try_anonymous_registry::<T>(capacity)` creates a checked registry
 for contributions that accumulate instead of shadowing. Use
@@ -1338,6 +1337,19 @@ for contributions that accumulate instead of shadowing. Use
 the common `revision()`. Values follow global, farthest-to-nearest ancestor, then
 exact-layer insertion order. The same 1–256 total capacity, owner budget,
 foreign-runtime rejection, recursive cleanup and retained-snapshot rules apply.
+
+For live reads of a single exact layer, use `view.local_entries()?` on a named
+registry or `view.local_values()?` on an anonymous registry. Both return `None`
+when that layer is absent, without allocating it or changing the shared epoch.
+A returned cursor exposes `try_next()`: named entries yield `(String, Arc<T>)`
+and anonymous entries yield `Arc<T>`. It sees additions and skips removals before
+each next read, in insertion order. Removing and reinserting a name appends a new
+entry. Draining the layer or reaching the end permanently exhausts the cursor;
+later registrations require a fresh cursor. Multiple owners sharing a layer keep
+its generation alive until their last contribution is removed. Cursors retain
+the registry, while owner closure still removes its entries. Each read releases
+its locks before returning. Routing changes leave the selected exact layer
+unchanged; use `snapshot()` for an inherited view.
 
 `RuntimeScope::try_effect` admits asynchronous setup and owns its collected cleanup
 callbacks. It requires a current Tokio executor and spends one owner slot until

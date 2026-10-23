@@ -10,6 +10,8 @@ enum Command {
     Replace(usize),
     Rebind(usize),
     Capture(usize, usize),
+    OpenCursor(usize, usize),
+    NextCursor(usize),
 }
 fn command() -> impl Strategy<Value = Command> {
     prop_oneof![
@@ -20,6 +22,8 @@ fn command() -> impl Strategy<Value = Command> {
         2 => (0..4usize).prop_map(Command::Replace),
         2 => (0..4usize).prop_map(Command::Rebind),
         2 => (0..4usize, 0..4usize).prop_map(|(node, slot)| Command::Capture(node, slot)),
+        2 => (0..4usize, 0..4usize).prop_map(|(node, slot)| Command::OpenCursor(node, slot)),
+        3 => (0..4usize).prop_map(Command::NextCursor),
     ]
 }
 #[derive(Debug)]
@@ -64,6 +68,13 @@ struct Retained {
     values: Vec<usize>,
     epoch: u64,
 }
+struct LiveCursor {
+    cursor: ScopedAnonymousCursor<usize>,
+    node: usize,
+    seen: Vec<usize>,
+    detached: bool,
+    done: bool,
+}
 
 // Flat contributions with command-index identity predict observations; no
 // production storage, IDs, topology helpers or admission logic is reused.
@@ -86,6 +97,7 @@ fn history(capacity: usize, budget: usize, commands: Vec<Command>) {
         let mut handles: [Option<ScopeRegistration>; 8] = std::array::from_fn(|_| None);
         let mut handle_steps = [None; 8];
         let mut retained: [Option<Retained>; 4] = std::array::from_fn(|_| None);
+        let mut cursors: [Option<LiveCursor>; 4] = std::array::from_fn(|_| None);
         for (step, command) in commands.iter().enumerate() {
             let context = format!("step={step}, command={command:?}, live={live:?}, closed={closed:?}, parent={parent}");
             match *command {
@@ -130,6 +142,22 @@ fn history(capacity: usize, budget: usize, commands: Vec<Command>) {
                 Command::Capture(node, slot) => retained[slot] = Some(Retained {
                     snapshot: views[node].snapshot().unwrap(), values: expected(&live, node, parent), epoch,
                 }),
+                Command::OpenCursor(node, slot) => {
+                    let cursor = views[node].local_values().unwrap();
+                    assert_eq!(cursor.is_some(), live.iter().any(|r| r.node == node), "{context}");
+                    cursors[slot] = cursor.map(|cursor| LiveCursor { cursor, node, seen: vec![], detached: false, done: false });
+                }
+                Command::NextCursor(slot) => {
+                    if let Some(cursor) = &mut cursors[slot] {
+                        let next = live.iter().find(|r| !cursor.detached && !cursor.done && r.node == cursor.node && !cursor.seen.contains(&r.step));
+                        assert_eq!(cursor.cursor.try_next().unwrap().map(|value| *value), next.map(|r| r.value), "{context}");
+                        if let Some(record) = next { cursor.seen.push(record.step); }
+                        else { cursor.done = true; }
+                    }
+                }
+            }
+            for cursor in cursors.iter_mut().flatten() {
+                if !live.iter().any(|r| r.node == cursor.node) { cursor.detached = true; }
             }
             assert_eq!(runtime.topology().revision().unwrap(), epoch, "{context}");
             for (node, view) in views.iter().enumerate() {
@@ -146,6 +174,7 @@ fn history(capacity: usize, budget: usize, commands: Vec<Command>) {
             }
         }
         for owner in &owners { owner.dispose().await.unwrap(); }
+        for cursor in cursors.iter_mut().flatten() { assert!(cursor.cursor.try_next().unwrap().is_none()); }
         for view in views { assert!(view.snapshot().unwrap().is_empty()); }
     });
 }

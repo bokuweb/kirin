@@ -16,8 +16,8 @@ use std::{
 };
 use tokio::sync::watch;
 pub use values::{
-    ScopedAnonymousRegistry, ScopedAnonymousSnapshot, ScopedAnonymousView, ScopedRegistry,
-    ScopedValueSnapshot, ScopedValueView,
+    ScopedAnonymousCursor, ScopedAnonymousRegistry, ScopedAnonymousSnapshot, ScopedAnonymousView,
+    ScopedRegistry, ScopedValueCursor, ScopedValueSnapshot, ScopedValueView,
 };
 
 /// Shared routing and registries. Owners created here have independent lifetimes,

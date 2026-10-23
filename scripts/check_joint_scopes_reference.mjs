@@ -214,7 +214,8 @@ for (const test of cases) {
 }
 const { checkScopeEffects } = await import('./scope_effect_cases.mjs');
 const effectCases = await checkScopeEffects(Context, createScope);
-const { checkScopedValues, checkAnonymousValues } = await import('./scoped_value_cases.mjs');
+const { checkScopedValues, checkAnonymousValues, checkLiveValues } = await import('./scoped_value_cases.mjs');
 const valueCases = await checkScopedValues(Context, namespace('@deepseek-ai/dsh-scope'));
 const anonymousCases = await checkAnonymousValues(Context, namespace('@deepseek-ai/dsh-scope'));
-console.log(`${cases.length} shared joint skills/resource histories, ${effectCases} async effect histories, ${valueCases} named registry histories, ${anonymousCases} anonymous registry histories and actual Cordis flat/nested disposal-join probes passed against ${Object.keys(manifest.sha256).length} actual hash-pinned TS modules and real Node builtins`);
+const liveCases = checkLiveValues(namespace('@deepseek-ai/dsh-scope'));
+console.log(`${cases.length} shared joint skills/resource histories, ${effectCases} async effect histories, ${valueCases} named registry histories, ${anonymousCases} anonymous registry histories, ${liveCases} live iteration histories and actual Cordis flat/nested disposal-join probes passed against ${Object.keys(manifest.sha256).length} actual hash-pinned TS modules and real Node builtins`);

@@ -10,6 +10,8 @@ enum Command {
     Replace(usize),
     Rebind(usize),
     Capture(usize, usize),
+    OpenCursor(usize, usize),
+    NextCursor(usize),
 }
 fn command() -> impl Strategy<Value = Command> {
     prop_oneof![
@@ -21,6 +23,8 @@ fn command() -> impl Strategy<Value = Command> {
         2 => (0..4usize).prop_map(Command::Replace),
         2 => (0..4usize).prop_map(Command::Rebind),
         2 => (0..4usize, 0..4usize).prop_map(|(node, slot)| Command::Capture(node, slot)),
+        2 => (0..4usize, 0..4usize).prop_map(|(node, slot)| Command::OpenCursor(node, slot)),
+        3 => (0..4usize).prop_map(Command::NextCursor),
     ]
 }
 #[derive(Clone, Debug)]
@@ -67,6 +71,13 @@ struct Retained {
     values: Vec<(String, usize)>,
     revision: u64,
 }
+struct LiveCursor {
+    cursor: ScopedValueCursor<usize>,
+    node: usize,
+    seen: Vec<usize>,
+    detached: bool,
+    done: bool,
+}
 fn outcome<T>(result: &kirin_core::Result<T>) -> Outcome {
     match result {
         Ok(_) => Outcome::Ok,
@@ -97,6 +108,7 @@ fn history(registry_capacity: usize, owner_capacity: usize, commands: Vec<Comman
         let mut capabilities: [Option<ScopeRegistration>; 8] = std::array::from_fn(|_| None);
         let mut model_capabilities = [None::<usize>; 8];
         let mut retained: [Option<Retained>; 4] = std::array::from_fn(|_| None);
+        let mut cursors: [Option<LiveCursor>; 4] = std::array::from_fn(|_| None);
         for (step, command) in commands.iter().enumerate() {
             let context = format!("step={step}, command={command:?}, closed={closed:?}, live={records:?}, parent={parent}");
             match *command {
@@ -148,6 +160,25 @@ fn history(registry_capacity: usize, owner_capacity: usize, commands: Vec<Comman
                         revision: epoch,
                     });
                 }
+                Command::OpenCursor(node, slot) => {
+                    let cursor = views[node].local_entries().unwrap();
+                    assert_eq!(cursor.is_some(), records.iter().any(|r| r.node == node), "{context}");
+                    cursors[slot] = cursor.map(|cursor| LiveCursor { cursor, node, seen: vec![], detached: false, done: false });
+                }
+                Command::NextCursor(slot) => {
+                    if let Some(cursor) = &mut cursors[slot] {
+                        let next = records.iter().find(|r| !cursor.detached && !cursor.done && r.node == cursor.node && !cursor.seen.contains(&r.id));
+                        let wanted = next.map(|r| (format!("name{}", r.name), r.id));
+                        assert_eq!(cursor.cursor.try_next().unwrap().map(|(name, value)| (name, *value)), wanted, "{context}");
+                        if let Some(record) = next { cursor.seen.push(record.id); }
+                        else { cursor.done = true; }
+                    }
+                }
+            }
+            // A layer draining detaches every existing cursor, even if another
+            // contribution is inserted before that cursor's next operation.
+            for cursor in cursors.iter_mut().flatten() {
+                if !records.iter().any(|r| r.node == cursor.node) { cursor.detached = true; }
             }
             assert_eq!(runtime.topology().revision().unwrap(), epoch, "{context}");
             for (node, view) in views.iter().enumerate() {
@@ -167,6 +198,7 @@ fn history(registry_capacity: usize, owner_capacity: usize, commands: Vec<Comman
             }
         }
         for owner in &owners { owner.dispose().await.unwrap(); }
+        for cursor in cursors.iter_mut().flatten() { assert!(cursor.cursor.try_next().unwrap().is_none()); }
         for view in views { assert!(view.snapshot().unwrap().is_empty()); }
     });
 }

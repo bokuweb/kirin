@@ -1,6 +1,34 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
+// Exercise native iterators from the actual pinned entry-table implementations,
+// not a JavaScript translation of the Rust cursor or an emulated registry.
+export function checkLiveValues(scope) {
+  const cases = JSON.parse(readFileSync(new URL('../crates/kirin-runtime/tests/fixtures/deepseek_live_values.json', import.meta.url), 'utf8'));
+  for (const named of [true, false]) {
+    for (const test of cases) {
+      const entries = named ? new scope.NamedEntries(name => new Error(`duplicate: ${name}`)) : new scope.AnonymousEntries();
+      const handles = new Map(), cursors = new Map();
+      for (const [step, command] of test.commands.entries()) {
+        const label = `${named ? 'named' : 'anonymous'} ${test.name}, step ${step}`;
+        switch (command.op) {
+          case 'insert': handles.set(command.id, named ? entries.insert(command.name, command.value) : entries.append(command.value)); break;
+          case 'dispose': handles.get(command.id)(); break;
+          case 'open': cursors.set(command.id, named ? entries.entries() : entries.values()); break;
+          case 'next': {
+            const actual = cursors.get(command.id).next();
+            assert.equal(actual.done, command.expected === null, label);
+            if (!actual.done) assert.deepEqual(actual.value, named ? command.expected : command.expected[1], label);
+            break;
+          }
+          default: throw new Error(`unknown live fixture operation ${command.op}`);
+        }
+      }
+    }
+  }
+  return cases.length * 2;
+}
+
 // The registry, entry table, ownership and parent binding are real pinned
 // exports. Only the strings contributed by the host are fixture data.
 export async function checkScopedValues(Context, scope) {

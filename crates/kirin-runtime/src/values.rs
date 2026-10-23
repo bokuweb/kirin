@@ -12,11 +12,17 @@ struct Stored<K, T: ?Sized> {
     name: K,
     value: Arc<T>,
 }
+struct Layer<K, T: ?Sized> {
+    // The first publication identifies this nonempty generation even when its
+    // first entry is removed. A later drained/recreated layer gets a new ID.
+    generation: u64,
+    entries: Vec<Stored<K, T>>,
+}
 struct Registry<K, T: ?Sized> {
     identity: Arc<()>,
     topology: ScopeTopology,
     capacity: usize,
-    layers: RwLock<BTreeMap<ScopePath, Vec<Stored<K, T>>>>,
+    layers: RwLock<BTreeMap<ScopePath, Layer<K, T>>>,
 }
 
 /// An insertion-ordered typed host registry. Values may be trait objects.
@@ -90,7 +96,12 @@ impl<K: Eq + Send + Sync + 'static, T: ?Sized + Send + Sync + 'static> Registry<
         let path = ScopePath::try_new(owner.layer().path().to_vec())?;
         let mut topology = self.topology.write()?;
         let mut layers = self.layers.write().map_err(|_| Error::Integrity)?;
-        if layers.values().map(Vec::len).sum::<usize>() == self.capacity {
+        if layers
+            .values()
+            .map(|layer| layer.entries.len())
+            .sum::<usize>()
+            == self.capacity
+        {
             return Err(Error::Invalid(
                 "scoped value registry capacity exceeded".into(),
             ));
@@ -98,14 +109,18 @@ impl<K: Eq + Send + Sync + 'static, T: ?Sized + Send + Sync + 'static> Registry<
         if unique
             && layers
                 .get(&path)
-                .is_some_and(|layer| layer.iter().any(|s| s.name == name))
+                .is_some_and(|layer| layer.entries.iter().any(|s| s.name == name))
         {
             return Err(Error::Invalid("duplicate scoped value name".into()));
         }
         let id = topology.advance()?;
         layers
             .entry(path.clone())
-            .or_default()
+            .or_insert_with(|| Layer {
+                generation: id,
+                entries: Vec::new(),
+            })
+            .entries
             .push(Stored { id, name, value });
         Ok(Box::new(Removal {
             registry: Arc::downgrade(self),
@@ -158,6 +173,15 @@ impl<T: ?Sized> Clone for ScopedValueView<T> {
     }
 }
 impl<T: ?Sized + Send + Sync + 'static> ScopedValueView<T> {
+    /// Iterate the current nonempty exact layer, excluding inherited values.
+    /// An absent layer returns None without allocating or publishing a change.
+    pub fn local_entries(&self) -> Result<Option<ScopedValueCursor<T>>> {
+        Ok(self
+            .registry
+            .inner
+            .cursor(&self.path)?
+            .map(ScopedValueCursor))
+    }
     /// Capture values and their common MCP/skills/routing publication epoch
     /// atomically. Reads do not allocate a layer or advance that epoch.
     pub fn snapshot(&self) -> Result<ScopedValueSnapshot<T>> {
@@ -172,7 +196,7 @@ impl<T: ?Sized + Send + Sync + 'static> ScopedValueView<T> {
         let mut positions = BTreeMap::new();
         for path in topology.chain(&self.path).into_iter().rev() {
             if let Some(layer) = layers.get(&path) {
-                for stored in layer {
+                for stored in &layer.entries {
                     if let Some(&index) = positions.get(&stored.name) {
                         entries[index] = (stored.name.clone(), stored.value.clone());
                     } else {
@@ -199,7 +223,7 @@ impl<T: ?Sized + Send + Sync + 'static> ScopedValueView<T> {
         for path in topology.chain(&self.path) {
             if let Some(stored) = layers
                 .get(&path)
-                .and_then(|layer| layer.iter().find(|s| s.name == name))
+                .and_then(|layer| layer.entries.iter().find(|s| s.name == name))
             {
                 return Ok(Some(stored.value.clone()));
             }
@@ -277,6 +301,15 @@ impl<T: ?Sized> Clone for ScopedAnonymousView<T> {
     }
 }
 impl<T: ?Sized + Send + Sync + 'static> ScopedAnonymousView<T> {
+    /// Iterate the current nonempty exact layer, excluding inherited values.
+    /// An absent layer returns None without allocating or publishing a change.
+    pub fn local_values(&self) -> Result<Option<ScopedAnonymousCursor<T>>> {
+        Ok(self
+            .registry
+            .inner
+            .cursor(&self.path)?
+            .map(ScopedAnonymousCursor))
+    }
     /// Capture global, farthest-to-nearest ancestor, then exact contributions
     /// in insertion order. Equal values are preserved. No layer is allocated.
     pub fn snapshot(&self) -> Result<ScopedAnonymousSnapshot<T>> {
@@ -290,13 +323,79 @@ impl<T: ?Sized + Send + Sync + 'static> ScopedAnonymousView<T> {
         let mut values = Vec::new();
         for path in topology.chain(&self.path).into_iter().rev() {
             if let Some(layer) = layers.get(&path) {
-                values.extend(layer.iter().map(|stored| stored.value.clone()));
+                values.extend(layer.entries.iter().map(|stored| stored.value.clone()));
             }
         }
         Ok(ScopedAnonymousSnapshot {
             revision: topology.revision(),
             values,
         })
+    }
+}
+
+/// A fallible live cursor over one nonempty named layer generation. Appends and
+/// removals before the next read are observed in insertion order. Draining the
+/// layer or reaching the end permanently exhausts it, even after re-insertion.
+/// It retains neither the owner nor unvisited values; yielded Arcs are retained
+/// by the caller. Routing changes do not change the selected exact layer.
+pub struct ScopedValueCursor<T: ?Sized>(Cursor<String, T>);
+impl<T: ?Sized + Send + Sync + 'static> ScopedValueCursor<T> {
+    pub fn try_next(&mut self) -> Result<Option<(String, Arc<T>)>> {
+        self.0.try_next()
+    }
+}
+
+/// A live cursor over one anonymous layer generation. Equal values remain
+/// independent entries. It has the same lifetime and exhaustion contract as
+/// `ScopedValueCursor` and never traverses inherited layers.
+pub struct ScopedAnonymousCursor<T: ?Sized>(Cursor<(), T>);
+impl<T: ?Sized + Send + Sync + 'static> ScopedAnonymousCursor<T> {
+    pub fn try_next(&mut self) -> Result<Option<Arc<T>>> {
+        Ok(self.0.try_next()?.map(|(_, value)| value))
+    }
+}
+
+struct Cursor<K, T: ?Sized> {
+    registry: Arc<Registry<K, T>>,
+    path: ScopePath,
+    generation: u64,
+    after: u64,
+    exhausted: bool,
+}
+impl<K: Eq + Send + Sync + 'static, T: ?Sized + Send + Sync + 'static> Registry<K, T> {
+    fn cursor(self: &Arc<Self>, path: &ScopePath) -> Result<Option<Cursor<K, T>>> {
+        let _topology = self.topology.read()?;
+        let layers = self.layers.read().map_err(|_| Error::Integrity)?;
+        Ok(layers.get(path).map(|layer| Cursor {
+            registry: self.clone(),
+            path: path.clone(),
+            generation: layer.generation,
+            after: 0,
+            exhausted: false,
+        }))
+    }
+}
+impl<K: Clone, T: ?Sized> Cursor<K, T> {
+    fn try_next(&mut self) -> Result<Option<(K, Arc<T>)>> {
+        if self.exhausted {
+            return Ok(None);
+        }
+        let _topology = self.registry.topology.read()?;
+        let layers = self.registry.layers.read().map_err(|_| Error::Integrity)?;
+        let next = layers
+            .get(&self.path)
+            .filter(|layer| layer.generation == self.generation)
+            .and_then(|layer| layer.entries.iter().find(|stored| stored.id > self.after));
+        match next {
+            Some(stored) => {
+                self.after = stored.id;
+                Ok(Some((stored.name.clone(), stored.value.clone())))
+            }
+            None => {
+                self.exhausted = true;
+                Ok(None)
+            }
+        }
     }
 }
 
@@ -325,14 +424,14 @@ impl<K: Send + Sync + 'static, T: ?Sized + Send + Sync + 'static> ValueRemoval f
             let mut layers = registry.layers.write().map_err(|_| Error::Integrity)?;
             let Some(index) = layers
                 .get(&self.path)
-                .and_then(|layer| layer.iter().position(|s| s.id == self.id))
+                .and_then(|layer| layer.entries.iter().position(|s| s.id == self.id))
             else {
                 return Ok(false);
             };
             topology.advance()?;
             let layer = layers.get_mut(&self.path).expect("selected layer");
-            let removed = layer.remove(index);
-            if layer.is_empty() {
+            let removed = layer.entries.remove(index);
+            if layer.entries.is_empty() {
                 layers.remove(&self.path);
             }
             removed

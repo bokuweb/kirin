@@ -1,0 +1,50 @@
+[
+  {
+    "name": "live insertion, skipped deletion and reinsertion, permanent exhaustion",
+    "commands": [
+      {"op":"insert","id":"a","name":"a","value":1},
+      {"op":"insert","id":"b","name":"b","value":2},
+      {"op":"open","id":"cursor"},
+      {"op":"next","id":"cursor","expected":["a",1]},
+      {"op":"dispose","id":"b"},
+      {"op":"insert","id":"c","name":"c","value":3},
+      {"op":"next","id":"cursor","expected":["c",3]},
+      {"op":"insert","id":"b2","name":"b","value":4},
+      {"op":"dispose","id":"a"},
+      {"op":"insert","id":"a2","name":"a","value":5},
+      {"op":"next","id":"cursor","expected":["b",4]},
+      {"op":"next","id":"cursor","expected":["a",5]},
+      {"op":"next","id":"cursor","expected":null},
+      {"op":"insert","id":"d","name":"d","value":6},
+      {"op":"next","id":"cursor","expected":null},
+      {"op":"open","id":"other"},
+      {"op":"next","id":"other","expected":["c",3]},
+      {"op":"next","id":"other","expected":["b",4]},
+      {"op":"next","id":"other","expected":["a",5]},
+      {"op":"next","id":"other","expected":["d",6]},
+      {"op":"next","id":"other","expected":null}
+    ]
+  },
+  {
+    "name": "drain detaches old cursors before same-name replacement",
+    "commands": [
+      {"op":"insert","id":"first","name":"a","value":1},
+      {"op":"open","id":"unread"},
+      {"op":"open","id":"read"},
+      {"op":"next","id":"read","expected":["a",1]},
+      {"op":"dispose","id":"first"},
+      {"op":"insert","id":"second","name":"a","value":2},
+      {"op":"dispose","id":"first"},
+      {"op":"next","id":"unread","expected":null},
+      {"op":"next","id":"read","expected":null},
+      {"op":"open","id":"current"},
+      {"op":"next","id":"current","expected":["a",2]},
+      {"op":"dispose","id":"second"},
+      {"op":"insert","id":"third","name":"b","value":3},
+      {"op":"next","id":"current","expected":null},
+      {"op":"open","id":"new"},
+      {"op":"next","id":"new","expected":["b",3]},
+      {"op":"next","id":"new","expected":null}
+    ]
+  }
+]
