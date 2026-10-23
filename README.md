@@ -1236,6 +1236,7 @@ the final result. Custom sinks must avoid blocking the runtime.
 | Crate | Responsibility |
 | --- | --- |
 | `kirin-core` | Validated domain types, loop, policy, context, model/tool/store/skill/event traits |
+| `kirin-runtime` | Shared skills/resource topology and checked, bounded host registration owners |
 | `kirin-store` | Memory store and atomic file revisions, CAS, per-session process locks and bounded read-only checkpoint queries |
 | `kirin-model` | Chat Completions HTTP adapter and wire validation |
 | `kirin-mcp` | Official Rust MCP SDK transports, allowlist, namespacing and routing |
@@ -1260,6 +1261,22 @@ Checksums detect corruption; they do not authenticate data against a writer with
 access. Treat the state directory as private application data. Historical snapshots
 are available through `CheckpointStore::load_revision`; modifying the returned DTO
 does not modify stored history.
+
+For hosts composing scoped resources and skills, `ScopedRuntime::try_new` creates
+both registries with a shared topology. `try_scope` admits a checked `SkillLayer`
+and a registration budget of 1–256. Register providers through that `RuntimeScope`
+to attach their lifetime to the owner. Returned `ScopeRegistration` capabilities
+can dispose an exact registration or invalidate a skill provider; dropping a
+capability leaves the owner's registration active. Owner clones share lifetime.
+The final owner drop removes its registrations, and explicit `dispose().await`
+also joins concurrent registration/removal before reporting completion.
+
+Changing routing parents does not move ownership. Scope closure aborts stale skill
+loads, while accepted MCP requests retain their provider and can finish. It leaves
+other owners and ancestor visibility intact. The registry accessors are privileged
+host APIs: registrations made directly through them are outside scope ownership.
+Nested context ownership, arbitrary asynchronous cleanup effects and automatic CLI
+session integration remain separate work. See the [comparison ledger](docs/parity.md).
 
 ## Validation
 

@@ -1,0 +1,37 @@
+[
+  {
+    "name": "reparenting does not move context lifetime ownership",
+    "commands": [
+      {"op":"register","scope":0,"id":"global"},
+      {"op":"register","scope":1,"id":"first"},
+      {"op":"register","scope":2,"id":"second"},
+      {"op":"bind","scope":3,"parent":1,"via":"host"},
+      {"op":"bind","scope":4,"parent":3,"via":"host"},
+      {"op":"check","skills":["global","first","second","first","first"],"resources":["global","first","second","first","first"]},
+      {"op":"dispose_scope","scope":1},
+      {"op":"check","skills":["global","global","second","global","global"],"resources":["global","global","second","global","global"]},
+      {"op":"register","scope":3,"id":"child"},
+      {"op":"rebind","scope":3,"parent":2},
+      {"op":"dispose_skill","id":"first"},
+      {"op":"dispose_resource","id":"first"},
+      {"op":"check","skills":["global","global","second","child","child"],"resources":["global","global","second","child","child"]},
+      {"op":"dispose_scope","scope":3},
+      {"op":"dispose_scope","scope":3},
+      {"op":"register","scope":3,"id":"late","error":true},
+      {"op":"check","skills":["global","global","second","second","second"],"resources":["global","global","second","second","second"]},
+      {"op":"dispose_scope","scope":2},
+      {"op":"check","skills":["global","global","global","global","global"],"resources":["global","global","global","global","global"]}
+    ]
+  },
+  {
+    "name": "context owns registrations after returned disposer is forgotten",
+    "commands": [
+      {"op":"register","scope":1,"id":"first"},
+      {"op":"bind","scope":3,"parent":1,"via":"host"},
+      {"op":"forget_handles","id":"first"},
+      {"op":"check","skills":[null,"first",null,"first",null],"resources":[null,"first",null,"first",null]},
+      {"op":"dispose_scope","scope":1},
+      {"op":"check","skills":[null,null,null,null,null],"resources":[null,null,null,null,null]}
+    ]
+  }
+]

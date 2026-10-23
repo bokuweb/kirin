@@ -50,7 +50,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
-| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; host-bound scoped MCP resource registry | Layered profiles, dynamic plugin lifecycle, general scoped registries, configuration reload and credentials integration |
+| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins | Nested context/session ownership, arbitrary async plugin effects, layered profiles, general scoped registries, configuration reload and credentials integration |
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
 | Memory and observability | Checkpoint state and event sink | Memory providers, telemetry, observer hooks and debugging/export surfaces not yet audited |
 
@@ -598,15 +598,56 @@ registration, independent disposal, dropped capabilities and observations. Each
 step checks rejection types, common epochs, skill bodies, resource visibility and
 actual selected-provider execution through in-memory public adapters. A separate
 controlled async interleaving proves stale skills loading fails while an accepted
-resource request survives reparenting and registration disposal. This is bounded
-shared composition evidence; automatic Cordis fiber/session ownership, broader
-agent/session recomposition, programmatic-tool modes and transport/disconnect
-interleavings remain acceptance work.
+resource request survives reparenting and registration disposal.
+
+The [`kirin-runtime` host boundary](../crates/kirin-runtime/src/lib.rs) now provides
+checked `ScopedRuntime::try_new` and `try_scope` construction, shared routing and
+bounded registration ownership. A context owns its registrations even after its
+returned disposer capabilities are forgotten. Reparenting changes lookup ancestry
+without transferring lifetime ownership. Scope clones share ownership; explicit
+close or final drop removes exact registrations without closing shared registries.
+Old disposer/invalidation capabilities cannot remove a same-name replacement,
+including replacements in the same owner. Closing rejects new admissions and joins
+previously accepted registration/removal, rolling back a publication that loses
+the close race. Adapter calls, destructors and completion wakeups run outside the
+owner mutex. Explicit close awaits the same terminal result for every caller;
+cancelling a waiting caller cannot strand synchronous adapter cleanup.
+
+Two additional [shared ownership histories](../crates/kirin-runtime/tests/fixtures/deepseek_owned_scopes.json)
+run against both the Rust owner and actual pinned Cordis scopes through the joint
+executor. They check both adapters' visibility and execution after forgotten
+disposers, reparenting, repeated owner disposal and rejected late registration.
+An additional actual Cordis probe claims a raw disposer first, then confirms that
+two `Scope.dispose()` calls join its suspended teardown. Cordis invokes effect
+disposers in reverse order and joins their asynchronous work; the Rust owner here
+only owns synchronous registration cleanup. It does not implement general Cordis
+async effects. Its [controlled tests](../crates/kirin-runtime/tests/ownership.rs)
+verify reverse registration removal, reentrant provider destructors, concurrent
+close joins, a previously claimed individual removal, cancelled waiters, and
+separate skill-read versus accepted-resource-request lifetime behavior. The Rust
+skill read rejects stale results even if its provider ignores cancellation; the
+reference history checks the upstream provider lifecycle signal, not equivalence
+of uncooperative provider completion. Sixty-four barrier races exercise registration
+against close across both adapters.
+
+An [independent owner model](../crates/kirin-runtime/tests/support/ownership_state_machine.rs)
+checks 64 histories of 1–80 commands after every step through the public in-memory
+adapters. Commands mix registration, invalid names, duplicate and capacity
+rejection, exact disposal, invalidation, forgotten capabilities, close and owner
+replacement. The oracle tracks registration identities independently of production
+IDs and checks error variants, common epochs, skill catalogs/bodies, resource
+visibility and selected-provider execution. Its initial failure exposed an oracle
+error that conflated same-owner replacement registrations; the corrected model
+retains the shrunk seed, and a focused test covers that contract. This is bounded
+composition evidence. Nested context ownership, arbitrary async effects, automatic
+CLI/session ownership and broader agent/session recomposition, programmatic-tool
+modes and transport/disconnect interleavings remain acceptance work.
 
 ```sh
 node --experimental-vm-modules scripts/check_joint_scopes_reference.mjs \
   /path/to/upstream /path/to/typescript/lib/typescript.js
 cargo test -p kirin-skills --test shared_scopes
+cargo test -p kirin-runtime
 ```
 
 MCP transport configuration is admitted as a complete set before I/O. Validated

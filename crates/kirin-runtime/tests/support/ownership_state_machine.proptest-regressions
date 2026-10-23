@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b5bca0b28ba91b3d33028eb58b4bec9ec397c60c6fba63f988099522c054ba86 # shrinks to capacity = 1, sequence = [Register { node: 0, kind: 0, slot: 0, valid: false }, Dispose(0), Register { node: 1, kind: 1, slot: 2, valid: true }, Dispose(2), Register { node: 1, kind: 1, slot: 3, valid: true }, Dispose(2)]

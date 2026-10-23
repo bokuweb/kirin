@@ -79,7 +79,10 @@ const { Context } = namespace('@deepseek-ai/cordis');
 const { bindScopeParent, createScope } = namespace('@deepseek-ai/dsh-scope');
 const tools = namespace('@deepseek-ai/dsh-tools');
 
-const cases = JSON.parse(readFileSync(new URL('../crates/kirin-skills/tests/fixtures/deepseek_joint_scopes.json', import.meta.url), 'utf8'));
+const cases = [
+  ...JSON.parse(readFileSync(new URL('../crates/kirin-skills/tests/fixtures/deepseek_joint_scopes.json', import.meta.url), 'utf8')),
+  ...JSON.parse(readFileSync(new URL('../crates/kirin-runtime/tests/fixtures/deepseek_owned_scopes.json', import.meta.url), 'utf8')),
+];
 for (const test of cases) {
   const ctx = new Context();
   const keys = [undefined, {}, {}, {}, {}];
@@ -113,6 +116,8 @@ for (const test of cases) {
           }
           case 'dispose_skill': await registrations.get(command.id).disposeSkill(); break;
           case 'dispose_resource': await registrations.get(command.id).disposeResource(); break;
+          case 'dispose_scope': await scopes[command.scope].dispose(); break;
+          case 'forget_handles': registrations.delete(command.id); break;
           // `via` identifies the Kirin API used. Actual Cordis has one host binding.
           case 'bind': bindings.set(command.scope, bindScopeParent(keys[command.scope], keys[command.parent])); break;
           case 'rebind': bindings.get(command.scope).rebind(keys[command.parent]); break;
@@ -145,4 +150,34 @@ for (const test of cases) {
   } finally { await ctx.fiber.dispose(); }
   assert.ok(signals.every(s => s.aborted), `${test.name}: actual Cordis teardown must abort skill providers`);
 }
-console.log(`${cases.length} shared joint skills/resource histories passed against ${Object.keys(manifest.sha256).length} actual hash-pinned TS modules and real Node builtins`);
+// Exercise actual Cordis inertia, including a raw disposer already claimed by
+// another caller. The Rust owner joins synchronous adapter teardown; this probe
+// does not claim Rust implements arbitrary Cordis async effects.
+{
+  const ctx = new Context();
+  const owner = createScope(ctx, {});
+  const events = [];
+  let entered, release;
+  const started = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  owner.ctx.fiber.effect(() => () => { events.push('first'); });
+  owner.ctx.fiber.effect(() => async () => { events.push('middle'); entered(); await gate; });
+  owner.ctx.fiber.effect(() => () => { events.push('last'); });
+  const raw = owner.rawDispose();
+  try {
+    await started;
+    let finished = false;
+    const first = owner.dispose().then(() => { finished = true; });
+    const second = owner.dispose();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(finished, false, 'scope disposal must join previously claimed raw teardown');
+    // Cordis invokes all effect disposers in reverse order and joins their
+    // async work; a suspended disposer does not postpone the next invocation.
+    assert.deepEqual(events, ['last', 'middle', 'first']);
+    release();
+    await Promise.all([raw, first, second]);
+    assert.deepEqual(events, ['last', 'middle', 'first']);
+  } finally { release(); await ctx.fiber.dispose(); }
+}
+console.log(`${cases.length} shared joint skills/resource histories and actual Cordis disposal-join probe passed against ${Object.keys(manifest.sha256).length} actual hash-pinned TS modules and real Node builtins`);
