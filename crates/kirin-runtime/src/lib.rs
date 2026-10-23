@@ -1,4 +1,5 @@
 //! Host-owned composition of scoped MCP resources, skills and typed values.
+mod closing;
 mod effects;
 mod values;
 pub use effects::{EffectSetup, ScopeEffect};
@@ -98,6 +99,7 @@ impl ScopedRuntime {
                 pending: 0,
                 next_id: 0,
                 records: BTreeMap::new(),
+                before_close: vec![],
                 parent_join: None,
             }),
         })))
@@ -116,6 +118,7 @@ struct State {
     pending: usize,
     next_id: u64,
     records: BTreeMap<u64, Entry>,
+    before_close: Vec<closing::Hook>,
     parent_join: Option<Ticket>,
 }
 enum Entry {
@@ -252,7 +255,15 @@ impl RuntimeScope {
                 .register(self.0.resource_scope.clone(), server, provider)?;
         ticket.publish(Entry::Resource(registration))
     }
-    /// Close admission and remove registrations in reverse registration order.
+    /// Request closure without waiting for its completion. Accepted before-close
+    /// hooks and teardown remain owned even if the caller immediately returns.
+    /// Use this from work which closure itself must join, then finish that work;
+    /// awaiting `dispose` from such work would wait on itself.
+    pub fn request_close(&self) -> Result<()> {
+        self.0.start_dispose()
+    }
+    /// Close admission, join before-close hooks, then remove registrations in
+    /// reverse registration order.
     /// Concurrent callers join the same completion, including accepted admissions
     /// and individual/descendant disposal already in progress. Cancellation of a
     /// waiting caller cannot strand cleanup: joins are owned by the closing tree,
@@ -262,7 +273,7 @@ impl RuntimeScope {
     /// accepted MCP requests retain their exact provider and may finish later;
     /// this is registration quiescence, not a join of network requests.
     pub async fn dispose(&self) -> Result<()> {
-        self.0.start_dispose()?;
+        self.request_close()?;
         let mut changes = self.0.changes.subscribe();
         loop {
             let phase = *changes.borrow_and_update();
@@ -443,7 +454,7 @@ impl Owner {
         if !matches!(state.phase, Phase::Open) {
             return Err(Error::Cancelled);
         }
-        if state.records.len() + state.pending >= self.capacity {
+        if state.records.len() + state.before_close.len() + state.pending >= self.capacity {
             return Err(Error::Invalid(
                 "scope registration capacity exceeded".into(),
             ));
@@ -458,27 +469,27 @@ impl Owner {
         })
     }
     fn start_dispose(self: &Arc<Self>) -> Result<()> {
-        let records = {
+        let (records, hooks) = {
             let mut state = self.state.lock().map_err(|_| Error::Integrity)?;
             if !matches!(state.phase, Phase::Open) {
                 return Ok(());
             }
             state.phase = Phase::Closing;
             state.pending += 1;
-            std::mem::take(&mut state.records)
+            (
+                std::mem::take(&mut state.records),
+                std::mem::take(&mut state.before_close),
+            )
         };
-        let mut ticket = Ticket {
-            owner: self.clone(),
-            id: 0,
-            failed: false,
-        };
-        for (_, entry) in records.into_iter().rev() {
-            ticket.failed |= match &entry {
-                Entry::Child(child) => self.close_child(child).is_err(),
-                Entry::Effect(effect) => self.close_effect(effect).is_err(),
-                _ => entry.dispose().is_err(),
-            };
-        }
+        closing::start(
+            records,
+            hooks,
+            Some(Ticket {
+                owner: self.clone(),
+                id: 0,
+                failed: false,
+            }),
+        );
         Ok(())
     }
 }
@@ -486,15 +497,14 @@ impl Drop for Owner {
     fn drop(&mut self) {
         // No ticket or other strong owner remains. Do not run destructors under
         // even this exclusively owned mutex; weak capabilities are already inert.
-        let records = std::mem::take(
-            &mut self
-                .state
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .records,
+        let state = self
+            .state
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        closing::start(
+            std::mem::take(&mut state.records),
+            std::mem::take(&mut state.before_close),
+            None,
         );
-        for (_, entry) in records.into_iter().rev() {
-            let _ = entry.dispose();
-        }
     }
 }

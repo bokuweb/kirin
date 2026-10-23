@@ -9,6 +9,8 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "support/preparation_commit.rs"]
 mod preparation_commit;
+#[path = "support/scope_closure.rs"]
+mod scope_closure;
 
 async fn deadline<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::time::timeout(std::time::Duration::from_secs(5), future)
@@ -502,7 +504,16 @@ mod state_machine;
 
 #[tokio::test]
 async fn scope_cleanup_waits_for_the_accepted_persistence_operation() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    check_scope_cleanup(false).await;
+}
+
+#[tokio::test]
+async fn direct_scope_closure_waits_for_the_accepted_persistence_operation() {
+    check_scope_cleanup(true).await;
+}
+
+async fn check_scope_cleanup(direct: bool) {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     struct BlockedStore {
         inner: MemoryStore,
         entered: Notify,
@@ -542,10 +553,12 @@ async fn scope_cleanup_waits_for_the_accepted_persistence_operation() {
     )
     .unwrap();
     let cleaned = Arc::new(AtomicBool::new(false));
+    let (send, receive) = tokio::sync::oneshot::channel();
     let preparation = host
         .try_prepare_session("one".into(), {
             let cleaned = cleaned.clone();
             move |setup| async move {
+                assert!(send.send(setup.scope().clone()).is_ok());
                 setup
                     .scope()
                     .try_effect(move |effect| async move {
@@ -562,6 +575,17 @@ async fn scope_cleanup_waits_for_the_accepted_persistence_operation() {
         })
         .unwrap();
     preparation.ready().await.unwrap();
+    let scope = receive.await.unwrap();
+    let closing_hooks = Arc::new(AtomicUsize::new(0));
+    scope
+        .try_before_close({
+            let closing_hooks = closing_hooks.clone();
+            move || {
+                closing_hooks.fetch_add(1, Ordering::SeqCst);
+                async { Ok(()) }
+            }
+        })
+        .unwrap();
     let run = tokio::spawn({
         let host = host.clone();
         async move { host.invoke(input("one"), CancellationToken::new()).await }
@@ -569,17 +593,31 @@ async fn scope_cleanup_waits_for_the_accepted_persistence_operation() {
     deadline(store.entered.notified()).await;
     let disposal = tokio::spawn({
         let preparation = preparation.clone();
-        async move { preparation.dispose().await }
+        let scope = scope.clone();
+        async move {
+            if direct {
+                scope.dispose().await
+            } else {
+                preparation.dispose().await
+            }
+        }
     });
     // Waiting on disposal is deliberately cancelled; its owned task must keep
     // admission closed and retain the provider scope while load is in flight.
     assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(25), preparation.dispose())
-            .await
-            .is_err()
+        tokio::time::timeout(std::time::Duration::from_millis(25), async {
+            if direct {
+                scope.dispose().await
+            } else {
+                preparation.dispose().await
+            }
+        })
+        .await
+        .is_err()
     );
     assert!(!disposal.is_finished());
     assert!(!cleaned.load(Ordering::SeqCst));
+    assert_eq!(closing_hooks.load(Ordering::SeqCst), 0);
     assert!(matches!(
         host.invoke(input("one"), CancellationToken::new()).await,
         Err(Error::Cancelled)
@@ -588,6 +626,8 @@ async fn scope_cleanup_waits_for_the_accepted_persistence_operation() {
     let _ = run.await.unwrap();
     disposal.await.unwrap().unwrap();
     assert!(cleaned.load(Ordering::SeqCst));
+    assert_eq!(closing_hooks.load(Ordering::SeqCst), 1);
+    preparation.dispose().await.unwrap();
     host.shutdown().await.unwrap();
 }
 
@@ -680,4 +720,44 @@ async fn panicked_run_is_joined_before_scope_cleanup_and_poisons_host_shutdown()
     ));
     deadline(cleaned.notified()).await;
     preparation.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn setup_and_commit_can_request_scope_closure_without_publication() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for commit_closes in [false, true] {
+        let host = runtime(1);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let preparation = host
+            .try_prepare_session("one".into(), {
+                let calls = calls.clone();
+                move |setup| async move {
+                    if !commit_closes {
+                        setup.scope().request_close()?;
+                    }
+                    let scope = setup.scope().clone();
+                    setup
+                        .try_adapters(Arc::new(Answer), Arc::new(McpTools::default()), None)?
+                        .try_with_commit(move || {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            if commit_closes {
+                                scope.request_close()?;
+                            }
+                            Ok(())
+                        })
+                }
+            })
+            .unwrap();
+        assert!(matches!(
+            deadline(preparation.ready()).await,
+            Err(Error::Cancelled)
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), usize::from(commit_closes));
+        preparation.dispose().await.unwrap();
+        assert!(matches!(
+            host.invoke(input("one"), CancellationToken::new()).await,
+            Err(Error::Invalid(_))
+        ));
+        host.shutdown().await.unwrap();
+    }
 }

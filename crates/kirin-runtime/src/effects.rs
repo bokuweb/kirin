@@ -8,7 +8,7 @@ use std::{
 };
 use tokio::runtime::Handle;
 
-type Cleanup = Box<dyn FnOnce() -> BoxFuture<'static, Result<()>> + Send>;
+pub(super) type Cleanup = Box<dyn FnOnce() -> BoxFuture<'static, Result<()>> + Send>;
 
 /// A capability minted for one admitted setup. Up to 256 cleanup callbacks can
 /// be collected, including while an owner is waiting for this setup to finish.
@@ -309,13 +309,13 @@ fn protected(
         .map(|r| r.unwrap_or(Err(Error::Integrity)))
         .boxed()
 }
-fn invoke(cleanup: Cleanup) -> BoxFuture<'static, Result<()>> {
+pub(super) fn invoke(cleanup: Cleanup) -> BoxFuture<'static, Result<()>> {
     match catch_unwind(AssertUnwindSafe(cleanup)) {
         Ok(future) => protected(future),
         Err(_) => async { Err(Error::Integrity) }.boxed(),
     }
 }
-fn poll_once(future: &mut BoxFuture<'static, Result<()>>) -> Poll<Result<()>> {
+pub(super) fn poll_once(future: &mut BoxFuture<'static, Result<()>>) -> Poll<Result<()>> {
     future
         .as_mut()
         .poll(&mut Context::from_waker(noop_waker_ref()))

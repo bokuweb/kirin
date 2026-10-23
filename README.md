@@ -1336,8 +1336,8 @@ and a registration budget of 1–256. Register providers through that `RuntimeSc
 to attach their lifetime to the owner. Returned `ScopeRegistration` capabilities
 can dispose an exact registration or invalidate a skill provider; dropping a
 capability leaves the owner's registration active. Owner clones share lifetime.
-The final owner drop removes its registrations, and explicit `dispose().await`
-also joins concurrent registration/removal before reporting completion.
+The final owner drop requests cleanup, and explicit `dispose().await` joins
+owned closure work and concurrent registration/removal before reporting completion.
 
 `try_child` creates a checked lifetime-owned child and spends one parent budget
 slot. The parent retains it until child closure finishes, even after external
@@ -1346,6 +1346,16 @@ explicit closure joins descendant registration cleanup already in progress.
 Cancelling a caller waiting on closure leaves that cleanup running. Explicit child
 closure releases its exact parent slot. Ownership may nest up to 64 levels and is
 independent of routing identity or ancestry.
+
+`owner.try_before_close(|| async { ... })?` installs a checked closure barrier
+and spends one owner slot. Once admission closes, barriers run sequentially in
+registration order before any owned registrations are removed. Errors and panics
+record failure while remaining barriers and cleanup still run. Cancelled waiters
+leave the work owned by its admitted Tokio executor; keep that executor alive
+through disposal. Avoid retaining the owner in a barrier unless explicitly
+closing it, because that creates an ownership cycle. A barrier cannot await its
+own owner's disposal. `owner.request_close()?` requests closure without waiting;
+`owner.dispose().await?` joins the shared completion.
 
 `ScopedRuntime::try_registry::<T>(capacity)` creates a typed named host registry
 with a checked capacity of 1–256 registrations across all layers. `T` may be a
@@ -1415,11 +1425,19 @@ joins all admitted preparations and cleanup. Setup errors/panics roll back befor
 `ready` returns `Error::Integrity`; pre-publication cancellation returns
 `Error::Cancelled`. Cleanup failure persistently fails host shutdown. Setup must
 finish cooperatively, and the Tokio executor must remain alive through explicit
-shutdown. The scope has 256 ownership slots and 256 resource slots. This is a
-trusted composition API; it does not create or resume durable history, provide
-lifecycle events, or select a caller-owned parent scope.
-Coordinate session closure through its preparation handle: direct disposal of
-the setup scope currently does not revoke host admission or join accepted runs.
+shutdown. Each scope has 255 user ownership slots plus one internal closure
+barrier, and 256 resource slots. This is a trusted composition API; it does not
+create or resume durable history, provide lifecycle events, or select a
+caller-owned parent scope.
+
+Direct `setup.scope().dispose().await` also closes host invocation admission,
+cancels the preparation and accepted run, and joins setup, the final commit and
+accepted work before user closure barriers and scoped provider cleanup begin.
+The preparation slot remains reserved until host cleanup finishes; use
+`preparation.dispose().await` to join its release. From inside setup or its commit,
+call `setup.scope().request_close()?` and return promptly: awaiting the same
+scope's disposal there would wait on that setup or commit itself. Old closed
+scopes cannot cancel or dispose a later preparation for the same session.
 
 `RuntimeScope::try_effect` admits asynchronous setup and owns its collected cleanup
 callbacks. It requires a current Tokio executor and spends one owner slot until

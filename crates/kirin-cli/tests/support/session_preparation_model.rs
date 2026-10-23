@@ -8,7 +8,9 @@ enum Command {
     Start(usize, u8),
     Complete(usize),
     Dispose(usize),
+    CloseScope(usize),
     Stale(usize),
+    StaleScope(usize),
     Invalid,
     Shutdown,
 }
@@ -17,7 +19,9 @@ fn command() -> impl Strategy<Value = Command> {
         6 => (0usize..3, 0u8..5).prop_map(|(s, mode)| Command::Start(s, mode)),
         5 => (0usize..3).prop_map(Command::Complete),
         3 => (0usize..3).prop_map(Command::Dispose),
+        3 => (0usize..3).prop_map(Command::CloseScope),
         2 => (0usize..64).prop_map(Command::Stale),
+        2 => (0usize..64).prop_map(Command::StaleScope),
         1 => Just(Command::Invalid),
         1 => Just(Command::Shutdown),
     ]
@@ -70,14 +74,14 @@ impl ModelState {
                     "ready"
                 }
             },
-            Command::Dispose(session) => {
+            Command::Dispose(session) | Command::CloseScope(session) => {
                 if self.live[session].take().is_some() {
                     "disposed"
                 } else {
                     "noop"
                 }
             }
-            Command::Stale(id) => {
+            Command::Stale(id) | Command::StaleScope(id) => {
                 if let Some(&session) = self.receipts.get(&id) {
                     if self.live[session].is_some_and(|binding| binding.id == id) {
                         self.live[session] = None;
@@ -99,6 +103,7 @@ impl ModelState {
 struct Receipt {
     session: usize,
     handle: SessionPreparation,
+    scope: kirin_runtime::RuntimeScope,
     release: Arc<Notify>,
 }
 struct Tagged(usize);
@@ -139,9 +144,11 @@ proptest! {
                 let actual = match *command {
                     Command::Start(session, mode) => {
                         let release = Arc::new(Notify::new());
+                        let (send, receive) = tokio::sync::oneshot::channel();
                         let result = host.try_prepare_session(format!("s{session}"), {
                             let release = release.clone();
                             move |setup| async move {
+                                assert!(send.send(setup.scope().clone()).is_ok());
                                 tokio::select! {
                                     biased;
                                     _ = setup.cancellation().cancelled() => return Err(Error::Cancelled),
@@ -158,7 +165,11 @@ proptest! {
                             }
                         });
                         match result {
-                            Ok(handle) => { receipts.insert(step, Receipt { session, handle, release }); current[session] = Some(step); "accepted" },
+                            Ok(handle) => {
+                                let scope = deadline(receive).await.unwrap();
+                                receipts.insert(step, Receipt { session, handle, scope, release });
+                                current[session] = Some(step); "accepted"
+                            },
                             Err(error) => error_code(error),
                         }
                     }
@@ -176,8 +187,25 @@ proptest! {
                     Command::Dispose(session) => {
                         if let Some(id) = current[session].take() { receipts[&id].handle.dispose().await.unwrap(); "disposed" } else { "noop" }
                     }
-                    Command::Stale(id) => {
+                    Command::CloseScope(session) => {
+                        if let Some(id) = current[session].take() {
+                            let receipt = &receipts[&id];
+                            deadline(receipt.scope.dispose()).await.unwrap();
+                            prop_assert!(matches!(host.invoke(input(&format!("s{session}")), CancellationToken::new()).await,
+                                Err(Error::Cancelled | Error::Invalid(_))), "scope closure left host admission open");
+                            deadline(receipt.handle.dispose()).await.unwrap();
+                            "disposed"
+                        } else { "noop" }
+                    }
+                    Command::Stale(id) | Command::StaleScope(id) => {
                         if let Some(receipt) = receipts.get(&id) {
+                            if matches!(command, Command::StaleScope(_)) {
+                                deadline(receipt.scope.dispose()).await.unwrap();
+                                if current[receipt.session] == Some(id) {
+                                    prop_assert!(matches!(host.invoke(input(&format!("s{}", receipt.session)), CancellationToken::new()).await,
+                                        Err(Error::Cancelled | Error::Invalid(_))), "stale receipt left host admission open");
+                                }
+                            }
                             receipt.handle.dispose().await.unwrap();
                             if current[receipt.session] == Some(id) { current[receipt.session] = None; }
                             "disposed"

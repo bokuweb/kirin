@@ -79,7 +79,7 @@ struct Active {
     runs: BTreeMap<String, CancellationToken>,
     sessions: BTreeMap<String, Arc<Adapters>>,
     releasing_sessions: bool,
-    preparations: BTreeMap<String, CancellationToken>,
+    preparations: BTreeMap<String, preparation::Slot>,
 }
 #[derive(Clone)]
 pub struct Runtime {
@@ -222,7 +222,7 @@ impl Runtime {
             if active
                 .preparations
                 .get(&key)
-                .is_some_and(CancellationToken::is_cancelled)
+                .is_some_and(preparation::Slot::is_closing)
             {
                 return Err(Error::Cancelled);
             }
@@ -285,7 +285,7 @@ impl Runtime {
                 active
                     .runs
                     .values()
-                    .chain(active.preparations.values())
+                    .chain(active.preparations.values().map(|slot| &slot.cancel))
                     .cloned()
                     .collect::<Vec<_>>(),
                 std::mem::take(&mut active.sessions),

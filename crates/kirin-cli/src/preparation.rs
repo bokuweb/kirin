@@ -14,6 +14,79 @@ use std::{
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+pub(super) struct Slot {
+    pub(super) cancel: CancellationToken,
+    identity: Arc<()>,
+    closing: bool,
+    setting_up: bool,
+}
+impl Slot {
+    pub(super) fn is_closing(&self) -> bool {
+        self.closing || self.cancel.is_cancelled()
+    }
+}
+
+// Runs synchronously at the scope's close boundary, outside its owner lock.
+// Mark exact host admission closed before waking cancellation listeners. The
+// returned future joins setup, commit and accepted runs before removing providers.
+fn close_scope(
+    inner: Weak<Inner>,
+    key: String,
+    identity: Arc<()>,
+    cancel: CancellationToken,
+) -> impl Future<Output = Result<()>> + Send + 'static {
+    let selected = inner.upgrade().and_then(|inner| {
+        let (matches, token, failed) = {
+            let mut active = inner.active.lock().unwrap_or_else(|e| e.into_inner());
+            let matches = active.preparations.get_mut(&key).is_some_and(|slot| {
+                if !Arc::ptr_eq(&slot.identity, &identity) {
+                    return false;
+                }
+                slot.closing = true;
+                true
+            });
+            (
+                matches,
+                if matches {
+                    active.runs.get(&key).cloned()
+                } else {
+                    None
+                },
+                inner.active.is_poisoned(),
+            )
+        };
+        matches.then_some((inner, token, failed))
+    });
+    cancel.cancel();
+    if let Some((_, Some(token), _)) = &selected {
+        token.cancel();
+    }
+    async move {
+        let Some((inner, _, failed)) = selected else {
+            return Ok(());
+        };
+        let mut changes = inner.changes.subscribe();
+        loop {
+            changes.borrow_and_update();
+            let pending = {
+                let active = inner.active.lock().unwrap_or_else(|e| e.into_inner());
+                active.preparations.get(&key).is_some_and(|slot| {
+                    Arc::ptr_eq(&slot.identity, &identity)
+                        && (slot.setting_up || active.runs.contains_key(&key))
+                })
+            };
+            if !pending {
+                return if failed {
+                    Err(Error::Integrity)
+                } else {
+                    Ok(())
+                };
+            }
+            changes.changed().await.map_err(|_| Error::Integrity)?;
+        }
+    }
+}
+
 /// Trusted setup capability for one host. The isolated scope owns registrations
 /// and async effects; use effect cleanups to shut down transports and workers.
 /// Setup must observe cancellation and finish before shutdown can join rollback.
@@ -24,10 +97,13 @@ pub struct SessionSetup {
     identity: Arc<()>,
 }
 impl SessionSetup {
+    /// Scope closure cancels and joins setup, commit and accepted invocations
+    /// before removing providers. From inside setup/commit, use `request_close`
+    /// and return; awaiting `dispose` there would join the calling work itself.
     pub fn scope(&self) -> &RuntimeScope {
         &self.scope
     }
-    /// Cooperative cancellation, requested by final handle drop, dispose or shutdown.
+    /// Cooperative cancellation, requested by scope closure, final handle drop, dispose or shutdown.
     pub fn cancellation(&self) -> &CancellationToken {
         &self.cancel
     }
@@ -161,7 +237,8 @@ impl Runtime {
     /// Reserve an exact session slot before calling setup on an owned Tokio task.
     /// Nothing is invocable until awaited setup and adapter validation succeed.
     /// Setup/rollback are retained when a waiter disappears. No persistence is
-    /// created/deleted by this composition transaction. Each scope has 256 slots.
+    /// created/deleted by this composition transaction. Each scope has 256 slots,
+    /// one reserved for host closure.
     pub fn try_prepare_session<F, Fut>(
         &self,
         session: String,
@@ -180,6 +257,14 @@ impl Runtime {
         let owner =
             ScopedRuntime::try_new(256, 0)?.try_scope(kirin_skills::SkillLayer::default(), 256)?;
         let cancel = CancellationToken::new();
+        let identity = Arc::new(());
+        owner.try_before_close({
+            let inner = Arc::downgrade(&self.inner);
+            let key = key.clone();
+            let identity = identity.clone();
+            let cancel = cancel.clone();
+            move || close_scope(inner, key, identity, cancel)
+        })?;
         {
             let mut active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
             if active.closed {
@@ -194,7 +279,15 @@ impl Runtime {
             if occupied(&active) == capacity {
                 return Err(Error::Invalid("session adapter capacity exceeded".into()));
             }
-            active.preparations.insert(key.clone(), cancel.clone());
+            active.preparations.insert(
+                key.clone(),
+                Slot {
+                    cancel: cancel.clone(),
+                    identity: identity.clone(),
+                    closing: false,
+                    setting_up: true,
+                },
+            );
         }
         let changes = watch::channel(State {
             setup: SetupResult::Pending,
@@ -210,6 +303,7 @@ impl Runtime {
         let guard = Completion {
             inner: self.inner.clone(),
             key,
+            slot_identity: identity,
             changes,
             completed: false,
         };
@@ -223,6 +317,7 @@ impl Runtime {
 struct Completion {
     inner: Arc<Inner>,
     key: String,
+    slot_identity: Arc<()>,
     changes: watch::Sender<State>,
     completed: bool,
 }
@@ -256,6 +351,26 @@ impl Drop for Completion {
     }
 }
 
+// Clear only this preparation's setup/commit join, including unwind or task abort.
+struct SetupCompletion {
+    inner: Arc<Inner>,
+    key: String,
+    identity: Arc<()>,
+}
+impl Drop for SetupCompletion {
+    fn drop(&mut self) {
+        {
+            let mut active = self.inner.active.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(slot) = active.preparations.get_mut(&self.key)
+                && Arc::ptr_eq(&slot.identity, &self.identity)
+            {
+                slot.setting_up = false;
+            }
+        }
+        self.inner.changes.send_replace(());
+    }
+}
+
 async fn run<F, Fut>(
     mut guard: Completion,
     owner: RuntimeScope,
@@ -266,6 +381,11 @@ async fn run<F, Fut>(
     Fut: Future<Output = Result<PreparedSessionAdapters>> + Send + 'static,
 {
     let identity = Arc::new(());
+    let setup_completion = SetupCompletion {
+        inner: guard.inner.clone(),
+        key: guard.key.clone(),
+        identity: guard.slot_identity.clone(),
+    };
     // Catch both factory and future panics, retaining ownership of rollback.
     let prepared = AssertUnwindSafe(async {
         if cancel.is_cancelled() {
@@ -284,7 +404,13 @@ async fn run<F, Fut>(
         validate(&guard.inner, &prepared.adapters)?;
         {
             let active = guard.inner.active.lock().map_err(|_| Error::Integrity)?;
-            if active.closed || cancel.is_cancelled() {
+            if active.closed
+                || cancel.is_cancelled()
+                || active
+                    .preparations
+                    .get(&guard.key)
+                    .is_none_or(Slot::is_closing)
+            {
                 return Err(Error::Cancelled);
             }
         }
@@ -296,7 +422,13 @@ async fn run<F, Fut>(
         }
         {
             let mut active = guard.inner.active.lock().map_err(|_| Error::Integrity)?;
-            if active.closed || cancel.is_cancelled() {
+            if active.closed
+                || cancel.is_cancelled()
+                || active
+                    .preparations
+                    .get(&guard.key)
+                    .is_none_or(Slot::is_closing)
+            {
                 return Err(Error::Cancelled);
             }
             active
@@ -310,6 +442,7 @@ async fn run<F, Fut>(
     })
     .catch_unwind()
     .await;
+    drop(setup_completion);
     let (adapters, outcome) = match prepared {
         Ok(Ok(adapters)) => (Some(adapters), SetupResult::Ready),
         Ok(Err(Error::Cancelled)) => (None, SetupResult::Cancelled),
