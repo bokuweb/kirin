@@ -1128,6 +1128,14 @@ cwd-aware local filesystem provider. `try_from_discovery` reuses a validated pla
 Register it with `filesystem.register(&layers, layer, name)` and retain the returned
 `SkillFilesystemRegistration`: it forwards filesystem invalidations to the exact
 outer registration and releases all watches when dropped or explicitly disposed.
+`registration.shutdown().await` additionally joins admitted filesystem reads,
+mount construction, current and evicted project watchers, and invalidation forwarding.
+`filesystem.shutdown().await` provides the same completion for an unregistered provider.
+Both permanently close filesystem admission. Cancelling a waiter leaves cleanup
+owned; concurrent or repeated callers can await it again. Worker panic or interrupted
+teardown produces stable `Error::Integrity` after the other owned work finishes.
+Ordinary failed discovery or reads retain their own errors. Keep the original Tokio
+executor alive until shutdown completes; started blocking I/O can delay completion.
 Using the provider directly through the generic registration API requires the host
 to manage invalidation itself.
 
@@ -1185,8 +1193,10 @@ the previously discovered snapshot, and the channel closes when observation stop
 The engine refreshes the view on its next step; observation never silently changes
 active instructions. `shutdown().await` and guard drop dispose the registration even
 when other handles were retained. Explicit registration disposal also stops the
-observer and releases pending rescan callers. Blocking I/O already in progress may
-finish after shutdown, but it cannot invalidate a replacement registration.
+observer and releases pending rescan callers. `watcher.shutdown().await` joins queued
+and running scans and native watcher destruction. It borrows the guard, so cancelled,
+concurrent and repeated waiters share completion. Guard drop requests the same owned
+cleanup without waiting. Started I/O cannot invalidate a replacement registration.
 
 ## HTTP runtime
 
@@ -1216,11 +1226,10 @@ behavior.
 
 Configured CLI commands own an asynchronous cleanup scope. On normal completion,
 errors or MCP stdio EOF they stop and join MCP configuration observation, shut down
-runs, then join MCP connection shutdown and release skills registrations. Dropping a command
+runs, then join MCP connection and filesystem skills shutdown. Dropping a command
 future requests the same owned cleanup. HTTP Ctrl-C also closes admission and waits
-for accepted runs and MCP connection shutdown before the server exits. Native skill
-observer termination is requested by its guards; command cleanup does not yet
-join every filesystem worker.
+for accepted runs, MCP connections and filesystem skill workers before the server exits.
+Custom providers remain responsible for work they start outside these adapters.
 
 For live events, send the same JSON invocation to the SSE endpoint:
 

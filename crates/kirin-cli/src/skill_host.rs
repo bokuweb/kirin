@@ -83,6 +83,15 @@ impl SkillHost {
     pub(super) fn source(&self) -> Arc<dyn SkillSource> {
         self.source.clone()
     }
+    pub(super) async fn shutdown(&self) -> Result<()> {
+        let managed = self
+            ._managed
+            .as_ref()
+            .map(SkillRegistration::dispose)
+            .transpose();
+        let filesystem = self._filesystem.shutdown().await;
+        filesystem.and(managed.map(|_| ()))
+    }
 }
 
 #[cfg(test)]

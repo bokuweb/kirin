@@ -70,8 +70,8 @@ impl CommandRuntime {
                 // Callbacks run in reverse order, including after an earlier failure.
                 setup.defer(move || async move {
                     let result = tools.shutdown().await;
-                    drop(skills);
-                    result
+                    let skills = skills.shutdown().await;
+                    result.and(skills)
                 })?;
                 setup.defer(move || async move { runs.shutdown().await })?;
                 setup.defer(move || async move {

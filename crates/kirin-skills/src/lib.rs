@@ -4,6 +4,7 @@ mod filesystem;
 mod providers;
 mod roots;
 mod watching;
+mod work;
 pub use discovery::{SkillDirectory, SkillDiscovery, SkillDiscoveryData};
 pub use filesystem::{SkillFilesystem, SkillFilesystemRegistration};
 use kirin_core::*;

@@ -51,18 +51,33 @@ struct Mount {
     project: PathBuf,
     _watches: Vec<SkillWatch>,
     forwarding: Option<JoinHandle<()>>,
+    cleanup: Option<(tokio::runtime::Handle, crate::work::Work)>,
 }
 impl Mount {
     fn try_new(
         discovery: &SkillDiscovery,
         options: Option<SkillWatchOptions>,
         signals: &Arc<Signals>,
+        work: &crate::work::WorkSet,
     ) -> Result<Self> {
         let layers = SkillLayers::try_new(0)?;
-        let mut watches = vec![];
+        let cleanup = if options.is_some() {
+            let executor = tokio::runtime::Handle::try_current()
+                .map_err(|_| Error::Invalid("skill observation requires Tokio".into()))?;
+            Some((executor, work.admit()?))
+        } else {
+            None
+        };
+        // A partially constructed mount owns its earlier watchers too.
+        let mut mount = Self {
+            project: discovery.project_root().into(),
+            _watches: vec![],
+            forwarding: None,
+            cleanup,
+        };
         if let Some(options) = options {
             for directory in discovery.directories() {
-                watches.push(directory.registry().register_watched(
+                mount._watches.push(directory.registry().register_watched(
                     &layers,
                     SkillLayer::default(),
                     directory.name(),
@@ -73,7 +88,7 @@ impl Mount {
         }
         // Subscribe after registration so mount bookkeeping cannot emit a late
         // invalidation after the listing that created it has already published.
-        let forwarding = if watches.is_empty() {
+        mount.forwarding = if mount._watches.is_empty() {
             None
         } else {
             let mut changes = layers.subscribe();
@@ -91,18 +106,35 @@ impl Mount {
                 }
             }))
         };
-        Ok(Self {
-            project: discovery.project_root().into(),
-            _watches: watches,
-            forwarding,
-        })
+        Ok(mount)
     }
 }
 impl Drop for Mount {
     fn drop(&mut self) {
         // Abort before the source guards publish disposal changes.
-        if let Some(task) = self.forwarding.take() {
+        let forwarding = self.forwarding.take();
+        if let Some(task) = &forwarding {
             task.abort();
+        }
+        let watches = std::mem::take(&mut self._watches);
+        // Cancel and dispose synchronously, before releasing mount admission.
+        for watcher in &watches {
+            watcher.close();
+        }
+        if let Some((executor, work)) = self.cleanup.take() {
+            executor.spawn(async move {
+                let mut success = true;
+                if let Some(task) = forwarding {
+                    success &= match task.await {
+                        Ok(()) => true,
+                        Err(error) => error.is_cancelled(),
+                    };
+                }
+                for watcher in watches {
+                    success &= watcher.shutdown().await.is_ok();
+                }
+                work.complete(success);
+            });
         }
     }
 }
@@ -120,6 +152,7 @@ pub struct SkillFilesystem {
     options: Option<SkillWatchOptions>,
     mounts: Arc<Mutex<VecDeque<Mount>>>,
     signals: Arc<Signals>,
+    work: crate::work::WorkSet,
 }
 impl SkillFilesystem {
     pub fn try_new(
@@ -146,7 +179,8 @@ impl SkillFilesystem {
             cancel: CancellationToken::new(),
             registration: Mutex::new(None),
         });
-        let mount = Mount::try_new(&discovery, options, &signals)?;
+        let work = crate::work::WorkSet::default();
+        let mount = Mount::try_new(&discovery, options, &signals, &work)?;
         Ok(Self {
             name: "filesystem".into(),
             input: discovery.input,
@@ -154,6 +188,7 @@ impl SkillFilesystem {
             options,
             mounts: Arc::new(Mutex::new(VecDeque::from([mount]))),
             signals,
+            work,
         })
     }
 
@@ -171,6 +206,8 @@ impl SkillFilesystem {
         }
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| Error::Invalid("skill filesystem registration requires Tokio".into()))?;
+        self.signals.check(&CancellationToken::new())?;
+        let work = self.work.admit()?;
         self.name = name.into();
         let provider = Arc::new(self);
         let registration = layers.register_async_provider(layer, name, provider.clone())?;
@@ -186,11 +223,12 @@ impl SkillFilesystem {
             if let Some(provider) = weak.upgrade() {
                 provider.close();
             }
+            work.complete(true);
         });
         Ok(SkillFilesystemRegistration {
             provider,
             registration,
-            cleanup,
+            _cleanup: cleanup,
         })
     }
 
@@ -207,11 +245,19 @@ impl SkillFilesystem {
     }
     fn close(&self) {
         self.signals.cancel.cancel();
+        let _ = self.work.close();
         let retired = self
             .mounts
             .lock()
             .map(|mut mounts| std::mem::take(&mut *mounts));
         drop(retired);
+    }
+    /// Permanently close admission and join current/evicted mounts, observations
+    /// and admitted filesystem reads. Cancelling a waiter leaves work owned.
+    /// Keep the original Tokio executor alive until completion.
+    pub async fn shutdown(&self) -> Result<()> {
+        self.close();
+        self.work.wait().await
     }
     async fn discover(
         &self,
@@ -224,7 +270,7 @@ impl SkillFilesystem {
         let result = tokio::select! { biased;
             _ = self.signals.cancel.cancelled() => return Err(Error::Cancelled),
             _ = cancel.cancelled() => return Err(Error::Cancelled),
-            result = tokio::task::spawn_blocking(move || SkillDiscovery::try_new(input)) => result.map_err(|_| Error::Integrity)?,
+            result = self.work.spawn_blocking(move || SkillDiscovery::try_new(input))? => result.map_err(|_| Error::Integrity)?,
         };
         self.signals.check(cancel)?;
         result
@@ -234,9 +280,10 @@ impl SkillFilesystem {
         let signals = self.signals.clone();
         let options = self.options;
         let max_projects = self.max_projects;
+        let tracking = self.work.clone();
         let cancel = cancel.clone();
         let wait_cancel = cancel.clone();
-        let work = tokio::task::spawn_blocking(move || {
+        let work = self.work.spawn_blocking(move || {
             let project = discovery.project_root();
             // Fast path only holds the lock for LRU bookkeeping, never I/O.
             {
@@ -248,7 +295,7 @@ impl SkillFilesystem {
                     return Ok(());
                 }
             }
-            let mount = Mount::try_new(&discovery, options, &signals)?;
+            let mount = Mount::try_new(&discovery, options, &signals, &tracking)?;
             let retired = {
                 let mut current = mounts.lock().map_err(|_| Error::Integrity)?;
                 signals.check(&cancel)?;
@@ -270,7 +317,7 @@ impl SkillFilesystem {
             drop(retired);
             signals.invalidate()?;
             Ok(())
-        });
+        })?;
         tokio::select! { biased;
             _ = self.signals.cancel.cancelled() => Err(Error::Cancelled),
             _ = wait_cancel.cancelled() => Err(Error::Cancelled),
@@ -320,7 +367,7 @@ impl Drop for SkillFilesystem {
 pub struct SkillFilesystemRegistration {
     provider: Arc<SkillFilesystem>,
     registration: SkillRegistration,
-    cleanup: JoinHandle<()>,
+    _cleanup: JoinHandle<()>,
 }
 impl SkillFilesystemRegistration {
     pub fn registration(&self) -> &SkillRegistration {
@@ -329,12 +376,19 @@ impl SkillFilesystemRegistration {
     pub fn mounted_projects(&self) -> Result<Vec<PathBuf>> {
         self.provider.mounted_projects()
     }
+    /// Dispose this exact registration and await all its filesystem teardown.
+    /// Concurrent/repeated callers observe the same completion and failure.
+    pub async fn shutdown(&self) -> Result<()> {
+        let disposed = self.registration.dispose();
+        self.provider.shutdown().await?;
+        disposed.map(|_| ())
+    }
 }
 impl Drop for SkillFilesystemRegistration {
     fn drop(&mut self) {
         let _ = self.registration.dispose();
         self.provider.close();
-        self.cleanup.abort();
+        // Disposal wakes the owned lifetime task; do not abort its receipt.
     }
 }
 
@@ -382,7 +436,7 @@ impl AsyncSkillProvider for SkillFilesystem {
         let loaded = tokio::select! { biased;
             _ = self.signals.cancel.cancelled() => return Err(Error::Cancelled),
             _ = cancel.cancelled() => return Err(Error::Cancelled),
-            loaded = tokio::task::spawn_blocking(move || registry.activate(&name)) => loaded.map_err(|_| Error::Integrity)??,
+            loaded = self.work.spawn_blocking(move || registry.activate(&name))? => loaded.map_err(|_| Error::Integrity)??,
         };
         self.signals.check(&cancel)?;
         if &loaded.info != candidate.info() {
@@ -405,9 +459,106 @@ impl AsyncSkillProvider for SkillFilesystem {
         let loaded = tokio::select! { biased;
             _ = self.signals.cancel.cancelled() => return Err(Error::Cancelled),
             _ = cancel.cancelled() => return Err(Error::Cancelled),
-            loaded = tokio::task::spawn_blocking(move || registry.reference_at(&info.name, &path, &info.digest)) => loaded.map_err(|_| Error::Integrity)??,
+            loaded = self.work.spawn_blocking(move || registry.reference_at(&info.name, &path, &info.digest))? => loaded.map_err(|_| Error::Integrity)??,
         };
         self.signals.check(&cancel)?;
         Ok(loaded)
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+        time::Duration,
+    };
+
+    #[tokio::test]
+    async fn shutdown_joins_an_accepted_scan_in_an_evicted_mount() {
+        for options in [
+            SkillWatchOptions::try_new(60_000).unwrap(),
+            SkillWatchOptions::try_native(60_000).unwrap(),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let a = temp.path().join("a");
+            let b = temp.path().join("b");
+            let root = temp.path().join("skills");
+            for project in [&a, &b] {
+                std::fs::create_dir_all(project).unwrap();
+                std::fs::write(project.join(".git"), "gitdir: elsewhere").unwrap();
+            }
+            std::fs::create_dir(&root).unwrap();
+            let discovery = SkillDiscovery::try_new(SkillDiscoveryData {
+                cwd: a.clone(),
+                required_roots: vec![root],
+                optional_roots: vec![],
+                include_default_roots: false,
+                kirin_home: None,
+                agents_home: None,
+                bundled_root: None,
+            })
+            .unwrap();
+            let registry = discovery.directories()[0].registry().clone();
+            let provider =
+                SkillFilesystem::try_from_discovery(discovery, 1, Some(options)).unwrap();
+            let (release, blocked) = std::sync::mpsc::channel::<()>();
+            let (entered, ready) = tokio::sync::oneshot::channel();
+            let state = registry.state.clone();
+            // Capture before the first await can start native startup observation.
+            let before = Arc::strong_count(&registry.state);
+            let holder = std::thread::spawn(move || {
+                let _lock = state.write().unwrap();
+                entered.send(()).unwrap();
+                let _ = blocked.recv();
+            });
+            ready.await.unwrap();
+            {
+                let mounts = provider.mounts.lock().unwrap();
+                let watcher = &mounts[0]._watches[0];
+                let mut request = Box::pin(watcher.rescan());
+                assert!(matches!(
+                    request
+                        .as_mut()
+                        .poll(&mut Context::from_waker(Waker::noop())),
+                    Poll::Pending
+                ));
+            }
+            // The extra registry clone belongs to the accepted blocking scan.
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while Arc::strong_count(&registry.state) <= before {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            provider
+                .list(
+                    &SkillLookup::try_new(b.clone()).unwrap(),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                provider.mounted_projects().unwrap(),
+                vec![std::fs::canonicalize(&b).unwrap()]
+            );
+            let mut shutdown = Box::pin(provider.shutdown());
+            let early = tokio::time::timeout(Duration::from_millis(20), &mut shutdown).await;
+            // Disconnecting also releases the holder if an assertion panics.
+            drop(release);
+            holder.join().unwrap();
+            assert!(early.is_err(), "shutdown skipped the evicted mount's scan");
+            drop(shutdown);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (a, b) = tokio::join!(provider.shutdown(), provider.shutdown());
+                a.unwrap();
+                b.unwrap();
+            })
+            .await
+            .unwrap();
+            assert!(provider.mounted_projects().unwrap().is_empty());
+        }
     }
 }

@@ -107,7 +107,14 @@ proptest! {
                     if let Some(expected)=expected{prop_assert_eq!(reference.unwrap(),expected);}
                 }
             }
-            drop(guard);
+            guard.shutdown().await.unwrap();
+            guard.shutdown().await.unwrap();
+            prop_assert!(guard.mounted_projects().unwrap().is_empty());
+            for view in &views {
+                view.refresh_async(CancellationToken::new()).await.unwrap();
+                prop_assert!(view.catalog().is_empty());
+                prop_assert!(view.activate_for_async("research",SkillOrigin::User,CancellationToken::new()).await.is_err());
+            }
             Ok(())
         })?;
     }

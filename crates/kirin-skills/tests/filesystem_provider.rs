@@ -390,13 +390,24 @@ fn cancellation_returns_while_filesystem_work_is_queued_and_prevents_late_mounti
             provider.mounted_projects().unwrap(),
             vec![fs::canonicalize(&a).unwrap()]
         );
+        let mut shutdown = Box::pin(provider.shutdown());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut shutdown)
+                .await
+                .is_err()
+        );
+        drop(shutdown);
+        assert!(matches!(
+            provider.list(&lookup(&a), token()).await,
+            Err(Error::Cancelled)
+        ));
+        assert!(provider.mounted_projects().unwrap().is_empty());
         release.send(()).unwrap();
         worker.await.unwrap();
-        tokio::task::spawn_blocking(|| ()).await.unwrap();
-        assert_eq!(
-            provider.mounted_projects().unwrap(),
-            vec![fs::canonicalize(&a).unwrap()]
-        );
+        let (first, second) = tokio::join!(provider.shutdown(), provider.shutdown());
+        first.unwrap();
+        second.unwrap();
+        assert!(provider.mounted_projects().unwrap().is_empty());
     });
 }
 
@@ -425,4 +436,6 @@ async fn filesystem_registration_owns_custom_provider_name_and_external_disposal
     write(&a.join(".kirin/skills"), "after disposal");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(layers.revision().unwrap(), revision);
+    guard.shutdown().await.unwrap();
+    guard.shutdown().await.unwrap();
 }

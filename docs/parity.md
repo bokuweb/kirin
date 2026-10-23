@@ -722,7 +722,7 @@ concurrency use the separate controlled tests above.
 The CLI now attaches each configured `task`, `run`, `serve` and `mcp` command's
 shared runtime to one checked asynchronous effect owner. Cleanup callbacks run in
 reverse dependency order: stop and join the MCP configuration observer, cancel
-and join active runs, then join MCP connection shutdown and release skills registrations.
+and join active runs, then join MCP connection and filesystem skills shutdown.
 Normal completion, command errors and MCP stdio EOF await this cleanup. Dropping
 a command future requests the same owned cleanup; errors cannot skip later
 callbacks. HTTP Ctrl-C closes invocation admission and joins active runs before
@@ -759,9 +759,37 @@ of its task prompt; that adapter was corrected before replaying the seed and all
 
 Per-session scope composition, a general plugin framework, broader agent/session
 recomposition, programmatic-tool modes and transport/disconnect interleavings
-remain acceptance work. Releasing skill guards requests observer shutdown but
-does not join every filesystem worker; complete filesystem quiescence remains
-open.
+remain acceptance work. Generic provider adapters and custom host effects still
+own any work they start outside the joined filesystem and MCP adapters.
+
+Filesystem skills now expose borrowed, repeatable shutdown on both their provider
+and registration guard. Closing admission retains completion receipts for queued
+and running discovery, mount preparation, body/reference reads, current and evicted
+project observations and invalidation forwarding. A retired mount owns its watches
+until each scan and native watcher destructor settles, including partial mount
+construction. Dropped waiters do not detach that ownership. Worker panic or stopped
+executor records stable `Error::Integrity`; an ordinary failed read does not poison
+teardown. `SkillWatch::shutdown` also borrows its guard and joins its exact observer,
+blocking scans and watcher destruction. Drop requests cleanup without aborting the
+observer. Hosts must keep the original executor alive until completion.
+
+The retained regression first failed because shutdown succeeded with a scan still
+queued behind a held blocking-pool worker. Extending that schedule to dispose the
+registration also exposed delayed rescan cancellation; caller admission and status
+closure now observe disposal promptly while the owner still joins the held scan.
+The filesystem cancellation test now
+requires shutdown to remain pending after its caller has cancelled, rejects new
+lookups, drops the first shutdown waiter and joins completion from two later callers.
+A controlled registry-lock test holds a real scan across public project eviction
+for both polling and native observation, then requires shutdown to join that retired
+mount after a cancelled waiter. Observer status closes before potentially slow
+native destruction; joined shutdown still waits for that destruction.
+The independent 96-history real-filesystem project model additionally ends every
+1–47-operation history with repeated joined disposal, empty mounts and withdrawn
+catalogs. Separate completion tests cover accepted cleanup children after close,
+cancelled waiters, joining siblings despite failure, normal read errors, panics and
+an executor stopped before first poll. These are Rust host/adapter tests, without
+new shared upstream teardown comparator histories or non-macOS watcher evidence.
 
 `ReloadableMcpTools::shutdown().await` closes admission, cancels pending preparation
 and joins supervisors and SDK transport close operations across current, retired
