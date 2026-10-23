@@ -5,6 +5,7 @@ mod generation;
 mod http;
 mod identity;
 mod lifecycle;
+mod quiescence;
 mod reconnect;
 mod reloading;
 mod resources;
@@ -109,11 +110,12 @@ impl McpTools {
     }
     /// Open a complete, previously admitted configuration.
     pub async fn connect_configuration(configuration: McpConfiguration) -> Result<Self> {
-        Self::connect_admitted(configuration, false).await
+        Self::connect_admitted(configuration, false, None).await
     }
     async fn connect_admitted(
         configuration: McpConfiguration,
         topology_member: bool,
+        tracking: Option<&quiescence::Quiescence>,
     ) -> Result<Self> {
         let mut hub = Self::default();
         if topology_member {
@@ -127,6 +129,7 @@ impl McpTools {
                 startup,
                 index,
                 hub.catalog.clone(),
+                tracking,
             )
             .await
             {

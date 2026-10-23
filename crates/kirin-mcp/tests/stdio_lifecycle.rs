@@ -1,7 +1,9 @@
 //! This executable is both the test runner and its real stdio child fixture.
 //! `harness = false` keeps test-runner output off the child's JSON-RPC stdout.
 use kirin_core::{ToolCall, ToolPolicy, Toolbox, Verification, VerificationData};
-use kirin_mcp::{Connection, McpConfiguration, McpStartup, McpTools, ReconnectPolicy};
+use kirin_mcp::{
+    Connection, McpConfiguration, McpStartup, McpTools, ReconnectPolicy, ReloadableMcpTools,
+};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use serde_json::json;
 use std::{
@@ -299,6 +301,32 @@ async fn optional_initial_child_crash_recovers_without_overlapping_processes() {
     fixture.assert_all_children_gone();
 }
 
+async fn reloadable_shutdown_joins_current_and_retired_children() {
+    let retired = Fixture::new();
+    let current = Fixture::new();
+    let configuration = |fixture: &Fixture| {
+        McpConfiguration::try_new(vec![fixture.connection("ignore-eof")], BTreeMap::new()).unwrap()
+    };
+    let hub = ReloadableMcpTools::connect(configuration(&retired), CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(TcpListener::bind(&retired.address).is_err());
+    hub.reload(configuration(&current), CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(TcpListener::bind(&current.address).is_err());
+    for _ in 0..2 {
+        tokio::time::timeout(Duration::from_secs(5), hub.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        retired.assert_all_children_gone();
+        current.assert_all_children_gone();
+    }
+    assert_eq!(retired.count("spawn"), 1);
+    assert_eq!(current.count("spawn"), 1);
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<_> = std::env::args().collect();
@@ -316,4 +344,6 @@ async fn main() {
     println!("test close_kills_a_child_that_ignores_stdin_eof ... ok");
     close_kills_a_replacement_stalled_before_handshake().await;
     println!("test close_kills_a_replacement_stalled_before_handshake ... ok");
+    reloadable_shutdown_joins_current_and_retired_children().await;
+    println!("test reloadable_shutdown_joins_current_and_retired_children ... ok");
 }

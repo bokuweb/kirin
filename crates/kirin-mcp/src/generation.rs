@@ -35,6 +35,7 @@ impl Generation {
     pub(super) async fn prepare(
         configuration: McpConfiguration,
         previous: Option<&Self>,
+        tracking: &super::quiescence::Quiescence,
     ) -> Result<Self> {
         let mut entries = BTreeMap::new();
         for (specification, policy, startup) in configuration.connections {
@@ -54,6 +55,7 @@ impl Generation {
                             connections: vec![(specification.clone(), policy.clone(), startup)],
                         },
                         true,
+                        Some(tracking),
                     )
                     .await?,
                 )

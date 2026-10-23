@@ -202,6 +202,12 @@ use the replacement. The published revision also scopes engine read caches, even
 when the tool definitions are unchanged. Retired hubs begin transport teardown
 when their final operation releases them. `close()` permanently stops new operations
 and reloads; it allows accepted calls to finish and does not await transport teardown.
+`shutdown().await` additionally joins current, retired and partially initialized
+connections, including their supervisors and SDK transport close operations.
+Accepted requests retain their selected provider until completion. Cancelling a
+shutdown waiter leaves cleanup owned; concurrent or repeated callers can join it
+again. Failed or executor-interrupted cleanup records a stable `Error::Integrity`.
+Keep the original Tokio executor alive until shutdown finishes.
 Use `reload_changed(configuration, cancel)` for atomic per-server differential
 updates. Entries with identical admitted transports, captured credentials,
 allowlists, recovery and startup policies keep their connections and supervisors.
@@ -1210,11 +1216,11 @@ behavior.
 
 Configured CLI commands own an asynchronous cleanup scope. On normal completion,
 errors or MCP stdio EOF they stop and join MCP configuration observation, shut down
-runs, then close MCP admission and release skills registrations. Dropping a command
+runs, then join MCP connection shutdown and release skills registrations. Dropping a command
 future requests the same owned cleanup. HTTP Ctrl-C also closes admission and waits
-for accepted runs before the server exits. MCP connection teardown and native skill
-observer termination are requested by their guards; command cleanup does not yet
-join every transport or filesystem worker.
+for accepted runs and MCP connection shutdown before the server exits. Native skill
+observer termination is requested by its guards; command cleanup does not yet
+join every filesystem worker.
 
 For live events, send the same JSON invocation to the SSE endpoint:
 

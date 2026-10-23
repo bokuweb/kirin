@@ -69,7 +69,7 @@ impl CommandRuntime {
             .try_effect(move |setup| async move {
                 // Callbacks run in reverse order, including after an earlier failure.
                 setup.defer(move || async move {
-                    let result = tools.close();
+                    let result = tools.shutdown().await;
                     drop(skills);
                     result
                 })?;

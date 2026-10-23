@@ -722,7 +722,7 @@ concurrency use the separate controlled tests above.
 The CLI now attaches each configured `task`, `run`, `serve` and `mcp` command's
 shared runtime to one checked asynchronous effect owner. Cleanup callbacks run in
 reverse dependency order: stop and join the MCP configuration observer, cancel
-and join active runs, then close MCP admission and release skills registrations.
+and join active runs, then join MCP connection shutdown and release skills registrations.
 Normal completion, command errors and MCP stdio EOF await this cleanup. Dropping
 a command future requests the same owned cleanup; errors cannot skip later
 callbacks. HTTP Ctrl-C closes invocation admission and joins active runs before
@@ -759,10 +759,35 @@ of its task prompt; that adapter was corrected before replaying the seed and all
 
 Per-session scope composition, a general plugin framework, broader agent/session
 recomposition, programmatic-tool modes and transport/disconnect interleavings
-remain acceptance work. `ReloadableMcpTools::close` closes admission but does not
-join connection teardown; releasing skill guards requests observer shutdown but
-does not join every filesystem worker. Automatic command cleanup therefore does
-not establish complete transport or filesystem quiescence.
+remain acceptance work. Releasing skill guards requests observer shutdown but
+does not join every filesystem worker; complete filesystem quiescence remains
+open.
+
+`ReloadableMcpTools::shutdown().await` closes admission, cancels pending preparation
+and joins supervisors and SDK transport close operations across current, retired
+and partially initialized connections. The completion set spans configuration
+generations; accepted tool/resource operations retain their exact provider until
+completion. Cancelling a shutdown waiter does not cancel the owned cleanup.
+Concurrent and repeated callers can join it again. A failed close, panic or stopped
+executor records stable `Error::Integrity`, after other registered cleanup finishes.
+The original executor must remain alive until shutdown completes. The synchronous
+`close()` remains an admission-only operation.
+
+Transport cleanup owns the first SDK close future, including any join handle
+moved out on its first poll. A dropped waiter therefore cannot retry a different
+close future and mistake detached work for successful cleanup. Controlled tests
+cover cancelled waiters, delayed and failed close, execution outside an entered
+runtime and executor interruption before or during cleanup. A retained focused
+regression reproduces an interrupted close followed by two joins: the second join
+previously polled a completed channel and panicked; it now returns the same failure.
+Real HTTP tests hold an accepted retired-generation request and separately cancel
+an initializing reload during shutdown. A real stdio executable switches between
+two children that ignore EOF and requires both listening sockets to be released
+before shutdown returns. Both independent replacement models run 96 shrinkable
+histories of 1–31 operations, now including close, shutdown and repeated shutdown,
+with revision, discovery, execution and admission observations after every step.
+These are Rust host/SDK tests, not new shared upstream lifecycle conformance
+histories or a claim that remote HTTP servers acknowledge every session deletion.
 
 ```sh
 node --experimental-vm-modules scripts/check_joint_scopes_reference.mjs \
@@ -833,7 +858,7 @@ revisions, stale definitions, cache epochs and exact discovery/execution counts 
 every step. Engine read caches are scoped by the published revision even for
 identical definitions; regressions check changes during model and tool execution.
 The model covers replacement, failed discovery, cancelled/invalid preparation,
-closure and observation; concurrent behavior is tested separately.
+closure, joined shutdown and observation; concurrent behavior is tested separately.
 
 `reload_changed` prepares only added or changed entries, retaining unchanged
 connections and recovery supervisors. Equality includes admitted transports,
@@ -862,8 +887,9 @@ counts after every step. Separate tests cover periodic recovery, disposal during
 discovery and a spawned executable adding/removing nested stdio tools without
 restarting its outer MCP session. Diagnostics omit configuration content and stay
 on stderr. `close()` stops new
-admission while accepted requests retain their hubs; it does not await transport
-quiescence. Shared lifecycle conformance remains open.
+admission while accepted requests retain their hubs; `shutdown().await` additionally
+joins supervisor/SDK transport cleanup, as described above. Shared upstream
+lifecycle conformance remains open.
 
 MCP startup modes are explicitly admitted per namespace in the library and CLI.
 The inspected DeepSeek client awaits its first handshake/discovery; with

@@ -190,6 +190,70 @@ async fn entered(gate: &Gate) {
 }
 
 #[tokio::test]
+async fn shutdown_joins_retired_requests_and_survives_a_dropped_waiter() {
+    let a = Fixture::start("a").await;
+    let b = Fixture::start("b").await;
+    let hub = Arc::new(
+        ReloadableMcpTools::connect(a.configuration(), token())
+            .await
+            .unwrap(),
+    );
+    a.remote.execution.hold.store(true, Ordering::SeqCst);
+    let accepted = hub.clone();
+    let call = tokio::spawn(async move { read(&accepted).await });
+    entered(&a.remote.execution).await;
+    hub.reload(b.configuration(), token()).await.unwrap();
+    let mut shutdown = Box::pin(hub.shutdown());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut shutdown)
+            .await
+            .is_err()
+    );
+    assert!(matches!(hub.catalog().await, Err(Error::Cancelled)));
+    assert!(matches!(
+        hub.reload(a.configuration(), token()).await,
+        Err(Error::Cancelled)
+    ));
+    assert!(!call.is_finished());
+    drop(shutdown);
+    a.remote.execution.release.notify_one();
+    assert_eq!(call.await.unwrap().content[0]["text"], "a");
+    let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(hub.shutdown(), hub.shutdown())
+    })
+    .await
+    .unwrap();
+    first.unwrap();
+    second.unwrap();
+    hub.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_cancels_in_progress_preparation_and_never_publishes_it() {
+    let a = Fixture::start("a").await;
+    let b = Fixture::start("b").await;
+    let hub = Arc::new(
+        ReloadableMcpTools::connect(a.configuration(), token())
+            .await
+            .unwrap(),
+    );
+    b.remote.discovery.hold.store(true, Ordering::SeqCst);
+    let changing = hub.clone();
+    let configuration = b.configuration();
+    let reload = tokio::spawn(async move { changing.reload(configuration, token()).await });
+    entered(&b.remote.discovery).await;
+    tokio::time::timeout(Duration::from_secs(5), hub.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(reload.await.unwrap(), Err(Error::Cancelled)));
+    b.remote.discovery.release.notify_one();
+    assert_eq!(hub.revision().unwrap(), 0);
+    assert!(matches!(hub.catalog().await, Err(Error::Cancelled)));
+    hub.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn configuration_is_immutable_and_admitted_before_any_io() {
     let server = Fixture::start("a").await;
     assert!(
@@ -474,6 +538,7 @@ enum Command {
     Cancel,
     Invalid,
     Close,
+    Shutdown,
     Observe,
 }
 fn histories() -> impl proptest::strategy::Strategy<Value = Vec<Command>> {
@@ -485,6 +550,7 @@ fn histories() -> impl proptest::strategy::Strategy<Value = Vec<Command>> {
             2 => Just(Command::Cancel),
             2 => Just(Command::Invalid),
             1 => Just(Command::Close),
+            1 => Just(Command::Shutdown),
             2 => Just(Command::Observe),
         ],
         1..32,
@@ -639,6 +705,17 @@ fn run_histories(
                     hub.close().unwrap();
                     closed = true;
                 }
+                Command::Shutdown => {
+                    let result = tokio::time::timeout(Duration::from_secs(5), hub.shutdown()).await;
+                    prop_assert!(
+                        matches!(result, Ok(Ok(()))),
+                        "step={}, command={:?}, result={:?}",
+                        step,
+                        command,
+                        result
+                    );
+                    closed = true;
+                }
                 Command::Observe => {}
             }
             prop_assert_eq!(
@@ -738,7 +815,10 @@ fn run_histories(
                 command
             );
         }
-        hub.close().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), hub.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
         Ok(())
     })?;
     Ok(())

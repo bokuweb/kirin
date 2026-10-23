@@ -122,6 +122,7 @@ pub struct ReloadableMcpTools {
     state: RwLock<State>,
     reload: Mutex<()>,
     closed: CancellationToken,
+    tracking: super::quiescence::Quiescence,
 }
 impl ReloadableMcpTools {
     pub async fn connect(
@@ -129,7 +130,8 @@ impl ReloadableMcpTools {
         cancel: CancellationToken,
     ) -> Result<Self> {
         let closed = CancellationToken::new();
-        let hub = Self::prepare(configuration, None, &cancel, &closed).await?;
+        let tracking = super::quiescence::Quiescence::try_new()?;
+        let hub = Self::prepare(configuration, None, &cancel, &closed, &tracking).await?;
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -140,6 +142,7 @@ impl ReloadableMcpTools {
             }),
             reload: Mutex::new(()),
             closed,
+            tracking,
         })
     }
     /// Replace the entire set, including unchanged entries, after all required
@@ -196,6 +199,7 @@ impl ReloadableMcpTools {
             differential.then_some(current.as_ref()),
             &cancel,
             &self.closed,
+            &self.tracking,
         )
         .await?;
         let previous = {
@@ -228,6 +232,16 @@ impl ReloadableMcpTools {
         drop(previous);
         Ok(())
     }
+    /// Close admission and join current, retired and partially initialized
+    /// connections. Accepted requests keep their exact provider until completion.
+    /// Dropping a waiter leaves cleanup owned; repeated callers join it again.
+    /// Failed or executor-interrupted teardown is a stable Integrity error.
+    pub async fn shutdown(&self) -> Result<()> {
+        self.close()?;
+        // Preparation must leave before observing an empty completion set.
+        let _gate = self.reload.lock().await;
+        self.tracking.wait().await
+    }
     fn snapshot(&self) -> Result<Arc<Generation>> {
         self.state
             .read()
@@ -241,11 +255,12 @@ impl ReloadableMcpTools {
         previous: Option<&Generation>,
         cancel: &CancellationToken,
         closed: &CancellationToken,
+        tracking: &super::quiescence::Quiescence,
     ) -> Result<Generation> {
         tokio::select! { biased;
             _ = closed.cancelled() => Err(Error::Cancelled),
             _ = cancel.cancelled() => Err(Error::Cancelled),
-            result = Generation::prepare(configuration, previous) => result,
+            result = Generation::prepare(configuration, previous, tracking) => result,
         }
     }
 }

@@ -49,8 +49,9 @@ async fn initialize<T: rmcp::transport::Transport<RoleClient> + 'static>(
     transport: T,
     changes: watch::Receiver<()>,
     stop: CancellationToken,
+    tracking: Option<&super::quiescence::Quiescence>,
 ) -> std::result::Result<Opened, OpenFailure> {
-    let (transport, mut closed) = super::transport::Tracked::new(transport);
+    let (transport, mut closed) = super::transport::Tracked::try_tracked(transport, tracking)?;
     let error = tokio::select! { biased;
         _ = stop.cancelled()=>Error::Cancelled,
         value = tokio::time::timeout(Duration::from_secs(15),handler.serve(transport))=>match value {
@@ -190,6 +191,7 @@ impl ConnectionSpec {
     pub(super) async fn open_with_stop(
         &self,
         stop: CancellationToken,
+        tracking: Option<&super::quiescence::Quiescence>,
     ) -> std::result::Result<Opened, OpenFailure> {
         if stop.is_cancelled() {
             return Err(Error::Cancelled.into());
@@ -201,7 +203,7 @@ impl ConnectionSpec {
                 cmd.args(args).env_clear().envs(env).kill_on_drop(true);
                 let transport = TokioChildProcess::new(cmd)
                     .map_err(|_| Error::Adapter("MCP process launch failed".into()))?;
-                initialize(handler, transport, changes, stop).await
+                initialize(handler, transport, changes, stop, tracking).await
             }
             Transport::Http { url, bearer } => {
                 let mut config = StreamableHttpClientTransportConfig::with_uri(url.clone());
@@ -222,7 +224,7 @@ impl ConnectionSpec {
                     StreamableHttpClientWorker::new(http, config),
                     cancellation,
                 );
-                initialize(handler, transport, changes, stop).await
+                initialize(handler, transport, changes, stop, tracking).await
             }
         }
     }
@@ -241,7 +243,7 @@ mod tests {
         let stop = CancellationToken::new();
         stop.cancel();
         let (handler, changes) = CatalogClient::new();
-        let task = tokio::spawn(initialize(handler, transport, changes, stop));
+        let task = tokio::spawn(initialize(handler, transport, changes, stop, None));
         entered.acquire().await.unwrap().forget();
         assert!(!task.is_finished());
         release.add_permits(1);
@@ -260,7 +262,7 @@ mod tests {
         let stop = CancellationToken::new();
         stop.cancel();
         let (handler, changes) = CatalogClient::new();
-        let task = tokio::spawn(initialize(handler, transport, changes, stop));
+        let task = tokio::spawn(initialize(handler, transport, changes, stop, None));
         entered.acquire().await.unwrap().forget();
         tokio::time::advance(Duration::from_secs(5)).await;
         let Err(failure) = task.await.unwrap() else {

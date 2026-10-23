@@ -107,6 +107,7 @@ impl Client {
         startup: McpStartup,
         index: usize,
         catalog: Arc<Catalog>,
+        tracking: Option<&super::quiescence::Quiescence>,
     ) -> Result<Self> {
         let stop = CancellationToken::new();
         let supervisor = Supervisor {
@@ -115,6 +116,7 @@ impl Client {
             index,
             catalog,
             stop: stop.clone(),
+            tracking: tracking.cloned(),
         };
         let mut attempt_now = startup == McpStartup::Background;
         let active = if attempt_now {
@@ -135,7 +137,13 @@ impl Client {
                 }
             }
         };
-        let worker = tokio::spawn(supervisor.run(active, attempt_now));
+        let work = tracking.map(|tracking| tracking.try_work()).transpose()?;
+        let worker = tokio::spawn(async move {
+            supervisor.run(active, attempt_now).await;
+            if let Some(work) = work {
+                work.complete(true);
+            }
+        });
         Ok(Self {
             service: None,
             worker: Some(worker),
@@ -163,6 +171,7 @@ struct Supervisor {
     index: usize,
     catalog: Arc<Catalog>,
     stop: CancellationToken,
+    tracking: Option<super::quiescence::Quiescence>,
 }
 impl Supervisor {
     /// Returns only after the old transport has closed, or fails closed on uncertainty.
@@ -217,7 +226,10 @@ impl Supervisor {
         generation: u64,
         initial: bool,
     ) -> std::result::Result<(Opened, Endpoint), OpenFailure> {
-        let opened = self.spec.open_with_stop(self.stop.clone()).await?;
+        let opened = self
+            .spec
+            .open_with_stop(self.stop.clone(), self.tracking.as_ref())
+            .await?;
         let endpoint = match Endpoint::try_new(
             opened.service.peer().clone(),
             generation,
@@ -379,6 +391,7 @@ mod tests {
             index: 0,
             catalog: catalog.clone(),
             stop: CancellationToken::new(),
+            tracking: None,
         };
         endpoint.failed.cancel();
         let worker = tokio::spawn(supervisor.run(
