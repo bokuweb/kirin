@@ -20,6 +20,8 @@ use tokio_util::sync::CancellationToken;
 mod http;
 #[path = "shared_recovery/http_negotiation.rs"]
 mod http_negotiation;
+#[path = "shared_recovery/instructions.rs"]
+mod instructions;
 #[path = "shared_recovery/negotiation.rs"]
 mod negotiation;
 
@@ -207,13 +209,13 @@ async fn snapshot(hub: &McpTools, generation: usize) {
     assert_eq!(
         hub.instructions().unwrap().trim(),
         format!(
-            "MCP resource servers: [\"server\"]. Use list_mcp_resources, list_mcp_resource_templates or read_mcp_resource with an explicit server argument.\nMCP server server:\nguidance-{generation}"
+            "MCP resource servers: [\"server\"]. Use list_mcp_resources, list_mcp_resource_templates or read_mcp_resource with an explicit server argument.\n### MCP server: server\n\nguidance-{generation}"
         )
     );
 }
 fn scoped_snapshot(view: &ScopedMcpResourceView, generation: Option<usize>) {
     let body = generation
-        .map(|generation| format!("MCP server server:\nguidance-{generation}"))
+        .map(|generation| format!("### MCP server: server\n\nguidance-{generation}"))
         .unwrap_or_default();
     assert_eq!(
         view.instructions().unwrap().trim(),
@@ -475,6 +477,26 @@ fn main() {
     let args: Vec<_> = std::env::args().collect();
     if args
         .get(1)
+        .is_some_and(|arg| arg == "--instructions-server")
+    {
+        instructions::serve(
+            &args[2],
+            args[3].parse().unwrap(),
+            Path::new(&args[4]),
+            &args[5],
+        );
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--instructions-only") {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(instructions::check_all());
+        return;
+    }
+    if args
+        .get(1)
         .is_some_and(|arg| arg == "--http-negotiation-only")
     {
         tokio::runtime::Builder::new_current_thread()
@@ -525,6 +547,7 @@ fn main() {
                 + http::count()
                 + negotiation::cases().len()
                 + http_negotiation::count();
+            let count = count + instructions::cases().len() * 2;
             println!("running {count} tests");
             for scenario in &scenarios {
                 check(scenario).await;
@@ -532,6 +555,7 @@ fn main() {
             http::check_all().await;
             negotiation::check_all().await;
             http_negotiation::check_all().await;
+            instructions::check_all().await;
             println!(
                 "test result: ok. {} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
                 count

@@ -236,7 +236,7 @@ async fn instructions_are_literal_bounded_and_attachment_is_atomic() {
     assert!(hub.instructions().unwrap().is_empty());
     attach(&mut hub, "notes", fixture("first")).await.unwrap();
     let before = hub.instructions().unwrap();
-    assert!(before.contains("MCP server notes:\nUse literal {server_name} and ${value}."));
+    assert!(before.contains("### MCP server: notes\n\nUse literal {server_name} and ${value}."));
     let mut oversized = fixture("large");
     oversized.guidance = "あ".repeat(11_000);
     assert!(attach(&mut hub, "too_large", oversized).await.is_err());
@@ -276,7 +276,7 @@ async fn scoped_guidance_selects_only_the_registered_server_from_a_connected_hub
     let view = registry.view(root.clone()).unwrap();
     let registration = registry.register(root, "notes", hub.clone()).unwrap();
     let guidance = view.instructions().unwrap();
-    assert!(guidance.contains("MCP server notes:\nUse literal {server_name} and ${value}."));
+    assert!(guidance.contains("### MCP server: notes\n\nUse literal {server_name} and ${value}."));
     assert!(!guidance.contains("PRIVATE_OTHER_SERVER"));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     registration.dispose().unwrap();

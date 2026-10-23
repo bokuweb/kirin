@@ -128,7 +128,7 @@ impl Generation {
         if combined
             .servers
             .values()
-            .map(|server| server.instructions.len())
+            .map(|server| server.instructions.as_str().len())
             .sum::<usize>()
             > 190_000
         {

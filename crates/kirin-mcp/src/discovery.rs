@@ -16,7 +16,7 @@ pub(super) struct Catalog {
 pub(super) struct PublishedServer {
     pub(super) name: String,
     pub(super) endpoint: super::lifecycle::Endpoint,
-    pub(super) instructions: String,
+    pub(super) instructions: super::McpServerInstructions,
 }
 #[derive(Default)]
 pub(super) struct State {
@@ -29,8 +29,8 @@ impl State {
         let sections = self
             .servers
             .values()
-            .filter(|server| !server.instructions.is_empty())
-            .map(|server| (server.name.clone(), server.instructions.clone()))
+            .filter(|server| !server.instructions.as_str().is_empty())
+            .map(|server| (server.name.clone(), server.instructions.as_str().to_owned()))
             .collect();
         let names = self.servers.values().map(|server| server.name.as_str());
         super::instructions_for(names, &sections)
@@ -65,6 +65,25 @@ impl Catalog {
             return Err(Error::Cancelled);
         }
         let peer = &endpoint.peer;
+        let info = peer.peer_info();
+        let raw = info
+            .as_ref()
+            .and_then(|info| info.instructions.as_deref())
+            .unwrap_or_default();
+        // Match ECMAScript trimEnd: NEL is literal content, while BOM is
+        // trailing whitespace. Rust's Unicode whitespace predicate differs.
+        let text = raw.trim_end_matches(|c| {
+            matches!(c,
+                '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' |
+                '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' |
+                '\u{205f}' | '\u{3000}' | '\u{feff}'
+            )
+        });
+        let instructions = super::McpServerInstructions::try_new(if text.is_empty() {
+            String::new()
+        } else {
+            format!("### MCP server: {prefix}\n\n{text}")
+        })?;
         let advertised = if policies.is_empty() {
             Vec::new()
         } else {
@@ -137,31 +156,19 @@ impl Catalog {
             let route = proposed.get_mut(&spec.name).ok_or(Error::Integrity)?;
             route.spec = spec;
         }
-        let raw = peer
-            .peer_info()
-            .and_then(|info| info.instructions.clone())
-            .unwrap_or_default();
-        let section = format!("MCP server {prefix}:\n{raw}\n");
-        if section.len() > 32_768 {
-            return Err(Error::Invalid("MCP server instructions too large".into()));
-        }
         let mut servers = current.servers.clone();
         servers.insert(
             connection,
             PublishedServer {
                 name: prefix.into(),
                 endpoint: endpoint.clone(),
-                instructions: if raw.trim().is_empty() {
-                    String::new()
-                } else {
-                    section
-                },
+                instructions,
             },
         );
         if servers.len() > 128
             || servers
                 .values()
-                .map(|server| server.instructions.len())
+                .map(|server| server.instructions.as_str().len())
                 .sum::<usize>()
                 > 190_000
         {

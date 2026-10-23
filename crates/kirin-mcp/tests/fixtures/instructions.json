@@ -1,0 +1,582 @@
+[
+  {
+    "name": "missing",
+    "raw": null,
+    "expected": []
+  },
+  {
+    "name": "empty",
+    "raw": [
+      {
+        "text": "",
+        "repeat": 1
+      }
+    ],
+    "expected": []
+  },
+  {
+    "name": "literal",
+    "raw": [
+      {
+        "text": "Use ${value} and {{secret}}.",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "Use ${value} and {{secret}}.",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "leading_preserved",
+    "raw": [
+      {
+        "text": " \t\nUse text.\r\n",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": " \t\nUse text.",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "internal_preserved",
+    "raw": [
+      {
+        "text": "one\n\n two\t three\r\n",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "one\n\n two\t three",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_tab",
+    "raw": [
+      {
+        "text": "body\t",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_line_feed",
+    "raw": [
+      {
+        "text": "body\n",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_vertical_tab",
+    "raw": [
+      {
+        "text": "body\u000b",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_form_feed",
+    "raw": [
+      {
+        "text": "body\f",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_carriage_return",
+    "raw": [
+      {
+        "text": "body\r",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_space",
+    "raw": [
+      {
+        "text": "body ",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_nbsp",
+    "raw": [
+      {
+        "text": "body\u00a0",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_ogham",
+    "raw": [
+      {
+        "text": "body\u1680",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_en_quad",
+    "raw": [
+      {
+        "text": "body\u2000",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_hair_space",
+    "raw": [
+      {
+        "text": "body\u200a",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_line_separator",
+    "raw": [
+      {
+        "text": "body\u2028",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_paragraph_separator",
+    "raw": [
+      {
+        "text": "body\u2029",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_narrow_nbsp",
+    "raw": [
+      {
+        "text": "body\u202f",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_medium_space",
+    "raw": [
+      {
+        "text": "body\u205f",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_ideographic_space",
+    "raw": [
+      {
+        "text": "body\u3000",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "trailing_bom",
+    "raw": [
+      {
+        "text": "body\ufeff",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "all_ecmascript_space",
+    "raw": [
+      {
+        "text": "\t\n\u000b\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff",
+        "repeat": 1
+      }
+    ],
+    "expected": []
+  },
+  {
+    "name": "preserved_next_line",
+    "raw": [
+      {
+        "text": "\u0085",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "\u0085",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "preserved_mongolian_separator",
+    "raw": [
+      {
+        "text": "\u180e",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "\u180e",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "preserved_zero_width_space",
+    "raw": [
+      {
+        "text": "\u200b",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "\u200b",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "preserved_nul",
+    "raw": [
+      {
+        "text": "\u0000",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "\u0000",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "stop_at_next_line",
+    "raw": [
+      {
+        "text": "body\ufeff\u0085\ufeff",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "body\ufeff\u0085",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "empty_after_large_trim",
+    "raw": [
+      {
+        "text": "\ufeff",
+        "repeat": 11000
+      }
+    ],
+    "expected": []
+  },
+  {
+    "name": "exact_byte_limit",
+    "raw": [
+      {
+        "text": "x",
+        "repeat": 32744
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "x",
+        "repeat": 32744
+      }
+    ]
+  },
+  {
+    "name": "over_byte_limit",
+    "raw": [
+      {
+        "text": "x",
+        "repeat": 32745
+      }
+    ],
+    "expected": null
+  },
+  {
+    "name": "unicode_exact_byte_limit",
+    "raw": [
+      {
+        "text": "\u3042",
+        "repeat": 10914
+      },
+      {
+        "text": "xx",
+        "repeat": 1
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "\u3042",
+        "repeat": 10914
+      },
+      {
+        "text": "xx",
+        "repeat": 1
+      }
+    ]
+  },
+  {
+    "name": "unicode_over_byte_limit",
+    "raw": [
+      {
+        "text": "\u3042",
+        "repeat": 10915
+      }
+    ],
+    "expected": null
+  },
+  {
+    "name": "trim_before_byte_limit",
+    "raw": [
+      {
+        "text": "x",
+        "repeat": 32744
+      },
+      {
+        "text": "\ufeff",
+        "repeat": 100
+      }
+    ],
+    "expected": [
+      {
+        "text": "### MCP server: server\n\n",
+        "repeat": 1
+      },
+      {
+        "text": "x",
+        "repeat": 32744
+      }
+    ]
+  }
+]

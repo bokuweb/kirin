@@ -498,7 +498,7 @@ proptest::proptest! {
                 } else {
                     let text = scoped_guidance.unwrap();
                     let body: Vec<_> = text.lines().skip(1).collect();
-                    let expected = if model.visible { vec!["MCP server server:", "startup guidance"] } else { vec![] };
+                    let expected = if model.visible { vec!["### MCP server: server", "", "startup guidance"] } else { vec![] };
                     assert_eq!(body, expected, "step {step}: {command:?}, {model:?}");
                 }
                 assert_eq!(tools.catalog().await.unwrap().len(), if model.visible { 4 } else { 0 }, "step {step}: {command:?}, {model:?}");

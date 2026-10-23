@@ -18,6 +18,11 @@ Lists and reads bypass result caches. Adapter limits are 64 pages, 2048 list ite
 and 2 MB per result; the host's tool-result budget can impose a lower limit.
 Server instructions are literal, labeled guidance subordinate to host policy,
 limited to 32,768 UTF-8 bytes including attribution per server and 190 KB combined.
+Connected server bodies use `### MCP server: NAME`, a blank line and the literal
+text. Trailing ECMAScript whitespace is removed before admission; leading and
+internal whitespace is preserved. This trims trailing BOM but retains NEL.
+Missing or entirely trimmed text contributes no body. Oversized bodies are
+rejected before tool discovery, and published bodies retain their validated type.
 The complete guidance, including the escaped server-name list, is limited to
 200,000 bytes and validated before publishing an attachment.
 
@@ -1889,9 +1894,18 @@ native tests separately check slow modern replies, fresh corrective and legacy
 initialization deadlines, cancellation during correction, and HTTP timeout failure
 without fallback.
 
+Another 66 shared instruction cases compare exact attributed bodies through real
+stdio connections and scoped prompt assembly. They cover both protocols, missing
+and empty instructions, literal template syntax, leading/internal whitespace,
+ECMAScript trailing whitespace, preserved NEL/zero-width characters, and ASCII and
+multibyte text at 32,768 and 32,769 bytes. Trimming precedes the byte limit, including
+large entirely blank bodies. Rejected bodies publish no tools and perform no
+tool discovery; disposal releases the process lease and scoped body.
+
 ```sh
 cargo test --locked -p kirin-mcp --test shared_recovery
 cargo test --locked -p kirin-mcp --test shared_recovery -- --http-negotiation-only
+cargo test --locked -p kirin-mcp --test shared_recovery -- --instructions-only
 node --experimental-vm-modules scripts/check_mcp_recovery_reference.mjs /path/to/upstream /path/to/typescript/lib/typescript.js /path/to/sdk-project /path/to/shared_recovery-binary
 ```
 
@@ -1904,7 +1918,7 @@ factory are fixture boundaries; the factory creates real SDK stdio and HTTP tran
 without replacing any SDK methods. The stdio histories execute real Cordis scoped
 prompt assembly; client plugin/config admission, credential scrubbing and
 attachments remain outside these cases. SDK-owned `_meta`, public
-name spelling, guidance attribution and canonical result wrapping retain their
+name spelling and canonical result wrapping retain their
 existing adapter differences. Kirin now defaults to auto like the supervisor;
 the nine shared stdio negotiation cases use an omitted mode. A native HTTP
 matrix covers omitted and explicit modes against modern and legacy servers.

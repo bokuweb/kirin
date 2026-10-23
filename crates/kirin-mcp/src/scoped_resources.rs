@@ -107,11 +107,10 @@ impl McpResourceProvider for McpTools {
         // Pending startup and exhausted recovery withdraw the published body,
         // while the configured resource provider remains registered. Unknown
         // namespaces (including ones removed by a reload) still fail closed.
-        let text = state
-            .servers
-            .get(&configured.connection)
-            .map_or("", |published| published.instructions.as_str());
-        McpServerInstructions::try_new(text)
+        state.servers.get(&configured.connection).map_or_else(
+            || McpServerInstructions::try_new(""),
+            |published| Ok(published.instructions.clone()),
+        )
     }
     async fn request(
         &self,

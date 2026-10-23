@@ -138,7 +138,7 @@ async function scopedPrompt(handle) {
     } });
     await scope.ctx.plugin({ apply(inner) { registerServerContext(inner, 'server', handle); } });
     return {
-      async snapshot(generation) {
+      async snapshot(generation, body = generation === undefined ? '' : `### MCP server: server\n\nguidance-${generation}`) {
         const assembly = await ctx.systemPrompt.assemble({ scope: key });
         assert.deepEqual(assembly.tools.map(tool => tool.name).sort(),
           ['list_mcp_resource_templates', 'list_mcp_resources', 'read_mcp_resource']);
@@ -148,8 +148,8 @@ async function scopedPrompt(handle) {
         assert.ok(names[0].text.includes(marker));
         assert.deepEqual(JSON.parse(names[0].text.slice(names[0].text.indexOf(marker) + marker.length, -1)), ['server']);
         const bodies = assembly.sections.filter(section => section.name.startsWith('mcp:') && section.text !== '');
-        assert.deepEqual(bodies.map(section => [section.name, section.text]), generation === undefined ? [] :
-          [['mcp:server', `### MCP server: server\n\nguidance-${generation}`]],
+        assert.deepEqual(bodies.map(section => [section.name, section.text]), body === '' ? [] :
+          [['mcp:server', body]],
           'scoped prompt must consume the current successful connection snapshot');
         assert.equal((await ctx.systemPrompt.assemble({})).sections.filter(section => section.name.startsWith('mcp:') && section.text !== '').length, 0,
           'child connection instructions must not escape to the global scope');
@@ -161,6 +161,58 @@ async function scopedPrompt(handle) {
     throw error;
   }
 }
+const instructionCases = JSON.parse(await readFile(new URL('../crates/kirin-mcp/tests/fixtures/instructions.json', import.meta.url), 'utf8'));
+const expand = segments => segments.map(({ text, repeat }) => text.repeat(repeat)).join('');
+for (const scenario of instructionCases) {
+  for (const modern of [false, true]) {
+    const directory = await mkdtemp(join(tmpdir(), 'kirin-reference-instructions-'));
+    const socket = await address();
+    const registered = new Map();
+    let handle;
+    let prompt;
+    try {
+      handle = startConnection({
+        tools: { register(tool) {
+          assert.ok(!registered.has(tool.name));
+          registered.set(tool.name, tool);
+          return () => { assert.equal(registered.get(tool.name), tool); registered.delete(tool.name); };
+        } },
+        logger: Object.fromEntries(['info', 'warn', 'error'].map(level => [level, () => {}])),
+      }, {
+        serverName: 'server', transport: 'stdio', command: fixture,
+        args: ['--instructions-server', scenario.name, String(modern), directory, socket], env: {},
+        failOnStartupError: true, toolCallTimeoutMs: 3000,
+      }, resolveReconnectPolicy({ enabled: false, initialDelayMs: 10, maxDelayMs: 30000, maxAttempts: 2 }, 'test'));
+      let timeout;
+      let outcome;
+      try {
+        outcome = await Promise.race([handle.ready, new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error(`instructions stalled: ${scenario.name}`)), 8000);
+        })]);
+      } finally { clearTimeout(timeout); }
+      assert.equal(!outcome.error, scenario.expected !== null, `${scenario.name} modern=${modern}`);
+      if (scenario.expected === null) assert.match(String(outcome.error), /server instructions exceed maxInstructionBytes/);
+      const expected = scenario.expected === null ? '' : expand(scenario.expected);
+      assert.equal(handle.instructions(), expected, `${scenario.name} modern=${modern}`);
+      assert.equal(registered.size, scenario.expected === null ? 0 : 1);
+      prompt = await scopedPrompt(handle);
+      await prompt.snapshot(undefined, expected);
+      await handle.dispose();
+      assert.equal(registered.size, 0);
+      assert.equal(handle.instructions(), '');
+      await prompt.snapshot();
+      const before = await events(directory);
+      assert.equal(before.filter(event => event.request?.method === 'tools/list').length, scenario.expected === null ? 0 : 1);
+      await released(socket);
+    } finally {
+      try { if (prompt) await prompt.dispose(); }
+      finally { try { if (handle) await handle.dispose(); } finally { await rm(directory, { recursive: true, force: true }); } }
+    }
+    console.log(`Pinned DeepSeek supervisor/SDK literal instructions: ${scenario.name} modern=${modern} passed`);
+  }
+}
+console.log(`Pinned DeepSeek supervisor/SDK literal instructions: ${instructionCases.length * 2} shared cases passed`);
+if (process.env.KIRIN_MCP_INSTRUCTIONS_ONLY === '1') process.exit(0);
 for (const scenario of scenarios) {
   const directory = await mkdtemp(join(tmpdir(), 'kirin-reference-recovery-'));
   const socket = await address();
