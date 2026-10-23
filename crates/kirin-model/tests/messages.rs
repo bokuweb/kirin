@@ -147,13 +147,15 @@ fn malformed_or_incomplete_native_response_is_rejected() {
             .extend(patch.as_object().unwrap().clone());
         assert!(decode_messages_response("test", value).is_err(), "{patch}");
     }
-    let mut empty = native();
-    empty["content"] = json!([{"type":"thinking","thinking":"private","signature":"sig"}]);
-    empty["stop_reason"] = json!("end_turn");
-    assert!(matches!(
-        decode_messages_response("test", empty),
-        Err(Error::Transient)
-    ));
+    for content in [json!([]), json!([{"type":"text","text":""}])] {
+        let mut empty = native();
+        empty["content"] = content;
+        empty["stop_reason"] = json!("end_turn");
+        assert!(matches!(
+            decode_messages_response("test", empty),
+            Err(Error::Transient)
+        ));
+    }
 }
 
 #[test]

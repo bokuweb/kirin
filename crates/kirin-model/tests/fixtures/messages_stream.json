@@ -1581,5 +1581,155 @@
       }
     },
     "finish": "max_tokens"
+  },
+  {
+    "name": "reasoning_only_normal_completion",
+    "events": [
+      {
+        "type": "message_start",
+        "message": {
+          "type": "message",
+          "role": "assistant",
+          "content": [],
+          "stop_reason": null,
+          "usage": {
+            "input_tokens": 5,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 2
+          }
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "thinking",
+          "thinking": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": "考える🌸"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "signature_delta",
+          "signature": "signed"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "end_turn"
+        },
+        "usage": {
+          "output_tokens": 9,
+          "cache_creation_input_tokens": 3
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "expected": {
+      "blocks": [
+        {
+          "type": "reasoning",
+          "text": "考える🌸",
+          "signature": "signed"
+        }
+      ],
+      "usage": {
+        "input_tokens": 5,
+        "output_tokens": 9,
+        "cache_read_tokens": 2,
+        "cache_write_tokens": 3
+      }
+    }
+  },
+  {
+    "name": "signature_only_normal_completion",
+    "events": [
+      {
+        "type": "message_start",
+        "message": {
+          "type": "message",
+          "role": "assistant",
+          "content": [],
+          "stop_reason": null,
+          "usage": {
+            "input_tokens": 5,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 2
+          }
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "thinking",
+          "thinking": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "thinking_delta",
+          "thinking": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "signature_delta",
+          "signature": "signed"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "end_turn"
+        },
+        "usage": {
+          "output_tokens": 9,
+          "cache_creation_input_tokens": 3
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "expected": {
+      "blocks": [
+        {
+          "type": "reasoning",
+          "text": "",
+          "signature": "signed"
+        }
+      ],
+      "usage": {
+        "input_tokens": 5,
+        "output_tokens": 9,
+        "cache_read_tokens": 2,
+        "cache_write_tokens": 3
+      }
+    }
   }
 ]

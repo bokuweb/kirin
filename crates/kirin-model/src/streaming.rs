@@ -254,7 +254,8 @@ impl ChatStream {
         if !truncated && (reason == "tool_calls") != !self.calls.is_empty() {
             return Err(malformed());
         }
-        if !truncated && self.text.is_empty() && self.calls.is_empty() {
+        if !truncated && self.text.is_empty() && self.reasoning.is_empty() && self.calls.is_empty()
+        {
             return Err(Error::Transient);
         }
         let mut calls = Vec::new();

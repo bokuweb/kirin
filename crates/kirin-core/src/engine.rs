@@ -486,7 +486,17 @@ impl Engine<'_> {
                     .await;
             }
             if response.calls.is_empty() {
-                if response.text.trim().is_empty() {
+                let has_reasoning = response.reasoning.is_some()
+                    || response.replay.as_ref().is_some_and(|replay| {
+                        replay.blocks.iter().any(|block| {
+                            matches!(
+                                block,
+                                ReplayBlockData::Reasoning { .. }
+                                    | ReplayBlockData::RedactedReasoning { .. }
+                            )
+                        })
+                    });
+                if response.text.trim().is_empty() && !has_reasoning {
                     s.no_progress += 1;
                     continue;
                 }
@@ -1494,7 +1504,9 @@ impl Engine<'_> {
                 }
             }
         }
-        if output.is_empty() {
+        // A settled reasoning-only response has no public answer text. Preserve
+        // that result instead of fabricating an unfinished-work message.
+        if output.is_empty() && termination != Termination::FinalResponse {
             output = match termination {
                 Termination::ApprovalPending => "Approval is required to continue.",
                 Termination::LocalToolPending => "Waiting for a local tool result.",

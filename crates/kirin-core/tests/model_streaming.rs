@@ -8,6 +8,9 @@ use tokio_util::sync::CancellationToken;
 
 enum Reply {
     Text(String),
+    Reasoning(String),
+    Redacted(String),
+    Blank,
     Tool(String),
     Fail,
     Retry,
@@ -32,6 +35,24 @@ impl Model for Script {
             .pop_front()
             .expect("script exhausted");
         match reply {
+            Reply::Reasoning(text) => {
+                observer.emit(ModelDelta::try_new(ModelDeltaData::Reasoning {
+                    text: text.clone(),
+                })?);
+                settle(ModelResponseData {
+                    reasoning: Some(ModelReasoning::try_new(ModelReasoningData { text })?),
+                    ..Default::default()
+                })
+            }
+            Reply::Redacted(data) => ModelResponse::try_new(ModelResponseData {
+                replay: Some(AssistantReplay::try_new(AssistantReplayData {
+                    format: "messages-v1".into(),
+                    model: "test".into(),
+                    blocks: vec![ReplayBlockData::RedactedReasoning { data }],
+                })?),
+                ..Default::default()
+            }),
+            Reply::Blank => Ok(ModelResponse::default()),
             Reply::Text(text) => {
                 let thought = format!("reason-{text}");
                 observer.emit(ModelDelta::try_new(ModelDeltaData::Reasoning {
@@ -88,6 +109,149 @@ impl Model for Script {
                 }
             }
         }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Completion {
+    Answer,
+    Reasoning,
+    Redacted,
+    BlankThenAnswer,
+}
+
+#[tokio::test]
+async fn reasoning_completion_preserves_pending_task_guard_and_no_progress_bound() {
+    let store = MemoryStore::default();
+    let scope = scope();
+    let key = scope.key().unwrap();
+    let task = TaskState::try_new(TaskStateData {
+        goal: "unfinished work".into(),
+        steps: vec![
+            TaskStep::try_new(TaskStepData {
+                description: "still pending".into(),
+                status: StepStatus::Pending,
+            })
+            .unwrap(),
+        ],
+    })
+    .unwrap();
+    store
+        .save(
+            &key,
+            0,
+            &Checkpoint::try_new(CheckpointData {
+                task: Some(task),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let model = Script(Mutex::new(
+        vec![
+            Reply::Reasoning("private-1".into()),
+            Reply::Reasoning("private-2".into()),
+            Reply::Text("partial".into()),
+        ]
+        .into(),
+    ));
+    let tools = Reads::default();
+    let engine = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &tools,
+        store: &store,
+        skills: None,
+        events: &NoEvents,
+        system: "system".into(),
+        budget: Budget::default(),
+    })
+    .unwrap();
+    let result = engine
+        .run(
+            RunInput::try_prompt(scope, "continue").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert!(!result.task.as_ref().unwrap().complete());
+    assert_eq!(result.progress.model_turns, 2); // Work attempts exclude partial-result finalization.
+    assert!(model.0.lock().unwrap().is_empty());
+    assert_eq!(result.output, "partial");
+    assert!(tools.0.lock().unwrap().is_empty());
+    let cp = store.load(&key).await.unwrap().unwrap();
+    let saved: Vec<_> = cp
+        .messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::Assistant {
+                text,
+                reasoning: Some(reasoning),
+                ..
+            } if text.is_empty() => Some(reasoning.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved, ["private-1", "private-2"]);
+    assert_eq!(cp.messages.iter().filter(|message|matches!(message,Message::User {text} if text.starts_with("Work remains incomplete"))).count(),2);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    #[test]
+    fn completed_content_histories_preserve_empty_answers_and_native_replay(
+        commands in prop::collection::vec(prop_oneof![
+            Just(Completion::Answer), Just(Completion::Reasoning),
+            Just(Completion::Redacted), Just(Completion::BlankThenAnswer),
+        ], 1..17)
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
+        runtime.block_on(async {
+            let store = MemoryStore::default();
+            let tools = Reads::default();
+            let scope = scope();
+            let key = scope.key().unwrap();
+            let mut expected = Vec::new();
+            let mut previous = None;
+            for (step, command) in commands.iter().enumerate() {
+                let text = format!("content-{step}");
+                let prompt = format!("prompt-{step}");
+                let replies = match command {
+                    Completion::Answer => vec![Reply::Text(text.clone())],
+                    Completion::Reasoning => vec![Reply::Reasoning(text.clone())],
+                    Completion::Redacted => vec![Reply::Redacted(text.clone())],
+                    Completion::BlankThenAnswer => vec![Reply::Blank,Reply::Text(text.clone())],
+                };
+                let model = Script(Mutex::new(replies.into()));
+                let engine = Engine::try_new(EngineOptions {model:&model,tools:&tools,store:&store,skills:None,events:&NoEvents,system:"system".into(),budget:Budget::try_new(BudgetData {history_messages:1000,..Default::default()}).unwrap()}).unwrap();
+                let result = engine.run(RunInput::try_prompt(scope.clone(), &prompt).unwrap(),CancellationToken::new()).await.unwrap();
+                let answer = if matches!(command,Completion::Answer|Completion::BlankThenAnswer) {text.clone()} else {String::new()};
+                assert_eq!(result.termination,Termination::FinalResponse,"step {step}: {command:?}");
+                assert_eq!(result.output,answer);
+                assert_eq!(result.progress.model_turns,if matches!(command,Completion::BlankThenAnswer) {2} else {1});
+                assert_eq!((result.progress.retries,result.progress.tool_calls),(0,0));
+                assert!(model.0.lock().unwrap().is_empty());
+                expected.extend([("user".into(),prompt),("assistant".into(),answer)]);
+                match command {
+                    Completion::Redacted => expected.push(("redacted".into(),text)),
+                    _ => {
+                        let reasoning = if matches!(command,Completion::Reasoning) {text} else {format!("reason-{text}")};
+                        expected.extend([("reasoning".into(),reasoning.clone()),("signature".into(),format!("sig-{reasoning}")),("redacted".into(),format!("opaque-{reasoning}"))]);
+                    }
+                }
+                let cp = store.load(&key).await.unwrap().unwrap();
+                let restored:Checkpoint = serde_json::from_slice(&serde_json::to_vec(&cp).unwrap()).unwrap();
+                assert_eq!(projection(&restored),expected,"step {step}: {command:?}");
+                assert!(cp.pending.is_empty() && cp.verifications.is_empty());
+                assert!(tools.0.lock().unwrap().is_empty());
+                if let Some((revision,ref old)) = previous {
+                    assert_eq!(projection(&store.load_revision(&key,revision).await.unwrap()),*old);
+                    assert!(cp.revision > revision);
+                }
+                previous = Some((cp.revision,expected.clone()));
+            }
+        });
     }
 }
 fn settle(mut data: ModelResponseData) -> Result<ModelResponse> {

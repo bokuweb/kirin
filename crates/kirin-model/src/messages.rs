@@ -294,7 +294,13 @@ pub fn decode_messages_response(model: &str, value: Value) -> Result<ModelRespon
         return Err(Error::Adapter("Messages response did not complete".into()));
     }
     let usage = usage(&value["usage"])?;
-    if !truncated && text.is_empty() && calls.is_empty() {
+    let has_reasoning = blocks.iter().any(|block| {
+        matches!(
+            block,
+            ReplayBlockData::Reasoning { .. } | ReplayBlockData::RedactedReasoning { .. }
+        )
+    });
+    if !truncated && text.is_empty() && calls.is_empty() && !has_reasoning {
         return Err(Error::Transient);
     }
     ModelResponse::try_new(ModelResponseData {

@@ -238,6 +238,10 @@ when retrying. Executable tool calls settle only after a validated complete
 response, a successful finish reason and `[DONE]` (Chat Completions) or
 `message_stop` (Messages). Explicit output limits save safe partial text/reasoning
 after the terminal marker and return `model_output_limit` without dispatching tools.
+Normal reasoning-only completion saves the assistant once and returns an empty
+answer without another model request, subject to pending task/verification guards.
+Reasoning stays separate from answer text; a completely empty response remains
+retryable or subject to the no-progress bound.
 Usage reports can arrive before completion, including
 on failed attempts. Missing usage remains unknown; an explicit zero is preserved.
 Existing `Model`

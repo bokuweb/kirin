@@ -366,16 +366,27 @@ async fn executable_json_ctrl_c_writes_final_and_exits_nonzero_after_saving() {
 
 #[tokio::test]
 async fn executable_json_reports_output_limit_with_saved_partial_text_and_failure_exit() {
-    output_limit("messages").await;
+    terminal_response("messages", true).await;
 }
 
 #[tokio::test]
 async fn executable_chat_reports_output_limit_with_saved_partial_text_and_failure_exit() {
-    output_limit("chat_completions").await;
+    terminal_response("chat_completions", true).await;
 }
 
-async fn output_limit(protocol: &str) {
-    let reply = if protocol == "messages" {
+#[tokio::test]
+async fn executable_reasoning_only_completion_emits_one_empty_final_and_success_exit() {
+    for protocol in ["messages", "chat_completions"] {
+        terminal_response(protocol, false).await;
+    }
+}
+
+async fn terminal_response(protocol: &str, limited: bool) {
+    let reply = if !limited && protocol == "messages" {
+        json!({"type":"message","role":"assistant","content":[{"type":"thinking","thinking":"PRIVATE🌸","signature":"signed"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":9}})
+    } else if !limited {
+        json!({"choices":[{"finish_reason":"stop","message":{"content":"","reasoning_content":"PRIVATE🌸"}}],"usage":{"prompt_tokens":5,"completion_tokens":9}})
+    } else if protocol == "messages" {
         json!({"type":"message","role":"assistant","content":[{"type":"text","text":"partial🌸"},{"type":"tool_use","id":"discard","name":"read","input":"{"}],"stop_reason":"max_tokens","usage":{"input_tokens":5,"output_tokens":9}})
     } else {
         json!({"choices":[{"finish_reason":"length","message":{"content":"partial🌸","tool_calls":[{"id":"discard","type":"function","function":{"name":"read","arguments":"{"}}]}}],"usage":{"prompt_tokens":5,"completion_tokens":9}})
@@ -409,24 +420,27 @@ async fn output_limit(protocol: &str) {
     input(&mut child, json!({"session":"limit","prompt":"hello"})).await;
     let output = deadline(child.wait_with_output()).await.unwrap();
     server.abort();
-    assert!(
-        !output.status.success(),
-        "partial output must not claim completion"
-    );
+    assert_eq!(output.status.success(), !limited);
     assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
     let records: Vec<Value> = std::str::from_utf8(&output.stdout)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
+    let text = if limited { "partial🌸" } else { "" };
     assert_eq!(
         records.last().unwrap(),
-        &json!({"type":"final","text":"partial🌸"})
+        &json!({"type":"final","text":text})
     );
     assert_eq!(records.iter().filter(|r| r["type"] == "final").count(), 1);
     assert!(records.iter().any(|r| r["type"] == "status"
         && r["phase"] == "turn_end"
-        && r["reason"] == "model_output_limit"));
+        && r["reason"]
+            == if limited {
+                "model_output_limit"
+            } else {
+                "final_response"
+            }));
     assert!(
         !records
             .iter()
@@ -444,7 +458,8 @@ async fn output_limit(protocol: &str) {
     let cp = store.load(&key).await.unwrap().unwrap();
     assert_eq!(cp.messages.len(), 2);
     assert!(
-        matches!(&cp.messages[1],Message::Assistant{text,calls,..} if text=="partial🌸" && calls.is_empty())
+        matches!(&cp.messages[1],Message::Assistant{text:saved,calls,reasoning,..} if saved==text && calls.is_empty()
+            && (limited || reasoning.as_ref().is_some_and(|r|r.text=="PRIVATE🌸")))
     );
     assert!(cp.pending.is_empty());
 }
