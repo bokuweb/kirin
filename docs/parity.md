@@ -46,7 +46,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition with explicit branch/tag/default resolution, blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries/catalogs, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
 | Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; twenty-five shared stream fixtures against the pinned translator/replay/assembler plus real HTTP adapter; explicit max-token partial output without tool dispatch; reasoning-only completion with empty answer text; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Broader Chat/Messages streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
-| Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, literal-phrase FTS5 search with ranked checkpoint-message hits and corpus-bound cursors, 14 session and 17 within-session shared actual upstream SQL/excerpt cases, independent stateful property tests and concurrent readers/writers | Live-preferred query projections, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
+| Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export and paged immutable checkpoint history with a pinned upper cut; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, literal-phrase FTS5 search with ranked checkpoint-message hits and corpus-bound cursors, 14 session and 17 within-session shared actual upstream SQL/excerpt cases, independent stateful property tests and concurrent readers/writers | Live-preferred query projections, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
@@ -450,11 +450,38 @@ with no matches return their summary and an empty page. Legacy scope-less snapsh
 support exact reads without becoming discoverable through catalog traversal.
 This covers the within-session checkpoint projection, not complete event history.
 
+`SessionHistoryReader` and offline `session history` expose bounded, ascending
+committed checkpoint revisions. Validated query/cut/cursor/page wrappers reject
+invalid ranges, limits, scope changes, request changes, gaps and inconsistent
+continuations at construction and deserialization. The initial upper revision is
+captured from the checked head (optionally capped by a requested upper bound);
+continuations retain that cut across later commits and reader restarts. The boundary
+is pinned by its physical envelope digest. Interior revision integrity uses existing
+scope/revision/domain/envelope checks, not a cryptographic history chain. Missing or
+corrupt committed revisions fail the entire page; a missing or regressed current
+head invalidates continuation. Unrelated sessions are never traversed.
+
+Pages contain at most 100 snapshots. Returned physical envelopes together are
+bounded by the smaller of the reader's per-file limit and 64,000,000 bytes; current
+head and boundary validation add separately bounded reads. The CLI serializes a
+complete validated page before stdout and needs neither host configuration nor
+provider credentials. Reads do not repair pending calls or acquire a writer lease.
+The independent stateful property test runs 64 generated histories of up to 20
+save/rejected-CAS/reopen operations against real persistence, checking all freshly
+paged revisions, retained cuts after later writes and an unchanged file tree after
+reads. Focused tests cover invalid serde input, counter extremes, aggregate limits,
+head regression, corrupt/missing files, changed boundary bytes and executable CLI
+continuation under a live lease. These tests exercise the checkpoint adapter; they
+do not establish upstream complete-event-log conformance. An initial rejected-CAS
+property case exposed a fixture assumption about first writer-lock creation; the
+fixture now admits the writer before checking that rejection preserves the tree.
+
 Remaining gaps include live-preferred source selection, the complete event log,
 true event timestamps and separate tool-call events,
 parent/availability filters, tracing, persistent derived-index lifecycle, cancellation
 and attachment/archive surfaces. Current-message search does not recover compacted
-or historical revision content. The reference is
+or historical revision content; callers can now retrieve saved revisions separately
+through history paging. The reference is
 [DeepSeek's SQLite query implementation](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query-sqlite/src/index.ts)
 and [query/excerpt helpers](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query-sqlite/src/query.ts).
 

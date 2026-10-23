@@ -521,3 +521,105 @@ async fn searches_all_messages_offline_and_rejects_changed_target_without_output
     assert!(output.stdout.is_empty());
     assert!(!dir.path().join("no-host").exists());
 }
+
+#[tokio::test]
+async fn exports_pinned_checkpoint_history_offline_without_partial_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::try_new(dir.path()).unwrap();
+    let key = scope().key().unwrap();
+    for (revision, text) in ["original", "compacted", "current"].into_iter().enumerate() {
+        store
+            .save(
+                &key,
+                revision as u64,
+                &Checkpoint::try_new(CheckpointData {
+                    messages: vec![Message::User { text: text.into() }],
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    let _lease = store.acquire(&key).await.unwrap();
+    let run = |extra: Vec<String>| {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"));
+        command
+            .args(["session", "history", "--state-dir"])
+            .arg(dir.path())
+            .args([
+                "--principal",
+                "local",
+                "--tenant",
+                "workspace",
+                "--session-id",
+                "session-one",
+                "--limit",
+                "1",
+            ])
+            .args(extra)
+            .env("OPENAI_API_KEY", "")
+            .env("KIRIN_HOME", dir.path().join("absent-host"));
+        command.output()
+    };
+    let first = run(vec![]).await.unwrap();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let first: SessionHistoryPage = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(
+        first.snapshots[0].checkpoint.messages,
+        vec![Message::User {
+            text: "original".into()
+        }]
+    );
+    let cursor = serde_json::to_string(first.next_cursor.as_ref().unwrap()).unwrap();
+    store.save(&key, 3, &Checkpoint::default()).await.unwrap();
+    let second = run(vec!["--cursor".into(), cursor.clone()]).await.unwrap();
+    assert!(second.status.success());
+    let second: SessionHistoryPage = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(second.cut, first.cut);
+    assert_eq!(second.snapshots[0].checkpoint.revision, 2);
+    let last = run(vec![
+        "--cursor".into(),
+        serde_json::to_string(second.next_cursor.as_ref().unwrap()).unwrap(),
+    ])
+    .await
+    .unwrap();
+    assert!(last.status.success());
+    let last: SessionHistoryPage = serde_json::from_slice(&last.stdout).unwrap();
+    assert_eq!(last.snapshots[0].checkpoint.revision, 3);
+    assert!(last.next_cursor.is_none());
+    for args in [
+        vec!["--from-revision", "0"],
+        vec!["--through-revision", "0"],
+        vec!["--from-revision", "3", "--through-revision", "2"],
+        vec!["--cursor", "{}"],
+        vec!["--max-snapshot-bytes", "1"],
+    ] {
+        let output = run(args.into_iter().map(str::to_owned).collect())
+            .await
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+    let bounded = run(vec![
+        "--from-revision".into(),
+        "2".into(),
+        "--through-revision".into(),
+        "2".into(),
+    ])
+    .await
+    .unwrap();
+    assert!(bounded.status.success());
+    let bounded: SessionHistoryPage = serde_json::from_slice(&bounded.stdout).unwrap();
+    assert_eq!(bounded.snapshots.len(), 1);
+    assert_eq!(bounded.cut.through_revision, 2);
+    assert!(bounded.next_cursor.is_none());
+    std::fs::write(store.revision_path(&key, 2), b"corrupt").unwrap();
+    let failed = run(vec!["--cursor".into(), cursor]).await.unwrap();
+    assert!(!failed.status.success());
+    assert!(failed.stdout.is_empty());
+}

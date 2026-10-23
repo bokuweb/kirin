@@ -466,6 +466,31 @@ filesystem permissions control local access. A checkpoint export includes pendin
 calls, reasoning and canonical tool results. It is a snapshot of retained state;
 complete event-log/attachment archives and branching remain separate work.
 
+Page through saved revisions, including content retained before compaction:
+
+```sh
+kirin session history --state-dir .kirin/state --principal local --tenant workspace \
+  --session-id session-UUID --from-revision 1 --limit 20
+```
+
+The JSON result contains `cut`, `from_revision`, ordered `snapshots` and nullable
+`next_cursor`. The first page captures the committed head, capped by optional
+`--through-revision`. Continue with `--cursor '<JSON>'`, keeping the original range
+and limit. Later commits stay outside that cut, including after reader restarts.
+A range starting after the captured head returns an empty page. A missing session,
+missing committed revision, corrupt current head or changed boundary fails before
+stdout. Reads require no runtime, provider credentials or writer lease.
+
+Rust hosts use `SessionHistoryReader` with checked `SessionHistoryQuery`, cut,
+cursor and page types. The page limit is 1 through 100 (default 20). Each revision
+is bounded by `--max-snapshot-bytes`; the sum of physical revision envelopes returned
+in one page also cannot exceed the smaller of that limit and 64,000,000 bytes.
+Current-head and boundary validation require additional bounded reads. Use a smaller
+page size if the aggregate exceeds this bound. Interior revisions use the existing
+checked envelopes; the boundary cursor additionally pins its exact physical digest.
+These are saved checkpoint revisions, with no invented event times or repairs;
+complete semantic event logs and attachment archives remain separate work.
+
 `session list` returns `sessions` (scope, revision, turn, nullable cwd and
 `created_at_ms`), `order`, and the nullable `next_after` / `next_after_created_at_ms`
 cursor. The default CLI order is `created-newest`: descending known Unix millisecond
@@ -531,8 +556,9 @@ Search indexes visible message text, assistant tool names/arguments, canonical
 text tool-result blocks, context messages and rendered skill catalogs. It excludes
 reasoning, provider replay metadata, opaque/binary tool payloads, structured result
 fields and model-only tool projections. It searches retained current messages;
-compacted or older revision messages require a separate history adapter. There is
-no live-preferred event-log projection or attachment search.
+use `session history` to retrieve saved older revisions, including pre-compaction
+content. History is not indexed by this search. There is no live-preferred event-log
+projection or attachment search.
 
 Rust hosts use `SessionSearch` with `FileStoreReader` and checked
 `SessionSearchQuery`, cursor, hit and page types. The query's `sessions` supplies

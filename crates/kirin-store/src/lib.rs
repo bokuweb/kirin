@@ -1,5 +1,6 @@
 //! Immutable local snapshots with process-safe compare-and-swap commits.
 mod catalog;
+mod history;
 mod reader;
 mod search;
 use async_trait::async_trait;

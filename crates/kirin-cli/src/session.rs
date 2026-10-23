@@ -132,6 +132,28 @@ pub(super) enum SessionCommand {
         #[arg(long, default_value = "64000000")]
         max_snapshot_bytes: u64,
     },
+    /// Page through immutable checkpoint revisions from one captured durable cut.
+    History {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        principal: String,
+        #[arg(long)]
+        tenant: String,
+        #[arg(long)]
+        session_id: String,
+        #[arg(long, default_value = "1")]
+        from_revision: u64,
+        #[arg(long)]
+        through_revision: Option<u64>,
+        #[arg(long, default_value = "20")]
+        limit: usize,
+        /// JSON object copied from the preceding page's next_cursor.
+        #[arg(long)]
+        cursor: Option<String>,
+        #[arg(long, default_value = "64000000")]
+        max_snapshot_bytes: u64,
+    },
     /// Write a detached validated checkpoint as JSON to stdout.
     Show {
         #[arg(long)]
@@ -283,6 +305,35 @@ impl SessionCommand {
                 let reader = FileStoreReader::try_with_limit(state_dir, max_snapshot_bytes)?;
                 let page = reader
                     .search_messages(&query)
+                    .await?
+                    .ok_or_else(|| Error::Invalid("session not found".into()))?;
+                serde_json::to_vec_pretty(&page)?
+            }
+            Self::History {
+                state_dir,
+                principal,
+                tenant,
+                session_id,
+                from_revision,
+                through_revision,
+                limit,
+                cursor,
+                max_snapshot_bytes,
+            } => {
+                let query = SessionHistoryQuery::try_new(SessionHistoryQueryData {
+                    scope: Scope::try_new(ScopeData {
+                        principal,
+                        tenant,
+                        session: session_id,
+                    })?,
+                    from_revision,
+                    through_revision,
+                    limit,
+                    cursor: cursor.map(|s| serde_json::from_str(&s)).transpose()?,
+                })?;
+                let reader = FileStoreReader::try_with_limit(state_dir, max_snapshot_bytes)?;
+                let page = reader
+                    .history(&query)
                     .await?
                     .ok_or_else(|| Error::Invalid("session not found".into()))?;
                 serde_json::to_vec_pretty(&page)?
