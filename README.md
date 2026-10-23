@@ -737,6 +737,7 @@ same skill name appears in different sources:
 | 100 | Project Kirin | `<project>/.kirin/skills` |
 | 200 | Project agents | `<project>/.agents/skills` |
 | 300 | Custom | `skill_roots` and `optional_skill_roots` |
+| 350 | Managed | `managed_skill_store` |
 | 400 | User Kirin | `<kirin_home>/skills` |
 | 500 | User agents | `<agents_home>/skills` |
 | 600 | Bundled | `bundled_skill_root` |
@@ -750,8 +751,8 @@ source ignores its `.system` child, including native watch bindings.
 `bundled_skill_root` overrides `KIRIN_BUNDLED_SKILL_DIR`; no bundled path is
 assumed otherwise. All default and bundled directories are optional.
 
-Set `"include_default_skill_roots": false` to use only explicit custom roots and
-an explicitly configured bundle. Project/user discovery and all environment-derived
+Set `"include_default_skill_roots": false` to use only explicit custom roots,
+an explicitly configured bundle and an explicitly configured managed store. Project/user discovery and all environment-derived
 roots are then disabled. All paths supplied to discovery reject empty values and
 parent traversal and are resolved against startup cwd. Configuration changes require
 restart; project boundary and package changes are rechecked at each refresh. The CLI
@@ -766,6 +767,60 @@ including shadowed sources. The previous complete view remains available, and
 modified bodies cannot load under its older digest. `--watch-skills` retains native
 watchers for the current project and ranked sources; each watcher has the binding
 limits below.
+
+### Managed local packages
+
+The offline `skills` commands need no model credentials. Package an existing
+skill directory, inspect its origin and content digest, then install the exact
+reviewed bytes:
+
+```sh
+kirin skills pack --directory ./research --provider local --identifier research-v1 > research.json
+kirin skills inspect --bundle research.json
+kirin skills install --store ./managed-skills --bundle research.json \
+  --approve-digest <digest-from-inspect> --expected-revision 0
+kirin skills list --store ./managed-skills
+```
+
+Review every bundled file before approving its digest. `inspect` prints the
+instruction text and per-file sizes/hashes; approval records your decision about
+the complete bundle. The declared provider/identifier and all paths/raw bytes are
+bound into a full SHA-256 digest. This is content approval, not publisher
+authentication or an automatic malware scan. Packaging rejects links, traversal,
+portable-path collisions, duplicate JSON keys, malformed instructions and excessive
+file counts/sizes; scripts and binary assets retain their bytes and never execute
+during packaging or installation. Packages allow at most 128 files, 1 MB per
+file and 2 MB in total; instructions/references retain their stricter runtime
+limits. `pack` emits compact JSON so accepted binary bundles fit the bounded
+bundle reader.
+
+Set `"managed_skill_store": "./managed-skills"` in the runtime configuration to
+register the initialized store at rank 350. Managed content is revalidated at each
+invocation/step refresh; updates and removals are visible without restarting. Native
+watch events for this store are not required. Existing invocation policy and
+explicit reactivation rules still apply.
+
+To update, package the replacement with the same provider/identifier, review its
+new digest, and call `install` with the current revision from `list`. Different
+recorded origins are rejected. To remove a package:
+
+```sh
+kirin skills remove --store ./managed-skills --name research --expected-revision 2
+```
+
+Revisions are store-wide optimistic concurrency tokens: competing processes cannot
+silently replace each other's state, and identical installs/missing removals are
+no-ops. Installation stages immutable content before atomically replacing the
+manifest; a staged but unpublished object can be reused after restart. Corrupt
+manifests, local modifications and extra package files fail validation. Removal unpublishes
+without deleting retained versions; garbage collection is not implemented.
+
+The managed directory and its parents must be locally trusted. Link checks detect
+unexpected filesystem entries; they are not an OS sandbox against concurrent
+malicious filesystem replacement. Remote registry acquisition, publisher trust
+policies and automatic scanning remain separate adapters to implement.
+
+### Activation and refresh
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`
@@ -993,6 +1048,7 @@ the final result. Custom sinks must avoid blocking the runtime.
 | `kirin-model` | Chat Completions HTTP adapter and wire validation |
 | `kirin-mcp` | Official Rust MCP SDK transports, allowlist, namespacing and routing |
 | `kirin-skills` | Metadata discovery, explicit activation and integrity-checked references |
+| `kirin-skill-store` | Reviewed local packages, provenance, immutable versions and process-locked revision updates |
 | `kirin-skill-shell` | Opt-in trusted-root inline helpers, bounded output and process cleanup |
 | `kirin-cli` | CLI, host-bound HTTP/MCP invocation, cancellation and offline demo |
 

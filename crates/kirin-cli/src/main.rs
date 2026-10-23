@@ -1,6 +1,7 @@
 mod mcp_watch;
 mod session;
 mod skill_host;
+mod skills;
 use clap::{Parser, Subcommand};
 use kirin_cli::{HostData, InvocationData, Runtime};
 use kirin_core::*;
@@ -20,6 +21,11 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect and explicitly approve local managed skill packages.
+    Skills {
+        #[command(subcommand)]
+        command: skills::SkillsCommand,
+    },
     /// Inspect committed checkpoints without loading a model, MCP or skills.
     Session {
         #[command(subcommand)]
@@ -124,6 +130,8 @@ struct ConfigData {
     #[serde(default)]
     bundled_skill_root: Option<PathBuf>,
     #[serde(default)]
+    managed_skill_store: Option<PathBuf>,
+    #[serde(default)]
     skill_inline_shell: Option<kirin_skill_shell::InlineShellOptions>,
     state_dir: PathBuf,
 }
@@ -206,6 +214,7 @@ async fn main() -> std::process::ExitCode {
 }
 async fn execute(args: Args) -> Result<std::process::ExitCode> {
     match args.command {
+        Command::Skills { command } => command.execute().await?,
         Command::Session { command } => command.execute().await?,
         Command::Task {
             config,

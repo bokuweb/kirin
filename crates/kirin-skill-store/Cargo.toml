@@ -1,0 +1,20 @@
+[package]
+name = "kirin-skill-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kirin-core = { path = "../kirin-core" }
+kirin-skills = { path = "../kirin-skills" }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+fs2.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

@@ -2,7 +2,7 @@
 use kirin_core::{Result, SkillSource};
 use kirin_skills::{
     SkillDiscovery, SkillDiscoveryData, SkillFilesystem, SkillFilesystemRegistration, SkillLayer,
-    SkillLayers, SkillLookup, SkillWatchOptions,
+    SkillLayers, SkillLookup, SkillRegistration, SkillWatchOptions,
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -10,6 +10,8 @@ pub(super) struct SkillHost {
     source: Arc<dyn SkillSource>,
     // The command retains this guard, including while requests are idle.
     _filesystem: SkillFilesystemRegistration,
+    _managed: Option<SkillRegistration>,
+    layers: SkillLayers,
 }
 impl SkillHost {
     pub(super) fn try_from_config(config: &super::ConfigData, watch: bool) -> Result<Self> {
@@ -41,6 +43,13 @@ impl SkillHost {
                 .or_else(|| from_env("KIRIN_BUNDLED_SKILL_DIR")),
         })?;
         let mut host = Self::try_new(discovery, watch)?;
+        if let Some(path) = &config.managed_skill_store {
+            host._managed = Some(host.layers.register_provider(
+                SkillLayer::default(),
+                "managed",
+                Arc::new(kirin_skill_store::SkillStore::try_open(path)?),
+            )?);
+        }
         if let Some(options) = &config.skill_inline_shell {
             host.source = Arc::new(kirin_skill_shell::InlineShellSource::try_new(
                 host.source,
@@ -66,6 +75,8 @@ impl SkillHost {
         Ok(Self {
             source: Arc::new(layers.view_in(layer, context).try_with_revalidation(4)?),
             _filesystem: filesystem,
+            _managed: None,
+            layers,
         })
     }
 
@@ -79,6 +90,72 @@ mod tests {
     use super::*;
     use std::{fs, path::Path};
     use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn managed_updates_are_refreshed_without_restart_and_registration_is_disposed() {
+        use kirin_skill_store::{PackageSource, ReviewedPackage, SkillPackage, SkillStore};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("managed");
+        let store = SkillStore::try_new(&path).unwrap();
+        let install = |version: u8, revision| {
+            let package = SkillPackage::try_new(
+                PackageSource::try_new("local", "test/research")?,
+                std::collections::BTreeMap::from([(
+                    "SKILL.md".into(),
+                    format!("---\nname: research\ndescription: Research\n---\nVersion {version}")
+                        .into_bytes(),
+                )]),
+            )?;
+            let hash = package.digest();
+            store.install(&ReviewedPackage::try_new(package, &hash)?, revision)
+        };
+        install(1, 0).unwrap();
+        let config: super::super::ConfigData = serde_json::from_value(serde_json::json!({
+            "host":{"principal":"test","tenant":"local","system":"Help"},
+            "model":{"endpoint":"http://127.0.0.1:1/chat","model":"test"},
+            "managed_skill_store":path,"include_default_skill_roots":false,"state_dir":root.path().join("state")
+        })).unwrap();
+        let host = SkillHost::try_from_config(&config, false).unwrap();
+        let source = host.source();
+        source
+            .refresh_async(CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            activate(source.as_ref()).await.unwrap().instructions,
+            "Version 1"
+        );
+        install(2, 1).unwrap();
+        source
+            .refresh_async(CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            activate(source.as_ref()).await.unwrap().instructions,
+            "Version 2"
+        );
+        store.uninstall("research", 2).unwrap();
+        source
+            .refresh_async(CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(source.catalog().is_empty());
+        install(3, 3).unwrap();
+        source
+            .refresh_async(CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            activate(source.as_ref()).await.unwrap().instructions,
+            "Version 3"
+        );
+        drop(host);
+        source
+            .refresh_async(CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(source.catalog().is_empty());
+    }
 
     async fn activate(source: &dyn SkillSource) -> kirin_core::Result<kirin_core::ActiveSkill> {
         source

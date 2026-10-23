@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+# Negative control: recorded-origin protection temporarily removed, then restored.
+cc e86dd8699a04a9315a1474645d865b32830d7320c244c044884d364389b0dfd3 # shrinks to commands = [Foreign(0), Install(0)]

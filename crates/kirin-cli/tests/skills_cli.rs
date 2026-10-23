@@ -1,0 +1,317 @@
+use kirin_skill_store::{PackageSource, SkillPackage};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+fn invoke(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_kirin"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+fn document(version: u8) -> SkillPackage {
+    SkillPackage::try_new(
+        PackageSource::try_new("local", "publisher/research").unwrap(),
+        BTreeMap::from([
+            (
+                "SKILL.md".into(),
+                format!(
+                    "---\nname: research\ndescription: Research\n---\nManaged version {version}"
+                )
+                .into_bytes(),
+            ),
+            (
+                "references/guide.txt".into(),
+                b"A managed reference".to_vec(),
+            ),
+        ]),
+    )
+    .unwrap()
+}
+fn write(path: &Path, version: u8) -> SkillPackage {
+    let package = document(version);
+    fs::write(path, serde_json::to_vec(&package).unwrap()).unwrap();
+    package
+}
+
+#[test]
+fn executable_inspects_installs_updates_and_removes_without_model_configuration() {
+    let root = tempfile::tempdir().unwrap();
+    let bundle = root.path().join("package.json");
+    let store = root.path().join("managed");
+    let b = bundle.to_str().unwrap();
+    let s = store.to_str().unwrap();
+    let first = write(&bundle, 1);
+    let inspection = invoke(&["skills", "inspect", "--bundle", b]);
+    assert!(inspection.status.success(), "{:?}", inspection);
+    let inspection: Value = serde_json::from_slice(&inspection.stdout).unwrap();
+    assert_eq!(inspection["digest"], first.digest());
+    assert_eq!(inspection["name"], "research");
+    assert!(
+        inspection["skill"]
+            .as_str()
+            .unwrap()
+            .contains("Managed version 1")
+    );
+    let wrong = invoke(&[
+        "skills",
+        "install",
+        "--store",
+        s,
+        "--bundle",
+        b,
+        "--approve-digest",
+        &"0".repeat(64),
+        "--expected-revision",
+        "0",
+    ]);
+    assert!(!wrong.status.success());
+    assert!(!store.exists(), "reject approval before creating storage");
+    let install = invoke(&[
+        "skills",
+        "install",
+        "--store",
+        s,
+        "--bundle",
+        b,
+        "--approve-digest",
+        &first.digest(),
+        "--expected-revision",
+        "0",
+    ]);
+    assert!(install.status.success(), "{:?}", install);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&install.stdout).unwrap()["revision"],
+        1
+    );
+    let second = write(&bundle, 2);
+    let before = fs::read(store.join("manifest.json")).unwrap();
+    let stale = invoke(&[
+        "skills",
+        "install",
+        "--store",
+        s,
+        "--bundle",
+        b,
+        "--approve-digest",
+        &second.digest(),
+        "--expected-revision",
+        "0",
+    ]);
+    assert!(!stale.status.success());
+    assert_eq!(fs::read(store.join("manifest.json")).unwrap(), before);
+    let update = invoke(&[
+        "skills",
+        "install",
+        "--store",
+        s,
+        "--bundle",
+        b,
+        "--approve-digest",
+        &second.digest(),
+        "--expected-revision",
+        "1",
+    ]);
+    assert!(update.status.success(), "{:?}", update);
+    let list = invoke(&["skills", "list", "--store", s]);
+    let snapshot: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(snapshot["revision"], 2);
+    assert_eq!(
+        snapshot["packages"]["research"]["source"]["identifier"],
+        "publisher/research"
+    );
+    let remove = invoke(&[
+        "skills",
+        "remove",
+        "--store",
+        s,
+        "--name",
+        "research",
+        "--expected-revision",
+        "2",
+    ]);
+    assert!(remove.status.success(), "{:?}", remove);
+    let list = invoke(&["skills", "list", "--store", s]);
+    let snapshot: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(snapshot["revision"], 3);
+    assert_eq!(snapshot["packages"], json!({}));
+}
+
+#[test]
+fn executable_packs_existing_directories_without_text_or_binary_reencoding() {
+    let root = tempfile::tempdir().unwrap();
+    let original = document(3);
+    for (path, bytes) in original.files() {
+        let path = root.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    let output = invoke(&[
+        "skills",
+        "pack",
+        "--directory",
+        root.path().to_str().unwrap(),
+        "--provider",
+        "local",
+        "--identifier",
+        "publisher/research",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let packed: SkillPackage = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(packed.digest(), original.digest());
+    assert_eq!(packed.files(), original.files());
+}
+
+#[test]
+fn executable_pack_output_round_trips_at_the_binary_file_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("research");
+    fs::create_dir(&directory).unwrap();
+    let original = document(1);
+    fs::write(directory.join("SKILL.md"), &original.files()["SKILL.md"]).unwrap();
+    let asset = vec![255; 1_000_000];
+    fs::write(directory.join("asset.bin"), &asset).unwrap();
+    let output = invoke(&[
+        "skills",
+        "pack",
+        "--directory",
+        directory.to_str().unwrap(),
+        "--provider",
+        "local",
+        "--identifier",
+        "binary-boundary",
+    ]);
+    assert!(output.status.success());
+    let bundle = root.path().join("package.json");
+    fs::write(&bundle, &output.stdout).unwrap();
+    let package =
+        SkillPackage::read_json(&bundle).expect("pack output must fit the bounded reader");
+    assert_eq!(package.files()["asset.bin"], asset);
+    let inspected = invoke(&["skills", "inspect", "--bundle", bundle.to_str().unwrap()]);
+    assert!(inspected.status.success(), "{inspected:?}");
+    let inspection: Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    assert_eq!(inspection["digest"], package.digest());
+}
+
+#[test]
+fn separate_processes_cannot_overwrite_each_others_expected_revision() {
+    use std::sync::{Arc, Barrier};
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("managed");
+    kirin_skill_store::SkillStore::try_new(&store).unwrap();
+    let barrier = Arc::new(Barrier::new(3));
+    let workers: Vec<_> = (1..=2)
+        .map(|version| {
+            let bundle = root.path().join(format!("package-{version}.json"));
+            let package = write(&bundle, version);
+            let store = store.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                invoke(&[
+                    "skills",
+                    "install",
+                    "--store",
+                    store.to_str().unwrap(),
+                    "--bundle",
+                    bundle.to_str().unwrap(),
+                    "--approve-digest",
+                    &package.digest(),
+                    "--expected-revision",
+                    "0",
+                ])
+            })
+        })
+        .collect();
+    barrier.wait();
+    let outputs: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+    assert_eq!(
+        outputs.iter().filter(|o| o.status.success()).count(),
+        1,
+        "{outputs:?}"
+    );
+    let rejected = outputs.iter().find(|o| !o.status.success()).unwrap();
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("conflict"),
+        "{rejected:?}"
+    );
+    assert_eq!(
+        kirin_skill_store::SkillStore::try_open(store)
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .revision(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn executable_activates_managed_packages_through_the_runtime() {
+    let root = tempfile::tempdir().unwrap();
+    let bundle = root.path().join("package.json");
+    let store = root.path().join("managed");
+    let package = write(&bundle, 1);
+    let installed = invoke(&[
+        "skills",
+        "install",
+        "--store",
+        store.to_str().unwrap(),
+        "--bundle",
+        bundle.to_str().unwrap(),
+        "--approve-digest",
+        &package.digest(),
+        "--expected-revision",
+        "0",
+    ]);
+    assert!(installed.status.success(), "{:?}", installed);
+    let app = axum::Router::new().route(
+        "/chat",
+        axum::routing::post(|axum::Json(request): axum::Json<Value>| async move {
+            assert!(
+                request["messages"][0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Managed version 1")
+            );
+            axum::Json(json!({"choices":[{"message":{"content":"managed skill activated"}}]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let config = root.path().join("config.json");
+    fs::write(&config, serde_json::to_vec(&json!({
+        "host":{"principal":"test","tenant":"local","system":"Help"},
+        "model":{"endpoint":format!("http://{address}/chat"),"model":"test"},
+        "managed_skill_store":store,"include_default_skill_roots":false,"state_dir":root.path().join("state")
+    })).unwrap()).unwrap();
+    let config_string = config.to_str().unwrap().to_owned();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        tokio::task::spawn_blocking(move || {
+            invoke(&[
+                "run",
+                "--config",
+                &config_string,
+                "--session",
+                "managed",
+                "--skill-command",
+                "/research proceed",
+            ])
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    server.abort();
+    assert!(result.status.success(), "{:?}", result);
+    assert!(
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .contains("managed skill activated")
+    );
+}

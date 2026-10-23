@@ -83,13 +83,21 @@ async fn stdout_stderr_exit_and_timeout_have_observable_outcomes() {
     let dir = tempfile::tempdir().unwrap();
     let inner = source(
         dir.path(),
-        "!`printf 'out\\n\\n'; printf err >&2`|!`printf 'err\\n' >&2; exit 3`|!`exit 7`|!`sleep 2`",
+        "!`printf 'out\\n\\n'; printf err >&2`|!`printf 'err\\n' >&2; exit 3`|!`exit 7`",
     );
-    let adapter = InlineShellSource::try_new(inner, options(dir.path(), 100)).unwrap();
+    // Output assertions must not depend on a 100ms shell startup budget under load.
+    let adapter = InlineShellSource::try_new(inner, options(dir.path(), 2000)).unwrap();
     let result = render(&adapter).await.unwrap();
     assert_eq!(
         result.as_str(),
-        "out|err|[inline-shell exit 7 with no output: exit 7]|[inline-shell timeout after 100ms: sleep 2]"
+        "out|err|[inline-shell exit 7 with no output: exit 7]"
+    );
+
+    let inner = source(dir.path(), "!`sleep 2`");
+    let adapter = InlineShellSource::try_new(inner, options(dir.path(), 100)).unwrap();
+    assert_eq!(
+        render(&adapter).await.unwrap().as_str(),
+        "[inline-shell timeout after 100ms: sleep 2]"
     );
 }
 

@@ -1169,6 +1169,7 @@ dependencies = [
  "kirin-mcp",
  "kirin-model",
  "kirin-skill-shell",
+ "kirin-skill-store",
  "kirin-skills",
  "kirin-store",
  "proptest",
@@ -1251,6 +1252,19 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "kirin-skill-store"
+version = "0.1.0"
+dependencies = [
+ "fs2",
+ "kirin-core",
+ "kirin-skills",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

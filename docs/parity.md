@@ -43,7 +43,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests; explicit user commands through CLI, HTTP and MCP with rejection atomicity and independent 48-history filesystem-backed PBT | Shared cross-implementation conformance; interactive terminal integration; scoped provider ownership has validation and deterministic interleaving coverage |
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT; ranked default discovery in library/CLI, independent 96-history six-source PBT and real executable precedence/isolation tests; automatic cwd-aware local filesystem provider with bounded project LRU, registration-owned observation, independent 96-history remount PBT and controlled cancellation/concurrency tests | Shared upstream watcher fixtures and non-macOS execution; richer provider diagnostics; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
-| Skill distribution | Ranked project/user/custom/bundle filesystem discovery; embedded skills and arbitrary provider/source registration APIs | Shipped remote provider adapters, installation/update/removal, provenance and trust controls; Hermes installation mechanisms still need a detailed comparison |
+| Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, digest-approved install/update/removal, recorded origin, immutable versions and process-locked revision CAS; CLI/runtime integration | Remote acquisition adapters, publisher authentication/trust policy, automatic scanning, version garbage collection and shared upstream installation conformance |
 | Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; twenty-five shared stream fixtures against the pinned translator/replay/assembler plus real HTTP adapter; explicit max-token partial output without tool dispatch; reasoning-only completion with empty answer text; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Broader Chat/Messages streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export, independent stateful property tests and concurrent readers/writers | Session listing/filtering/ranked search, live-preferred query projections, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
@@ -926,6 +926,57 @@ process-group cleanup and explicit trusted roots instead of Hermes's hub provena
 gate. Installation/provenance integration, Windows execution and wider shared
 command/lifecycle scenarios remain work; this does not establish full parity.
 
+### Managed package lifecycle comparison
+
+Inspection of pinned Hermes `tools/skills_hub.py`, `skills_hub_models.py`,
+`skills_hub_install.py`, `skills_guard.py` and `hermes_cli/skills_hub.py` shows that
+installation binds a source identifier to package bytes, validates paths before
+quarantine writes, records provenance, and updates from the recorded source.
+Its scanner attestation also binds source/content/scanner version. These source
+inspections do not constitute shared execution conformance.
+
+The separate `kirin-skill-store` crate implements the offline lifecycle first.
+Checked constructors and checked deserialization admit bounded packages, declared
+origins and manifests; private fields preserve those invariants. Directory import
+preserves raw bytes. Full SHA-256 covers length-framed source identity, sorted
+paths and bytes. `ReviewedPackage::try_new` requires the caller's exact approved
+digest and has no deserialization bypass. This expresses host review, not a malware
+verdict or authenticated publisher identity.
+
+A process lock serializes manifest revision CAS. Staging writes and syncs immutable
+objects before atomically publishing the next manifest. Readers verify every active
+object, including scripts/assets and unexpected entries, before returning a view.
+Updates require the recorded origin, and locally edited bytes block publication.
+Corrupt manifests fail closed; lock failures never fall back to unlocked writes.
+Old and unpublished versions remain available on disk, so interruption before
+manifest publication leaves the prior version usable and retry can reuse an object.
+As with other durable stores, a filesystem error after manifest rename can leave
+commit status ambiguous. Trusted local parent directories are required; this does
+not defend against every concurrent malicious filesystem replacement.
+
+`kirin skills pack/inspect/install/list/remove` works without model configuration.
+The CLI's `managed_skill_store` provider participates at rank 350, refreshes at
+invocation/step boundaries and unregisters with its host. It preserves ordinary
+activation permissions and stale-candidate checks. No automatic script execution
+or managed-store native watch is implied.
+
+A 96-case independent model generates install, foreign-origin update, remove,
+stale-revision and reopen histories, checking real persisted state after every
+operation, including unchanged manifest bytes after rejection/no-op. Focused tests
+cover unrelated-package isolation, retained versions, corrupt manifests, staged
+object recovery, extra files/links, and a single winner among threads and separate
+CLI processes. Actual CLI/model subprocess tests exercise managed activation, and
+host tests exercise update/removal/reinstallation without restart and disposal.
+A temporary negative control removed the recorded-origin guard: the model failed
+and shrank to two commands (install a foreign origin, then replace it from the
+original origin). The guard was restored and the minimized seed retained.
+A CLI boundary regression first reproduced an accepted 1 MB binary package whose
+pretty JSON exceeded the reader limit; compact package output now round-trips
+through both the bounded reader and the actual `inspect` command.
+Remote providers, source authentication, scan/trust policy, audit timelines,
+garbage collection and shared upstream lifecycle execution remain open. This is
+not complete Hermes distribution parity.
+
 - [Agent loop](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/agent-loop/src/agent.ts): step/turn exception boundaries and cancellation reasons.
 - [MCP resources](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-resources/README.md): explicit scoped access, pagination, canonical binary and model projection.
 - [MCP client](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-client/README.md): instructions, transport and lifecycle.
@@ -936,3 +987,7 @@ command/lifecycle scenarios remain work; this does not establish full parity.
 - [Hermes skills](https://github.com/NousResearch/hermes-agent/blob/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734/website/docs/developer-guide/creating-skills.md): package portability and skill lifecycle.
 - [Hermes skill commands](https://github.com/NousResearch/hermes-agent/blob/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734/agent/skill_commands.py): explicit user invocation, literal instruction payloads, stacked commands and preprocessing boundary.
 - [Hermes skill preprocessing](https://github.com/NousResearch/hermes-agent/blob/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734/agent/skill_preprocessing.py): literal directory/session substitution and separately gated inline helpers.
+
+- [Hermes package hub](https://github.com/NousResearch/hermes-agent/blob/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734/tools/skills_hub.py): source lookup and update provenance.
+- [Hermes package admission](https://github.com/NousResearch/hermes-agent/blob/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734/tools/skills_hub_install.py): quarantine, paths and installed content identity.
+- [Hermes skill guard](https://github.com/NousResearch/hermes-agent/blob/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734/tools/skills_guard.py): scanner attestation and trust policy.
