@@ -48,7 +48,7 @@ pub enum McpProtocol {
     /// Preserve the legacy initialize handshake (the compatibility default).
     #[default]
     Legacy,
-    /// Probe modern discovery; use the SDK's same-transport legacy fallback.
+    /// Probe modern discovery, using a disposable child for stdio negotiation.
     Auto,
     /// Require modern discovery without a legacy fallback.
     Modern,

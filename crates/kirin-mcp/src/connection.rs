@@ -18,6 +18,7 @@ use std::{
 };
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
+mod stdio;
 
 pub(super) struct Opened {
     pub(super) service: RunningService<RoleClient, CatalogClient>,
@@ -219,11 +220,48 @@ impl ConnectionSpec {
         let (handler, changes) = CatalogClient::new();
         match &self.transport {
             Transport::Stdio { command, args, env } => {
+                let verdict = if self.protocol == McpProtocol::Legacy {
+                    None
+                } else {
+                    let mut cmd = tokio::process::Command::new(command);
+                    cmd.args(args).env_clear().envs(env).kill_on_drop(true);
+                    let (transport, _) = TokioChildProcess::builder(cmd)
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                        .map_err(|_| Error::Adapter("MCP probe launch failed".into()))?;
+                    Some(stdio::probe(transport, stop.clone(), tracking, self.protocol).await?)
+                };
+                if stop.is_cancelled() {
+                    return Err(Error::Cancelled.into());
+                }
                 let mut cmd = tokio::process::Command::new(command);
                 cmd.args(args).env_clear().envs(env).kill_on_drop(true);
                 let transport = TokioChildProcess::new(cmd)
                     .map_err(|_| Error::Adapter("MCP process launch failed".into()))?;
-                initialize(handler, transport, changes, stop, tracking, self.protocol).await
+                match verdict {
+                    Some(stdio::Verdict::Modern(info)) => {
+                        let (transport, closed) =
+                            super::transport::Tracked::try_tracked(transport, tracking)?;
+                        let service =
+                            rmcp::service::serve_directly(handler, transport, Some(*info));
+                        Ok(Opened {
+                            service,
+                            changes,
+                            closed,
+                        })
+                    }
+                    _ => {
+                        initialize(
+                            handler,
+                            transport,
+                            changes,
+                            stop,
+                            tracking,
+                            McpProtocol::Legacy,
+                        )
+                        .await
+                    }
+                }
             }
             Transport::Http { url, bearer } => {
                 let mut config = StreamableHttpClientTransportConfig::with_uri(url.clone());

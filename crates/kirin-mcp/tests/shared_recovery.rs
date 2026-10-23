@@ -14,6 +14,8 @@ use std::{
 use tokio_util::sync::CancellationToken;
 #[path = "shared_recovery/http.rs"]
 mod http;
+#[path = "shared_recovery/negotiation.rs"]
+mod negotiation;
 
 #[derive(Deserialize)]
 struct Scenario {
@@ -398,14 +400,27 @@ async fn check(scenario: &Scenario) {
                 vec![handshake, "tools/list"]
             }
         );
-        let ids: BTreeSet<_> = generation_requests
+    }
+    // Auto stdio discovery runs in a different process/transport from the
+    // session; both SDKs may restart request numbering on the new transport.
+    let pids: BTreeSet<_> = before
+        .iter()
+        .filter(|event| event["request"].get("id").is_some())
+        .map(|event| event["pid"].as_u64().unwrap())
+        .collect();
+    for pid in pids {
+        let requests: Vec<_> = before
             .iter()
-            .map(|request| request["id"].to_string())
+            .filter(|event| event["pid"] == pid && event["request"].get("id").is_some())
+            .map(|event| &event["request"])
             .collect();
         assert_eq!(
-            ids.len(),
-            generation_requests.len(),
-            "request IDs must be unique within a generation"
+            requests
+                .iter()
+                .map(|request| request["id"].to_string())
+                .collect::<BTreeSet<_>>()
+                .len(),
+            requests.len()
         );
     }
     let call_trace: Vec<_> = before
@@ -428,6 +443,10 @@ async fn check(scenario: &Scenario) {
 }
 fn main() {
     let args: Vec<_> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "--negotiation-server") {
+        negotiation::serve(&args[2], Path::new(&args[3]), &args[4]);
+        return;
+    }
     let scenarios = scenarios();
     if args.get(1).is_some_and(|arg| arg == "--wire-server") {
         let scenario = scenarios
@@ -450,12 +469,13 @@ fn main() {
         .build()
         .unwrap()
         .block_on(async {
-            let count = scenarios.len() + http::count();
+            let count = scenarios.len() + http::count() + negotiation::cases().len();
             println!("running {count} tests");
             for scenario in &scenarios {
                 check(scenario).await;
             }
             http::check_all().await;
+            negotiation::check_all().await;
             println!(
                 "test result: ok. {} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
                 count

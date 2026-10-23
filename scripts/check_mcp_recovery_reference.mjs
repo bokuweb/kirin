@@ -291,3 +291,56 @@ for (const scenario of httpScenarios) {
   }
 }
 console.log(`Pinned DeepSeek supervisor/SDK HTTP recovery: ${httpScenarios.length * 4} shared histories passed`);
+
+const negotiationCases = JSON.parse(await readFile(new URL('../crates/kirin-mcp/tests/fixtures/stdio_negotiation.json', import.meta.url), 'utf8'));
+for (const mode of negotiationCases) {
+  const directory = await mkdtemp(join(tmpdir(), 'kirin-reference-stdio-negotiation-'));
+  const socket = await address();
+  const registered = new Map();
+  let handle;
+  try {
+    handle = startConnection({
+      tools: { register(tool) {
+        assert.ok(!registered.has(tool.name));
+        registered.set(tool.name, tool);
+        return () => { assert.equal(registered.get(tool.name), tool); registered.delete(tool.name); };
+      } },
+      logger: Object.fromEntries(['info', 'warn', 'error'].map(level => [level, () => {}])),
+    }, {
+      serverName: 'server', transport: 'stdio', command: fixture,
+      args: ['--negotiation-server', mode, directory, socket], env: {},
+      failOnStartupError: true, toolCallTimeoutMs: 3000,
+    }, resolveReconnectPolicy({ enabled: false, initialDelayMs: 10, maxDelayMs: 30000, maxAttempts: 2 }, 'test'));
+    const ready = await handle.ready;
+    if (['reject_modern', 'repeated_corrective'].includes(mode)) assert.ok(ready.error, 'modern rejection must not downgrade');
+    else {
+      assert.equal(ready.error, undefined);
+      assert.equal(registered.size, 1);
+      assert.ok(handle.instructions().includes('negotiated guidance'));
+      assert.deepEqual(await registered.get('mcp__server__read').execute({}, { signal: new AbortController().signal }), {
+        content: [], structuredContent: { negotiated: true },
+      });
+    }
+    await handle.dispose();
+    assert.equal(registered.size, 0);
+    assert.equal(handle.instructions(), '');
+    const before = await events(directory);
+    assert.ok(!before.some(event => event.event === 'overlap'));
+    const pids = before.filter(event => event.event === 'spawn').map(event => event.pid);
+    assert.equal(pids.length, ['reject_modern', 'repeated_corrective'].includes(mode) ? 1 : 2);
+    for (const [index, pid] of pids.entries()) {
+      const requests = before.filter(event => event.pid === pid && event.request?.id !== undefined).map(event => event.request);
+      assert.deepEqual(requests.map(request => request.method), index === 0 ? (['corrective', 'repeated_corrective'].includes(mode) ? ['server/discover', 'server/discover'] : ['server/discover'])
+        : ['modern', 'corrective'].includes(mode) ? ['tools/list', 'tools/call'] : ['initialize', 'tools/list', 'tools/call']);
+      assert.equal(new Set(requests.map(request => JSON.stringify(request.id))).size, requests.length);
+    }
+    await delay(100);
+    assert.deepEqual(await events(directory), before);
+    await released(socket);
+  } finally {
+    try { if (handle) await handle.dispose(); }
+    finally { await rm(directory, { recursive: true, force: true }); }
+  }
+  console.log(`Pinned DeepSeek supervisor/SDK stdio negotiation: ${mode} passed`);
+}
+console.log(`Pinned DeepSeek supervisor/SDK stdio negotiation: ${negotiationCases.length} shared cases passed`);

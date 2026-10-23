@@ -172,15 +172,22 @@ server with `mcp_protocols`:
 ```
 
 `modern` requires MCP 2026-07-28 discovery and sends self-contained request
-metadata. `auto` probes discovery and uses the Rust SDK's same-transport legacy
-fallback when the peer reports a legacy RPC error or discovery takes 10 seconds.
-Transport failures, malformed discovery and incompatible advertised versions fail
-initialization; they do not authorize replay. The complete handshake retains its
-15-second bound. Unknown namespaces and unsupported mode names reject admission.
+metadata. Stdio `auto` and `modern` probe a disposable sibling process, discard
+its stderr and confirm its cleanup before starting the actual session. Modern
+discovery is retained for the session without a second discovery request. In
+`auto`, a closed or timed-out probe, a legacy RPC error, malformed discovery or
+a discovery result without a mutually supported modern version selects legacy
+initialization on the new process. An explicit unsupported-version error offering
+only incompatible modern revisions fails; a mutual revision permits one
+corrective discovery. `modern` never falls back to legacy. Cancellation or
+unconfirmed sibling cleanup never permits a session to start. Discovery and
+legacy initialization each have a 15-second bound, with separate cleanup bounds.
+HTTP `auto` keeps the Rust SDK's same-transport fallback after a legacy RPC error
+or a 10-second discovery timeout; malformed discovery and transport failures fail
+the 15-second handshake. Unknown namespaces and unsupported mode names reject admission.
 Library callers apply `McpConfiguration::try_with_protocols` to an admitted
 configuration. `--watch-mcp` reconnects only entries whose admitted mode changed;
-explicit `legacy` and the omitted default are equivalent. Unlike SDK 2.2.0's stdio
-negotiation, this does not probe in a disposable sibling process.
+explicit `legacy` and the omitted default are equivalent.
 
 Hosts can explicitly replace the complete configuration while sharing a
 `ReloadableMcpTools` as an `Arc<dyn Toolbox>` with the engine:
@@ -1759,6 +1766,15 @@ discovery. Barriers verify that incomplete tools and guidance are never publishe
 Both runners check exact request order and IDs, the recovered generation's read
 result and no further traffic after disposal.
 
+Nine additional shared stdio negotiation cases check the separate probe/session
+processes against the same supervisor and SDK. They cover modern discovery,
+legacy RPC error/exit, malformed discovery, version mismatch, legacy-only and
+incompatible-modern version errors, and successful/exhausted corrective discovery.
+Exact process-local requests prove that modern sessions reuse discovery and that
+failed negotiation never starts a session. A socket lease detects overlapping
+children and proves both children have exited after disposal. Native controlled
+tests cover timeout, cancellation and cleanup that cannot be confirmed.
+
 ```sh
 cargo test --locked -p kirin-mcp --test shared_recovery
 node --experimental-vm-modules scripts/check_mcp_recovery_reference.mjs /path/to/upstream /path/to/typescript/lib/typescript.js /path/to/sdk-project /path/to/shared_recovery-binary
@@ -1772,8 +1788,10 @@ factory are fixture boundaries; the factory creates real SDK stdio and HTTP tran
 without replacing any SDK methods. Cordis/plugin/config admission, credential
 scrubbing and attachments are outside these cases. SDK-owned `_meta`, public
 name spelling, guidance attribution and canonical result wrapping retain their
-existing adapter differences. Default negotiation and disposable stdio probe
-behavior still differ as described above. Established-session HTTP recovery
+existing adapter differences. Default negotiation and probe timing still differ:
+Kirin defaults to legacy while the supervisor selects auto; Kirin bounds stdio
+discovery at 15 seconds while the reference SDK defaults to 60 seconds.
+Established-session HTTP recovery
 remains open: these HTTP histories begin with a failed initial catalog and do not
 establish equivalent handling of later session loss or ambiguous mutations.
 

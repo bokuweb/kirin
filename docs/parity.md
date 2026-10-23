@@ -34,7 +34,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 
 | Area | Current evidence | Remaining acceptance work |
 | --- | --- | --- |
-| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI; explicit validated whole-configuration replacement with atomic publication, failure preservation and independent 96-history HTTP PBT; per-server differential updates with an additional independent 96-history HTTP PBT; opt-in CLI polling with independent 48-history file/wire PBT and nested stdio executable test; per-server required/optional/background startup with independent 64-history HTTP PBT and initial-crash stdio recovery; 32 shared legacy stdio/Streamable HTTP deadline/cancellation wire scenarios against the pinned SDK; ten shared legacy/modern stdio recovery histories and 24 shared HTTP startup recovery histories through the actual pinned DeepSeek supervisor and SDK; admitted per-server protocol selection in library and CLI with watched reload and a native HTTP negotiation matrix | Default auto/disposable stdio probes and shared established-session HTTP recovery scenarios |
+| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI; explicit validated whole-configuration replacement with atomic publication, failure preservation and independent 96-history HTTP PBT; per-server differential updates with an additional independent 96-history HTTP PBT; opt-in CLI polling with independent 48-history file/wire PBT and nested stdio executable test; per-server required/optional/background startup with independent 64-history HTTP PBT and initial-crash stdio recovery; 32 shared legacy stdio/Streamable HTTP deadline/cancellation wire scenarios against the pinned SDK; ten shared legacy/modern stdio recovery histories, 24 shared HTTP startup recovery histories and nine shared disposable stdio negotiation scenarios through the actual pinned DeepSeek supervisor and SDK; admitted per-server protocol selection in library and CLI with watched reload and a native HTTP negotiation matrix | Default negotiation mode, probe deadlines and shared established-session HTTP recovery scenarios |
 | MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection; exact resource/template page and aggregate item boundaries; interrupted HTTP pagination fails without replay across sessions; 24 shared legacy stdio/Streamable HTTP resource deadline/cancellation scenarios against the actual pinned SDK; host-bound global/ancestor/child resource providers with sibling isolation, exact-registration disposal, cache epochs and accepted-request retention; independent 64-history scoped registry PBT; ten shared resource mapping/projection fixtures; exclusive host parent-binding capability, atomic cycle rejection and live descendant inheritance with independent 96-history graph PBT and three shared upstream parent/merge histories; six shared histories through actual hash-pinned Cordis, ToolRuntime, SystemPrompt and McpResourceRuntime, including real scope disposal and an accepted read during reparenting; shared skills/resource topology with three actual runtime histories and independent 64-history joint PBT | Shared pagination timing, remaining read/disconnect interleavings and agent/programmatic-tool integration |
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; independent resource/template pagination graph PBT; independent 96-history tool graph/publication PBT with exact request and execution traces; inclusive page/item/UTF-8 cursor/aggregate byte boundaries; malformed pages and dropped second-page refreshes never publish a partial generation; failed recovery discovery preserves the last complete snapshot; eight shared tool-generation scenarios executed against pinned DeepSeek `syncTools`; 36 shared resource/template pagination scenarios over stdio/JSON HTTP/SSE HTTP against the actual SDK, including first-page metadata and repeated failures | Shared pagination timing, tool pagination transport scenarios and notification/disconnect interleavings |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh; whole-configuration replacement publishes new guidance and removes retired guidance | Shared upstream multi-scope instruction visibility conformance |
@@ -1411,10 +1411,36 @@ HTTP matrix exercises all three modes against a modern-only server and a legacy
 fixture rejecting discovery, including automatic legacy fallback and explicit-mode
 incompatibility. It also verifies tool execution and guidance after negotiation.
 
-Legacy remains the default. Native Rust auto falls back on the same transport,
-whereas SDK 2.2.0 stdio auto probes using a disposable sibling process before
-starting the real session. Malformed/failed discovery is not a blanket permission
-to retry initialization. These differences, shared established-session HTTP recovery, pagination timing
+Stdio auto/modern negotiation now uses a disposable sibling with suppressed
+stderr, tracked owned cleanup and a confirmed exit barrier before starting the
+session. Modern sessions adopt the validated discovery through the SDK's direct
+peer setup, retaining server guidance/capabilities and self-contained metadata
+without another discovery request. Auto permits legacy fallback for a closed or
+timed-out stdio probe, a legacy RPC error, malformed discovery or a discovery
+result without modern overlap. Explicit unsupported-version errors advertising
+incompatible modern revisions fail; a mutually supported revision permits only
+one corrective request. Explicit modern never falls back. Cancellation and
+unconfirmed cleanup stop the attempt, retaining cleanup ownership.
+
+Nine additional shared stdio cases execute the actual pinned supervisor/SDK and
+Kirin against one raw fixture: modern discovery, legacy RPC error, legacy exit,
+malformed result, result without modern overlap, legacy-only and incompatible
+modern unsupported-version errors, and successful/repeated corrective discovery.
+Both runners assert exact probe/session process counts and request sequences,
+per-process unique IDs, modern metadata, retained guidance, subsequent tool
+results, and no session after failed negotiation. A socket lease detects process
+overlap and proves cleanup after disposal. Controlled native tests cover probe
+timeout, cancellation joined with cleanup, and unconfirmed cleanup stopping
+negotiation while retaining ownership. These fixtures use the same executable
+and reference command documented above.
+
+Legacy remains Kirin's default while the supervisor explicitly selects auto;
+the reference SDK itself defaults to legacy. Kirin bounds a stdio probe at
+15 seconds versus the SDK's default 60 seconds. Unlike the reference SDK's
+best-effort sibling disposal, Kirin rejects cleanup that cannot be confirmed.
+HTTP auto still uses the Rust SDK's same-transport fallback and its distinct
+error classification. These
+differences, shared established-session HTTP recovery, pagination timing
 and broader disconnect interleavings remain open. The full scoped-resource runtime
 histories described above exercise provider routing and Cordis teardown
 independently of transport.
