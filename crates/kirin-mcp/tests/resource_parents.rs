@@ -146,7 +146,10 @@ mod history {
         &["a", "child", "leaf"],
         &["b", "child"],
     ];
-    const NAMES: [&str; 2] = ["docs", "notes"];
+    // Explicit JavaScript string order; Rust's ordinary string order reverses
+    // these two names. Keeping this literal makes the model independent of the
+    // production comparator.
+    const NAMES: [&str; 2] = ["🦀", "\u{e000}"];
     #[derive(Clone, Debug)]
     enum Command {
         Register(usize, usize),
@@ -322,6 +325,13 @@ mod history {
                         let visible:Vec<_> = (0..2).filter(|&n| !closed && selected(&entries,&reach,caller,n).is_some()).collect();
                         assert_eq!(view.catalog().await.unwrap().len(),if visible.is_empty(){0}else{3},"step {step}: {command:?}");
                         let guidance = view.instructions().unwrap();
+                        let expected_names:Vec<_> = visible.iter().map(|&n| NAMES[n]).collect();
+                        if expected_names.is_empty() {
+                            assert!(guidance.is_empty(),"step {step}: {command:?}");
+                        } else {
+                            let listed = guidance.strip_prefix("MCP resource servers: ").unwrap().split_once(". Use ").unwrap().0;
+                            assert_eq!(serde_json::from_str::<Vec<String>>(listed).unwrap(),expected_names,"step {step}: {command:?}");
+                        }
                         for (n,name) in NAMES.iter().enumerate() {
                             assert_eq!(guidance.contains(&format!("\"{name}\"")),visible.contains(&n),"step {step}: {command:?}");
                             observe(view,selected(&entries,&reach,caller,n),closed,name,false,&journal).await;

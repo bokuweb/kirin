@@ -308,7 +308,10 @@ fn instructions_for<'a>(
     names: impl IntoIterator<Item = &'a str>,
     sections: &BTreeMap<String, String>,
 ) -> Result<String> {
-    let names: Vec<_> = names.into_iter().collect();
+    let mut names: Vec<_> = names.into_iter().collect();
+    // The reference prompt uses JavaScript's default string sort (UTF-16
+    // code units). UTF-8 ordering differs for supplementary Unicode names.
+    names.sort_unstable_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
     if names.is_empty() {
         return Ok(String::new());
     }

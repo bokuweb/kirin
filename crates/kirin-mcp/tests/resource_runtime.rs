@@ -108,12 +108,27 @@ fn assert_trace(trace: &Trace, command: &Value) {
     assert_eq!(*trace.lock().unwrap(), expected, "{command}");
 }
 
-async fn assert_visible(views: &[ScopedMcpResourceView], visible: &Value, trace: &Trace) {
+async fn assert_visible(
+    views: &[ScopedMcpResourceView],
+    visible: &Value,
+    guidance_names: Option<&Value>,
+    trace: &Trace,
+) {
     assert_eq!(visible.as_array().unwrap().len(), views.len());
-    for (view, servers) in views.iter().zip(visible.as_array().unwrap()) {
+    for (index, (view, servers)) in views.iter().zip(visible.as_array().unwrap()).enumerate() {
         trace.lock().unwrap().clear();
         let mut names: Vec<_> = servers.as_object().unwrap().keys().cloned().collect();
         names.sort();
+        if let Some(expected) = guidance_names {
+            let ordered: Vec<String> = serde_json::from_value(expected[index].clone()).unwrap();
+            let mut members = ordered.clone();
+            members.sort();
+            assert_eq!(
+                members, names,
+                "guidance fixture must include every visible server"
+            );
+            names = ordered;
+        }
         let mut tools: Vec<_> = view
             .catalog()
             .await
@@ -233,7 +248,13 @@ async fn shared_upstream_resource_runtime_histories() {
                     .rebind(scopes[command["parent"].as_u64().unwrap() as usize].clone())
                     .map(|_| ()),
                 "check" => {
-                    assert_visible(&views, &command["visible"], &trace).await;
+                    assert_visible(
+                        &views,
+                        &command["visible"],
+                        command.get("guidance_names"),
+                        &trace,
+                    )
+                    .await;
                     Ok(())
                 }
                 "call" => {
@@ -292,6 +313,6 @@ async fn shared_upstream_resource_runtime_histories() {
         for (_, handle) in registrations.values() {
             handle.dispose().unwrap();
         }
-        assert_visible(&views, &json!([{}, {}, {}, {}, {}]), &trace).await;
+        assert_visible(&views, &json!([{}, {}, {}, {}, {}]), None, &trace).await;
     }
 }

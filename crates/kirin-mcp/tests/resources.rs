@@ -201,6 +201,36 @@ async fn resource_only_servers_offer_shared_tools_and_explicit_scoped_reads() {
 }
 
 #[tokio::test]
+async fn connected_server_guidance_uses_literal_reference_name_order_without_resource_io() {
+    let mut hub = McpTools::default();
+    let mut counters = Vec::new();
+    // Register in a different order from the reference's UTF-16 string order.
+    for name in ["\u{e000}", "🦀", "a\"\\{{secret}}"] {
+        let server = fixture("unicode");
+        counters.push(server.calls.clone());
+        attach(&mut hub, name, server).await.unwrap();
+    }
+    let guidance = hub.instructions().unwrap();
+    let listed = guidance
+        .strip_prefix("MCP resource servers: ")
+        .unwrap()
+        .split_once(". Use ")
+        .unwrap()
+        .0;
+    assert_eq!(
+        serde_json::from_str::<Vec<String>>(listed).unwrap(),
+        ["a\"\\{{secret}}", "🦀", "\u{e000}"]
+    );
+    assert_eq!(hub.catalog().await.unwrap().len(), 3);
+    assert!(
+        counters
+            .iter()
+            .all(|calls| calls.load(Ordering::SeqCst) == 0)
+    );
+    hub.close().await;
+}
+
+#[tokio::test]
 async fn instructions_are_literal_bounded_and_attachment_is_atomic() {
     let mut hub = McpTools::default();
     assert!(hub.instructions().unwrap().is_empty());

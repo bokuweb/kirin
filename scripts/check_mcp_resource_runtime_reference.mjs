@@ -152,11 +152,12 @@ for (const test of cases) {
   const checkTrace = command => assert.deepEqual(trace, command.provider === null ? [] : [{
     ...expectedValue(command), scope: command.scope,
   }]);
-  const checkVisible = async visible => {
+  const checkVisible = async (visible, guidanceNames) => {
     assert.equal(visible.length, keys.length);
     for (const [scope, servers] of visible.entries()) {
       trace.length = 0;
       const names = Object.keys(servers).sort();
+      if (guidanceNames) assert.deepEqual(names, guidanceNames[scope], 'shared literal guidance order');
       assert.deepEqual(ctx.tools.schemas(keys[scope]).map(tool => tool.name).sort(), names.length ? resourceTools : []);
       const assembly = await ctx.systemPrompt.assemble({ scope: keys[scope] });
       assert.deepEqual(assembly.tools.map(tool => tool.name).sort(), names.length ? resourceTools : [],
@@ -213,7 +214,7 @@ for (const test of cases) {
           case 'bind': bindings.set(command.scope, bindScopeParent(keys[command.scope], keys[command.parent])); break;
           case 'rebind': bindings.get(command.scope).rebind(keys[command.parent]); break;
           case 'drop_binding': bindings.delete(command.scope); break;
-          case 'check': await checkVisible(command.visible); break;
+          case 'check': await checkVisible(command.visible, command.guidance_names); break;
           case 'call': {
             trace.length = 0;
             checkResult(await bounded(invoke(command)), command);

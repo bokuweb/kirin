@@ -32,12 +32,7 @@ impl State {
             .filter(|server| !server.instructions.is_empty())
             .map(|server| (server.name.clone(), server.instructions.clone()))
             .collect();
-        let mut names: Vec<_> = self
-            .servers
-            .values()
-            .map(|server| server.name.as_str())
-            .collect();
-        names.sort_unstable();
+        let names = self.servers.values().map(|server| server.name.as_str());
         super::instructions_for(names, &sections)
     }
 }

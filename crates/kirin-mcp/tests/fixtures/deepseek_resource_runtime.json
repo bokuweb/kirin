@@ -62,5 +62,37 @@
       {"op":"call","scope":4,"tool":"read_mcp_resource","arguments":{"server":"docs","uri":"docs://opaque/%2F?q=日本語#section"},"provider":null,"error":true},
       {"op":"check","visible":[{},{},{},{},{}]}
     ]
+  },
+  {
+    "name":"literal Unicode guidance order follows scoped registration replacement and reparenting",
+    "commands":[
+      {"op":"check","visible":[{},{},{},{},{}],"guidance_names":[[],[],[],[],[]]},
+      {"op":"register","scope":0,"server":"🦀","id":"global-crab"},
+      {"op":"register","scope":0,"server":"","id":"global-private"},
+      {"op":"register","scope":0,"server":"a\"\\{{secret}}","id":"literal"},
+      {"op":"register","scope":1,"server":"z","id":"branch-a"},
+      {"op":"register","scope":2,"server":"日本語","id":"branch-b"},
+      {"op":"bind","scope":3,"parent":1},
+      {"op":"bind","scope":4,"parent":3},
+      {"op":"register","scope":3,"server":"🦀","id":"shadow-crab"},
+      {"op":"check","visible":[{"🦀":"global-crab","":"global-private","a\"\\{{secret}}":"literal"},{"🦀":"global-crab","":"global-private","a\"\\{{secret}}":"literal","z":"branch-a"},{"🦀":"global-crab","":"global-private","a\"\\{{secret}}":"literal","日本語":"branch-b"},{"🦀":"shadow-crab","":"global-private","a\"\\{{secret}}":"literal","z":"branch-a"},{"🦀":"shadow-crab","":"global-private","a\"\\{{secret}}":"literal","z":"branch-a"}],"guidance_names":[["a\"\\{{secret}}","🦀",""],["a\"\\{{secret}}","z","🦀",""],["a\"\\{{secret}}","日本語","🦀",""],["a\"\\{{secret}}","z","🦀",""],["a\"\\{{secret}}","z","🦀",""]]},
+      {"op":"rebind","scope":3,"parent":2},
+      {"op":"check","visible":[{"🦀":"global-crab","":"global-private","a\"\\{{secret}}":"literal"},{"🦀":"global-crab","":"global-private","a\"\\{{secret}}":"literal","z":"branch-a"},{"🦀":"global-crab","":"global-private","a\"\\{{secret}}":"literal","日本語":"branch-b"},{"🦀":"shadow-crab","":"global-private","a\"\\{{secret}}":"literal","日本語":"branch-b"},{"🦀":"shadow-crab","":"global-private","a\"\\{{secret}}":"literal","日本語":"branch-b"}],"guidance_names":[["a\"\\{{secret}}","🦀",""],["a\"\\{{secret}}","z","🦀",""],["a\"\\{{secret}}","日本語","🦀",""],["a\"\\{{secret}}","日本語","🦀",""],["a\"\\{{secret}}","日本語","🦀",""]]},
+      {"op":"dispose","id":"shadow-crab"},
+      {"op":"check","visible":[{"🦀":"global-crab","":"global-private","a\"\\{{secret}}":"literal"},{"🦀":"global-crab","":"global-private","a\"\\{{secret}}":"literal","z":"branch-a"},{"🦀":"global-crab","":"global-private","a\"\\{{secret}}":"literal","日本語":"branch-b"},{"🦀":"global-crab","":"global-private","a\"\\{{secret}}":"literal","日本語":"branch-b"},{"🦀":"global-crab","":"global-private","a\"\\{{secret}}":"literal","日本語":"branch-b"}],"guidance_names":[["a\"\\{{secret}}","🦀",""],["a\"\\{{secret}}","z","🦀",""],["a\"\\{{secret}}","日本語","🦀",""],["a\"\\{{secret}}","日本語","🦀",""],["a\"\\{{secret}}","日本語","🦀",""]]},
+      {"op":"dispose","id":"global-crab"},
+      {"op":"check","visible":[{"":"global-private","a\"\\{{secret}}":"literal"},{"":"global-private","a\"\\{{secret}}":"literal","z":"branch-a"},{"":"global-private","a\"\\{{secret}}":"literal","日本語":"branch-b"},{"":"global-private","a\"\\{{secret}}":"literal","日本語":"branch-b"},{"":"global-private","a\"\\{{secret}}":"literal","日本語":"branch-b"}],"guidance_names":[["a\"\\{{secret}}",""],["a\"\\{{secret}}","z",""],["a\"\\{{secret}}","日本語",""],["a\"\\{{secret}}","日本語",""],["a\"\\{{secret}}","日本語",""]]},
+      {"op":"dispose_scope","scope":2},
+      {"op":"check","visible":[{"":"global-private","a\"\\{{secret}}":"literal"},{"":"global-private","a\"\\{{secret}}":"literal","z":"branch-a"},{"":"global-private","a\"\\{{secret}}":"literal"},{"":"global-private","a\"\\{{secret}}":"literal"},{"":"global-private","a\"\\{{secret}}":"literal"}],"guidance_names":[["a\"\\{{secret}}",""],["a\"\\{{secret}}","z",""],["a\"\\{{secret}}",""],["a\"\\{{secret}}",""],["a\"\\{{secret}}",""]]},
+      {"op":"dispose","id":"global-private"},
+      {"op":"dispose","id":"literal"},
+      {"op":"check","visible":[{},{"z":"branch-a"},{},{},{}],"guidance_names":[[],["z"],[],[],[]]},
+      {"op":"register","scope":3,"server":"","id":"child-private"},
+      {"op":"rebind","scope":3,"parent":1},
+      {"op":"check","visible":[{},{"z":"branch-a"},{},{"z":"branch-a","":"child-private"},{"z":"branch-a","":"child-private"}],"guidance_names":[[],["z"],[],["z",""],["z",""]]},
+      {"op":"dispose_scope","scope":3},
+      {"op":"dispose_scope","scope":1},
+      {"op":"check","visible":[{},{},{},{},{}],"guidance_names":[[],[],[],[],[]]}
+    ]
   }
 ]
