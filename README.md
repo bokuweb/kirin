@@ -1388,6 +1388,25 @@ the registry, while owner closure still removes its entries. Each read releases
 its locks before returning. Routing changes leave the selected exact layer
 unchanged; use `snapshot()` for an inherited view.
 
+For awaited per-session composition, use
+`runtime.try_prepare_session(session, |setup| async move { ... })?`. The checked
+`SessionSetup` offers an isolated `RuntimeScope` and cooperative cancellation.
+Register skill/resource providers and async effect cleanups in that scope, then
+return `setup.try_adapters(model, tools, skills)?`. `preparation.ready().await?`
+waits for publication. No invocation can use the session during preparation;
+the exact slot counts against capacity through rollback and cleanup.
+
+`preparation.dispose().await?` closes invocation admission, cancels and joins the
+session's accepted run, then disposes its scope. Final handle drop requests the
+same cleanup; clones and cancelled waiters share completion. Runtime shutdown
+joins all admitted preparations and cleanup. Setup errors/panics roll back before
+`ready` returns `Error::Integrity`; pre-publication cancellation returns
+`Error::Cancelled`. Cleanup failure persistently fails host shutdown. Setup must
+finish cooperatively, and the Tokio executor must remain alive through explicit
+shutdown. The scope has 256 ownership slots and 256 resource slots. This is a
+trusted composition API; it does not create or resume durable history, provide
+lifecycle events, or implement a final publication commit callback.
+
 `RuntimeScope::try_effect` admits asynchronous setup and owns its collected cleanup
 callbacks. It requires a current Tokio executor and spends one owner slot until
 cleanup finishes. The checked `EffectSetup` capability permits up to 256
@@ -1418,7 +1437,7 @@ Changing routing parents does not move ownership. Scope closure aborts stale ski
 loads, while accepted MCP requests retain their provider and can finish. It leaves
 other owners and ancestor visibility intact. The registry accessors are privileged
 host APIs: registrations made directly through them are outside scope ownership.
-Asynchronous session setup transactions and a general plugin framework remain
+Durable session factory transactions and a general plugin framework remain
 separate work; configured commands already own their shared runtime cleanup.
 See the [comparison ledger](docs/parity.md).
 

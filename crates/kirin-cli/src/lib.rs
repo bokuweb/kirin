@@ -1,4 +1,5 @@
 //! Host-bound invocation API. Configuration and request DTOs are untrusted until validated.
+mod preparation;
 mod sessions;
 mod task;
 use axum::{
@@ -10,6 +11,7 @@ use axum::{
     routing::{get, post},
 };
 use kirin_core::*;
+pub use preparation::{PreparedSessionAdapters, SessionPreparation, SessionSetup};
 use serde::{Deserialize, Serialize};
 pub use sessions::SessionRegistration;
 use sessions::{Adapters, Composition};
@@ -77,6 +79,7 @@ struct Active {
     runs: BTreeMap<String, CancellationToken>,
     sessions: BTreeMap<String, Arc<Adapters>>,
     releasing_sessions: bool,
+    preparations: BTreeMap<String, CancellationToken>,
 }
 #[derive(Clone)]
 pub struct Runtime {
@@ -216,6 +219,13 @@ impl Runtime {
             if active.closed {
                 return Err(Error::Cancelled);
             }
+            if active
+                .preparations
+                .get(&key)
+                .is_some_and(CancellationToken::is_cancelled)
+            {
+                return Err(Error::Cancelled);
+            }
             if active.runs.contains_key(&key) {
                 return Err(Error::Conflict);
             }
@@ -272,7 +282,12 @@ impl Runtime {
             active.closed = true;
             active.releasing_sessions |= !active.sessions.is_empty();
             (
-                active.runs.values().cloned().collect::<Vec<_>>(),
+                active
+                    .runs
+                    .values()
+                    .chain(active.preparations.values())
+                    .cloned()
+                    .collect::<Vec<_>>(),
                 std::mem::take(&mut active.sessions),
             )
         };
@@ -284,7 +299,10 @@ impl Runtime {
             changes.borrow_and_update();
             {
                 let active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
-                if active.runs.is_empty() && !active.releasing_sessions {
+                if active.runs.is_empty()
+                    && active.preparations.is_empty()
+                    && !active.releasing_sessions
+                {
                     return if active.failed {
                         Err(Error::Integrity)
                     } else {

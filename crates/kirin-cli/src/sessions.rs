@@ -94,10 +94,10 @@ impl Runtime {
             if active.closed {
                 return Err(Error::Cancelled);
             }
-            if active.sessions.contains_key(&key) {
+            if active.sessions.contains_key(&key) || active.preparations.contains_key(&key) {
                 return Err(Error::Conflict);
             }
-            if active.sessions.len() == capacity {
+            if occupied(&active) == capacity {
                 return Err(Error::Invalid("session adapter capacity exceeded".into()));
             }
             active.sessions.insert(key, adapters);
@@ -139,4 +139,13 @@ impl Drop for SessionRegistration {
     fn drop(&mut self) {
         let _ = self.dispose();
     }
+}
+
+pub(super) fn occupied(active: &crate::Active) -> usize {
+    active.sessions.len()
+        + active
+            .preparations
+            .keys()
+            .filter(|key| !active.sessions.contains_key(*key))
+            .count()
 }
