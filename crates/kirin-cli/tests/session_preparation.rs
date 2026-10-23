@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+#[path = "support/parent_preparation.rs"]
+mod parent_preparation;
 #[path = "support/preparation_commit.rs"]
 mod preparation_commit;
 #[path = "support/scope_closure.rs"]
@@ -504,15 +506,20 @@ mod state_machine;
 
 #[tokio::test]
 async fn scope_cleanup_waits_for_the_accepted_persistence_operation() {
-    check_scope_cleanup(false).await;
+    check_scope_cleanup(false, false).await;
 }
 
 #[tokio::test]
 async fn direct_scope_closure_waits_for_the_accepted_persistence_operation() {
-    check_scope_cleanup(true).await;
+    check_scope_cleanup(true, false).await;
 }
 
-async fn check_scope_cleanup(direct: bool) {
+#[tokio::test]
+async fn parent_closure_waits_for_accepted_invocations_even_if_a_waiter_is_cancelled() {
+    check_scope_cleanup(false, true).await;
+}
+
+async fn check_scope_cleanup(direct: bool, parent_owned: bool) {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     struct BlockedStore {
         inner: MemoryStore,
@@ -554,26 +561,34 @@ async fn check_scope_cleanup(direct: bool) {
     .unwrap();
     let cleaned = Arc::new(AtomicBool::new(false));
     let (send, receive) = tokio::sync::oneshot::channel();
-    let preparation = host
-        .try_prepare_session("one".into(), {
-            let cleaned = cleaned.clone();
-            move |setup| async move {
-                assert!(send.send(setup.scope().clone()).is_ok());
-                setup
-                    .scope()
-                    .try_effect(move |effect| async move {
-                        effect.defer(move || async move {
-                            cleaned.store(true, Ordering::SeqCst);
-                            Ok(())
-                        })?;
-                        Ok(())
-                    })?
-                    .ready()
-                    .await?;
-                setup.try_adapters(Arc::new(Answer), Arc::new(McpTools::default()), None)
-            }
-        })
+    let parent = kirin_runtime::ScopedRuntime::try_new(4, 0)
+        .unwrap()
+        .try_scope(Default::default(), 1)
         .unwrap();
+    let setup = {
+        let cleaned = cleaned.clone();
+        move |setup: kirin_cli::SessionSetup| async move {
+            assert!(send.send(setup.scope().clone()).is_ok());
+            setup
+                .scope()
+                .try_effect(move |effect| async move {
+                    effect.defer(move || async move {
+                        cleaned.store(true, Ordering::SeqCst);
+                        Ok(())
+                    })?;
+                    Ok(())
+                })?
+                .ready()
+                .await?;
+            setup.try_adapters(Arc::new(Answer), Arc::new(McpTools::default()), None)
+        }
+    };
+    let preparation = if parent_owned {
+        host.try_prepare_session_in(&parent, "one".into(), setup)
+    } else {
+        host.try_prepare_session("one".into(), setup)
+    }
+    .unwrap();
     preparation.ready().await.unwrap();
     let scope = receive.await.unwrap();
     let closing_hooks = Arc::new(AtomicUsize::new(0));
@@ -594,8 +609,11 @@ async fn check_scope_cleanup(direct: bool) {
     let disposal = tokio::spawn({
         let preparation = preparation.clone();
         let scope = scope.clone();
+        let parent = parent.clone();
         async move {
-            if direct {
+            if parent_owned {
+                parent.dispose().await
+            } else if direct {
                 scope.dispose().await
             } else {
                 preparation.dispose().await
@@ -606,7 +624,9 @@ async fn check_scope_cleanup(direct: bool) {
     // admission closed and retain the provider scope while load is in flight.
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(25), async {
-            if direct {
+            if parent_owned {
+                parent.dispose().await
+            } else if direct {
                 scope.dispose().await
             } else {
                 preparation.dispose().await

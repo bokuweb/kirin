@@ -5,7 +5,7 @@ use crate::{
 };
 use futures::FutureExt;
 use kirin_core::*;
-use kirin_runtime::{RuntimeScope, ScopedRuntime};
+use kirin_runtime::{RuntimeScope, ScopeEffect, ScopedRuntime};
 use std::{
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -206,6 +206,7 @@ impl Drop for Lease {
 pub struct SessionPreparation {
     lease: Arc<Lease>,
     changes: watch::Sender<State>,
+    ownership: Option<ScopeEffect>,
 }
 impl SessionPreparation {
     /// Setup errors and panics become Integrity, after rollback has finished.
@@ -214,10 +215,17 @@ impl SessionPreparation {
     pub async fn ready(&self) -> Result<()> {
         let mut changes = self.changes.subscribe();
         loop {
-            match changes.borrow_and_update().setup {
+            let setup = changes.borrow_and_update().setup;
+            match setup {
                 SetupResult::Ready => return Ok(()),
-                SetupResult::Cancelled => return Err(Error::Cancelled),
-                SetupResult::Failed => return Err(Error::Integrity),
+                SetupResult::Cancelled => {
+                    self.join_owner().await?;
+                    return Err(Error::Cancelled);
+                }
+                SetupResult::Failed => {
+                    self.join_owner().await?;
+                    return Err(Error::Integrity);
+                }
                 SetupResult::Pending => {}
             }
             changes.changed().await.map_err(|_| Error::Integrity)?;
@@ -227,17 +235,31 @@ impl SessionPreparation {
     /// disposing the isolated scope. The exact slot remains reserved until done.
     pub async fn dispose(&self) -> Result<()> {
         self.lease.cancel.cancel();
-        let mut changes = self.changes.subscribe();
-        loop {
-            if let Some(failed) = changes.borrow_and_update().finished {
-                return if failed {
-                    Err(Error::Integrity)
-                } else {
-                    Ok(())
-                };
-            }
-            changes.changed().await.map_err(|_| Error::Integrity)?;
+        let result = finished(&self.changes).await;
+        let ownership = self.join_owner().await;
+        result.and(ownership)
+    }
+    async fn join_owner(&self) -> Result<()> {
+        if let Some(ownership) = &self.ownership {
+            ownership.dispose().await?;
         }
+        Ok(())
+    }
+}
+
+// Does not retain the public handle lease: dropping its final clone must still
+// cancel, even when the parent keeps ownership of the completion future.
+async fn finished(changes: &watch::Sender<State>) -> Result<()> {
+    let mut changes = changes.subscribe();
+    loop {
+        if let Some(failed) = changes.borrow_and_update().finished {
+            return if failed {
+                Err(Error::Integrity)
+            } else {
+                Ok(())
+            };
+        }
+        changes.changed().await.map_err(|_| Error::Integrity)?;
     }
 }
 
@@ -256,7 +278,25 @@ impl Runtime {
         F: FnOnce(SessionSetup) -> Fut + Send + 'static,
         Fut: Future<Output = Result<PreparedSessionAdapters>> + Send + 'static,
     {
-        self.prepare(session, None, setup)
+        self.prepare(None, session, None, setup)
+    }
+
+    /// Prepare under caller-owned lifetime admission. Spends one parent slot
+    /// until the full session, including durable ownership, has closed. Skills
+    /// and MCP routing remain isolated. Parent closure/final drop cancels and
+    /// joins the preparation; explicit preparation disposal releases its slot.
+    /// From setup/commit, request parent closure and return instead of awaiting it.
+    pub fn try_prepare_session_in<F, Fut>(
+        &self,
+        parent: &RuntimeScope,
+        session: String,
+        setup: F,
+    ) -> Result<SessionPreparation>
+    where
+        F: FnOnce(SessionSetup) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<PreparedSessionAdapters>> + Send + 'static,
+    {
+        self.prepare(Some(parent), session, None, setup)
     }
 
     /// Acquire durable write ownership and validate create/resume admission before
@@ -277,11 +317,29 @@ impl Runtime {
         F: FnOnce(SessionSetup) -> Fut + Send + 'static,
         Fut: Future<Output = Result<PreparedSessionAdapters>> + Send + 'static,
     {
-        self.prepare(session, Some(admission), setup)
+        self.prepare(None, session, Some(admission), setup)
+    }
+
+    /// Durable preparation with the caller-owned lifetime semantics of
+    /// `try_prepare_session_in`. Parent disposal joins backing lease release,
+    /// including cancelled accepted loads/saves and failed setup rollback.
+    pub fn try_prepare_durable_session_in<F, Fut>(
+        &self,
+        parent: &RuntimeScope,
+        session: String,
+        admission: SessionAdmission,
+        setup: F,
+    ) -> Result<SessionPreparation>
+    where
+        F: FnOnce(SessionSetup) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<PreparedSessionAdapters>> + Send + 'static,
+    {
+        self.prepare(Some(parent), session, Some(admission), setup)
     }
 
     fn prepare<F, Fut>(
         &self,
+        parent: Option<&RuntimeScope>,
         session: String,
         admission: Option<SessionAdmission>,
         setup: F,
@@ -336,21 +394,59 @@ impl Runtime {
             finished: None,
         })
         .0;
-        let preparation = SessionPreparation {
+        let mut preparation = SessionPreparation {
             lease: Arc::new(Lease {
                 cancel: cancel.clone(),
             }),
             changes: changes.clone(),
+            ownership: None,
         };
-        let guard = Completion {
+        let mut guard = Completion {
             inner: self.inner.clone(),
             key,
             slot_identity: identity,
             changes,
             completed: false,
         };
+        let ownership = if let Some(parent) = parent {
+            let inner = Arc::downgrade(&guard.inner);
+            let key = guard.key.clone();
+            let identity = guard.slot_identity.clone();
+            let cancel = cancel.clone();
+            let changes = preparation.changes.clone();
+            match parent.try_effect(move |effect| {
+                // Install synchronously before the task or any user setup starts.
+                // Parent ownership covers more than the isolated scope: its
+                // cancellation barrier, lease release and host-slot removal too.
+                let registered = effect.defer(move || {
+                    let boundary = close_scope(inner, key, identity, cancel);
+                    async move {
+                        let boundary = boundary.await;
+                        let complete = finished(&changes).await;
+                        boundary.and(complete)
+                    }
+                });
+                async move { registered }
+            }) {
+                Ok(effect) => Some(effect),
+                Err(error) => {
+                    guard.finish(SetupResult::Cancelled, false);
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        preparation.ownership = ownership.clone();
         executor.spawn(async move {
-            run(guard, owner, cancel, admission, setup).await;
+            let _ = AssertUnwindSafe(run(guard, owner, cancel, admission, setup, &ownership))
+                .catch_unwind()
+                .await;
+            // Do not leave a completed preparation spending a parent slot, even
+            // when all external preparation handles have been dropped.
+            if let Some(ownership) = ownership {
+                let _ = ownership.dispose().await;
+            }
         });
         Ok(preparation)
     }
@@ -419,6 +515,7 @@ async fn run<F, Fut>(
     cancel: CancellationToken,
     admission: Option<SessionAdmission>,
     setup: F,
+    ownership: &Option<ScopeEffect>,
 ) where
     F: FnOnce(SessionSetup) -> Fut + Send + 'static,
     Fut: Future<Output = Result<PreparedSessionAdapters>> + Send + 'static,
@@ -432,6 +529,9 @@ async fn run<F, Fut>(
     let mut durable = None;
     // Catch both factory and future panics, retaining ownership of rollback.
     let prepared = AssertUnwindSafe(async {
+        if let Some(ownership) = ownership {
+            ownership.ready().await?;
+        }
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }

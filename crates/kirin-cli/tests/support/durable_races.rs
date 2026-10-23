@@ -108,12 +108,12 @@ async fn failed_setup_retains_lease_through_rollback_even_with_retained_setup() 
     host.shutdown().await.unwrap();
 }
 
-struct BlockingStore {
-    store: MemoryStore,
-    entered: Arc<Notify>,
-    release: Arc<Notify>,
-    operation: u8,
-    fail: bool,
+pub(super) struct BlockingStore {
+    pub(super) store: MemoryStore,
+    pub(super) entered: Arc<Notify>,
+    pub(super) release: Arc<Notify>,
+    pub(super) operation: u8,
+    pub(super) fail: bool,
 }
 #[async_trait]
 impl CheckpointStore for BlockingStore {

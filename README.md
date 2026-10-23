@@ -1426,8 +1426,20 @@ joins all admitted preparations and cleanup. Setup errors/panics roll back befor
 `Error::Cancelled`. Cleanup failure persistently fails host shutdown. Setup must
 finish cooperatively, and the Tokio executor must remain alive through explicit
 shutdown. Each scope has 255 user ownership slots plus one internal closure
-barrier, and 256 resource slots. This trusted composition API does not provide
-session lifecycle events or select a caller-owned parent scope.
+barrier, and 256 resource slots.
+
+Use `runtime.try_prepare_session_in(&parent, session, setup)?` or
+`runtime.try_prepare_durable_session_in(&parent, session, admission, setup)?`
+to make a caller's `RuntimeScope` own the complete session lifecycle. Admission
+spends one parent ownership slot before setup; a closed or full parent rejects
+without running setup or retaining a host slot. Parent closure or final parent
+drop cancels the session and joins setup, accepted runs, scope cleanup and durable
+lease release. Explicit preparation disposal also releases that parent slot.
+Cleanup failures remain visible to both preparation and parent disposal. The
+session still uses isolated Skills/MCP registries; lifetime ownership does not
+change routing ancestry. Inside setup/commit, request parent closure and return
+instead of awaiting the parent disposal that joins that work. Paired session
+lifecycle events remain unimplemented.
 
 For persisted sessions, use
 `runtime.try_prepare_durable_session(session, admission, setup)?` with a checked

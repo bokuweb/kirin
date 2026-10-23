@@ -5,23 +5,27 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
 enum Command {
-    Start(usize, u8),
+    Start(usize, u8, usize),
     Complete(usize),
     Dispose(usize),
     CloseScope(usize),
     Stale(usize),
     StaleScope(usize),
+    CloseParent(usize),
+    ReplaceParent(usize),
     Invalid,
     Shutdown,
 }
 fn command() -> impl Strategy<Value = Command> {
     prop_oneof![
-        6 => (0usize..3, 0u8..5).prop_map(|(s, mode)| Command::Start(s, mode)),
+        6 => (0usize..3, 0u8..5, 0usize..3).prop_map(|(s, mode, p)| Command::Start(s, mode, p)),
         5 => (0usize..3).prop_map(Command::Complete),
         3 => (0usize..3).prop_map(Command::Dispose),
         3 => (0usize..3).prop_map(Command::CloseScope),
         2 => (0usize..64).prop_map(Command::Stale),
         2 => (0usize..64).prop_map(Command::StaleScope),
+        3 => (0usize..2).prop_map(Command::CloseParent),
+        2 => (0usize..2).prop_map(Command::ReplaceParent),
         1 => Just(Command::Invalid),
         1 => Just(Command::Shutdown),
     ]
@@ -31,6 +35,7 @@ struct Binding {
     id: usize,
     published: bool,
     fail: bool,
+    parent: usize,
 }
 #[derive(Debug)]
 struct ModelState {
@@ -38,24 +43,38 @@ struct ModelState {
     capacity: usize,
     live: [Option<Binding>; 3],
     receipts: BTreeMap<usize, usize>,
+    parents: [bool; 2],
 }
 impl ModelState {
     // Logical command identities and visibility only; no production keys,
     // constructors, adapters, synchronization or persistence implementation.
     fn apply(&mut self, command: &Command, step: usize) -> &'static str {
         match *command {
-            Command::Start(session, mode) => {
+            Command::Start(session, mode, parent) => {
                 if self.closed {
                     "cancelled"
                 } else if self.live[session].is_some() {
                     "conflict"
                 } else if self.live.iter().flatten().count() == self.capacity {
                     "invalid"
+                } else if parent < 2 && !self.parents[parent] {
+                    "cancelled"
+                } else if parent < 2
+                    && self
+                        .live
+                        .iter()
+                        .flatten()
+                        .filter(|b| b.parent == parent)
+                        .count()
+                        == 2
+                {
+                    "invalid"
                 } else {
                     self.live[session] = Some(Binding {
                         id: step,
                         published: false,
                         fail: matches!(mode, 1..=3),
+                        parent,
                     });
                     self.receipts.insert(step, session);
                     "accepted"
@@ -92,6 +111,16 @@ impl ModelState {
                 }
             }
             Command::Invalid => "invalid",
+            Command::CloseParent(parent) | Command::ReplaceParent(parent) => {
+                let replace = matches!(command, Command::ReplaceParent(_));
+                self.parents[parent] = replace;
+                for live in &mut self.live {
+                    if live.is_some_and(|binding| binding.parent == parent) {
+                        *live = None;
+                    }
+                }
+                if replace { "replaced" } else { "closed" }
+            }
             Command::Shutdown => {
                 self.closed = true;
                 self.live.fill(None);
@@ -105,6 +134,7 @@ struct Receipt {
     handle: SessionPreparation,
     scope: kirin_runtime::RuntimeScope,
     release: Arc<Notify>,
+    parent: usize,
 }
 struct Tagged(usize);
 #[async_trait]
@@ -135,19 +165,21 @@ proptest! {
             let host = Runtime::try_new_scoped(HostData {
                 principal: "alice".into(), tenant: "team".into(), system: "Help".into(), budget: Budget::default(),
             }, store.clone(), capacity).unwrap();
-            let mut model = ModelState { closed: false, capacity, live: [None; 3], receipts: BTreeMap::new() };
+            let mut model = ModelState { closed: false, capacity, live: [None; 3], receipts: BTreeMap::new(), parents: [true; 2] };
+            let new_parent = || kirin_runtime::ScopedRuntime::try_new(4, 0).unwrap().try_scope(Default::default(), 2).unwrap();
+            let mut parents = [new_parent(), new_parent()];
             let mut receipts = BTreeMap::<usize, Receipt>::new();
             let mut current = [None; 3];
             let mut committed = [None; 3];
             for (step, command) in commands.iter().enumerate() {
                 let expected = model.apply(command, step);
                 let actual = match *command {
-                    Command::Start(session, mode) => {
+                    Command::Start(session, mode, parent) => {
                         let release = Arc::new(Notify::new());
                         let (send, receive) = tokio::sync::oneshot::channel();
-                        let result = host.try_prepare_session(format!("s{session}"), {
+                        let setup = {
                             let release = release.clone();
-                            move |setup| async move {
+                            move |setup: kirin_cli::SessionSetup| async move {
                                 assert!(send.send(setup.scope().clone()).is_ok());
                                 tokio::select! {
                                     biased;
@@ -163,11 +195,16 @@ proptest! {
                                     _ => Ok(()),
                                 })
                             }
-                        });
+                        };
+                        let result = if parent < 2 {
+                            host.try_prepare_session_in(&parents[parent], format!("s{session}"), setup)
+                        } else {
+                            host.try_prepare_session(format!("s{session}"), setup)
+                        };
                         match result {
                             Ok(handle) => {
                                 let scope = deadline(receive).await.unwrap();
-                                receipts.insert(step, Receipt { session, handle, scope, release });
+                                receipts.insert(step, Receipt { session, handle, scope, release, parent });
                                 current[session] = Some(step); "accepted"
                             },
                             Err(error) => error_code(error),
@@ -214,6 +251,16 @@ proptest! {
                     Command::Invalid => match host.try_prepare_session(String::new(), |_| async { panic!("invalid setup") }) {
                         Err(error) => error_code(error), Ok(_) => "unexpected",
                     },
+                    Command::CloseParent(parent) | Command::ReplaceParent(parent) => {
+                        deadline(parents[parent].dispose()).await.unwrap();
+                        for id in &mut current {
+                            if id.is_some_and(|id| receipts[&id].parent == parent) { *id = None; }
+                        }
+                        if matches!(command, Command::ReplaceParent(_)) {
+                            parents[parent] = new_parent();
+                            "replaced"
+                        } else { "closed" }
+                    }
                     Command::Shutdown => { host.shutdown().await.unwrap(); current.fill(None); "shutdown" },
                 };
                 prop_assert_eq!(actual, expected, "step {} {:?}, model {:?}", step, command, model);
@@ -241,6 +288,7 @@ proptest! {
             }
             host.shutdown().await.unwrap();
             for receipt in receipts.values() { receipt.handle.dispose().await.unwrap(); }
+            for parent in parents { parent.dispose().await.unwrap(); }
             Ok(())
         })?;
     }

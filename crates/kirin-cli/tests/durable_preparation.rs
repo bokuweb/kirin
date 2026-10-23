@@ -198,6 +198,8 @@ async fn staged_create_holds_write_ownership_and_stays_unpublished_until_commit(
 
 #[path = "support/durable_model.rs"]
 mod durable_model;
+#[path = "support/durable_parent.rs"]
+mod durable_parent;
 #[path = "support/durable_races.rs"]
 mod durable_races;
 #[path = "support/durable_repair.rs"]
