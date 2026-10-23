@@ -50,7 +50,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
-| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins | Nested context/session ownership, arbitrary async plugin effects, layered profiles, general scoped registries, configuration reload and credentials integration |
+| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins; checked lifetime-owned child scopes with recursive closure, descendant joins and independent 64-history tree PBT | Automatic session ownership, arbitrary async plugin effects, layered profiles, general scoped registries, configuration reload and credentials integration |
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
 | Memory and observability | Checkpoint state and event sink | Memory providers, telemetry, observer hooks and debugging/export surfaces not yet audited |
 
@@ -638,10 +638,41 @@ replacement. The oracle tracks registration identities independently of producti
 IDs and checks error variants, common epochs, skill catalogs/bodies, resource
 visibility and selected-provider execution. Its initial failure exposed an oracle
 error that conflated same-owner replacement registrations; the corrected model
-retains the shrunk seed, and a focused test covers that contract. This is bounded
-composition evidence. Nested context ownership, arbitrary async effects, automatic
-CLI/session ownership and broader agent/session recomposition, programmatic-tool
-modes and transport/disconnect interleavings remain acceptance work.
+retains the shrunk seed, and a focused test covers that contract.
+
+`RuntimeScope::try_child` now adds lifetime-owned child scopes independently of
+routing ancestry. Each child consumes one parent budget slot until child closure
+finishes; the parent retains children whose external handles were dropped. Parent
+closure or final drop closes descendants, including externally retained children.
+Explicit close joins already-claimed descendant removals, even if child and parent
+waiters are cancelled. Checked construction limits nesting to 64 edges, rejects
+closed-parent admission and releases failed admissions without consuming a slot.
+Completion removes the exact ownership entry, leaving later same-identity children
+unaffected. The ownership tree cannot be reparented; routing remains independently
+rebindable.
+
+Two [nested ownership histories](../crates/kirin-runtime/tests/fixtures/deepseek_nested_scopes.json)
+bring the joint executor to seven shared histories against actual pinned Cordis,
+skills and resource services. They cover recursive closure after routing
+reparenting, retained descendants, explicit child closure, replacement identities
+and rejected closed-parent child creation. A second actual Cordis probe claims a
+suspended leaf disposer and then its child disposer before closing the ancestor;
+both ancestor waiters must join the already-claimed work. Rust's
+[nested tests](../crates/kirin-runtime/tests/support/nested.rs) check that join
+contract for synchronous registration cleanup, reverse teardown, reentrant
+destructors, cancelled waiters, budget/depth boundaries and 64 additional barrier
+races between descendant admission and ancestor close.
+
+A separate [independent tree model](../crates/kirin-runtime/tests/support/nested_state_machine.rs)
+checks 64 histories of 1–80 commands over a fixed four-owner tree. Mixed commands
+register both adapter kinds, reject invalid/duplicate/over-budget input, dispose,
+invalidate or forget capabilities, close or drop owners, and replace the tree.
+Every step checks exact error variants, lifetime cascade, epochs, skill catalogs
+and bodies, resource visibility and selected-provider execution. This uses public
+in-memory adapters; it does not model general asynchronous plugin effects or
+transport teardown. Arbitrary async effects, automatic CLI/session ownership,
+broader agent/session recomposition, programmatic-tool modes and
+transport/disconnect interleavings remain acceptance work.
 
 ```sh
 node --experimental-vm-modules scripts/check_joint_scopes_reference.mjs \

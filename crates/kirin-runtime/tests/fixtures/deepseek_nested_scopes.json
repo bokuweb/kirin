@@ -1,0 +1,49 @@
+[
+  {
+    "name": "lifetime parent closes retained descendants after routing reparent",
+    "commands": [
+      {"op":"register","scope":0,"id":"global"},
+      {"op":"register","scope":1,"id":"first"},
+      {"op":"register","scope":2,"id":"second"},
+      {"op":"nest","scope":3,"parent":1},
+      {"op":"nest","scope":4,"parent":3},
+      {"op":"register","scope":3,"id":"child"},
+      {"op":"register","scope":4,"id":"leaf"},
+      {"op":"bind","scope":3,"parent":2,"via":"host"},
+      {"op":"bind","scope":4,"parent":3,"via":"host"},
+      {"op":"check","skills":["global","first","second","child","leaf"],"resources":["global","first","second","child","leaf"]},
+      {"op":"forget_handles","id":"leaf"},
+      {"op":"dispose_scope","scope":1},
+      {"op":"check","skills":["global","global","second","second","second"],"resources":["global","global","second","second","second"]},
+      {"op":"register","scope":4,"id":"late","error":true},
+      {"op":"nest","scope":3,"parent":2},
+      {"op":"register","scope":3,"id":"replacement"},
+      {"op":"dispose_skill","id":"child"},
+      {"op":"dispose_resource","id":"child"},
+      {"op":"dispose_scope","scope":1},
+      {"op":"check","skills":["global","global","second","replacement","replacement"],"resources":["global","global","second","replacement","replacement"]},
+      {"op":"dispose_scope","scope":2},
+      {"op":"check","skills":["global","global","global","global","global"],"resources":["global","global","global","global","global"]}
+    ]
+  },
+  {
+    "name": "explicit child close preserves parent and nested admission rejects closed owner",
+    "commands": [
+      {"op":"register","scope":1,"id":"first"},
+      {"op":"nest","scope":3,"parent":1},
+      {"op":"nest","scope":4,"parent":3},
+      {"op":"register","scope":3,"id":"child"},
+      {"op":"register","scope":4,"id":"leaf"},
+      {"op":"dispose_scope","scope":3},
+      {"op":"check","skills":[null,"first",null,null,null],"resources":[null,"first",null,null,null]},
+      {"op":"nest","scope":4,"parent":3,"error":true},
+      {"op":"nest","scope":3,"parent":1},
+      {"op":"register","scope":3,"id":"replacement"},
+      {"op":"dispose_skill","id":"child"},
+      {"op":"dispose_resource","id":"child"},
+      {"op":"check","skills":[null,"first",null,"replacement",null],"resources":[null,"first",null,"replacement",null]},
+      {"op":"dispose_scope","scope":1},
+      {"op":"check","skills":[null,null,null,null,null],"resources":[null,null,null,null,null]}
+    ]
+  }
+]

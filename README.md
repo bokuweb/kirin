@@ -1271,12 +1271,20 @@ capability leaves the owner's registration active. Owner clones share lifetime.
 The final owner drop removes its registrations, and explicit `dispose().await`
 also joins concurrent registration/removal before reporting completion.
 
+`try_child` creates a checked lifetime-owned child and spends one parent budget
+slot. The parent retains it until child closure finishes, even after external
+child handles are dropped. Closing or dropping the parent also closes descendants;
+explicit closure joins descendant registration cleanup already in progress.
+Cancelling a caller waiting on closure leaves that cleanup running. Explicit child
+closure releases its exact parent slot. Ownership may nest up to 64 levels and is
+independent of routing identity or ancestry.
+
 Changing routing parents does not move ownership. Scope closure aborts stale skill
 loads, while accepted MCP requests retain their provider and can finish. It leaves
 other owners and ancestor visibility intact. The registry accessors are privileged
 host APIs: registrations made directly through them are outside scope ownership.
-Nested context ownership, arbitrary asynchronous cleanup effects and automatic CLI
-session integration remain separate work. See the [comparison ledger](docs/parity.md).
+Arbitrary asynchronous cleanup effects and automatic CLI session integration remain
+separate work. See the [comparison ledger](docs/parity.md).
 
 ## Validation
 

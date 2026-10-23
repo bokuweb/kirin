@@ -82,6 +82,7 @@ const tools = namespace('@deepseek-ai/dsh-tools');
 const cases = [
   ...JSON.parse(readFileSync(new URL('../crates/kirin-skills/tests/fixtures/deepseek_joint_scopes.json', import.meta.url), 'utf8')),
   ...JSON.parse(readFileSync(new URL('../crates/kirin-runtime/tests/fixtures/deepseek_owned_scopes.json', import.meta.url), 'utf8')),
+  ...JSON.parse(readFileSync(new URL('../crates/kirin-runtime/tests/fixtures/deepseek_nested_scopes.json', import.meta.url), 'utf8')),
 ];
 for (const test of cases) {
   const ctx = new Context();
@@ -117,6 +118,7 @@ for (const test of cases) {
           case 'dispose_skill': await registrations.get(command.id).disposeSkill(); break;
           case 'dispose_resource': await registrations.get(command.id).disposeResource(); break;
           case 'dispose_scope': await scopes[command.scope].dispose(); break;
+          case 'nest': scopes[command.scope] = createScope(scopes[command.parent].ctx, keys[command.scope]); break;
           case 'forget_handles': registrations.delete(command.id); break;
           // `via` identifies the Kirin API used. Actual Cordis has one host binding.
           case 'bind': bindings.set(command.scope, bindScopeParent(keys[command.scope], keys[command.parent])); break;
@@ -180,4 +182,34 @@ for (const test of cases) {
     assert.deepEqual(events, ['last', 'middle', 'first']);
   } finally { release(); await ctx.fiber.dispose(); }
 }
-console.log(`${cases.length} shared joint skills/resource histories and actual Cordis disposal-join probe passed against ${Object.keys(manifest.sha256).length} actual hash-pinned TS modules and real Node builtins`);
+// Ownership follows plugin fibers, independently of routing parent bindings.
+// An ancestor must join a descendant's already-claimed raw teardown even when
+// the intermediate raw disposer has also been claimed before ancestor close.
+{
+  const ctx = new Context();
+  const parent = createScope(ctx, {});
+  const child = createScope(parent.ctx, {});
+  const leaf = createScope(child.ctx, {});
+  let entered, release;
+  const started = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  let settled = false;
+  leaf.ctx.fiber.effect(() => async () => { entered(); await gate; settled = true; });
+  const deadline = setTimeout(() => { throw new Error('nested ownership teardown did not settle'); }, 5000);
+  try {
+    const leafRaw = leaf.rawDispose();
+    await started;
+    const childRaw = child.rawDispose();
+    let finished = false;
+    const first = parent.dispose().then(() => { finished = true; });
+    const second = parent.dispose();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(finished, false, 'ancestor must join already-claimed descendant teardown');
+    assert.equal(settled, false);
+    release();
+    await Promise.all([leafRaw, childRaw, first, second]);
+    assert.equal(settled, true);
+    assert.throws(() => createScope(child.ctx, {}), /inactive context/);
+  } finally { release(); await ctx.fiber.dispose(); clearTimeout(deadline); }
+}
+console.log(`${cases.length} shared joint skills/resource histories and actual Cordis flat/nested disposal-join probes passed against ${Object.keys(manifest.sha256).length} actual hash-pinned TS modules and real Node builtins`);

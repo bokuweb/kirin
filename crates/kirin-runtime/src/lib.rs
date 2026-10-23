@@ -45,6 +45,15 @@ impl ScopedRuntime {
     /// Admit 1..=256 simultaneous registrations/admissions for this owner.
     /// The checked skill identity also satisfies the resource identity grammar.
     pub fn try_scope(&self, layer: SkillLayer, capacity: usize) -> Result<RuntimeScope> {
+        self.scope(layer, capacity, 0, None)
+    }
+    fn scope(
+        &self,
+        layer: SkillLayer,
+        capacity: usize,
+        depth: u8,
+        parent: Option<ParentLink>,
+    ) -> Result<RuntimeScope> {
         if !(1..=256).contains(&capacity) {
             return Err(Error::Invalid("scope registration capacity".into()));
         }
@@ -55,6 +64,8 @@ impl ScopedRuntime {
             layer,
             resource_scope,
             capacity,
+            depth,
+            parent,
             changes,
             state: Mutex::new(State {
                 phase: Phase::Open,
@@ -62,6 +73,7 @@ impl ScopedRuntime {
                 pending: 0,
                 next_id: 0,
                 records: BTreeMap::new(),
+                parent_join: None,
             }),
         })))
     }
@@ -79,16 +91,19 @@ struct State {
     pending: usize,
     next_id: u64,
     records: BTreeMap<u64, Entry>,
+    parent_join: Option<Ticket>,
 }
 enum Entry {
     Skill(SkillRegistration),
     Resource(McpResourceRegistration),
+    Child(Arc<Owner>),
 }
 impl Entry {
     fn dispose(&self) -> Result<bool> {
         match self {
             Self::Skill(r) => r.dispose(),
             Self::Resource(r) => r.dispose(),
+            Self::Child(child) => child.start_dispose().map(|()| true),
         }
     }
 }
@@ -97,16 +112,43 @@ struct Owner {
     layer: SkillLayer,
     resource_scope: McpResourceScope,
     capacity: usize,
+    depth: u8,
+    parent: Option<ParentLink>,
     state: Mutex<State>,
     changes: watch::Sender<Phase>,
+}
+struct ParentLink {
+    owner: Weak<Owner>,
+    id: u64,
 }
 
 /// A context's registration owner. Clones share ownership; the last drop removes
 /// its registrations. Returned capabilities do not keep the owner alive.
-/// This does not own child contexts, arbitrary async effects, or session history.
+/// A child is retained by its owner until closing finishes. This does not own
+/// arbitrary async effects or session history.
 #[derive(Clone)]
 pub struct RuntimeScope(Arc<Owner>);
 impl RuntimeScope {
+    /// Create a lifetime-owned child, spending one slot in this owner's budget.
+    /// Its routing identity/ancestry remains independent of ownership. Children
+    /// may nest 64 levels; explicit child closure releases the exact parent slot.
+    pub fn try_child(&self, layer: SkillLayer, capacity: usize) -> Result<Self> {
+        let ticket = self.0.reserve()?;
+        if self.0.depth == 64 {
+            return Err(Error::Invalid("scope ownership depth exceeded".into()));
+        }
+        let child = self.0.runtime.scope(
+            layer,
+            capacity,
+            self.0.depth + 1,
+            Some(ParentLink {
+                owner: Arc::downgrade(&self.0),
+                id: ticket.id,
+            }),
+        )?;
+        ticket.publish(Entry::Child(child.0.clone()))?;
+        Ok(child)
+    }
     pub fn layer(&self) -> &SkillLayer {
         &self.0.layer
     }
@@ -159,8 +201,9 @@ impl RuntimeScope {
     }
     /// Close admission and remove registrations in reverse registration order.
     /// Concurrent callers join the same completion, including accepted admissions
-    /// and individual disposal already in progress. Cancellation of a waiting
-    /// caller cannot strand cleanup: all adapter removal is synchronous.
+    /// and individual/descendant disposal already in progress. Cancellation of a
+    /// waiting caller cannot strand cleanup: joins are owned by the closing tree,
+    /// and all adapter removal is synchronous.
     ///
     /// Skill reads are cancelled by their registration lifetimes. Already
     /// accepted MCP requests retain their exact provider and may finish later;
@@ -268,19 +311,72 @@ impl Drop for Ticket {
             state.pending -= 1;
             if matches!(state.phase, Phase::Closing) && state.pending == 0 {
                 state.phase = Phase::Closed(state.failed);
-                Some(state.phase)
+                Some((state.phase, state.parent_join.take()))
             } else {
                 None
             }
         };
-        if let Some(phase) = completion {
+        if let Some((phase, mut parent_join)) = completion {
+            self.owner.detach_parent();
             // A user-supplied future waker may reenter the host. Wake only after
             // releasing admission, just as provider teardown releases its locks.
             self.owner.changes.send_replace(phase);
+            if let Some(join) = &mut parent_join {
+                join.failed |= matches!(phase, Phase::Closed(true));
+            }
+            // Child and parent locks are both released before propagating joins.
+            drop(parent_join);
         }
     }
 }
 impl Owner {
+    fn detach_parent(&self) {
+        let Some(link) = &self.parent else {
+            return;
+        };
+        let Some(parent) = link.owner.upgrade() else {
+            return;
+        };
+        let entry = {
+            let mut state = parent
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.records.remove(&link.id)
+        };
+        drop(entry);
+    }
+    fn close_child(self: &Arc<Self>, child: &Arc<Self>) -> Result<()> {
+        self.state.lock().map_err(|_| Error::Integrity)?.pending += 1;
+        let mut join = Ticket {
+            owner: self.clone(),
+            id: 0,
+            failed: false,
+        };
+        if let Err(error) = child.start_dispose() {
+            join.failed = true;
+            return Err(error);
+        }
+        let mut state = child.state.lock().map_err(|_| Error::Integrity)?;
+        match state.phase {
+            Phase::Closed(failed) => {
+                join.failed |= failed;
+                drop(state);
+                drop(join);
+            }
+            _ => {
+                // Each child has exactly one lifetime parent and its parent
+                // record is claimed exactly once. Keep its join until terminal.
+                if state.parent_join.is_some() {
+                    drop(state);
+                    join.failed = true;
+                    return Err(Error::Integrity);
+                }
+                state.parent_join = Some(join);
+            }
+        }
+        Ok(())
+    }
     fn reserve(self: &Arc<Self>) -> Result<Ticket> {
         let mut state = self.state.lock().map_err(|_| Error::Integrity)?;
         if !matches!(state.phase, Phase::Open) {
@@ -316,7 +412,10 @@ impl Owner {
             failed: false,
         };
         for (_, entry) in records.into_iter().rev() {
-            ticket.failed |= entry.dispose().is_err();
+            ticket.failed |= match &entry {
+                Entry::Child(child) => self.close_child(child).is_err(),
+                _ => entry.dispose().is_err(),
+            };
         }
         Ok(())
     }

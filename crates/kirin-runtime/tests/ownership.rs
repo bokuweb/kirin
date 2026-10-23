@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+#[path = "support/nested.rs"]
+mod nested;
+#[path = "support/nested_state_machine.rs"]
+mod nested_state_machine;
 #[path = "support/ownership_state_machine.rs"]
 mod state_machine;
 
@@ -201,12 +205,16 @@ async fn checked_limits_and_failed_admissions_preserve_existing_providers() {
 
 #[tokio::test]
 async fn owned_histories_match_actual_cordis_scope_teardown() {
-    let cases: Vec<Value> =
+    let mut cases: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/deepseek_owned_scopes.json")).unwrap();
+    cases.extend(
+        serde_json::from_str::<Vec<Value>>(include_str!("fixtures/deepseek_nested_scopes.json"))
+            .unwrap(),
+    );
     let names = ["", "a", "b", "child", "leaf"];
     for case in cases {
         let runtime = ScopedRuntime::try_new(16, 8).unwrap();
-        let scopes: Vec<_> = names
+        let mut scopes: Vec<_> = names
             .iter()
             .map(|name| runtime.try_scope(layer(name), 16).unwrap())
             .collect();
@@ -226,6 +234,8 @@ async fn owned_histories_match_actual_cordis_scope_teardown() {
                         "second" => "second",
                         "child" => "child",
                         "late" => "late",
+                        "replacement" => "replacement",
+                        "leaf" => "leaf",
                         _ => panic!("fixture provider"),
                     };
                     scopes[node]
@@ -239,6 +249,9 @@ async fn owned_histories_match_actual_cordis_scope_teardown() {
                         })
                 }
                 "dispose_scope" => scopes[node].dispose().await,
+                "nest" => scopes[parent]
+                    .try_child(layer(names[node]), 16)
+                    .map(|child| scopes[node] = child),
                 "dispose_skill" => handles[id].0.dispose().map(|_| ()),
                 "dispose_resource" => handles[id].1.dispose().map(|_| ()),
                 "forget_handles" => {
