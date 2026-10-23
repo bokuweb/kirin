@@ -40,11 +40,14 @@ fn definition(body: &str) -> ActiveSkill {
 struct Provider {
     name: String,
     rank: f64,
-    state: Mutex<(ActiveSkill, bool)>,
+    state: Mutex<(ActiveSkill, bool, bool)>,
 }
 impl SkillProvider for Provider {
     fn list(&self) -> Result<SkillObservation> {
         let state = self.state.lock().unwrap();
+        if state.2 {
+            return Err(Error::Transient);
+        }
         SkillObservation::try_new(
             vec![SkillCandidate::try_new(
                 state.0.info.clone(),
@@ -67,7 +70,7 @@ impl SkillProvider for Provider {
 fn shared_upstream_skill_parent_and_provider_histories() {
     let cases: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/deepseek_skill_parents.json")).unwrap();
-    assert_eq!(cases.len(), 6);
+    assert_eq!(cases.len(), 7);
     for case in cases {
         let registry = SkillLayers::try_new(case["capacity"].as_u64().unwrap() as usize).unwrap();
         let views: Vec<_> = (0..5).map(|node| registry.view(layer(node))).collect();
@@ -86,6 +89,7 @@ fn shared_upstream_skill_parent_and_provider_histories() {
                         state: Mutex::new((
                             definition(id.unwrap()),
                             command["complete"].as_bool().unwrap_or(true),
+                            command["fail"].as_bool().unwrap_or(false),
                         )),
                     });
                     let node = node.unwrap();
@@ -109,6 +113,7 @@ fn shared_upstream_skill_parent_and_provider_histories() {
                     *provider.state.lock().unwrap() = (
                         definition(command["body"].as_str().unwrap()),
                         command["complete"].as_bool().unwrap_or(true),
+                        command["fail"].as_bool().unwrap_or(false),
                     );
                     handle.invalidate().unwrap();
                 }
@@ -139,6 +144,33 @@ fn shared_upstream_skill_parent_and_provider_histories() {
                         let snapshot = view.observe().unwrap();
                         let complete = command["complete"][node].as_bool().unwrap_or(true);
                         assert_eq!(snapshot.is_complete(), complete, "{context}, view {node}");
+                        if let Some(issues) = command["issues"][node].as_array() {
+                            let expected: Vec<_> = issues
+                                .iter()
+                                .map(|issue| {
+                                    (
+                                        layer(issue[0].as_u64().unwrap() as usize),
+                                        issue[1].as_str().unwrap(),
+                                        if issue[2] == "failed" {
+                                            SkillProviderDiagnosticKind::Failed(
+                                                SkillProviderFailure::Transient,
+                                            )
+                                        } else {
+                                            assert_eq!(issue[2], "incomplete");
+                                            SkillProviderDiagnosticKind::Incomplete
+                                        },
+                                    )
+                                })
+                                .collect();
+                            let actual: Vec<_> = snapshot
+                                .diagnostics()
+                                .iter()
+                                .map(|issue| {
+                                    (issue.layer().clone(), issue.provider(), issue.kind())
+                                })
+                                .collect();
+                            assert_eq!(actual, expected, "{context}, view {node}");
+                        }
                         let actual: Vec<_> = snapshot
                             .catalog()
                             .iter()

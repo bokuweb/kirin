@@ -333,6 +333,19 @@ mod collection_history {
                 let observation = registry.view(path).observe().unwrap();
                 prop_assert_eq!(observation.revision(), revision, "step {}: {:?}", step, command);
                 prop_assert_eq!(observation.is_complete(), complete, "step {}: {:?}", step, command);
+                let expected_issues = if complete { vec![] } else {
+                    vec![("alpha", if status == 1 {
+                        SkillProviderDiagnosticKind::Incomplete
+                    } else {
+                        SkillProviderDiagnosticKind::Failed(SkillProviderFailure::Transient)
+                    })]
+                };
+                let issues: Vec<_> = observation.diagnostics().iter()
+                    .map(|issue| (issue.provider(), issue.kind())).collect();
+                prop_assert_eq!(issues, expected_issues, "step {}: {:?}", step, command);
+                prop_assert!(observation.diagnostics().iter().all(|issue|
+                    issue.layer() == &SkillLayer::default() && issue.registration_id() > 0
+                ), "step {}: {:?}", step, command);
                 prop_assert_eq!(observation.catalog().len(), usize::from(expected.is_some()), "step {}: {:?}", step, command);
                 if let Some(version) = expected {
                     prop_assert_eq!(&observation.catalog()[0].digest, &digest(format!("body {version}")), "step {}: {:?}", step, command);

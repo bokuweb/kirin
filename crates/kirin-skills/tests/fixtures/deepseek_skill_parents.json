@@ -122,5 +122,31 @@
       {"op":"rebind","scope":3,"parent":1},
       {"op":"check","selected":[["global","alpha"],["a2","alpha"],["b","alpha"],["a2","alpha"],["a2","alpha"]]}
     ]
+  },
+  {
+    "name":"scoped provider failure diagnostics partial recovery and disposal",
+    "capacity":8,
+    "commands":[
+      {"op":"register","scope":0,"id":"global","provider":"alpha","rank":0},
+      {"op":"register","scope":1,"id":"child","provider":"beta","rank":0},
+      {"op":"register","scope":2,"id":"b","provider":"alpha","rank":0},
+      {"op":"bind","scope":3,"parent":1},
+      {"op":"bind","scope":4,"parent":3},
+      {"op":"check","selected":[["global","alpha"],["child","beta"],["b","alpha"],["child","beta"],["child","beta"]],"issues":[[],[],[],[],[]]},
+      {"op":"update","id":"global","body":"global-failed","fail":true},
+      {"op":"update","id":"child","body":"partial","complete":false},
+      {"op":"update","id":"b","body":"b-failed","fail":true},
+      {"op":"check","selected":[null,["partial","beta"],null,["partial","beta"],["partial","beta"]],"complete":[false,false,false,false,false],"issues":[[[0,"alpha","failed"]],[[0,"alpha","failed"],[1,"beta","incomplete"]],[[0,"alpha","failed"],[2,"alpha","failed"]],[[0,"alpha","failed"],[1,"beta","incomplete"]],[[0,"alpha","failed"],[1,"beta","incomplete"]]]},
+      {"op":"check","selected":[null,["partial","beta"],null,["partial","beta"],["partial","beta"]],"complete":[false,false,false,false,false],"issues":[[[0,"alpha","failed"]],[[0,"alpha","failed"],[1,"beta","incomplete"]],[[0,"alpha","failed"],[2,"alpha","failed"]],[[0,"alpha","failed"],[1,"beta","incomplete"]],[[0,"alpha","failed"],[1,"beta","incomplete"]]]},
+      {"op":"update","id":"global","body":"global-recovered"},
+      {"op":"update","id":"child","body":"child-recovered"},
+      {"op":"update","id":"b","body":"b-recovered"},
+      {"op":"check","selected":[["global-recovered","alpha"],["child-recovered","beta"],["b-recovered","alpha"],["child-recovered","beta"],["child-recovered","beta"]],"issues":[[],[],[],[],[]]},
+      {"op":"dispose","id":"child"},
+      {"op":"update","id":"global","body":"global-failed","fail":true},
+      {"op":"check","selected":[null,null,["b-recovered","alpha"],null,null],"complete":[false,false,false,false,false],"issues":[[[0,"alpha","failed"]],[[0,"alpha","failed"]],[[0,"alpha","failed"]],[[0,"alpha","failed"]],[[0,"alpha","failed"]]]},
+      {"op":"dispose","id":"global"},
+      {"op":"check","selected":[null,null,["b-recovered","alpha"],null,null],"issues":[[],[],[],[],[]]}
+    ]
   }
 ]

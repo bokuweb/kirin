@@ -9,8 +9,10 @@ use std::{
 };
 use tokio::sync::watch;
 mod asynchronous;
+mod diagnostics;
 use asynchronous::ProviderDispatch;
 pub use asynchronous::{AsyncSkillProvider, SkillLookup};
+pub use diagnostics::{SkillProviderDiagnostic, SkillProviderDiagnosticKind, SkillProviderFailure};
 
 #[derive(Clone, PartialEq, Eq)]
 struct LookupKey {
@@ -411,6 +413,7 @@ pub struct SkillSnapshot {
     revision: u64,
     complete: bool,
     incomplete_providers: Vec<String>,
+    diagnostics: Vec<SkillProviderDiagnostic>,
 }
 impl SkillSnapshot {
     pub fn catalog(&self) -> Vec<SkillInfo> {
@@ -433,6 +436,13 @@ impl SkillSnapshot {
     pub fn incomplete_providers(&self) -> &[String] {
         &self.incomplete_providers
     }
+    /// Problems from this observation, in registration order. At most one per
+    /// visible registration (1024 total); incomplete snapshots are never cached.
+    /// A revision race can also make a snapshot incomplete without provider issues.
+    /// Caller/async operation cancellation returns an error instead of a snapshot.
+    pub fn diagnostics(&self) -> &[SkillProviderDiagnostic] {
+        &self.diagnostics
+    }
 }
 
 enum CollectionStart {
@@ -447,6 +457,7 @@ struct Collection {
     winners: BTreeMap<String, Selected>,
     incomplete_providers: Vec<String>,
     candidate_count: usize,
+    diagnostics: Vec<SkillProviderDiagnostic>,
 }
 impl Collection {
     fn add(
@@ -457,12 +468,20 @@ impl Collection {
     ) -> Result<()> {
         let observation = match observation {
             Ok(value) => value,
-            Err(_) => {
+            Err(error) => {
+                self.diagnostics.push(SkillProviderDiagnostic::try_new(
+                    &record,
+                    SkillProviderDiagnosticKind::Failed(SkillProviderFailure::from_error(&error)),
+                )?);
                 self.incomplete_providers.push(record.name);
                 return Ok(());
             }
         };
         if !observation.complete {
+            self.diagnostics.push(SkillProviderDiagnostic::try_new(
+                &record,
+                SkillProviderDiagnosticKind::Incomplete,
+            )?);
             self.incomplete_providers.push(record.name.clone());
         }
         self.candidate_count += observation.candidates.len();
@@ -589,6 +608,7 @@ impl SkillView {
             revision: current,
             complete: collection.incomplete_providers.is_empty() && current == revision,
             incomplete_providers: collection.incomplete_providers,
+            diagnostics: collection.diagnostics,
         };
         let evicted = if snapshot.complete && state.cache_limit != 0 {
             let replaced = state

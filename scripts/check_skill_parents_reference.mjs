@@ -56,7 +56,11 @@ for (const test of cases) {
   const scopes = [];
   const registrations = new Map();
   const signals = [];
+  const warnings = [];
   try {
+    ctx.logger.exporter({ colors: false, levels: { default: 3 }, export(message) {
+      if (message.type === 'warn') warnings.push(String(message.args[0]));
+    } });
     await ctx.plugin(entry.namespace.default, { collectCacheMaxEntries: test.capacity });
     const keys = [undefined, {}, {}, {}, {}];
     // Mint from a real dependency-injected plugin so that scopes inherit the
@@ -70,14 +74,17 @@ for (const test of cases) {
       const run = async () => {
         switch (command.op) {
           case 'register': {
-            const state = { body: command.id, complete: command.complete ?? true };
+            const state = { body: command.id, complete: command.complete ?? true, fail: command.fail ?? false };
             const definition = () => ({ name: 'research', description: state.body, source: 'custom', provider: command.provider,
               invocation: { modelInvocable: true, userInvocable: true }, content: state.body });
             let control;
             const dispose = scopes[command.scope].ctx.skills.registerProvider(value => {
               control = value; signals.push(value.signal);
               return { name: command.provider,
-                list: () => ({ candidates: [{ ...definition(), rank: command.rank, locator: command.id }], complete: state.complete }),
+                list: () => {
+                  if (state.fail) throw new Error('fixture unavailable');
+                  return { candidates: [{ ...definition(), rank: command.rank, locator: command.id }], complete: state.complete };
+                },
                 get: candidate => { assert.equal(candidate.locator, command.id, label); return definition(); } };
             });
             registrations.set(command.id, { state, control, dispose }); break;
@@ -88,6 +95,7 @@ for (const test of cases) {
             const registration = registrations.get(command.id);
             registration.state.body = command.body;
             registration.state.complete = command.complete ?? true;
+            registration.state.fail = command.fail ?? false;
             registration.control.invalidate(); break;
           }
           case 'bind': bindings.set(command.scope, bindScopeParent(keys[command.scope], keys[command.parent])); break;
@@ -96,7 +104,16 @@ for (const test of cases) {
           case 'check': {
             for (const [node, selected] of command.selected.entries()) {
               const options = { scope: keys[node] };
+              const warningStart = warnings.length;
               const snapshot = await ctx.skills.snapshot(options);
+              if (command.issues) {
+                const failed = command.issues[node].filter(issue => issue[2] === 'failed').map(issue => issue[1]).sort();
+                const actual = warnings.slice(warningStart).flatMap(message => {
+                  const match = /^skill provider "(.*)" skipped: Error: fixture unavailable$/.exec(message);
+                  return match ? [match[1]] : [];
+                }).sort();
+                assert.deepEqual(actual, failed, `${label}, view ${node}: actual provider warnings`);
+              }
               assert.equal(snapshot.complete, command.complete?.[node] ?? true, label);
               assert.deepEqual(snapshot.skills.map(skill => [skill.description, skill.provider]), selected === null ? [] : [selected], label);
               if (snapshot.complete) {

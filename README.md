@@ -1176,6 +1176,15 @@ unfiltered revision notifications; mutable providers call their registration's
 `invalidate()` when they observe changes. Filesystem sources can use the managed
 periodic observation described below.
 
+`SkillSnapshot::diagnostics()` reports each incomplete or failed provider by its
+validated name, layer and registry-local registration ID. `Incomplete` distinguishes
+partial candidates from `Failed(SkillProviderFailure)`, which classifies the failure
+without retaining adapter messages, paths or credentials. Diagnostics are read-only,
+in registration order and bounded to 1,024 registrations. They belong to that
+observation; retained snapshots still identify the old registration after replacement.
+Incomplete snapshots are never cached. Async cancellation returns an error instead
+of publishing diagnostics, and revision races can be incomplete without provider issues.
+
 For remote or other asynchronous sources, implement `AsyncSkillProvider` and use
 `register_async_provider(layer, name, provider)`. Bind a validated absolute cwd with
 `layers.view_in(layer, SkillLookup::try_new(cwd)?)`. The context is normalized
