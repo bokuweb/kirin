@@ -1387,6 +1387,9 @@ pub struct RunInputData {
     pub scope: Scope,
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Recognize whitespace-delimited /canonical-name gestures in this direct prompt.
+    #[serde(default)]
+    pub invoke_skill_gestures: bool,
     /// Explicit user command, resolved against refreshed metadata before persistence.
     #[serde(default)]
     pub skill_command: Option<crate::SkillCommand>,
@@ -1407,6 +1410,7 @@ impl RunInput {
         Self::try_new(RunInputData {
             scope,
             prompt: Some(prompt.into()),
+            invoke_skill_gestures: false,
             skill_command: None,
             approved: BTreeSet::new(),
             rejected: BTreeSet::new(),
@@ -1809,6 +1813,7 @@ impl Validate for RunInputData {
         self.scope.validate()?;
         invalid_if(
             (self.prompt.is_some() && self.skill_command.is_some())
+                || (self.invoke_skill_gestures && self.prompt.is_none())
                 || self
                     .prompt
                     .as_ref()

@@ -612,7 +612,8 @@ first command can consume one extra slot, but each skill body is selected once.
 Selection/deactivation conflicts and simultaneous `prompt` input are rejected before
 session storage is accessed. The original command is stored verbatim as the user
 message, including extra slash tokens, quotes, paths and shell expressions. A bare
-`/name` is valid. Ordinary `prompt` values, including `/name` text, stay literal.
+`/name` is valid. Ordinary `prompt` values, including `/name` text, stay literal
+unless `invoke_skill_gestures` is enabled.
 `--skill-command` requires `--session` and conflicts with `--input`; approval and
 local-tool resumes continue to use invocation JSON without a new prompt or command.
 User arguments remain literal instruction text; they are not interpolated into skill bodies.
@@ -623,6 +624,24 @@ fields admit only commands within 1,000,000 bytes with a valid command slug;
 deserialization uses the same validation. `resolve` returns a read-only selection
 and remaining instruction without loading bodies or running helpers. The engine
 reuses the user-origin activation path to verify policy and package identity.
+
+To recognize canonical skill names inside a direct prompt, opt in through the
+same library, CLI JSON, HTTP or MCP input:
+
+```json
+{"session":"research-1","prompt":"Please use /generic-research for this issue.","invoke_skill_gestures":true}
+```
+
+Gestures match exact lowercase canonical names bounded by ECMAScript whitespace
+anywhere in this prompt. They accept no display-name/case/underscore aliases and
+have no five-command limit. Unknown or user-disabled names stay prose; permitted
+names merge with `skills` and each package is selected once. The flag requires a
+direct `prompt`; stored messages, context and tool output cannot trigger it. Raw
+input remains unchanged. Selected skills retain user origin and stay active until
+deactivated, using the same per-step policy and digest checks as explicit commands.
+Kirin places their instructions in its active-skill system context. The pinned
+DeepSeek listener instead appends instruction messages after the pre-step catalog;
+this option shares gesture selection, not that complete message lifecycle.
 
 A skill may add `display-name: 調査 手順` in frontmatter, or `display_name` in
 library `SkillInfoData`, while retaining a canonical `name: research`. Both
@@ -1119,7 +1138,8 @@ same host review as local packages.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`
-list or `skill_command`. Both surfaces are permitted by default, and all four
+list or `skill_command`, and leaves implicit prompt gestures as prose. Both
+invocation origins are permitted by default, and all four
 combinations are valid.
 These frontmatter fields accept booleans and case-insensitive `true`/`false`,
 `yes`/`no`, `on`/`off` and `1`/`0` scalar forms. Other values are rejected. Activation
@@ -1976,6 +1996,12 @@ permitted activations read exactly one. Four shared histories also compare 31
 model-origin loads against the actual pinned skill tool, registry and scope runtime,
 including policy revocation, scoped winners and caller cwd isolation. The
 [parity notes](docs/parity.md) record the runner and remaining lifecycle boundaries.
+Seventeen shared direct-user gesture cases also execute through the actual pinned
+Cordis pre-step listeners, registry and an empty Session, checking selection,
+catalog placement and provenance. A separate 64-case filesystem history property
+mixes opt-in/literal prompts, resumes, deactivation, policy/body changes and
+selection conflicts for up to 23 operations, reopening the durable checkpoint after
+each operation to check active origins and unchanged state on rejection.
 Collection-cache PBT checks 128 histories of 1–95 source changes, registrations,
 disposals, handle drops, invalidations and observations across four scopes, with
 capacities 0–4. It compares metadata, completion, revisions and exact discovery

@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 4494d7bdf55065ff720d25c2af48da32114044dc21d82c32b99cb0a2efed10bb # shrinks to user_allowed = true, commands = [3, 3, 3, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+cc 82b8b3f155643dbb2870cf189bc1b3911b5e5e45d31a9d75682241214012a77f # shrinks to operations = [Invoke { kind: 2, opt_in: true }]

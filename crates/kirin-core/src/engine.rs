@@ -150,6 +150,22 @@ impl Engine<'_> {
             Self::skill_io(work_deadline, &cancel, |token| skills.refresh_async(token)).await?;
         }
         let mut data = input.into_data();
+        // Only newly admitted direct user input can select implicit gestures.
+        // Unknown/forbidden names remain prose; metadata-denied bodies are never read.
+        if data.invoke_skill_gestures
+            && let (Some(prompt), Some(skills)) = (&data.prompt, self.skills)
+        {
+            let offered: BTreeSet<_> = skills
+                .catalog_for(SkillOrigin::User)
+                .into_iter()
+                .map(|info| info.name.clone())
+                .collect();
+            for name in crate::skill_commands::user_skill_gestures(prompt) {
+                if offered.contains(name) && !data.skills.iter().any(|selected| selected == name) {
+                    data.skills.push(name.to_owned());
+                }
+            }
+        }
         if let Some(command) = data.skill_command.take() {
             let skills = self
                 .skills

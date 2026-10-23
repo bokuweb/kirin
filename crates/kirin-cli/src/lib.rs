@@ -61,6 +61,9 @@ pub struct InvocationData {
     pub session: String,
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Opt in to canonical /skill gestures in this direct prompt.
+    #[serde(default)]
+    pub invoke_skill_gestures: bool,
     /// Explicit skill command stack; mutually exclusive with prompt.
     #[serde(default)]
     pub skill_command: Option<String>,
@@ -220,6 +223,7 @@ impl Runtime {
         let input = RunInput::try_new(RunInputData {
             scope,
             prompt: data.prompt,
+            invoke_skill_gestures: data.invoke_skill_gestures,
             skill_command: data.skill_command.map(SkillCommand::try_new).transpose()?,
             approved: data.approved,
             rejected: data.rejected,

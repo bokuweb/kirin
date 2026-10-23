@@ -138,6 +138,172 @@ async fn explicit_commands_use_user_policy_and_persist_the_literal_prompt() {
 }
 
 #[tokio::test]
+async fn implicit_gestures_are_opt_in_and_forwarded_through_http() {
+    let f = Fixture::with_skills(&[
+        ("research", false, true, "RESEARCH_BODY"),
+        ("private", true, false, "PRIVATE_BODY"),
+    ]);
+    let app = f.runtime.router("test-secret".into()).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::new();
+    for (fields, status) in [
+        (
+            json!({"session":"literal","prompt":"Please /research /private"}),
+            200,
+        ),
+        (
+            json!({"session":"gestures","prompt":"Please /research /private", "invoke_skill_gestures":true}),
+            200,
+        ),
+        (
+            json!({"session":"invalid","invoke_skill_gestures":true}),
+            400,
+        ),
+    ] {
+        let response = client
+            .post(format!("http://{address}/invocations"))
+            .bearer_auth("test-secret")
+            .json(&fields)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), status);
+    }
+    task.abort();
+    let requests = f.model.0.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[0].system.contains("RESEARCH_BODY"));
+    assert!(requests[1].system.contains("RESEARCH_BODY"));
+    assert!(requests.iter().all(|r| !r.system.contains("PRIVATE_BODY")));
+}
+
+#[derive(Debug, Clone)]
+enum GestureOperation {
+    Invoke { kind: u8, opt_in: bool },
+    SetPolicy(bool),
+    SetBody(bool),
+    Deactivate(bool),
+    Resume,
+    Conflict,
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        failure_persistence: Some(Box::new(proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions"))),
+        ..ProptestConfig::default()
+    })]
+    #[test]
+    fn gesture_histories_match_policy_digest_and_persisted_origin_model(
+        operations in prop::collection::vec(prop_oneof![
+            5 => (0u8..9, any::<bool>()).prop_map(|(kind, opt_in)| GestureOperation::Invoke { kind, opt_in }),
+            2 => any::<bool>().prop_map(GestureOperation::SetPolicy),
+            2 => any::<bool>().prop_map(GestureOperation::SetBody),
+            2 => any::<bool>().prop_map(GestureOperation::Deactivate),
+            2 => Just(GestureOperation::Resume),
+            1 => Just(GestureOperation::Conflict),
+        ], 1..24)
+    ) {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let f = Fixture::with_skills(&[
+                ("research", false, true, "BODY_RESEARCH_V0"),
+                ("review", false, true, "BODY_REVIEW"),
+                ("private", true, false, "BODY_PRIVATE"),
+            ]);
+            let (mut user_allowed, mut body_version) = (true, false);
+            // Independent state: no parser, package digest or engine transition helper.
+            let mut research: Option<bool> = None;
+            let mut review = false;
+            let mut turns = 0;
+            let mut messages = 0;
+            for (step, operation) in operations.iter().enumerate() {
+                let before = f.checkpoint().await;
+                let calls = f.model.0.lock().unwrap().len();
+                let mut selected = [false, false];
+                let mut removed = [false, false];
+                let fields = match *operation {
+                    GestureOperation::SetPolicy(value) => { user_allowed = value; None },
+                    GestureOperation::SetBody(value) => { body_version = value; None },
+                    GestureOperation::Deactivate(research) => {
+                        removed[usize::from(!research)] = true;
+                        Some(json!({"prompt":"Continue", "deactivate_skills":[if research {"research"} else {"review"}]}))
+                    },
+                    GestureOperation::Resume => Some(json!({})),
+                    GestureOperation::Conflict => {
+                        selected[0] = user_allowed; removed[0] = true;
+                        Some(json!({"prompt":"/research", "invoke_skill_gestures":true, "deactivate_skills":["research"]}))
+                    },
+                    GestureOperation::Invoke { kind, opt_in } => {
+                        let (text, wants) = match kind {
+                            0 => ("Please /research then /review", [true, true]),
+                            1 => ("/review /review /missing /research", [true, true]),
+                            2 => ("\u{feff}/research\u{2028}/review", [true, true]),
+                            3 => ("\u{85}/research /review,", [false, false]),
+                            4 => ("/RESEARCH /REVIEW", [false, false]),
+                            5 => ("/private /missing", [false, false]),
+                            6 => ("/review", [false, true]),
+                            _ => ("/research", [true, false]),
+                        };
+                        selected = [opt_in && wants[0] && user_allowed, (opt_in && wants[1]) || kind == 8];
+                        Some(json!({"prompt":text, "invoke_skill_gestures":opt_in, "skills":if kind == 8 {vec!["review"]} else {vec![]} }))
+                    },
+                };
+                if let Some(fields) = fields {
+                    let next_research = if selected[0] { Some(body_version) } else if removed[0] { None } else { research };
+                    let next_review = selected[1] || (review && !removed[1]);
+                    let permitted = !(selected[0] && removed[0])
+                        && next_research.is_none_or(|old| user_allowed && old == body_version)
+                        && (fields.get("prompt").is_some() || turns > 0);
+                    let has_prompt = fields.get("prompt").is_some();
+                    let result = f.invoke(fields).await;
+                    prop_assert_eq!(result.is_ok(), permitted, "step {}, operation {:?}", step, operation);
+                    if permitted {
+                        research = next_research; review = next_review;
+                        turns += 1; messages += 1 + usize::from(has_prompt);
+                        let requests = f.model.0.lock().unwrap();
+                        prop_assert_eq!(requests.len(), calls + 1);
+                        let request = requests.last().unwrap();
+                        prop_assert_eq!(request.system.contains("BODY_RESEARCH_V"), research.is_some());
+                        if research.is_some() {
+                            let body = if body_version { "BODY_RESEARCH_V1" } else { "BODY_RESEARCH_V0" };
+                            prop_assert!(request.system.contains(body), "current package body is required");
+                        }
+                        prop_assert_eq!(request.system.contains("BODY_REVIEW"), review);
+                        prop_assert!(!request.system.contains("BODY_PRIVATE"));
+                    } else {
+                        prop_assert!(matches!(result, Err(Error::Invalid(_))), "step {}, {:?}: {:?}", step, operation, result);
+                        prop_assert_eq!(f.checkpoint().await, before);
+                        prop_assert_eq!(f.model.0.lock().unwrap().len(), calls);
+                    }
+                } else {
+                    fs::write(f._directory.path().join("skills/research.md"), format!(
+                        "---\nname: research\ndescription: Research\ndisable-model-invocation: true\nuser-invocable: {user_allowed}\n---\nBODY_RESEARCH_V{}", u8::from(body_version)
+                    )).unwrap();
+                    prop_assert_eq!(f.checkpoint().await, before);
+                }
+                // Reopen the real durable adapter after every operation, including rejection.
+                let reopened = FileStore::try_new(f._directory.path().join("state")).unwrap();
+                let cp = reopened.load(&f.key).await.unwrap();
+                prop_assert_eq!(serde_json::to_value(&cp).unwrap(), f.checkpoint().await);
+                prop_assert_eq!(cp.is_some(), turns > 0);
+                if let Some(cp) = cp {
+                    prop_assert_eq!(cp.turn, turns);
+                    prop_assert_eq!(cp.messages.len(), messages);
+                    prop_assert_eq!(cp.active_skills.len(), usize::from(research.is_some()) + usize::from(review));
+                    prop_assert_eq!(cp.active_skills.contains_key("research"), research.is_some());
+                    prop_assert_eq!(cp.active_skills.contains_key("review"), review);
+                    prop_assert!(cp.skill_origins.values().all(|origin| *origin == SkillOrigin::User));
+                    prop_assert_eq!(cp.skill_origins.len(), cp.active_skills.len());
+                }
+            }
+            Ok(())
+        })?;
+    }
+}
+
+#[tokio::test]
 async fn conflicting_unknown_or_malformed_commands_leave_checkpoints_unchanged() {
     let f = Fixture::new(false, true);
     f.invoke(json!({"skill_command":"/research"}))

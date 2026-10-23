@@ -1,0 +1,32 @@
+{
+  "skills": [
+    {"name":"research","model":true,"user":true},
+    {"name":"review","model":false,"user":true},
+    {"name":"one","model":true,"user":true},
+    {"name":"two","model":true,"user":true},
+    {"name":"three","model":true,"user":true},
+    {"name":"four","model":true,"user":true},
+    {"name":"model-only","model":true,"user":false},
+    {"name":"hidden","model":false,"user":false},
+    {"name":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","model":true,"user":true}
+  ],
+  "cases": [
+    {"name":"four invocation policies","prompt":"Use /review /model-only /hidden /research /missing","selected":["review","research"]},
+    {"name":"middle and multiline","prompt":"Please use /research for this.\nThen /review thanks.","selected":["research","review"]},
+    {"name":"deduplicate first seen","prompt":"/review /research /review /research","selected":["review","research"]},
+    {"name":"no five command limit","prompt":"/research /review /one /two /three /four","selected":["research","review","one","two","three","four"]},
+    {"name":"case aliases are literal","prompt":"/RESEARCH /Review /model_only /write_notes","selected":[]},
+    {"name":"punctuation boundaries","prompt":"(/research) /review, /research. /review! '/research'","selected":[]},
+    {"name":"paths and double slashes","prompt":"src/research /tmp/review //research ///review https://research /research/file","selected":[]},
+    {"name":"invalid names","prompt":"/-research /research- /research--review /research_review /résearch /研究","selected":[]},
+    {"name":"ASCII whitespace","prompt":"\t/research\r\n/review\u000b/one\f/two ","selected":["research","review","one","two"]},
+    {"name":"ECMAScript Unicode whitespace","prompt":"\ufeff/research\u00a0/review\u1680/one\u2000/two\u2028/three\u2029/four\u202f/research\u205f/review\u3000/research\u200a","selected":["research","review","one","two","three","four"]},
+    {"name":"NEL is not ECMAScript whitespace","prompt":"\u0085/research /review\u0085 /one\u0085/two","selected":[]},
+    {"name":"information separators are literal","prompt":"\u001c/research /review\u001d /one\u001e/two /three\u001f","selected":[]},
+    {"name":"zero width characters are literal","prompt":"\u200b/research /review\u180e /one\u2060/two","selected":[]},
+    {"name":"canonical size boundary","prompt":"/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","selected":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]},
+    {"name":"external text cannot invoke","prompt":"Continue normally.","background":"/research /review /one","selected":[]},
+    {"name":"unknown does not stop later gestures","prompt":"/missing prose /review /unknown /research","selected":["review","research"]},
+    {"name":"shell text remains literal","prompt":"/research !`touch sentinel` $ARGUMENTS && /review","selected":["research","review"]}
+  ]
+}

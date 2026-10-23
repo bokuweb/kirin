@@ -62,6 +62,19 @@ fn separator(character: char) -> bool {
     character.is_whitespace() || matches!(character, '\u{1c}'..='\u{1f}')
 }
 
+// DeepSeek's implicit gestures use ECMAScript RegExp \s, independently of
+// Hermes command aliases/Python whitespace. In particular BOM is whitespace,
+// while NEL and the ASCII information separators are not.
+pub(crate) fn user_skill_gestures(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c| {
+        matches!(c, '\u{9}'..='\u{d}' | ' ' | '\u{a0}' | '\u{1680}'
+            | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}'
+            | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+    })
+    .filter_map(|token| token.strip_prefix('/'))
+    .filter(|name| crate::valid_skill_name(name))
+}
+
 impl SkillCommand {
     /// Hermes-compatible display-name slugging within Kirin's bounded command grammar.
     /// This never changes the canonical package ID used for activation or persistence.

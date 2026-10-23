@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 async fn executable_and_mcp_share_literal_skill_commands_and_policy_checks() {
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        executable_scenario(false, false),
+        executable_scenario(false, false, false),
     )
     .await
     .unwrap();
@@ -23,7 +23,7 @@ async fn executable_and_mcp_share_literal_skill_commands_and_policy_checks() {
 async fn executable_and_mcp_share_opt_in_inline_shell() {
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        executable_scenario(true, false),
+        executable_scenario(true, false, false),
     )
     .await
     .unwrap();
@@ -33,13 +33,23 @@ async fn executable_and_mcp_share_opt_in_inline_shell() {
 async fn executable_and_mcp_resolve_unicode_display_aliases() {
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        executable_scenario(false, true),
+        executable_scenario(false, true, false),
     )
     .await
     .unwrap();
 }
 
-async fn executable_scenario(shell: bool, unicode: bool) {
+#[tokio::test]
+async fn executable_and_mcp_forward_opt_in_user_gestures() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        executable_scenario(false, false, true),
+    )
+    .await
+    .unwrap();
+}
+
+async fn executable_scenario(shell: bool, unicode: bool, gestures: bool) {
     let systems = Arc::new(Mutex::new(Vec::<String>::new()));
     let received = systems.clone();
     let app = axum::Router::new().route(
@@ -95,19 +105,30 @@ async fn executable_scenario(shell: bool, unicode: bool) {
         "state_dir":dir.path().join("state"),"skill_roots":[root],"include_default_skill_roots":false
     })).unwrap()).unwrap();
     let ascii_text = "/RESEARCH /Review 日本語 \"two words\" $(touch nope)\n/other";
-    let text = if unicode {
+    let text = if gestures {
+        "Please /research /private /missing then /review 日本語 $(touch nope)"
+    } else if unicode {
         "/調査_手順 /CAFÉ_notes 日本語 \"two words\" $(touch nope)\n/other"
     } else {
         ascii_text
     };
-    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"))
-        .args(["run", "--config"])
-        .arg(&config)
-        .args(["--session", "cli", "--skill-command", text])
-        .kill_on_drop(true)
-        .output()
-        .await
-        .unwrap();
+    let invocation = dir.path().join("input.json");
+    fs::write(
+        &invocation,
+        serde_json::to_vec(&json!({
+            "session":"cli", "prompt":text, "invoke_skill_gestures":true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"));
+    command.args(["run", "--config"]).arg(&config);
+    if gestures {
+        command.arg("--input").arg(&invocation);
+    } else {
+        command.args(["--session", "cli", "--skill-command", text]);
+    }
+    let output = command.kill_on_drop(true).output().await.unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -148,12 +169,20 @@ async fn executable_scenario(shell: bool, unicode: bool) {
         catalog[0].input_schema["properties"]["skill_command"]["type"],
         json!(["string", "null"])
     );
+    assert_eq!(
+        catalog[0].input_schema["properties"]["invoke_skill_gestures"]["type"],
+        "boolean"
+    );
     let result = hub
         .execute(
             &ToolCall::try_call(
                 "run",
                 "agent__kirin_run",
-                json!({"session":"mcp","skill_command":text}),
+                if gestures {
+                    json!({"session":"mcp","prompt":text,"invoke_skill_gestures":true})
+                } else {
+                    json!({"session":"mcp","skill_command":text})
+                },
             )
             .unwrap(),
             CancellationToken::new(),
@@ -171,6 +200,10 @@ async fn executable_scenario(shell: bool, unicode: bool) {
         (
             "conflict",
             json!({"session":"mcp","skill_command":text,"prompt":"ambiguous"}),
+        ),
+        (
+            "gesture-without-prompt",
+            json!({"session":"mcp","invoke_skill_gestures":true}),
         ),
     ] {
         let result = hub
