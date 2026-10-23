@@ -1466,7 +1466,13 @@ durable save, the host inserts the session and awaits `SessionCreated` then
 `AgentCreated`. `ready` and invocation admission stay pending until both finish;
 an invocation during announcements returns `Error::Conflict`. Callbacks run
 outside host locks and receive checked scope metadata, the `Prepared`, `Created`
-or `Resumed` source, and cooperative cancellation. They may request closure and
+or `Resumed` source, and cooperative cancellation. `event.session()` is the exact
+host-issued `SessionRef` for this preparation, including during rollback and
+after registry detachment. Use it to identify deferred work across same-name
+replacement or durable adoption; looking up `event.scope().session` instead
+selects the currently published generation. `event.scope()` derives from that
+reference, so the two cannot disagree. Retaining an event keeps neither its host,
+adapters, lease nor preparation alive. Callbacks may request closure and
 return; they must not await disposal/shutdown that joins the callback itself.
 
 Every creation announcement begun receives its paired disposal, even if it

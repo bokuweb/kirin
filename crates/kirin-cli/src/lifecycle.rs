@@ -1,4 +1,5 @@
 //! Ordered, rollback-covered announcements for one checked preparation.
+use crate::SessionRef;
 use async_trait::async_trait;
 use futures::FutureExt;
 use kirin_core::{Error, Result, Scope};
@@ -25,13 +26,18 @@ pub enum SessionStartSource {
 /// Host-generated metadata. Only checked session admission can construct it.
 #[derive(Clone, Debug)]
 pub struct SessionLifecycleEvent {
-    scope: Scope,
+    session: SessionRef,
     kind: SessionLifecycleKind,
     source: SessionStartSource,
 }
 impl SessionLifecycleEvent {
     pub fn scope(&self) -> &Scope {
-        &self.scope
+        self.session.scope()
+    }
+    /// Exact host-issued generation, including after registry detachment. Retaining
+    /// an event retains neither its host nor the preparation, adapters or lease.
+    pub fn session(&self) -> &SessionRef {
+        &self.session
     }
     pub fn kind(&self) -> SessionLifecycleKind {
         self.kind
@@ -114,7 +120,7 @@ impl SessionLifecycle for ScopedSessionLifecycle {
 
 pub(super) struct Announcements {
     sink: Arc<dyn SessionLifecycle>,
-    scope: Scope,
+    session: SessionRef,
     source: SessionStartSource,
     cancel: CancellationToken,
     session_started: bool,
@@ -123,14 +129,14 @@ pub(super) struct Announcements {
 impl Announcements {
     pub(super) fn try_new(
         sink: Arc<dyn SessionLifecycle>,
-        scope: Scope,
+        session: SessionRef,
         source: SessionStartSource,
         cancel: CancellationToken,
     ) -> Result<Self> {
-        scope.key()?;
+        session.scope().key()?;
         Ok(Self {
             sink,
-            scope,
+            session,
             source,
             cancel,
             session_started: false,
@@ -141,7 +147,7 @@ impl Announcements {
         self.sink
             .on_event(
                 SessionLifecycleEvent {
-                    scope: self.scope.clone(),
+                    session: self.session.clone(),
                     kind,
                     source: self.source,
                 },

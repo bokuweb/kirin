@@ -832,8 +832,12 @@ invocation visibility and durable answers after every command. These Rust
 tests do not establish shared upstream factory conformance.
 
 `PreparedSessionAdapters::try_with_lifecycle` installs one optional
-`SessionLifecycle` host adapter, rejecting duplicate attachment. Checked scope
-metadata and the `Prepared`, `Created` or `Resumed` source accompany ordered
+`SessionLifecycle` host adapter, rejecting duplicate attachment. The host binds
+each event to its exact admitted `SessionRef`; `scope()` derives from this private
+reference instead of duplicating identity fields. Retained events distinguish
+same-name replacements, foreign hosts and durable adoption even after registry
+detachment, without retaining host/adapters/lease/preparation ownership. Checked
+scope metadata and the `Prepared`, `Created` or `Resumed` source accompany ordered
 `SessionCreated`, `AgentCreated`, `AgentDisposed`, `SessionDisposed` callbacks.
 Initial durable creation is saved before the first notification. Entries are
 inserted before creation callbacks, but invocations return Conflict until all
@@ -978,8 +982,13 @@ inheritance. The [registry tests](../crates/kirin-cli/tests/session_registry.rs)
 cover exact generation/host identity, detached owners, durable resume without
 inherited ownership, publication/cleanup visibility, real FileStore lease-release
 ordering and independent 64-history models of up to 64 public commands. The model
-also reloads each checkpoint after every command to check that these process-local
-operations never create durable history. These
+also checks each generation's lifecycle event identity, order and exact count after
+every command, including duplicate starts, stale closes, replacement and shutdown.
+It reloads each checkpoint after every command to check that these process-local
+operations never create durable history. Focused tests retain events across two
+generations in each of two hosts and prove host/store/model release; lifecycle
+tests also cover partial rollback, callback panics and real FileStore adoption.
+These
 Rust tests do not establish shared upstream factory/registry conformance.
 `ScopedSessionLifecycle::try_new` now adapts a common-runtime anonymous listener
 registry to these notifications. It validates the subject's runtime identity,

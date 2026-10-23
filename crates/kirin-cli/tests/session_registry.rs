@@ -250,10 +250,8 @@ impl SessionLifecycle for Observer {
             event.kind(),
             SessionLifecycleKind::SessionCreated | SessionLifecycleKind::AgentCreated
         ) {
-            self.observed
-                .lock()
-                .unwrap()
-                .push(current.expect("published before announcement"));
+            self.observed.lock().unwrap().push(event.session().clone());
+            assert_eq!(current.as_ref(), Some(event.session()));
             if event.kind() == SessionLifecycleKind::AgentCreated {
                 self.entered.notify_one();
                 deadline(self.release.notified()).await;
@@ -263,6 +261,7 @@ impl SessionLifecycle for Observer {
             }
         } else {
             assert!(current.is_none(), "detached before disposal announcement");
+            assert_eq!(self.observed.lock().unwrap().first(), Some(event.session()));
         }
         Ok(())
     }
@@ -379,6 +378,74 @@ struct Expected {
     generation: usize,
     parent: Option<usize>,
 }
+#[derive(Default)]
+struct EventLog(Mutex<Vec<SessionLifecycleEvent>>);
+#[async_trait]
+impl SessionLifecycle for EventLog {
+    async fn on_event(&self, event: SessionLifecycleEvent, _: CancellationToken) -> Result<()> {
+        assert_eq!(event.scope(), event.session().scope());
+        self.0.lock().unwrap().push(event);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn retained_events_identify_exact_generations_without_retaining_host_or_adapters() {
+    let events = Arc::new(EventLog::default());
+    let mut issued = vec![];
+    for _ in 0..2 {
+        let store = Arc::new(MemoryStore::default());
+        let weak_store = Arc::downgrade(&store);
+        let host = runtime_on(store);
+        for _ in 0..2 {
+            let model = Arc::new(Answer);
+            let weak_model = Arc::downgrade(&model);
+            let observer = events.clone();
+            let preparation = host
+                .try_prepare_session("one".into(), move |setup| async move {
+                    setup
+                        .try_adapters(model, Arc::new(McpTools::default()), None)?
+                        .try_with_lifecycle(observer)
+                })
+                .unwrap();
+            deadline(preparation.ready()).await.unwrap();
+            let reference = host.get_session("one").unwrap().unwrap();
+            assert!(
+                issued.iter().all(|old: &SessionRef| {
+                    old != &reference && old.scope() == reference.scope()
+                })
+            );
+            deadline(preparation.dispose()).await.unwrap();
+            assert!(host.get_session("one").unwrap().is_none());
+            assert!(weak_model.upgrade().is_none());
+            issued.push(reference);
+        }
+        deadline(host.shutdown()).await.unwrap();
+        drop(host);
+        assert!(
+            weak_store.upgrade().is_none(),
+            "retained events kept host alive"
+        );
+    }
+    let log = events.0.lock().unwrap();
+    assert_eq!(log.len(), 16);
+    for (batch, reference) in log.chunks_exact(4).zip(&issued) {
+        assert!(batch.iter().all(|event| event.session() == reference));
+        assert_eq!(
+            batch
+                .iter()
+                .map(SessionLifecycleEvent::kind)
+                .collect::<Vec<_>>(),
+            [
+                SessionLifecycleKind::SessionCreated,
+                SessionLifecycleKind::AgentCreated,
+                SessionLifecycleKind::AgentDisposed,
+                SessionLifecycleKind::SessionDisposed
+            ]
+        );
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
     #[test]
@@ -386,6 +453,7 @@ proptest! {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             let store = Arc::new(MemoryStore::default());
             let host = runtime_on(store.clone());
+            let events = Arc::new(EventLog::default());
             let mut closed = false;
             let mut expected: Vec<Expected> = vec![];
             let mut preparations: Vec<(u8, SessionPreparation)> = vec![];
@@ -396,8 +464,9 @@ proptest! {
                         // Fixed generation coordinates retain their meaning under shrinking.
                         let owner = if parent < 4 { references.get(usize::from(parent)).cloned() } else { None };
                         let selected = owner.as_ref().and_then(|r| references.iter().position(|v| v == r));
+                        let observer = events.clone();
                         let result = host.try_prepare_session(format!("s{id}"), move |setup| async move {
-                            let adapters = setup.try_adapters(Arc::new(Answer), Arc::new(McpTools::default()), None)?;
+                            let adapters = setup.try_adapters(Arc::new(Answer), Arc::new(McpTools::default()), None)?.try_with_lifecycle(observer)?;
                             match owner { Some(owner) => adapters.try_with_parent(&owner), None => Ok(adapters) }
                         });
                         if closed {
@@ -432,6 +501,18 @@ proptest! {
                     }
                 }
                 let actual = host.sessions().unwrap();
+                {
+                    let log = events.0.lock().unwrap();
+                    prop_assert!(log.iter().all(|event| references.contains(event.session())), "unissued event identity at step {step}: {command:?}");
+                    for (generation, reference) in references.iter().enumerate() {
+                        let actual: Vec<_> = log.iter().filter(|event| event.session() == reference).map(SessionLifecycleEvent::kind).collect();
+                        let mut wanted = vec![SessionLifecycleKind::SessionCreated, SessionLifecycleKind::AgentCreated];
+                        if !expected.iter().any(|entry| entry.generation == generation) {
+                            wanted.extend([SessionLifecycleKind::AgentDisposed, SessionLifecycleKind::SessionDisposed]);
+                        }
+                        prop_assert_eq!(actual, wanted, "step {}: {:?}; generation {}", step, command, generation);
+                    }
+                }
                 let wanted: Vec<_> = expected.iter().map(|entry| references[entry.generation].clone()).collect();
                 prop_assert_eq!(&actual, &wanted, "step {}: {:?}; model {:?}", step, command, expected);
                 let roots: Vec<_> = expected.iter().filter(|entry| entry.parent.is_none()).map(|entry| references[entry.generation].clone()).collect();

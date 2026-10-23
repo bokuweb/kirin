@@ -50,6 +50,7 @@ impl Model for Answer {
 struct Observer {
     host: Runtime,
     log: Arc<Mutex<Vec<String>>>,
+    references: Mutex<Vec<kirin_cli::SessionRef>>,
     pause: Option<Kind>,
     entered: Arc<Notify>,
     release: Arc<Notify>,
@@ -65,8 +66,13 @@ impl SessionLifecycle for Observer {
     ) -> Result<()> {
         assert_eq!(event.scope().principal, "alice");
         assert_eq!(event.scope().tenant, "team");
+        assert_eq!(event.scope(), event.session().scope());
         assert_eq!(event.source(), Source::Prepared);
         self.log.lock().unwrap().push(format!("{:?}", event.kind()));
+        self.references
+            .lock()
+            .unwrap()
+            .push(event.session().clone());
         // All user code, including callback factories, must run outside host locks.
         assert!(!self.host.cancel(event.scope().session.clone())?);
         if matches!(event.kind(), Kind::SessionCreated | Kind::AgentCreated) {
@@ -95,6 +101,7 @@ fn observer(host: &Runtime, pause: Option<Kind>, fail: Option<Kind>, panic: bool
     Arc::new(Observer {
         host: host.clone(),
         log: Arc::new(Mutex::new(vec![])),
+        references: Mutex::new(vec![]),
         pause,
         entered: Arc::new(Notify::new()),
         release: Arc::new(Notify::new()),
@@ -289,6 +296,13 @@ async fn every_started_announcement_is_paired_after_error_or_panic() {
                 ]
             };
             assert_eq!(*observer.log.lock().unwrap(), expected);
+            let references = observer.references.lock().unwrap();
+            assert_eq!(references.len(), expected.len());
+            assert!(
+                references
+                    .iter()
+                    .all(|reference| reference == &references[0])
+            );
         }
     }
 }
@@ -423,6 +437,7 @@ struct DurableObserver {
     store: Arc<kirin_store::FileStore>,
     source: Source,
     log: Arc<Mutex<Vec<Kind>>>,
+    references: Arc<Mutex<Vec<kirin_cli::SessionRef>>>,
 }
 #[async_trait]
 impl SessionLifecycle for DurableObserver {
@@ -442,6 +457,10 @@ impl SessionLifecycle for DurableObserver {
             drop(lease.expect("physical backing lease released before disposal events"));
         }
         self.log.lock().unwrap().push(event.kind());
+        self.references
+            .lock()
+            .unwrap()
+            .push(event.session().clone());
         Ok(())
     }
 }
@@ -452,6 +471,7 @@ async fn durable_creation_and_adoption_announce_after_persistence_and_dispose_af
     let store = Arc::new(kirin_store::FileStore::try_new(directory.path()).unwrap());
     let competing = Arc::new(kirin_store::FileStore::try_new(directory.path()).unwrap());
     let host = runtime(store);
+    let references = Arc::new(Mutex::new(vec![]));
     for (mode, source) in [
         (SessionMode::Create, Source::Created),
         (SessionMode::Adopt, Source::Resumed),
@@ -461,6 +481,7 @@ async fn durable_creation_and_adoption_announce_after_persistence_and_dispose_af
             store: competing.clone(),
             source,
             log: log.clone(),
+            references: references.clone(),
         });
         let preparation = host
             .try_prepare_durable_session(
@@ -482,7 +503,17 @@ async fn durable_creation_and_adoption_announce_after_persistence_and_dispose_af
             )
             .unwrap();
         deadline(preparation.ready()).await.unwrap();
+        let current = host.get_session("one").unwrap().unwrap();
         deadline(preparation.dispose()).await.unwrap();
+        let issued = references.lock().unwrap();
+        assert!(
+            issued[issued.len() - 4..]
+                .iter()
+                .all(|reference| reference == &current)
+        );
+        if mode == SessionMode::Adopt {
+            assert_ne!(issued[0], current);
+        }
         assert_eq!(
             *log.lock().unwrap(),
             [

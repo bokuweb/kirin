@@ -442,7 +442,6 @@ impl Runtime {
         let mut guard = Completion {
             inner: self.inner.clone(),
             key,
-            scope,
             reference,
             slot_identity: identity,
             changes,
@@ -495,7 +494,6 @@ impl Runtime {
 struct Completion {
     inner: Arc<Inner>,
     key: String,
-    scope: Scope,
     reference: SessionRef,
     slot_identity: Arc<()>,
     changes: watch::Sender<State>,
@@ -661,7 +659,7 @@ async fn run<F, Fut>(
             };
             announcements = Some(Announcements::try_new(
                 sink,
-                guard.scope.clone(),
+                guard.reference.clone(),
                 source,
                 cancel.clone(),
             )?);
