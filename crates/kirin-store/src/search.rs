@@ -1,6 +1,6 @@
 //! Ephemeral FTS5 index over checked durable heads. No files or writer leases
 //! are created. Ranking counts highlighted literal phrases, not BM25 scores.
-use super::FileStoreReader;
+use super::{FileStoreReader, reader::ReadControl};
 use async_trait::async_trait;
 use kirin_core::*;
 use rusqlite::{Connection, params};
@@ -14,11 +14,8 @@ const END: char = '\u{fdd1}';
 #[async_trait]
 impl SessionSearch for FileStoreReader {
     async fn search(&self, query: &SessionSearchQuery) -> Result<SessionSearchPage> {
-        let reader = self.clone();
         let query = query.clone();
-        tokio::task::spawn_blocking(move || reader.search_checked(&query))
-            .await
-            .map_err(|_| Error::Adapter("session search worker".into()))?
+        self.run(move |reader| reader.search_checked(&query)).await
     }
 }
 #[async_trait]
@@ -27,11 +24,9 @@ impl SessionMessageSearch for FileStoreReader {
         &self,
         query: &SessionMessageSearchQuery,
     ) -> Result<Option<SessionMessageSearchPage>> {
-        let reader = self.clone();
         let query = query.clone();
-        tokio::task::spawn_blocking(move || reader.search_messages_checked(&query))
+        self.run(move |reader| reader.search_messages_checked(&query))
             .await
-            .map_err(|_| Error::Adapter("session message search worker".into()))?
     }
 }
 fn sqlite(_: rusqlite::Error) -> Error {
@@ -39,6 +34,7 @@ fn sqlite(_: rusqlite::Error) -> Error {
 }
 
 struct SearchIndex {
+    control: ReadControl,
     db: Connection,
     summaries: BTreeMap<String, SessionSummary>,
     kinds: BTreeMap<(String, usize), SessionSearchKind>,
@@ -46,10 +42,15 @@ struct SearchIndex {
     bytes: usize,
 }
 impl SearchIndex {
-    fn try_new() -> Result<Self> {
+    fn try_new(control: ReadControl) -> Result<Self> {
+        control.check()?;
         let db = Connection::open_in_memory().map_err(sqlite)?;
+        let cancelled = control.clone();
+        db.progress_handler(1000, Some(move || cancelled.cancelled()))
+            .map_err(sqlite)?;
         db.execute_batch("CREATE VIRTUAL TABLE documents USING fts5(text, session_id UNINDEXED, message_index UNINDEXED, tokenize='unicode61');").map_err(sqlite)?;
         Ok(Self {
+            control,
             db,
             summaries: BTreeMap::new(),
             kinds: BTreeMap::new(),
@@ -69,6 +70,7 @@ impl SearchIndex {
                 .prepare("INSERT INTO documents(text, session_id, message_index) VALUES (?,?,?)")
                 .map_err(sqlite)?;
             for (index, message) in cp.messages.iter().enumerate() {
+                self.control.check()?;
                 let (kind, text) = document(message);
                 if kinds.is_some_and(|k| !k.contains(&kind)) || text.is_empty() {
                     continue;
@@ -103,6 +105,7 @@ impl SearchIndex {
             .query(params![START.to_string(), END.to_string(), phrase])
             .map_err(sqlite)?;
         while let Some(row) = rows.next().map_err(sqlite)? {
+            self.control.check()?;
             let id: String = row.get(0).map_err(sqlite)?;
             let index = usize::try_from(row.get::<_, i64>(1).map_err(sqlite)?)
                 .map_err(|_| Error::Integrity)?;
@@ -122,7 +125,7 @@ impl SearchIndex {
 }
 impl FileStoreReader {
     fn search_checked(&self, query: &SessionSearchQuery) -> Result<SessionSearchPage> {
-        let mut index = SearchIndex::try_new()?;
+        let mut index = SearchIndex::try_new(self.control.clone().ok_or(Error::Integrity)?)?;
         let mut corpus = BTreeMap::new();
         self.visit_heads(|cp, summary, head_digest| {
             if summary.scope.principal != query.sessions.principal
@@ -175,7 +178,7 @@ impl FileStoreReader {
             cwd: cp.session_binding.as_ref().map(|b| b.cwd.clone()),
             created_at_ms: cp.created_at_ms,
         })?;
-        let mut index = SearchIndex::try_new()?;
+        let mut index = SearchIndex::try_new(self.control.clone().ok_or(Error::Integrity)?)?;
         index.insert(&cp, session.clone(), query.kinds.as_deref())?;
         // Retain only per-message data while ranking. A large cwd/summary must
         // not be duplicated for every match in a large checkpoint.
@@ -345,4 +348,42 @@ fn snippet(marked: &str, max: usize) -> String {
         "{prefix}{}{suffix}",
         chars[start..end].iter().collect::<String>()
     )
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn dropped_search_interrupts_an_active_sqlite_statement() {
+        let dir = tempfile::tempdir().unwrap();
+        let reader = FileStoreReader::try_new(dir.path()).unwrap();
+        let (entered_tx, entered) = oneshot::channel();
+        let (finished_tx, finished) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            reader.run(move |reader| {
+                let index = SearchIndex::try_new(reader.control.clone().ok_or(Error::Integrity)?)?;
+                let _ = entered_tx.send(());
+                let result = index.db.query_row(
+                    "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<10000000) SELECT sum(x) FROM n", [], |r| r.get::<_, i64>(0));
+                let interrupted = matches!(result, Err(rusqlite::Error::SqliteFailure(error, _)) if error.code == rusqlite::ErrorCode::OperationInterrupted);
+                let _ = finished_tx.send(interrupted);
+                Ok(())
+            }).await
+        });
+        tokio::time::timeout(Duration::from_secs(2), entered)
+            .await
+            .unwrap()
+            .unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), finished)
+                .await
+                .expect("SQLite worker did not stop")
+                .unwrap()
+        );
+    }
 }

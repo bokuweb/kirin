@@ -478,8 +478,8 @@ fixture now admits the writer before checking that rejection preserves the tree.
 
 Remaining gaps include live-preferred source selection, the complete event log,
 true event timestamps and separate tool-call events,
-parent/availability filters, tracing, persistent derived-index lifecycle, cancellation
-and attachment/archive surfaces. Current-message search does not recover compacted
+parent/availability filters, tracing, persistent derived-index lifecycle, upstream
+query-service cancellation conformance and attachment/archive surfaces. Current-message search does not recover compacted
 or historical revision content; callers can now retrieve saved revisions separately
 through history paging. The reference is
 [DeepSeek's SQLite query implementation](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query-sqlite/src/index.ts)
@@ -618,8 +618,29 @@ writer lease verify that queries leave storage unchanged. A separate duplex test
 checks that embedded run-only hosts do not expose the reader capability. The
 reader adapters retain their existing independent history PBT coverage. This is
 a Kirin host integration; the pinned upstream query package does not specify these
-MCP tool names. Live-preferred observations and complete semantic event logs
-remain separate gaps.
+MCP tool names.
+
+Request-scoped query cancellation now drops the adapter future on an MCP
+`notifications/cancelled` notification and on SDK connection cancellation; it does
+not cancel another query or an agent run. Cancelled IDs produce no late response.
+EOF follows the SDK's existing response-drain period (up to five seconds), then
+releases remaining readers. Two real duplex wire tests cover all five query
+methods, cancellation, unknown/stale IDs, concurrent request isolation, later
+completion and disconnect cleanup. An independent 32-history PBT generates up to
+24 starts/cancellations/completions/pings and compares request settlement, dropped
+readers and unchanged MemoryStore state after every operation.
+
+All five FileStoreReader operations now share four blocking-worker slots across
+clones. Dropping a caller cancels queued work and signals active work; file chunks,
+directory entries and indexed documents check cancellation, and SQLite's progress
+handler interrupts active statements. Worker slots remain held until actual exit,
+including an OS operation or JSON decode that has not yet yielded. Five controlled
+tests cover a single-thread executor, cancelled queued and active workers, retained
+permits, interrupted/chunked I/O, missing-runtime errors, panic/error recovery and
+active SQLite interruption. This closes the local query-cancellation gap against
+the [MCP cancellation recommendation](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation);
+it is not shared upstream query-service conformance. Live-preferred observations
+and complete semantic event logs remain separate gaps.
 
 Resource scoping follows the inspected pinned DeepSeek
 [`mcp-resources` service](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-resources/src/index.ts)

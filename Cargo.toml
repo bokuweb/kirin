@@ -22,7 +22,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 proptest = "1"
 tempfile = "3"
 fs2 = "0.4"
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.40", features = ["bundled", "hooks"] }
 futures = "0.3"
 sse-stream = "0.2"
 clap = { version = "4", features = ["derive", "env"] }

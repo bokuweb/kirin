@@ -56,18 +56,18 @@ struct Wire {
 }
 impl Wire {
     async fn try_new(runtime: Runtime) -> Self {
+        Self::with_sessions(runtime, None).await
+    }
+    async fn with_sessions(runtime: Runtime, sessions: Option<Arc<dyn McpSessionQueries>>) -> Self {
         let (client, server) = tokio::io::duplex(4096);
         let server = tokio::spawn(async move {
-            AgentServer {
-                runtime,
-                sessions: None,
-            }
-            .serve(server)
-            .await
-            .unwrap()
-            .waiting()
-            .await
-            .unwrap();
+            AgentServer { runtime, sessions }
+                .serve(server)
+                .await
+                .unwrap()
+                .waiting()
+                .await
+                .unwrap();
         });
         let (reader, writer) = tokio::io::split(client);
         let mut wire = Self {
@@ -491,3 +491,5 @@ proptest! {
         });
     }
 }
+
+mod session_cancellation;

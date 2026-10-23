@@ -920,6 +920,20 @@ continuation excludes later commits. History reads saved revisions, including
 pre-compaction content, rather than a complete semantic event log. These tools
 query committed storage; they do not include live-only sessions or tentative text.
 
+Session query cancellation is request-scoped: `notifications/cancelled` drops
+that query's future while leaving other queries and the connection usable. A
+cancelled request sends no late response. Disconnect also releases pending queries
+after the MCP SDK's response-drain period (up to five seconds for EOF). Agent runs
+retain their existing mutation/read-back completion rules.
+
+`FileStoreReader` runs all five query operations on blocking workers, sharing a
+four-worker limit across its clones. Dropping a query cancels queued work, checks
+for cancellation between file chunks, directory entries and search documents, and
+interrupts active SQLite statements through a progress callback. A running worker
+keeps its slot until it exits. An individual OS file operation or JSON decode can
+finish before cancellation is observed. These async reads require a Tokio runtime;
+using them without one returns a checked error.
+
 Invalid or unknown arguments return JSON-RPC `-32602`. Storage/query failures
 return `isError: true` with a stable `code`: `session_not_found`,
 `session_conflict`, `session_integrity`, `session_limit_exceeded` or

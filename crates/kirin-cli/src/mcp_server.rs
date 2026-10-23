@@ -45,13 +45,19 @@ impl ServerHandler for AgentServer {
     ) -> std::result::Result<CallToolResponse, ErrorData> {
         if r.name != "kirin_run" {
             if let Some(reader) = &self.sessions {
-                return sessions::call(
-                    &self.runtime,
-                    reader.as_ref(),
-                    &r.name,
-                    serde_json::Value::Object(r.arguments.unwrap_or_default()),
-                )
-                .await;
+                // Query futures own no mutation/read-back obligation. Drop them
+                // on request cancellation or disconnect; adapters can release
+                // their read handles and cancel outstanding blocking work.
+                return tokio::select! {
+                    biased;
+                    _ = context.ct.cancelled() => Err(ErrorData::internal_error("session query cancelled", None)),
+                    result = sessions::call(
+                        &self.runtime,
+                        reader.as_ref(),
+                        &r.name,
+                        serde_json::Value::Object(r.arguments.unwrap_or_default()),
+                    ) => result,
+                };
             }
             return Err(ErrorData::invalid_params("unknown tool", None));
         }

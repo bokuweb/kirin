@@ -1,5 +1,5 @@
 //! Committed checkpoint history, retaining one captured upper boundary across pages.
-use super::{FileStoreReader, decode_revision, reader::read_bounded};
+use super::{FileStoreReader, decode_revision};
 use async_trait::async_trait;
 use kirin_core::*;
 
@@ -8,11 +8,8 @@ const MAX_PAGE_BYTES: u64 = 64_000_000;
 #[async_trait]
 impl SessionHistoryReader for FileStoreReader {
     async fn history(&self, query: &SessionHistoryQuery) -> Result<Option<SessionHistoryPage>> {
-        let reader = self.clone();
         let query = query.clone();
-        tokio::task::spawn_blocking(move || reader.history_checked(&query))
-            .await
-            .map_err(|_| Error::Adapter("session history worker".into()))?
+        self.run(move |reader| reader.history_checked(&query)).await
     }
 }
 impl FileStoreReader {
@@ -39,7 +36,8 @@ impl FileStoreReader {
         if through > head.revision {
             return Err(Error::Conflict);
         }
-        let boundary = read_bounded(&directory.join(format!("{through:020}.json")), self.limit)?
+        let boundary = self
+            .read_bounded(&directory.join(format!("{through:020}.json")), self.limit)?
             .ok_or(Error::Integrity)?;
         let expected = query
             .cursor
@@ -62,11 +60,12 @@ impl FileStoreReader {
         let mut snapshots = Vec::new();
         let mut revision = from;
         while revision <= through && snapshots.len() < query.limit {
-            let bytes = read_bounded(
-                &directory.join(format!("{revision:020}.json")),
-                self.limit.min(remaining),
-            )?
-            .ok_or(Error::Integrity)?;
+            let bytes = self
+                .read_bounded(
+                    &directory.join(format!("{revision:020}.json")),
+                    self.limit.min(remaining),
+                )?
+                .ok_or(Error::Integrity)?;
             remaining = remaining
                 .checked_sub(bytes.len() as u64)
                 .ok_or_else(|| Error::Invalid("session history page exceeds read limit".into()))?;

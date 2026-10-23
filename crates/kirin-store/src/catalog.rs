@@ -1,9 +1,6 @@
 //! Discovery uses the same immutable, checked head cut as exact reads. Identity
 //! comes from the checked payload, never from guessing or reversing hashed keys.
-use super::{
-    FileStoreReader, decode_revision_at,
-    reader::{is_digest, read_bounded, read_head},
-};
+use super::{FileStoreReader, decode_revision_at, reader::is_digest};
 use async_trait::async_trait;
 use kirin_core::*;
 use std::{cmp::Reverse, collections::BTreeMap};
@@ -15,6 +12,12 @@ const MAX_ENTRIES: usize = 10_000;
 #[async_trait]
 impl SessionCatalog for FileStoreReader {
     async fn list(&self, query: &SessionListQuery) -> Result<SessionPage> {
+        let query = query.clone();
+        self.run(move |reader| reader.list_checked(&query)).await
+    }
+}
+impl FileStoreReader {
+    fn list_checked(&self, query: &SessionListQuery) -> Result<SessionPage> {
         let mut selected = BTreeMap::new();
         self.visit_heads(|_, summary, _| {
             if query.matches(&summary) {
@@ -60,7 +63,9 @@ impl FileStoreReader {
         &self,
         mut visit: impl FnMut(&Checkpoint, SessionSummary, &str) -> Result<()>,
     ) -> Result<()> {
+        self.check_cancelled()?;
         for (index, entry) in std::fs::read_dir(&self.root)?.enumerate() {
+            self.check_cancelled()?;
             if index >= MAX_ENTRIES {
                 return Err(Error::Invalid("session catalog exceeds scan limit".into()));
             }
@@ -77,14 +82,15 @@ impl FileStoreReader {
                 continue;
             }
             let directory = entry.path();
-            let Some(head) = read_head(&directory)? else {
+            let Some(head) = self.read_head(&directory)? else {
                 continue;
             };
-            let bytes = read_bounded(
-                &directory.join(format!("{:020}.json", head.revision)),
-                self.limit,
-            )?
-            .ok_or(Error::Integrity)?;
+            let bytes = self
+                .read_bounded(
+                    &directory.join(format!("{:020}.json", head.revision)),
+                    self.limit,
+                )?
+                .ok_or(Error::Integrity)?;
             let cp = decode_revision_at(&bytes, name, head.revision, Some(&head.digest))?;
             let Some(scope) = &cp.session_scope else {
                 continue;
