@@ -4,7 +4,7 @@ mod skill_host;
 use clap::{Parser, Subcommand};
 use kirin_cli::{HostData, InvocationData, Runtime};
 use kirin_core::*;
-use kirin_mcp::{Connection, McpStartup, ReconnectPolicy, ReloadableMcpTools};
+use kirin_mcp::{Connection, McpRequestTimeout, McpStartup, ReconnectPolicy, ReloadableMcpTools};
 use kirin_model::ModelConfig;
 use kirin_store::FileStore;
 use mcp_watch::{ConfigFile, McpWatcher};
@@ -109,6 +109,8 @@ struct ConfigData {
     mcp_reconnect: BTreeMap<String, ReconnectPolicy>,
     #[serde(default)]
     mcp_startup: BTreeMap<String, McpStartup>,
+    #[serde(default)]
+    mcp_request_timeout_ms: BTreeMap<String, McpRequestTimeout>,
     #[serde(default)]
     skill_roots: Vec<PathBuf>,
     #[serde(default)]

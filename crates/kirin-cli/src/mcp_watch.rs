@@ -48,11 +48,17 @@ impl ConfigFile {
         // Validation has no network side effects. Other host settings are only
         // applied at startup, but a malformed full configuration is rejected.
         let model = kirin_model::ConfiguredModel::try_new(config.model.clone())?;
-        let key = serde_json::to_value((&config.mcp, &config.mcp_reconnect, &config.mcp_startup))?;
-        let mcp = McpConfiguration::try_with_startup(
+        let key = serde_json::to_value((
+            &config.mcp,
+            &config.mcp_reconnect,
+            &config.mcp_startup,
+            &config.mcp_request_timeout_ms,
+        ))?;
+        let mcp = McpConfiguration::try_with_timeouts(
             config.mcp.clone(),
             config.mcp_reconnect.clone(),
             config.mcp_startup.clone(),
+            config.mcp_request_timeout_ms.clone(),
         )?;
         Ok(LoadedConfig {
             config,

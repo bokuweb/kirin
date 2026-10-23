@@ -1,6 +1,7 @@
 //! Atomic full and differential configuration replacement.
 use super::{
-    Connection, McpStartup, ReconnectPolicy, connection::ConnectionSpec, generation::Generation,
+    Connection, McpRequestTimeout, McpStartup, ReconnectPolicy, connection::ConnectionSpec,
+    generation::Generation,
 };
 use async_trait::async_trait;
 use kirin_core::{Error, Result, ToolCall, ToolResult, ToolSpec, Toolbox};
@@ -31,7 +32,13 @@ impl McpConfiguration {
         default_policy: ReconnectPolicy,
         policies: BTreeMap<String, ReconnectPolicy>,
     ) -> Result<Self> {
-        Self::admit(connections, default_policy, policies, BTreeMap::new())
+        Self::admit(
+            connections,
+            default_policy,
+            policies,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
     }
     /// Choose startup behavior by exact namespace. Unspecified servers are
     /// required. Unknown namespaces reject the whole set before transport I/O.
@@ -40,13 +47,31 @@ impl McpConfiguration {
         policies: BTreeMap<String, ReconnectPolicy>,
         startup: BTreeMap<String, McpStartup>,
     ) -> Result<Self> {
-        Self::admit(connections, ReconnectPolicy::default(), policies, startup)
+        Self::try_with_timeouts(connections, policies, startup, BTreeMap::new())
+    }
+    /// Choose request deadlines by exact namespace. Tools and whole resource
+    /// operations (including pagination) default to 60 seconds. Unknown overrides
+    /// reject the complete set before I/O. Discovery/startup retain their own bounds.
+    pub fn try_with_timeouts(
+        connections: Vec<Connection>,
+        policies: BTreeMap<String, ReconnectPolicy>,
+        startup: BTreeMap<String, McpStartup>,
+        timeouts: BTreeMap<String, McpRequestTimeout>,
+    ) -> Result<Self> {
+        Self::admit(
+            connections,
+            ReconnectPolicy::default(),
+            policies,
+            startup,
+            timeouts,
+        )
     }
     fn admit(
         connections: Vec<Connection>,
         default_policy: ReconnectPolicy,
         mut policies: BTreeMap<String, ReconnectPolicy>,
         mut startup: BTreeMap<String, McpStartup>,
+        mut timeouts: BTreeMap<String, McpRequestTimeout>,
     ) -> Result<Self> {
         let specifications = ConnectionSpec::try_all(connections)?;
         if policies
@@ -61,6 +86,12 @@ impl McpConfiguration {
         {
             return Err(Error::Invalid("unknown MCP startup namespace".into()));
         }
+        if timeouts
+            .keys()
+            .any(|name| !specifications.iter().any(|spec| spec.name() == name))
+        {
+            return Err(Error::Invalid("unknown MCP timeout namespace".into()));
+        }
         Ok(Self {
             connections: specifications
                 .into_iter()
@@ -69,7 +100,8 @@ impl McpConfiguration {
                         .remove(spec.name())
                         .unwrap_or_else(|| default_policy.clone());
                     let mode = startup.remove(spec.name()).unwrap_or_default();
-                    (spec, policy, mode)
+                    let timeout = timeouts.remove(spec.name()).unwrap_or_default();
+                    (spec.with_timeout(timeout), policy, mode)
                 })
                 .collect(),
         })
@@ -123,7 +155,7 @@ impl ReloadableMcpTools {
         self.replace(configuration, cancel, false).await
     }
     /// Atomically apply only changed or added entries. Equality includes the
-    /// admitted transport, captured credentials, allowlist, recovery and startup policies.
+    /// admitted transport, captured credentials, allowlist, recovery/startup policies and request deadline.
     /// Unchanged entries retain their supervisors, including recovery state.
     /// An identical set (regardless of order) preserves the revision/cache epoch.
     /// Removed entries retire after operations using their generation finish.

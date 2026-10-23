@@ -77,7 +77,7 @@ impl McpTools {
         let data = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(Error::Cancelled),
-            result = tokio::time::timeout(Duration::from_secs(60), future) => result.map_err(|_| Error::Transient)??,
+            result = tokio::time::timeout(endpoint.timeout.duration(), future) => result.map_err(|_| Error::Transient)??,
         };
         let mut projection = data.clone();
         hide_binary(&mut projection);

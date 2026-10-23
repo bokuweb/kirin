@@ -8,6 +8,7 @@ mod lifecycle;
 mod reconnect;
 mod reloading;
 mod resources;
+mod timeout;
 mod transport;
 use async_trait::async_trait;
 pub use identity::McpToolIdentity;
@@ -15,7 +16,8 @@ use kirin_core::*;
 pub use reconnect::ReconnectPolicy;
 pub use reloading::{McpConfiguration, ReloadableMcpTools};
 use rmcp::{RoleClient, model::CallToolRequestParams, service::RunningService};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc};
+pub use timeout::McpRequestTimeout;
 use tokio_util::sync::CancellationToken;
 
 /// Startup behavior for an admitted MCP server. Recovery always uses its
@@ -148,13 +150,16 @@ impl McpTools {
         client: RunningService<RoleClient, S>,
         policies: BTreeMap<String, ToolPolicy>,
     ) -> Result<()> {
-        self.attach_client(prefix, client, policies).await
+        self.attach_with_timeout(prefix, client, policies, McpRequestTimeout::default())
+            .await
     }
-    async fn attach_client<S: rmcp::Service<RoleClient> + Send + Sync + 'static>(
+    /// Attach a service with an admitted deadline for its tools and resources.
+    pub async fn attach_with_timeout<S: rmcp::Service<RoleClient> + Send + Sync + 'static>(
         &mut self,
         prefix: &str,
         client: RunningService<RoleClient, S>,
         policies: BTreeMap<String, ToolPolicy>,
+        timeout: McpRequestTimeout,
     ) -> Result<()> {
         identity::validate_namespace(prefix)?;
         if self.servers.contains_key(prefix) {
@@ -164,7 +169,7 @@ impl McpTools {
             McpToolIdentity::try_new(prefix, remote)?;
         }
         let index = self.clients.len();
-        let endpoint = lifecycle::Endpoint::try_new(client.peer().clone(), 0)?;
+        let endpoint = lifecycle::Endpoint::try_new(client.peer().clone(), 0, timeout)?;
         if let Err(error) = self
             .catalog
             .synchronize(prefix, index, &endpoint, &policies, true)
@@ -326,7 +331,10 @@ impl McpTools {
                     .ok_or_else(|| Error::Invalid("MCP arguments".into()))?
                     .clone(),
             );
-        let result = tokio::select! {biased;_=cancel.cancelled()=>return Err(Error::Cancelled),r=tokio::time::timeout(Duration::from_secs(60),route.endpoint.peer.call_tool(params))=>r.map_err(|_|Error::Transient)?.map_err(|error|route.endpoint.error(error))?};
+        let result = tokio::select! { biased;
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            result = tokio::time::timeout(route.endpoint.timeout.duration(), route.endpoint.peer.call_tool(params)) => result.map_err(|_| Error::Transient)?.map_err(|error|route.endpoint.error(error))?,
+        };
         let result: ToolResult = serde_json::from_value(serde_json::to_value(result)?)?;
         validate_output(&route.spec, &result)?;
         Ok(result)

@@ -95,6 +95,28 @@ initialization/discovery deadlines; choose `background` to avoid awaiting them.
 Recovery does not replay tool calls. Exhausted or disabled initial recovery needs
 an explicit full reload or an effective entry change to start again.
 
+Request deadlines default to 60 seconds. Set `mcp_request_timeout_ms` by exact
+server namespace to override tools and resource operations:
+
+```json
+{
+  "mcp_request_timeout_ms": {
+    "local": 5000,
+    "remote": 120000
+  }
+}
+```
+
+Values must be integer milliseconds from 1 through 2,147,483,647. Unknown server
+names reject configuration before any transport opens. A resource list's deadline
+covers all pages together. Initialization, discovery and reconnect delays keep
+their separate bounds. Timeout cancels the request and does not replay it.
+Library callers use `McpRequestTimeout::try_new`,
+`McpConfiguration::try_with_timeouts` or `McpTools::attach_with_timeout`.
+With `--watch-mcp`, a deadline change reconnects only the changed server; accepted
+calls retain their original connection and deadline. Explicit and omitted default
+deadlines are equivalent.
+
 Hosts can explicitly replace the complete configuration while sharing a
 `ReloadableMcpTools` as an `Arc<dyn Toolbox>` with the engine:
 
@@ -657,7 +679,7 @@ kirin mcp --config examples/config.json --watch-mcp
 ```
 
 The observer checks every 500 ms and serially applies changes to `mcp` and
-`mcp_reconnect` and `mcp_startup`. Formatting, JSON object key order and changes
+`mcp_reconnect`, `mcp_startup` and `mcp_request_timeout_ms`. Formatting, JSON object key order and changes
 only to other settings do not reconnect servers. Host identity, model, skills roots, persistence
 and HTTP authentication settings require a restart. Configuration reads are
 limited to 1 MB, including at startup. The observer retains the absolute lexical

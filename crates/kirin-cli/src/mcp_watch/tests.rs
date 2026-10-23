@@ -511,3 +511,57 @@ async fn background_file_update_publishes_config_before_discovery_without_repeat
     assert_eq!(server.remote.lists.load(Ordering::SeqCst), 1);
     hub.close().unwrap();
 }
+
+#[tokio::test]
+async fn request_deadline_updates_are_watched_and_invalid_overrides_preserve_last_good_state() {
+    let server = Fixture::start("deadline").await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let mut config = document(Some(&server.url), false);
+    write(&path, &config);
+    let (hub, mut monitor) = setup(&path).await;
+    config["mcp_request_timeout_ms"] = json!({"primary": 60_000});
+    write(&path, &config);
+    // Explicit default and implicit default are the same admitted configuration.
+    assert_eq!(
+        monitor.scan(&CancellationToken::new()).await.unwrap(),
+        Scan::Applied(0)
+    );
+    assert_eq!(server.remote.lists.load(Ordering::SeqCst), 1);
+    config["mcp_request_timeout_ms"] = json!({"primary": 2500});
+    write(&path, &config);
+    assert_eq!(
+        monitor.scan(&CancellationToken::new()).await.unwrap(),
+        Scan::Applied(1)
+    );
+    assert_eq!(
+        monitor.scan(&CancellationToken::new()).await.unwrap(),
+        Scan::Unchanged
+    );
+    assert_eq!(server.remote.lists.load(Ordering::SeqCst), 2);
+    for invalid in [
+        json!({"unknown": 100}),
+        json!({"primary":0}),
+        json!({"primary":2_147_483_648_u64}),
+        json!({"primary":1.5}),
+        json!({"primary":"100"}),
+        json!({"primary":null}),
+    ] {
+        config["mcp_request_timeout_ms"] = invalid;
+        write(&path, &config);
+        assert!(monitor.scan(&CancellationToken::new()).await.is_err());
+        observed(&hub, Some("deadline"), false, 1).await;
+        assert_eq!(server.remote.lists.load(Ordering::SeqCst), 2);
+    }
+    config
+        .as_object_mut()
+        .unwrap()
+        .remove("mcp_request_timeout_ms");
+    write(&path, &config);
+    assert_eq!(
+        monitor.scan(&CancellationToken::new()).await.unwrap(),
+        Scan::Applied(2)
+    );
+    assert_eq!(server.remote.lists.load(Ordering::SeqCst), 3);
+    hub.close().unwrap();
+}

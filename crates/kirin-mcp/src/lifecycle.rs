@@ -34,16 +34,22 @@ impl ClientHandler for CatalogClient {
 pub(super) struct Endpoint {
     pub(super) peer: Peer<RoleClient>,
     pub(super) generation: u64,
+    pub(super) timeout: super::McpRequestTimeout,
     failed: CancellationToken,
 }
 impl Endpoint {
-    pub(super) fn try_new(peer: Peer<RoleClient>, generation: u64) -> Result<Self> {
+    pub(super) fn try_new(
+        peer: Peer<RoleClient>,
+        generation: u64,
+        timeout: super::McpRequestTimeout,
+    ) -> Result<Self> {
         if peer.is_transport_closed() || generation == u64::MAX {
             return Err(Error::Adapter("MCP connection closed".into()));
         }
         Ok(Self {
             peer,
             generation,
+            timeout,
             failed: CancellationToken::new(),
         })
     }
@@ -212,7 +218,11 @@ impl Supervisor {
         initial: bool,
     ) -> std::result::Result<(Opened, Endpoint), OpenFailure> {
         let opened = self.spec.open_with_stop(self.stop.clone()).await?;
-        let endpoint = match Endpoint::try_new(opened.service.peer().clone(), generation) {
+        let endpoint = match Endpoint::try_new(
+            opened.service.peer().clone(),
+            generation,
+            self.spec.timeout(),
+        ) {
             Ok(endpoint) => endpoint,
             Err(error) => {
                 return Err(OpenFailure {
@@ -340,7 +350,12 @@ mod tests {
         .expect("duplex handshake must complete");
         let service = client.unwrap();
         let server = server.unwrap();
-        let endpoint = Endpoint::try_new(service.peer().clone(), 0).unwrap();
+        let endpoint = Endpoint::try_new(
+            service.peer().clone(),
+            0,
+            super::super::McpRequestTimeout::default(),
+        )
+        .unwrap();
         let catalog = Arc::new(Catalog::default());
         catalog
             .synchronize("server", 0, &endpoint, &Default::default(), true)

@@ -462,6 +462,24 @@ tools. Each recovered generation publishes tools, endpoint and guidance in one
 swap after full discovery; requests are never replayed. Cleanup must confirm closure
 within 5 s before another transport starts. HTTP requests and SSE response bodies
 share the transport cancellation lifetime, including the SDK bootstrap path.
+Server-specific request deadlines now follow the pinned DeepSeek
+[client configuration](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-client/src/index.ts)
+(`toolCallTimeoutMs`, 60-second default). Kirin admits positive integer milliseconds
+through 2,147,483,647 using `McpRequestTimeout::try_new` and checked deserialization.
+The CLI exposes `mcp_request_timeout_ms`. Unknown namespace overrides reject the
+whole configuration before transport I/O. For resource lists, the existing
+whole-operation deadline includes pagination; this bound is Kirin's explicit
+policy, not a claim about upstream SDK page timing. Real HTTP tests cover tools
+and all three resource operations timing out, remote cancellation, no automatic
+replay, successful reuse without reconnect, namespace isolation and accepted
+requests retaining old deadlines after reload. Paused-clock duplex tests check
+99/100 ms boundaries and two 60 ms pages sharing one 100 ms deadline. CLI watcher
+tests check deadline-only changes, explicit-default no-ops and last-good retention
+on invalid input. Both independent 96-history replacement models include per-server
+deadline changes and exact discovery/revision observations. These are local
+transport tests and configuration source comparison; shared upstream SDK deadline
+and cancellation conformance remains open.
+
 Server-specific recovery overrides are admitted against the complete configured
 namespace set before I/O. Unknown or case-mismatched names, including overrides
 without any configured servers, start no transport. A two-server HTTP test checks
@@ -475,7 +493,7 @@ failure, cancellation and dropped futures preserve the old set and revision.
 Controlled HTTP tests check queued and preparing cancellation, closure preventing
 late publication, serialized successful reloads, and accepted tool/resource calls
 finishing on retired connections. Independent PBT runs 96 histories of 1–31
-operations, checking desired namespaces, endpoint labels, policies, guidance,
+operations, checking desired namespaces, endpoint labels, policies, deadlines, guidance,
 revisions, stale definitions, cache epochs and exact discovery/execution counts after
 every step. Engine read caches are scoped by the published revision even for
 identical definitions; regressions check changes during model and tool execution.
@@ -484,7 +502,7 @@ closure and observation; concurrent behavior is tested separately.
 
 `reload_changed` prepares only added or changed entries, retaining unchanged
 connections and recovery supervisors. Equality includes admitted transports,
-captured credentials, tool allowlists and recovery policies. Identical sets,
+captured credentials, tool allowlists, recovery/startup policies and request deadlines. Identical sets,
 reordering and explicit defaults preserve revision/cache epochs. `reload` retains
 its full-replacement semantics. Both serialize publication and preserve the old
 set on preparation failure, cancellation or dropped futures. An additional

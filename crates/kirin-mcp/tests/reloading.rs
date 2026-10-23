@@ -1,5 +1,7 @@
 use kirin_core::*;
-use kirin_mcp::{Connection, McpConfiguration, ReconnectPolicy, ReloadableMcpTools};
+use kirin_mcp::{
+    Connection, McpConfiguration, McpRequestTimeout, ReconnectPolicy, ReloadableMcpTools,
+};
 use rmcp::{ErrorData, RoleServer, ServerHandler, model::*, service::RequestContext};
 use serde_json::json;
 use std::{
@@ -467,7 +469,7 @@ async fn resources_retain_their_connection_and_queued_reload_publishes_in_order(
 // endpoint identities, transport slots and the adapter's publication mechanics.
 #[derive(Debug, Clone)]
 enum Command {
-    Replace([u8; 2], bool),
+    Replace([u8; 2], bool, [u64; 2]),
     Fail,
     Cancel,
     Invalid,
@@ -478,7 +480,7 @@ fn histories() -> impl proptest::strategy::Strategy<Value = Vec<Command>> {
     use proptest::prelude::*;
     prop::collection::vec(
         prop_oneof![
-            7 => (0u8..3, 0u8..3, any::<bool>()).prop_map(|(a,b,poll)| Command::Replace([a,b], poll)),
+            7 => (0u8..3, 0u8..3, any::<bool>(), any::<bool>(), any::<bool>()).prop_map(|(a,b,poll,x,y)| Command::Replace([a,b], poll, [if x {8_000} else {60_000}, if y {8_000} else {60_000}])),
             2 => Just(Command::Fail),
             2 => Just(Command::Cancel),
             2 => Just(Command::Invalid),
@@ -520,6 +522,7 @@ fn run_histories(
             .unwrap();
         let mut current = [0u8; 2];
         let mut poll = false;
+        let mut timeouts = [60_000; 2];
         let mut revision = 0;
         let mut closed = false;
         let mut list_calls = [0usize; 3];
@@ -527,7 +530,7 @@ fn run_histories(
         let mut previous: Vec<ToolSpec> = vec![];
         for (step, command) in commands.into_iter().enumerate() {
             match command {
-                Command::Replace(next, next_poll) => {
+                Command::Replace(next, next_poll, next_timeouts) => {
                     let connections = next
                         .iter()
                         .zip(scopes)
@@ -545,7 +548,22 @@ fn run_histories(
                             Some(connection)
                         })
                         .collect();
-                    let config = configuration(connections);
+                    let overrides = next
+                        .iter()
+                        .zip(scopes)
+                        .zip(next_timeouts)
+                        .filter(|((id, _), _)| **id != 0)
+                        .map(|((_, scope), millis)| {
+                            (scope.into(), McpRequestTimeout::try_new(millis).unwrap())
+                        })
+                        .collect();
+                    let config = McpConfiguration::try_with_timeouts(
+                        connections,
+                        BTreeMap::new(),
+                        BTreeMap::new(),
+                        overrides,
+                    )
+                    .unwrap();
                     let actual = if differential {
                         hub.reload_changed(config, token()).await
                     } else {
@@ -559,18 +577,25 @@ fn run_histories(
                             command
                         );
                     } else {
-                        let changed = current != next || (next != [0, 0] && poll != next_poll);
+                        let changed = current != next
+                            || (next != [0, 0] && poll != next_poll)
+                            || (0..2).any(|i| next[i] != 0 && timeouts[i] != next_timeouts[i]);
                         if !differential || changed {
                             revision += 1;
                         }
                         prop_assert_eq!(actual.unwrap(), revision);
                         for (index, id) in next.into_iter().enumerate().filter(|(_, id)| *id > 0) {
-                            if !differential || current[index] != id || poll != next_poll {
+                            if !differential
+                                || current[index] != id
+                                || poll != next_poll
+                                || timeouts[index] != next_timeouts[index]
+                            {
                                 list_calls[usize::from(id - 1)] += 1;
                             }
                         }
                         current = next;
                         poll = next_poll;
+                        timeouts = next_timeouts;
                     }
                 }
                 Command::Fail => {
@@ -585,7 +610,7 @@ fn run_histories(
                         prop_assert!(matches!(actual, Err(Error::Cancelled)));
                     } else {
                         prop_assert!(matches!(actual, Err(Error::Adapter(_))));
-                        if !differential || current[0] != 1 || poll {
+                        if !differential || current[0] != 1 || poll || timeouts[0] != 60_000 {
                             list_calls[0] += 1;
                         }
                         list_calls[2] += 1;

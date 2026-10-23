@@ -1,4 +1,4 @@
-use super::{Connection, McpToolIdentity, lifecycle::CatalogClient};
+use super::{Connection, McpRequestTimeout, McpToolIdentity, lifecycle::CatalogClient};
 use kirin_core::{Error, Result, ToolPolicy};
 use rmcp::{
     RoleClient, ServiceExt,
@@ -72,6 +72,7 @@ pub(super) struct ConnectionSpec {
     name: String,
     tools: BTreeMap<String, ToolPolicy>,
     transport: Transport,
+    timeout: McpRequestTimeout,
 }
 #[derive(Clone, PartialEq)]
 enum Transport {
@@ -145,6 +146,7 @@ impl ConnectionSpec {
             name,
             tools,
             transport,
+            timeout: McpRequestTimeout::default(),
         })
     }
     pub(super) fn try_all(config: Vec<Connection>) -> Result<Vec<Self>> {
@@ -175,6 +177,14 @@ impl ConnectionSpec {
     }
     pub(super) fn policies(&self) -> &BTreeMap<String, ToolPolicy> {
         &self.tools
+    }
+
+    pub(super) fn with_timeout(mut self, timeout: McpRequestTimeout) -> Self {
+        self.timeout = timeout;
+        self
+    }
+    pub(super) fn timeout(&self) -> McpRequestTimeout {
+        self.timeout
     }
 
     pub(super) async fn open_with_stop(
