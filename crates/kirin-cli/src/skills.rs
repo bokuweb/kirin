@@ -1,7 +1,7 @@
 //! Managed package acquisition/review, independent of runtime/provider config.
 use clap::Subcommand;
 use kirin_core::{Result, digest};
-use kirin_skill_github::{GitHubSkill, GitHubSource};
+use kirin_skill_github::{GitHubSkill, GitHubSkillRef, GitHubSource};
 use kirin_skill_guard::{SkillGuard, TrustLevel};
 use kirin_skill_store::{PackageSource, SkillPackage, SkillStore};
 use serde_json::json;
@@ -11,16 +11,22 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Subcommand)]
 pub(super) enum SkillsCommand {
-    /// Fetch an exact GitHub commit without installing or executing its contents.
+    /// Fetch a GitHub revision without installing or executing its contents.
     /// Optional API credential: KIRIN_GITHUB_TOKEN environment variable.
     Fetch {
         #[arg(long)]
         repository: String,
         #[arg(long, default_value = "")]
         path: String,
-        /// Full lowercase 40-character commit SHA; branch/tag names are rejected.
+        /// Full lowercase 40-character commit SHA.
+        #[arg(long, required_unless_present_any = ["reference", "default_branch"], conflicts_with_all = ["reference", "default_branch"])]
+        commit: Option<String>,
+        /// Resolve a branch or tag once, then fetch only the resulting commit.
+        #[arg(long = "ref", conflicts_with = "default_branch")]
+        reference: Option<String>,
+        /// Resolve the repository default branch once before fetching.
         #[arg(long)]
-        commit: String,
+        default_branch: bool,
     },
     /// Write a validated byte-preserving directory bundle as JSON to stdout.
     Pack {
@@ -92,13 +98,34 @@ impl SkillsCommand {
                 repository,
                 path,
                 commit,
+                reference,
+                default_branch: _,
             } => {
-                let address = GitHubSkill::try_new(repository, path, commit)?;
+                let address = commit
+                    .map(|commit| GitHubSkill::try_new(&repository, &path, commit))
+                    .transpose()?;
+                let request = if address.is_none() {
+                    Some(GitHubSkillRef::try_new(repository, path, reference)?)
+                } else {
+                    None
+                };
                 let source = github_source()?;
+                let fetch = async {
+                    if let Some(address) = address {
+                        source.fetch(&address, CancellationToken::new()).await
+                    } else {
+                        source
+                            .fetch_ref(
+                                request.as_ref().ok_or(kirin_core::Error::Integrity)?,
+                                CancellationToken::new(),
+                            )
+                            .await
+                    }
+                };
                 let package = tokio::select! {
                     biased;
                     signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
-                    result = source.fetch(&address, CancellationToken::new()) => result?,
+                    result = fetch => result?,
                 };
                 serde_json::to_value(package)?
             }
@@ -182,4 +209,46 @@ fn github_source() -> Result<GitHubSource> {
         Err(_) => return Err(kirin_core::Error::Invalid("GitHub token encoding".into())),
     };
     GitHubSource::try_new(token.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct FetchArgs {
+        #[command(subcommand)]
+        command: SkillsCommand,
+    }
+
+    #[test]
+    fn fetch_accepts_each_explicit_revision_selector() {
+        for selectors in [
+            vec!["--commit", "0000000000000000000000000000000000000000"],
+            vec!["--ref", "heads/feature/research"],
+            vec!["--default-branch"],
+        ] {
+            let mut args = vec!["skills", "fetch", "--repository", "owner/repo"];
+            args.extend(selectors);
+            let SkillsCommand::Fetch {
+                repository,
+                path,
+                commit,
+                reference,
+                default_branch,
+            } = FetchArgs::try_parse_from(args).unwrap().command
+            else {
+                panic!("wrong command")
+            };
+            assert_eq!(repository, "owner/repo");
+            assert!(path.is_empty());
+            assert_eq!(
+                usize::from(commit.is_some())
+                    + usize::from(reference.is_some())
+                    + usize::from(default_branch),
+                1
+            );
+        }
+    }
 }

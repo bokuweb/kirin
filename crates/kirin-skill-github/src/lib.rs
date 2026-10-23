@@ -1,5 +1,7 @@
 //! Bounded GitHub acquisition. No installation, code execution or trust verdict.
+mod refs;
 mod retry;
+pub use refs::GitHubSkillRef;
 mod updates;
 use kirin_core::{Error, Result};
 use kirin_skill_store::{PackageSource, SkillPackage};

@@ -60,6 +60,9 @@ struct Data {
     streamed: bool,
     quota_exhausted: bool,
     head: Option<Value>,
+    references: BTreeMap<String, Value>,
+    advance_ref: bool,
+    reference_status: Option<u16>,
     head_status: Option<u16>,
     advance_head: bool,
     head_gate: Option<Arc<tokio::sync::Notify>>,
@@ -118,7 +121,11 @@ impl Fixture {
     }
 }
 async fn handler(State(data): State<Arc<Mutex<Data>>>, request: Request<Body>) -> Response<Body> {
-    let gate = if request.uri().path() == "/repos/owner/repo/commits" {
+    let gate = if request
+        .uri()
+        .path()
+        .starts_with("/repos/owner/repo/commits")
+    {
         data.lock().unwrap().head_gate.clone()
     } else {
         None
@@ -169,6 +176,21 @@ async fn handler(State(data): State<Arc<Mutex<Data>>>, request: Request<Body>) -
                 data.delay,
                 data.streamed,
             )
+        } else if let Some(reference) = path.strip_prefix("/repos/owner/repo/commits/") {
+            let value = data.references.get(reference).cloned();
+            if data.advance_ref && value.is_some() {
+                data.references
+                    .insert(reference.into(), json!({"sha":address(2).commit()}));
+            }
+            match value {
+                Some(value) => (
+                    data.reference_status.unwrap_or(200),
+                    serde_json::to_vec(&value).unwrap(),
+                    data.delay,
+                    data.streamed,
+                ),
+                None => (404, vec![], false, false),
+            }
         } else if let Some(commit) = path.strip_prefix("/repos/owner/repo/git/trees/") {
             match data.trees.get(commit) {
                 Some(tree) => (
@@ -712,3 +734,6 @@ async fn protocol_errors_do_not_echo_untrusted_success_response_values() {
     assert!(!error.to_string().contains("sensitive-remote-payload"));
     assert!(matches!(error, Error::Integrity));
 }
+
+#[path = "refs_tests.rs"]
+mod refs_tests;

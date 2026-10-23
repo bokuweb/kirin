@@ -534,3 +534,36 @@ fn remote_acquisition_command_requires_an_immutable_commit_and_inspects_revision
     assert_eq!(value["revision"], "abc123");
     assert_eq!(value["digest"], pinned.digest());
 }
+
+#[test]
+fn remote_ref_acquisition_is_explicit_and_rejects_conflicting_selectors() {
+    let help = invoke(&["skills", "fetch", "--help"]);
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("--ref"));
+    assert!(help.contains("--default-branch"));
+    for selectors in [
+        vec![],
+        vec![
+            "--commit",
+            "0000000000000000000000000000000000000000",
+            "--ref",
+            "main",
+        ],
+        vec!["--ref", "main", "--default-branch"],
+        vec![
+            "--commit",
+            "0000000000000000000000000000000000000000",
+            "--default-branch",
+        ],
+        vec!["--ref", "main~1"],
+        vec!["--ref", "../main"],
+        vec!["--ref", ""],
+    ] {
+        let mut args = vec!["skills", "fetch", "--repository", "owner/repo"];
+        args.extend(selectors);
+        let rejected = invoke(&args);
+        assert!(!rejected.status.success(), "{args:?}");
+        assert!(rejected.stdout.is_empty(), "{args:?}");
+    }
+}

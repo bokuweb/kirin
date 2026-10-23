@@ -1,8 +1,8 @@
 //! Read-only, provenance-bound checks against the repository's default branch.
-use super::{GitHubSkill, GitHubSource, checked_location, sha};
+use super::{GitHubSkill, GitHubSource, checked_location};
 use kirin_core::{Error, Result, valid_skill_name};
 use kirin_skill_store::{PackageSource, SkillPackage, SkillStore};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use tokio_util::sync::CancellationToken;
 
@@ -134,10 +134,6 @@ impl Location {
     }
 }
 
-#[derive(Deserialize)]
-struct Commit {
-    sha: String,
-}
 impl GitHubSource {
     /// Capture verified installed bytes, then check only their recorded GitHub
     /// origins. Nothing is executed, scanned, installed, or changed on disk.
@@ -201,26 +197,6 @@ impl GitHubSource {
         }
         let address = GitHubSkill::try_new(location.repository, location.path, commit).ok()?;
         self.acquire(&address).await.ok()
-    }
-    async fn head_commit(&self, repository: &str) -> Result<String> {
-        // With no sha selector, GitHub lists from the default branch. Resolve it
-        // once; all later tree/blob reads are pinned to this immutable commit.
-        let commits: Vec<Commit> = serde_json::from_slice(
-            &self
-                .get(
-                    repository,
-                    &["commits"],
-                    &[("per_page", "1")],
-                    "application/vnd.github+json",
-                    65_536,
-                )
-                .await?,
-        )
-        .map_err(|_| Error::Integrity)?;
-        if commits.len() != 1 || !sha(&commits[0].sha) {
-            return Err(Error::Integrity);
-        }
-        Ok(commits.into_iter().next().ok_or(Error::Integrity)?.sha)
     }
 }
 

@@ -865,7 +865,29 @@ kirin skills install --store ./managed-skills --bundle research.json \
   --approve-digest <digest-from-inspect> --expected-revision 0
 ```
 
-Omit `--path` for a repository-root skill. Branch and tag names are rejected.
+Omit `--path` for a repository-root skill. Choose exactly one revision selector:
+`--commit` requires a full lowercase commit SHA; `--ref` accepts a branch or tag;
+`--default-branch` selects the repository default. For example:
+
+```sh
+kirin skills fetch --repository owner/repository --path skills/research \
+  --ref heads/feature/research > research.json
+kirin skills fetch --repository owner/repository --path skills/research \
+  --ref tags/v1.0.0 > research.json
+kirin skills fetch --repository owner/repository --path skills/research \
+  --default-branch > research.json
+```
+
+Mutable references are resolved once to a validated immutable commit before any
+tree/blob reads. A later branch or tag change cannot mix package versions. The
+library exposes checked `GitHubSkillRef` inputs, `resolve` for inspecting an
+immutable address, and `fetch_ref` for resolving and downloading in one operation.
+Reference resolution shares the total acquisition deadline, cancellation and
+read-only retry policy. Invalid or missing references fail without falling back
+to the default branch. Installation records the observed commit and repository/path;
+subsequent `check-updates` checks the default branch, including packages initially
+fetched from a named branch or tag.
+
 `KIRIN_GITHUB_TOKEN` optionally supplies a GitHub API credential; it is sent only
 to the fixed HTTPS API origin. Redirects and response-provided download URLs are
 not followed. Acquisition has a 120-second total deadline and 20-second request
