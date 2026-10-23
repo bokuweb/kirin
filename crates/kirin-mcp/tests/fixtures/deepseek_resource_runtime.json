@@ -1,0 +1,66 @@
+[
+  {
+    "name":"tool publication and guidance follow visible servers through actual scope disposal",
+    "commands":[
+      {"op":"check","visible":[{},{},{},{},{}]},
+      {"op":"register","scope":0,"server":"docs","id":"g"},
+      {"op":"register","scope":1,"server":"notes","id":"a-note"},
+      {"op":"register","scope":2,"server":"notes","id":"b-note"},
+      {"op":"bind","scope":3,"parent":1},
+      {"op":"bind","scope":4,"parent":3},
+      {"op":"check","visible":[{"docs":"g"},{"docs":"g","notes":"a-note"},{"docs":"g","notes":"b-note"},{"docs":"g","notes":"a-note"},{"docs":"g","notes":"a-note"}]},
+      {"op":"dispose","id":"g"},
+      {"op":"check","visible":[{},{"notes":"a-note"},{"notes":"b-note"},{"notes":"a-note"},{"notes":"a-note"}]},
+      {"op":"register","scope":1,"server":"docs","id":"a-doc"},
+      {"op":"dispose","id":"a-note"},
+      {"op":"check","visible":[{},{"docs":"a-doc"},{"notes":"b-note"},{"docs":"a-doc"},{"docs":"a-doc"}]},
+      {"op":"rebind","scope":3,"parent":2},
+      {"op":"dispose_scope","scope":1},
+      {"op":"check","visible":[{},{},{"notes":"b-note"},{"notes":"b-note"},{"notes":"b-note"}]},
+      {"op":"dispose_scope","scope":2},
+      {"op":"check","visible":[{},{},{},{},{}]}
+    ]
+  },
+  {
+    "name":"provider failure never falls back and stale disposers cannot remove replacement registrations",
+    "commands":[
+      {"op":"register","scope":0,"server":"docs","id":"g"},
+      {"op":"register","scope":1,"server":"docs","id":"a","fail":true},
+      {"op":"bind","scope":3,"parent":1},
+      {"op":"bind","scope":4,"parent":3},
+      {"op":"call","scope":4,"tool":"read_mcp_resource","arguments":{"server":"docs","uri":"docs://opaque/%2F?q=日本語#section"},"provider":"a","error":true},
+      {"op":"dispose","id":"a"},
+      {"op":"register","scope":1,"server":"docs","id":"a2"},
+      {"op":"dispose","id":"a"},
+      {"op":"register","scope":1,"server":"docs","id":"duplicate","error":true},
+      {"op":"check","visible":[{"docs":"g"},{"docs":"a2"},{"docs":"g"},{"docs":"a2"},{"docs":"a2"}]},
+      {"op":"call","scope":4,"tool":"list_mcp_resources","arguments":{"server":"docs","cursor":"opaque+/= 日本語"},"provider":"a2"},
+      {"op":"call","scope":4,"tool":"list_mcp_resource_templates","arguments":{"server":"docs","cursor":""},"provider":"a2"},
+      {"op":"rebind","scope":3,"parent":2},
+      {"op":"call","scope":4,"tool":"read_mcp_resource","arguments":{"server":"docs","uri":"docs://opaque/%2F?q=日本語#section"},"provider":"g"},
+      {"op":"call","scope":1,"tool":"read_mcp_resource","arguments":{"server":"docs","uri":"docs://opaque/%2F?q=日本語#section"},"provider":"a2"},
+      {"op":"call","scope":4,"tool":"read_mcp_resource","arguments":{"server":"missing","uri":"docs://opaque/%2F?q=日本語#section"},"provider":null,"error":true},
+      {"op":"call","scope":4,"tool":"list_mcp_resources","arguments":{"server":"docs"},"provider":"g"}
+    ]
+  },
+  {
+    "name":"accepted calls retain their provider while reparenting and scope disposal reroute new calls",
+    "commands":[
+      {"op":"register","scope":1,"server":"docs","id":"a","hold":true},
+      {"op":"register","scope":2,"server":"docs","id":"b"},
+      {"op":"bind","scope":3,"parent":1},
+      {"op":"bind","scope":4,"parent":3},
+      {"op":"start","id":"pending","scope":4,"tool":"read_mcp_resource","arguments":{"server":"docs","uri":"docs://opaque/%2F?q=日本語#section"},"provider":"a"},
+      {"op":"rebind","scope":3,"parent":2},
+      {"op":"dispose_scope","scope":1},
+      {"op":"call","scope":4,"tool":"read_mcp_resource","arguments":{"server":"docs","uri":"docs://opaque/%2F?q=日本語#section"},"provider":"b"},
+      {"op":"finish","id":"pending"},
+      {"op":"check","visible":[{},{},{"docs":"b"},{"docs":"b"},{"docs":"b"}]},
+      {"op":"call","scope":4,"tool":"list_mcp_resources","arguments":{"server":"docs","cursor":"page:二"},"provider":"b"},
+      {"op":"call","scope":4,"tool":"list_mcp_resource_templates","arguments":{"server":"docs"},"provider":"b"},
+      {"op":"dispose_scope","scope":2},
+      {"op":"call","scope":4,"tool":"read_mcp_resource","arguments":{"server":"docs","uri":"docs://opaque/%2F?q=日本語#section"},"provider":null,"error":true},
+      {"op":"check","visible":[{},{},{},{},{}]}
+    ]
+  }
+]
