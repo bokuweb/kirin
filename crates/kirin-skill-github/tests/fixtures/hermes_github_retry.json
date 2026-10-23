@@ -1,0 +1,489 @@
+[
+  {
+    "id": "server-recovery",
+    "responses": [
+      {
+        "status": 500,
+        "headers": {}
+      },
+      {
+        "status": 502,
+        "headers": {}
+      },
+      {
+        "status": 200,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [
+        1,
+        2
+      ],
+      "status": 200,
+      "attempts": 3
+    },
+    "kirin": {
+      "waits": [
+        1,
+        2
+      ],
+      "status": 200,
+      "attempts": 3
+    }
+  },
+  {
+    "id": "server-exhaustion",
+    "responses": [
+      {
+        "status": 503,
+        "headers": {}
+      },
+      {
+        "status": 503,
+        "headers": {}
+      },
+      {
+        "status": 503,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [
+        1,
+        2
+      ],
+      "status": 503,
+      "attempts": 3
+    },
+    "kirin": {
+      "waits": [
+        1,
+        2
+      ],
+      "status": 503,
+      "attempts": 3
+    }
+  },
+  {
+    "id": "transport-recovery",
+    "responses": [
+      {
+        "status": 0,
+        "headers": {}
+      },
+      {
+        "status": 200,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [
+        1
+      ],
+      "status": 200,
+      "attempts": 2
+    },
+    "kirin": {
+      "waits": [
+        1
+      ],
+      "status": 200,
+      "attempts": 2
+    }
+  },
+  {
+    "id": "transport-exhaustion",
+    "responses": [
+      {
+        "status": 0,
+        "headers": {}
+      },
+      {
+        "status": 0,
+        "headers": {}
+      },
+      {
+        "status": 0,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [
+        1,
+        2
+      ],
+      "status": 0,
+      "attempts": 3
+    },
+    "kirin": {
+      "waits": [
+        1,
+        2
+      ],
+      "status": 0,
+      "attempts": 3
+    }
+  },
+  {
+    "id": "permanent-forbidden",
+    "responses": [
+      {
+        "status": 403,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [],
+      "status": 403,
+      "attempts": 1
+    },
+    "kirin": {
+      "waits": [],
+      "status": 403,
+      "attempts": 1
+    }
+  },
+  {
+    "id": "unauthorized-without-fallback",
+    "responses": [
+      {
+        "status": 401,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [],
+      "status": 401,
+      "attempts": 1
+    },
+    "kirin": {
+      "waits": [],
+      "status": 401,
+      "attempts": 1
+    }
+  },
+  {
+    "id": "missing",
+    "responses": [
+      {
+        "status": 404,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [],
+      "status": 404,
+      "attempts": 1
+    },
+    "kirin": {
+      "waits": [],
+      "status": 404,
+      "attempts": 1
+    }
+  },
+  {
+    "id": "redirect",
+    "responses": [
+      {
+        "status": 302,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [],
+      "status": 302,
+      "attempts": 1
+    },
+    "kirin": {
+      "waits": [],
+      "status": 302,
+      "attempts": 1
+    }
+  },
+  {
+    "id": "retry-after",
+    "responses": [
+      {
+        "status": 429,
+        "headers": {
+          "Retry-After": "3"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [
+        3
+      ],
+      "status": 200,
+      "attempts": 2
+    },
+    "kirin": {
+      "waits": [
+        3
+      ],
+      "status": 200,
+      "attempts": 2
+    }
+  },
+  {
+    "id": "reset",
+    "responses": [
+      {
+        "status": 403,
+        "headers": {
+          "X-RateLimit-Remaining": "0",
+          "X-RateLimit-Reset": "1700000005"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [
+        5
+      ],
+      "status": 200,
+      "attempts": 2
+    },
+    "kirin": {
+      "waits": [
+        5
+      ],
+      "status": 200,
+      "attempts": 2
+    }
+  },
+  {
+    "id": "retry-after-precedence",
+    "responses": [
+      {
+        "status": 403,
+        "headers": {
+          "X-RateLimit-Remaining": "0",
+          "X-RateLimit-Reset": "1700000005",
+          "Retry-After": "3"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [
+        3
+      ],
+      "status": 200,
+      "attempts": 2
+    },
+    "kirin": {
+      "waits": [
+        3
+      ],
+      "status": 200,
+      "attempts": 2
+    }
+  },
+  {
+    "id": "http-date",
+    "responses": [
+      {
+        "status": 429,
+        "headers": {
+          "Retry-After": "Tue, 14 Nov 2023 22:13:23 GMT"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [
+        3
+      ],
+      "status": 200,
+      "attempts": 2
+    },
+    "kirin": {
+      "waits": [
+        3
+      ],
+      "status": 200,
+      "attempts": 2
+    }
+  },
+  {
+    "id": "overlong-delay",
+    "responses": [
+      {
+        "status": 429,
+        "headers": {
+          "Retry-After": "61"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [
+        60
+      ],
+      "status": 200,
+      "attempts": 2
+    },
+    "kirin": {
+      "waits": [],
+      "status": 429,
+      "attempts": 1
+    }
+  },
+  {
+    "id": "missing-delay",
+    "responses": [
+      {
+        "status": 429,
+        "headers": {}
+      },
+      {
+        "status": 200,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [
+        1
+      ],
+      "status": 200,
+      "attempts": 2
+    },
+    "kirin": {
+      "waits": [
+        60
+      ],
+      "status": 200,
+      "attempts": 2
+    }
+  },
+  {
+    "id": "malformed-delay",
+    "responses": [
+      {
+        "status": 429,
+        "headers": {
+          "Retry-After": "invalid"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [
+        1
+      ],
+      "status": 200,
+      "attempts": 2
+    },
+    "kirin": {
+      "waits": [],
+      "status": 429,
+      "attempts": 1
+    }
+  },
+  {
+    "id": "secondary-limit",
+    "responses": [
+      {
+        "status": 403,
+        "headers": {
+          "Retry-After": "3"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [],
+      "status": 403,
+      "attempts": 1
+    },
+    "kirin": {
+      "waits": [
+        3
+      ],
+      "status": 200,
+      "attempts": 2
+    }
+  },
+  {
+    "id": "server-delay",
+    "responses": [
+      {
+        "status": 503,
+        "headers": {
+          "Retry-After": "4"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [
+        1
+      ],
+      "status": 200,
+      "attempts": 2
+    },
+    "kirin": {
+      "waits": [
+        4
+      ],
+      "status": 200,
+      "attempts": 2
+    }
+  },
+  {
+    "id": "zero-delay",
+    "responses": [
+      {
+        "status": 429,
+        "headers": {
+          "Retry-After": "0"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {}
+      }
+    ],
+    "hermes": {
+      "waits": [
+        0
+      ],
+      "status": 200,
+      "attempts": 2
+    },
+    "kirin": {
+      "waits": [
+        1
+      ],
+      "status": 200,
+      "attempts": 2
+    }
+  }
+]

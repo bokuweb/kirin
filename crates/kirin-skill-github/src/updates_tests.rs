@@ -405,7 +405,8 @@ proptest! {
                             assert_eq!(row.bundle().is_some(), expected == UpdateStatus::UpdateAvailable);
                             if let Some(bundle) = row.bundle() { assert_eq!(bundle.files(), &content(remote.0)); }
                             let data = fixture.data.lock().unwrap();
-                            assert_eq!(data.requests.iter().filter(|r| r.0.contains("/commits?")).count(), usize::from(!foreign));
+                            let probes = if foreign { 0 } else if remote.1 == 1 { 3 } else { 1 };
+                            assert_eq!(data.requests.iter().filter(|r| r.0.contains("/commits?")).count(), probes);
                             assert_eq!(data.requests.iter().filter(|r| r.0.contains("/git/trees/")).count(), usize::from(!foreign && remote.1 != 1 && version != remote.0));
                         } else {
                             assert!(report.updates().is_empty());

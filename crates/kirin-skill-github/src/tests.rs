@@ -49,6 +49,10 @@ struct Data {
     trees: BTreeMap<String, Value>,
     blobs: BTreeMap<String, Vec<u8>>,
     requests: Vec<(String, String, String)>,
+    script: std::collections::VecDeque<u16>,
+    response_headers: header::HeaderMap,
+    unhinted_rate: bool,
+    broken_bodies: usize,
     status: Option<u16>,
     missing: bool,
     corrupt: bool,
@@ -95,6 +99,7 @@ impl Fixture {
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .default_headers(headers)
             .timeout(Duration::from_secs(2))
             .build()
@@ -104,6 +109,8 @@ impl Fixture {
                 client,
                 endpoint,
                 deadline: Duration::from_secs(3),
+                retry: crate::retry::RetryPolicy::try_new(Duration::from_millis(1)).unwrap(),
+                rate_limit: Mutex::new(crate::retry::RateLimit::Ready),
             },
             data,
             server,
@@ -136,7 +143,12 @@ async fn handler(State(data): State<Arc<Mutex<Data>>>, request: Request<Body>) -
                 .unwrap()
                 .to_owned(),
         ));
-        if let Some(status) = data.status {
+        if let Some(status) = data
+            .script
+            .pop_front()
+            .or(data.status)
+            .filter(|s| *s != 200)
+        {
             (
                 status,
                 b"secret error body".to_vec(),
@@ -195,7 +207,30 @@ async fn handler(State(data): State<Arc<Mutex<Data>>>, request: Request<Body>) -
     if delayed {
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
-    let body = if streamed {
+    let broken = {
+        let mut data = data.lock().unwrap();
+        if status == 200 && data.broken_bodies > 0 {
+            data.broken_bodies -= 1;
+            true
+        } else {
+            false
+        }
+    };
+    let body = if broken {
+        use futures::StreamExt;
+        let prefix = bytes[..bytes.len().min(3)].to_vec();
+        Body::from_stream(
+            futures::stream::once(async move { Ok::<_, std::io::Error>(prefix) }).chain(
+                futures::stream::once(async {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    Err::<Vec<u8>, _>(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionReset,
+                        "fixture",
+                    ))
+                }),
+            ),
+        )
+    } else if streamed {
         Body::from_stream(futures::stream::iter(
             bytes
                 .chunks(3)
@@ -205,17 +240,28 @@ async fn handler(State(data): State<Arc<Mutex<Data>>>, request: Request<Body>) -
     } else {
         Body::from(bytes)
     };
-    let exhausted = data.lock().unwrap().quota_exhausted;
-    Response::builder()
+    let data = data.lock().unwrap();
+    let exhausted = data.quota_exhausted;
+    let mut response = Response::builder()
         .status(status)
         .header("X-RateLimit-Remaining", if exhausted { "0" } else { "60" })
         .header("Location", "/must-never-follow")
         .body(body)
-        .unwrap()
+        .unwrap();
+    if !data.unhinted_rate && (status == 429 || status == 403 && exhausted) {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, header::HeaderValue::from_static("0"));
+    }
+    response.headers_mut().extend(data.response_headers.clone());
+    response
 }
 
 #[path = "updates_tests.rs"]
 mod updates;
+
+#[path = "retry_tests.rs"]
+mod retry;
 
 #[test]
 fn checked_addresses_and_tokens_reject_unpinned_or_ambiguous_inputs() {
@@ -332,7 +378,7 @@ async fn rejects_redirects_errors_missing_and_hash_mismatched_blobs_without_part
     }
     assert_eq!(
         fixture.data.lock().unwrap().requests.len(),
-        8,
+        12,
         "no redirect follow-up requests"
     );
     {

@@ -1,4 +1,5 @@
 //! Bounded GitHub acquisition. No installation, code execution or trust verdict.
+mod retry;
 mod updates;
 use kirin_core::{Error, Result};
 use kirin_skill_store::{PackageSource, SkillPackage};
@@ -122,6 +123,8 @@ pub struct GitHubSource {
     client: Client,
     endpoint: Url,
     deadline: Duration,
+    retry: retry::RetryPolicy,
+    rate_limit: std::sync::Mutex<retry::RateLimit>,
 }
 impl GitHubSource {
     pub fn try_new(token: Option<&str>) -> Result<Self> {
@@ -150,6 +153,7 @@ impl GitHubSource {
             .default_headers(headers)
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(20))
             .build()
@@ -158,6 +162,8 @@ impl GitHubSource {
             client,
             endpoint: Url::parse("https://api.github.com/").map_err(|_| Error::Integrity)?,
             deadline: Duration::from_secs(120),
+            retry: retry::RetryPolicy::try_new(Duration::from_secs(1))?,
+            rate_limit: std::sync::Mutex::new(retry::RateLimit::Ready),
         })
     }
     /// All or nothing: cancellation, missing blobs and truncated trees return no package.
@@ -270,43 +276,92 @@ impl GitHubSource {
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query.iter().copied());
         }
-        let mut response = self
-            .client
-            .get(url)
-            .header(header::ACCEPT, accept)
-            .send()
-            .await
-            .map_err(|_| Error::Adapter("GitHub request failed".into()))?;
-        let status = response.status();
-        let quota_exhausted = status.as_u16() == 403
-            && response
-                .headers()
-                .get("X-RateLimit-Remaining")
-                .is_some_and(|value| value.as_bytes() == b"0");
-        if status.as_u16() == 429 || status.is_server_error() || quota_exhausted {
-            return Err(Error::Transient);
-        }
-        if status.as_u16() != 200 {
-            return Err(Error::Adapter(format!("GitHub HTTP {}", status.as_u16())));
-        }
-        if response
-            .content_length()
-            .is_some_and(|size| size > limit as u64)
-        {
-            return Err(Error::Integrity);
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| Error::Adapter("GitHub body failed".into()))?
-        {
-            if chunk.len() > limit.saturating_sub(bytes.len()) {
+        for attempt in 0..3 {
+            loop {
+                let wait = self
+                    .rate_limit
+                    .lock()
+                    .map_err(|_| Error::Integrity)?
+                    .wait()?;
+                if let Some(wait) = wait {
+                    tokio::time::sleep(wait).await;
+                } else {
+                    break;
+                }
+            }
+            let response = self
+                .client
+                .get(url.clone())
+                .header(header::ACCEPT, accept)
+                .send()
+                .await;
+            let mut response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    if !error.is_builder()
+                        && !error.is_redirect()
+                        && let Some(wait) = self.retry.transport_wait(attempt)
+                    {
+                        tokio::time::sleep(wait).await;
+                        continue;
+                    }
+                    return Err(Error::Adapter("GitHub request failed".into()));
+                }
+            };
+            let status = response.status();
+            if retry::RetryPolicy::limited(status, response.headers()) || status.is_server_error() {
+                let now = std::time::SystemTime::now();
+                if retry::RetryPolicy::limited(status, response.headers()) {
+                    self.rate_limit
+                        .lock()
+                        .map_err(|_| Error::Integrity)?
+                        .observe(self.retry.response_delay(
+                            status,
+                            response.headers(),
+                            attempt,
+                            now,
+                        ));
+                }
+                let wait = self
+                    .retry
+                    .response_wait(status, response.headers(), attempt, now);
+                drop(response);
+                if let Some(wait) = wait {
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+                return Err(Error::Transient);
+            }
+            if status.as_u16() != 200 {
+                return Err(Error::Adapter(format!("GitHub HTTP {}", status.as_u16())));
+            }
+            if response
+                .content_length()
+                .is_some_and(|size| size > limit as u64)
+            {
                 return Err(Error::Integrity);
             }
-            bytes.extend_from_slice(&chunk);
+            let mut bytes = Vec::new();
+            loop {
+                let chunk = match response.chunk().await {
+                    Ok(Some(chunk)) => chunk,
+                    Ok(None) => return Ok(bytes),
+                    Err(_) => break,
+                };
+                if chunk.len() > limit.saturating_sub(bytes.len()) {
+                    return Err(Error::Integrity);
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            // The failed body and its bytes are discarded before another attempt.
+            drop(response);
+            if let Some(wait) = self.retry.transport_wait(attempt) {
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            return Err(Error::Adapter("GitHub body failed".into()));
         }
-        Ok(bytes)
+        Err(Error::Transient)
     }
 }
 // External protocol DTOs are untrusted and are validated before becoming a package.

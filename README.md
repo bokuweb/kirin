@@ -870,8 +870,18 @@ Omit `--path` for a repository-root skill. Branch and tag names are rejected.
 to the fixed HTTPS API origin. Redirects and response-provided download URLs are
 not followed. Acquisition has a 120-second total deadline and 20-second request
 deadlines, and the library accepts a cancellation token. No partial bundle is
-written to stdout or installed when acquisition fails. An explicit fetch retry is
-required after network errors or rate limits.
+written to stdout or installed when acquisition fails. Read-only API requests
+retry at most three attempts after transport/body failures, 5xx, 429 or a 403
+with exhausted quota or `Retry-After`. Ordinary failures wait 1 then 2 seconds;
+rate limits honor `Retry-After` (seconds or HTTP date), then quota reset time,
+otherwise at least 60 seconds. A server delay over 60 seconds or a malformed
+delay stops retries instead of shortening the server's requested wait. Both
+backoff and requests remain inside the total deadline and cancellation scope.
+An observed rate limit also gates later calls on the same client, including
+calls after cancellation. Uninterpretable rate-limit delays disable that client
+until it is recreated; long valid delays retain their full monotonic cooldown.
+Ordinary authorization/permission failures, redirects and invalid package
+contents stop immediately; retries keep the same URL, credential and pinned Git object.
 
 The adapter requires a complete recursive Git tree, rejects links/submodules in
 the selected directory and its ancestors, checks file count/size limits before
@@ -921,7 +931,7 @@ and 8 MB of raw candidate bytes; request and acquisition bounds also apply.
 Git object checks bind downloaded bytes to API metadata. They do not authenticate
 a publisher or make a malware verdict, and no source name automatically grants
 trust. Signed provenance, remote catalog search, scheduled update installation,
-other registries and automatic retries remain open. Acquired packages require the
+other registries remain open. Acquired packages require the
 same host review as local packages.
 
 ### Activation and refresh

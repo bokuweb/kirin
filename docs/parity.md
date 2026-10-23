@@ -43,7 +43,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests; explicit user commands through CLI, HTTP and MCP with rejection atomicity and independent 48-history filesystem-backed PBT | Shared cross-implementation conformance; interactive terminal integration; scoped provider ownership has validation and deterministic interleaving coverage |
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT; ranked default discovery in library/CLI, independent 96-history six-source PBT and real executable precedence/isolation tests; automatic cwd-aware local filesystem provider with bounded project LRU, registration-owned observation, independent 96-history remount PBT and controlled cancellation/concurrency tests | Shared upstream watcher fixtures and non-macOS execution; richer provider diagnostics; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
-| Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition with blob checks, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries/catalogs, publisher authentication, scheduled update installation/retries, version garbage collection and shared upstream installation conformance |
+| Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition with blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries/catalogs, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
 | Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; twenty-five shared stream fixtures against the pinned translator/replay/assembler plus real HTTP adapter; explicit max-token partial output without tool dispatch; reasoning-only completion with empty answer text; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Broader Chat/Messages streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export, independent stateful property tests and concurrent readers/writers | Session listing/filtering/ranked search, live-preferred query projections, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
@@ -976,7 +976,7 @@ through both the bounded reader and the actual `inspect` command.
 The separate `kirin-skill-github` adapter now covers explicit commit acquisition.
 Pinned Hermes `tools/skills_hub_github.py` resolves a tree before collecting skill
 files, retains raw bytes, and records the revision; it also provides catalogs,
-branch resolution, authentication fallback, retries and partial-fetch behavior.
+branch resolution, authentication fallback and partial-fetch behavior.
 Kirin requires an explicit full commit, a complete bounded tree and every selected
 blob. It rejects redirects, missing blobs and non-regular entries, verifies Git
 blob hashes/sizes, and returns no partial package. Acquisition is cancellation-
@@ -1064,8 +1064,40 @@ original observation revision, and rejects subsequent installation with that sta
 CAS. Constructor regressions cover exact aggregate byte/count bounds and duplicate
 names; CLI process tests cover filters, missing stores and read-only behavior.
 
+Read-only GitHub requests now retry transport failures, interrupted bodies and
+transient HTTP responses within three attempts. The client disables implicit
+transport retries so the adapter owns that budget. Normal backoff is 1 then 2
+seconds. Rate-limit handling honors seconds/HTTP-date `Retry-After`, then a primary
+quota reset, or waits at least 60 seconds when no hint exists. Server waits above
+60 seconds terminate the request rather than being shortened. Observed limits
+gate subsequent calls on the same client with a monotonic cooldown, including
+after cancellation/deadline; malformed delays require a fresh client. A mutex
+protects only the cooldown state and is released before awaiting. Requests keep
+their URL/query, Accept and credential; each interrupted body is discarded.
+Ordinary 4xx, redirects, size/hash failures and malformed package data do not
+retry. The operation's existing total deadline/cancellation covers all waits.
+The minimum rate-limit waits follow
+[GitHub's published guidance](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#handle-rate-limit-errors-appropriately).
+
+Eighteen shared cases execute against hash-pinned Hermes `_github_get`,
+`_is_rate_limit_response` and `parse_retry_after_seconds` through
+`scripts/check_github_retry_reference.py`. Shared fixtures run through the Rust
+policy too. Deliberate differences are explicit in those fixtures: missing rate
+hints wait at least 60 seconds, overlong/malformed hints stop instead of permitting
+an early retry, zero delays retain the local backoff, secondary 403 hints are
+recognized, and 5xx honor server delays. Credential fallback and redirects remain
+disabled. Local TCP/HTTP regressions exercise connection and partial-body recovery,
+the exact attempt bound, recovery during read-only update checks, cancellation
+while waiting, retained cooldowns and unchanged installed bytes. A 64-case
+independent state model generates 1–16 fetch/install (including transient prefixes,
+exhaustion and stale CAS), remove and reopen commands, checking manifest bytes,
+object count, effective revisions, exact contents and recorded commit after every
+step through the real HTTP and filesystem adapters. A temporary negative control
+reduced the retry allowance and shrank to one version-0 fetch/install with two
+transient failures; its seed is retained and replayed with the correct policy.
+
 Other remote providers/catalogs, broader source authentication,
-scheduled update checks/installation, automatic retries, audit timelines, garbage
+scheduled update checks/installation, audit timelines, garbage
 collection and broader shared upstream lifecycle execution remain open. This is not complete Hermes distribution
 parity.
 
