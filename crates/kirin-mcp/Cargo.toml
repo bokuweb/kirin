@@ -30,3 +30,7 @@ rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
 [[test]]
 name = "stdio_lifecycle"
 harness = false
+
+[[test]]
+name = "shared_request_deadlines"
+harness = false

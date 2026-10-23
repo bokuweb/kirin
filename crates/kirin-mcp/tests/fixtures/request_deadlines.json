@@ -1,0 +1,74 @@
+[
+  {
+    "name": "wait_timeout",
+    "tool": "wait",
+    "method": "tools/call",
+    "mode": "timeout",
+    "timeout_ms": 200,
+    "expected_requests": 2,
+    "expected_cancellations": 1
+  },
+  {
+    "name": "wait_cancel",
+    "tool": "wait",
+    "method": "tools/call",
+    "mode": "cancel",
+    "timeout_ms": 5000,
+    "expected_requests": 2,
+    "expected_cancellations": 1
+  },
+  {
+    "name": "list_mcp_resources_timeout",
+    "tool": "list_mcp_resources",
+    "method": "resources/list",
+    "mode": "timeout",
+    "timeout_ms": 200,
+    "expected_requests": 2,
+    "expected_cancellations": 1
+  },
+  {
+    "name": "list_mcp_resources_cancel",
+    "tool": "list_mcp_resources",
+    "method": "resources/list",
+    "mode": "cancel",
+    "timeout_ms": 5000,
+    "expected_requests": 2,
+    "expected_cancellations": 1
+  },
+  {
+    "name": "list_mcp_resource_templates_timeout",
+    "tool": "list_mcp_resource_templates",
+    "method": "resources/templates/list",
+    "mode": "timeout",
+    "timeout_ms": 200,
+    "expected_requests": 2,
+    "expected_cancellations": 1
+  },
+  {
+    "name": "list_mcp_resource_templates_cancel",
+    "tool": "list_mcp_resource_templates",
+    "method": "resources/templates/list",
+    "mode": "cancel",
+    "timeout_ms": 5000,
+    "expected_requests": 2,
+    "expected_cancellations": 1
+  },
+  {
+    "name": "read_mcp_resource_timeout",
+    "tool": "read_mcp_resource",
+    "method": "resources/read",
+    "mode": "timeout",
+    "timeout_ms": 200,
+    "expected_requests": 2,
+    "expected_cancellations": 1
+  },
+  {
+    "name": "read_mcp_resource_cancel",
+    "tool": "read_mcp_resource",
+    "method": "resources/read",
+    "mode": "cancel",
+    "timeout_ms": 5000,
+    "expected_requests": 2,
+    "expected_cancellations": 1
+  }
+]

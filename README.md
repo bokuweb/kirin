@@ -1048,6 +1048,24 @@ to `node --experimental-vm-modules scripts/check_mcp_generation_reference.mjs /p
 (Node 22.7 or newer). The script verifies the source hash and uses a controlled
 client/registry; it does not run the upstream MCP SDK or harness.
 
+A separate eight-case comparison runs the actual pinned MCP client SDK 2.2.0 and
+Kirin against the same raw stdio server. It covers tool/resource deadline and
+explicit cancellation, cancellation IDs, absence of replay and connection reuse.
+Build the shared fixture with
+`cargo test --locked -p kirin-mcp --test shared_request_deadlines`, then use the
+`target/debug/deps/shared_request_deadlines-...` executable printed by Cargo:
+
+```sh
+npm install --prefix /path/to/sdk-project --ignore-scripts --no-audit --no-fund --save-exact @modelcontextprotocol/client@2.2.0
+node --experimental-vm-modules scripts/check_mcp_deadlines_reference.mjs /path/to/tools.ts /path/to/sdk-project /path/to/shared_request_deadlines-binary
+```
+
+Use the same pinned `tools.ts` above. The executor verifies its hash and the SDK
+version, and executes the upstream bridge for tool calls. Resources use the SDK
+directly. HTTP, modern negotiation and the scoped resource service are outside
+these shared cases. SDK 2.2.0 represents explicit abort as `REQUEST_TIMEOUT`;
+Kirin preserves its distinct `Cancelled` error.
+
 MCP configuration PBT generates 96 histories per update mode (full and
 differential), each with 1–31 replacements, failed preparations, cancellations,
 invalid configurations, closure and observation
