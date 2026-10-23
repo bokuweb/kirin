@@ -600,6 +600,27 @@ The pinned DeepSeek [MCP subsystem](https://github.com/deepseek-ai/deepseek-harn
 describes its client integration, not a matching agent-server progress contract.
 These tests establish Kirin's local MCP behavior, not shared host conformance.
 
+The configured MCP server also bridges the portable committed-session readers:
+`kirin_session_get`, `kirin_session_list`, `kirin_session_search`,
+`kirin_session_search_messages` and `kirin_session_history`. Host configuration
+fixes principal, tenant and storage; closed argument objects reject identity/path
+overrides and construct validated core queries before adapter access. Tools carry
+read-only/non-destructive/idempotent/closed-world annotations and return structured
+results. Invalid input uses JSON-RPC invalid-params; execution failures use
+`isError` with stable, redacted codes, following the
+[MCP tool error contract](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#error-handling).
+Two actual executable stdio tests cover all five tools, cross-principal/tenant
+isolation, argument/cursor rejection, message continuation and stale-cursor
+conflict, catalog/search filter continuation, foreign-update isolation, pinned
+history across append, corrupt-boundary failure, continued connection usability
+and orderly shutdown. File-byte comparisons under a live
+writer lease verify that queries leave storage unchanged. A separate duplex test
+checks that embedded run-only hosts do not expose the reader capability. The
+reader adapters retain their existing independent history PBT coverage. This is
+a Kirin host integration; the pinned upstream query package does not specify these
+MCP tool names. Live-preferred observations and complete semantic event logs
+remain separate gaps.
+
 Resource scoping follows the inspected pinned DeepSeek
 [`mcp-resources` service](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-resources/src/index.ts)
 and [`ScopedLayers`](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/scope/src/store.ts):

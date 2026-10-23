@@ -429,7 +429,7 @@ fn http_error(error: Error) -> Response {
 mod demo;
 pub use demo::demo;
 mod mcp_server;
-pub use mcp_server::serve_mcp;
+pub use mcp_server::{McpSessionQueries, serve_mcp, serve_mcp_with_sessions};
 
 mod streaming;
 pub use streaming::{

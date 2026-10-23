@@ -6,7 +6,7 @@ use crate::{
 use kirin_cli::Runtime;
 use kirin_core::{Error, Result, Toolbox};
 use kirin_mcp::ReloadableMcpTools;
-use kirin_store::FileStore;
+use kirin_store::{FileStore, FileStoreReader};
 use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
@@ -29,6 +29,7 @@ impl Drop for SignalHandler {
 
 pub(super) struct CommandRuntime {
     runtime: Runtime,
+    sessions: Option<FileStoreReader>,
     owner: kirin_runtime::RuntimeScope,
 }
 impl CommandRuntime {
@@ -47,14 +48,18 @@ impl CommandRuntime {
         let watcher = watch_mcp
             .then(|| McpWatcher::try_start(source, tools.clone(), &loaded))
             .transpose()?;
+        let store = Arc::new(FileStore::try_new(&loaded.config.state_dir)?);
+        let reader = FileStoreReader::try_new(&loaded.config.state_dir)?;
         let runtime = Runtime::try_new(
             loaded.config.host,
             Arc::new(loaded.model),
             tools.clone(),
-            Arc::new(FileStore::try_new(loaded.config.state_dir)?),
+            store,
             Some(skills.source()),
         )?;
-        Self::try_own(runtime, tools, skills, watcher).await
+        let mut host = Self::try_own(runtime, tools, skills, watcher).await?;
+        host.sessions = Some(reader);
+        Ok(host)
     }
     async fn try_own(
         runtime: Runtime,
@@ -84,7 +89,16 @@ impl CommandRuntime {
             })?
             .ready()
             .await?;
-        Ok(Self { runtime, owner })
+        Ok(Self {
+            runtime,
+            sessions: None,
+            owner,
+        })
+    }
+    pub(super) fn session_reader(&self) -> Result<FileStoreReader> {
+        self.sessions
+            .clone()
+            .ok_or_else(|| kirin_core::Error::Invalid("command has no session reader".into()))
     }
     pub(super) async fn execute<F, Fut>(&self, command: F) -> Result<std::process::ExitCode>
     where

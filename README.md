@@ -890,11 +890,45 @@ To expose Kirin to an MCP client:
 kirin mcp --config examples/config.json
 ```
 
-The server advertises `kirin_run`; arguments use the invocation JSON above. Results
-contain a structured `RunResult`. Stdout is reserved for MCP messages. Tools used by
+The configured server advertises `kirin_run` and five committed-session query tools.
+`kirin_run` arguments use the invocation JSON above and return a structured
+`RunResult`. Stdout is reserved for MCP messages. Tools used by
 the nested agent may mutate state, so apply the appropriate policy in the outer host.
 
-A `tools/call` request may include `_meta.progressToken` (a string or integer)
+The query tools use the configured host's principal, tenant and state directory.
+Their arguments cannot override that scope or select a filesystem path. Each tool
+advertises read-only, non-destructive, idempotent, closed-world annotations. Reads
+work while a writer holds a session lease and do not repair or change stored state.
+Results use `structuredContent` and the matching JSON text content.
+
+| Tool | Arguments and result |
+| --- | --- |
+| `kirin_session_get` | Required `session`; optional positive `revision`. Returns one checkpoint snapshot; omitted revision reads the durable head. |
+| `kirin_session_list` | Optional `filters`, `order`, `after`, `after_created_at_ms`, `limit`. Returns session summaries; default order is `created_newest`, or choose `session_id`. Copy both `next_after` and `next_after_created_at_ms` into the corresponding continuation arguments. |
+| `kirin_session_search` | Required `text`; optional `filters`, `kinds`, `limit`, `snippet_chars`, `cursor`. Returns the strongest literal-phrase message match per current session. |
+| `kirin_session_search_messages` | Required `session` and `text`; optional `kinds`, `limit`, `snippet_chars`, `cursor`. Returns all ranked matching messages in one current checkpoint. |
+| `kirin_session_history` | Required `session`; optional `from_revision`, `through_revision`, `limit`, `cursor`. Returns saved checkpoints in ascending revision order with a pinned upper cut. |
+
+`filters` accepts only `session_ids`, `cwds`, `min_turn`, `max_turn`,
+`created_from_ms` and `created_to_ms`, with the same semantics as the offline
+session queries above. `kinds` accepts `user`, `assistant`, `tool`, `context` and
+`skill_catalog`. Page limits default to 20; list/search accept 1–1,000 and history
+accepts 1–100. Search snippets default to 240 characters and accept 1–2,000.
+Copy a returned `next_cursor` unchanged into `cursor`, preserving all other query
+options. Search continuation rejects changes to its observed corpus; history
+continuation excludes later commits. History reads saved revisions, including
+pre-compaction content, rather than a complete semantic event log. These tools
+query committed storage; they do not include live-only sessions or tentative text.
+
+Invalid or unknown arguments return JSON-RPC `-32602`. Storage/query failures
+return `isError: true` with a stable `code`: `session_not_found`,
+`session_conflict`, `session_integrity`, `session_limit_exceeded` or
+`session_read_failed`. These responses omit internal paths and error details.
+For embedded hosts, `serve_mcp(runtime)` retains the run-only interface;
+`serve_mcp_with_sessions(runtime, reader)` adds the explicit `McpSessionQueries`
+capability using an adapter that follows the core readers' scope/integrity contracts.
+
+A `kirin_run` call may include `_meta.progressToken` (a string or integer)
 to receive standard [MCP progress notifications](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress):
 
 ```json

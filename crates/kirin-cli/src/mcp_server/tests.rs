@@ -58,13 +58,16 @@ impl Wire {
     async fn try_new(runtime: Runtime) -> Self {
         let (client, server) = tokio::io::duplex(4096);
         let server = tokio::spawn(async move {
-            AgentServer { runtime }
-                .serve(server)
-                .await
-                .unwrap()
-                .waiting()
-                .await
-                .unwrap();
+            AgentServer {
+                runtime,
+                sessions: None,
+            }
+            .serve(server)
+            .await
+            .unwrap()
+            .waiting()
+            .await
+            .unwrap();
         });
         let (reader, writer) = tokio::io::split(client);
         let mut wire = Self {
@@ -148,6 +151,37 @@ fn progress(value: &Value, token: &Value, previous: &mut f64) -> Option<Event> {
         .map(|_| {
             serde_json::from_value(p["_meta"]["io.github.bokuweb/kirin/event"].clone()).unwrap()
         })
+}
+
+#[tokio::test]
+async fn session_queries_require_an_explicit_reader_capability() {
+    let (runtime, model, store) = setup();
+    let mut wire = Wire::try_new(runtime).await;
+    wire.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))
+        .await;
+    let listed = wire.recv().await;
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "kirin_run");
+    wire.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kirin_session_list","arguments":{}}})).await;
+    assert_eq!(wire.recv().await["error"]["code"], -32602);
+    assert_eq!(model.entered.available_permits(), 0);
+    assert!(
+        store
+            .load(
+                &Scope::try_new(ScopeData {
+                    principal: "alice".into(),
+                    tenant: "team".into(),
+                    session: "saved".into()
+                })
+                .unwrap()
+                .key()
+                .unwrap()
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]

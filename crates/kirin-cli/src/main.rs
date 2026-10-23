@@ -10,7 +10,7 @@ use kirin_core::*;
 use kirin_mcp::{Connection, McpProtocol, McpRequestTimeout, McpStartup, ReconnectPolicy};
 use kirin_model::ModelConfig;
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 #[derive(Parser)]
 #[command(version, about = "Document-independent Rust agent harness")]
@@ -356,9 +356,10 @@ async fn execute(args: Args) -> Result<std::process::ExitCode> {
             watch_skills,
         } => {
             let host = CommandRuntime::try_new(config, watch_mcp, watch_skills).await?;
+            let sessions = Arc::new(host.session_reader()?);
             return host
                 .execute(move |runtime| async move {
-                    kirin_cli::serve_mcp(runtime).await?;
+                    kirin_cli::serve_mcp_with_sessions(runtime, sessions).await?;
                     Ok(std::process::ExitCode::SUCCESS)
                 })
                 .await;

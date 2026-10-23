@@ -1,0 +1,303 @@
+//! Host-bound read-only tools. Raw arguments never choose storage or host identity.
+use super::*;
+use kirin_core::*;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
+
+/// Explicit capability for exposing committed session queries through MCP.
+/// Implementations must follow each portable reader's scope/integrity contract.
+pub trait McpSessionQueries:
+    SessionReader + SessionCatalog + SessionSearch + SessionMessageSearch + SessionHistoryReader
+{
+}
+impl<T> McpSessionQueries for T where
+    T: SessionReader + SessionCatalog + SessionSearch + SessionMessageSearch + SessionHistoryReader
+{
+}
+
+fn limit() -> usize {
+    20
+}
+fn snippet() -> usize {
+    240
+}
+fn from_revision() -> u64 {
+    1
+}
+fn newest() -> SessionOrder {
+    SessionOrder::CreatedNewest
+}
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Filters {
+    session_ids: Option<Vec<String>>,
+    cwds: Option<Vec<Option<String>>>,
+    min_turn: Option<u64>,
+    max_turn: Option<u64>,
+    created_from_ms: Option<u64>,
+    created_to_ms: Option<u64>,
+}
+impl Filters {
+    fn query(
+        self,
+        runtime: &Runtime,
+        limit: usize,
+        order: SessionOrder,
+        after: Option<String>,
+        after_created_at_ms: Option<u64>,
+    ) -> Result<SessionListQuery> {
+        SessionListQuery::try_new(SessionListQueryData {
+            principal: runtime.inner.host.principal.clone(),
+            tenant: runtime.inner.host.tenant.clone(),
+            session_ids: self.session_ids,
+            cwds: self.cwds,
+            min_turn: self.min_turn,
+            max_turn: self.max_turn,
+            created_from_ms: self.created_from_ms,
+            created_to_ms: self.created_to_ms,
+            order,
+            after,
+            after_created_at_ms,
+            limit,
+        })
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Get {
+    session: String,
+    revision: Option<u64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct List {
+    #[serde(default)]
+    filters: Filters,
+    #[serde(default = "newest")]
+    order: SessionOrder,
+    after: Option<String>,
+    after_created_at_ms: Option<u64>,
+    #[serde(default = "limit")]
+    limit: usize,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Search {
+    #[serde(default)]
+    filters: Filters,
+    text: String,
+    kinds: Option<Vec<SessionSearchKind>>,
+    #[serde(default = "limit")]
+    limit: usize,
+    #[serde(default = "snippet")]
+    snippet_chars: usize,
+    cursor: Option<SessionSearchCursor>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Messages {
+    session: String,
+    text: String,
+    kinds: Option<Vec<SessionSearchKind>>,
+    #[serde(default = "limit")]
+    limit: usize,
+    #[serde(default = "snippet")]
+    snippet_chars: usize,
+    cursor: Option<SessionSearchCursor>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct History {
+    session: String,
+    #[serde(default = "from_revision")]
+    from_revision: u64,
+    through_revision: Option<u64>,
+    #[serde(default = "limit")]
+    limit: usize,
+    cursor: Option<SessionHistoryCursor>,
+}
+fn invalid(_: impl std::fmt::Display) -> ErrorData {
+    ErrorData::invalid_params("invalid session query", None)
+}
+fn arguments<T: DeserializeOwned>(value: Value) -> std::result::Result<T, ErrorData> {
+    serde_json::from_value(value).map_err(invalid)
+}
+fn encode<T: serde::Serialize>(value: T) -> Result<Value> {
+    Ok(serde_json::to_value(value)?)
+}
+fn result(value: Result<Option<Value>>) -> std::result::Result<CallToolResponse, ErrorData> {
+    let (data, failed) = match value {
+        Ok(Some(data)) => (data, false),
+        Ok(None) => (
+            json!({"code":"session_not_found","message":"Session not found"}),
+            true,
+        ),
+        Err(error) => {
+            let (code, message) = match error {
+                Error::Conflict => ("session_conflict", "Session changed; restart the query"),
+                Error::Integrity => ("session_integrity", "Session integrity check failed"),
+                Error::Invalid(_) => ("session_limit_exceeded", "Session read limit exceeded"),
+                _ => ("session_read_failed", "Session read failed"),
+            };
+            (json!({"code":code,"message":message}), true)
+        }
+    };
+    let mut response = CallToolResult::structured(data);
+    response.is_error = Some(failed);
+    Ok(response.into())
+}
+pub(super) async fn call(
+    runtime: &Runtime,
+    reader: &dyn McpSessionQueries,
+    name: &str,
+    args: Value,
+) -> std::result::Result<CallToolResponse, ErrorData> {
+    match name {
+        "kirin_session_get" => {
+            let args: Get = arguments(args)?;
+            let query = SessionQuery::try_new(SessionQueryData {
+                scope: runtime.scope(args.session).map_err(invalid)?,
+                revision: args.revision,
+            })
+            .map_err(invalid)?;
+            result(
+                reader
+                    .read(&query)
+                    .await
+                    .and_then(|v| v.map(encode).transpose()),
+            )
+        }
+        "kirin_session_list" => {
+            let args: List = arguments(args)?;
+            let query = args
+                .filters
+                .query(
+                    runtime,
+                    args.limit,
+                    args.order,
+                    args.after,
+                    args.after_created_at_ms,
+                )
+                .map_err(invalid)?;
+            result(reader.list(&query).await.and_then(encode).map(Some))
+        }
+        "kirin_session_search" => {
+            let args: Search = arguments(args)?;
+            let query = SessionSearchQuery::try_new(SessionSearchQueryData {
+                sessions: args
+                    .filters
+                    .query(runtime, args.limit, SessionOrder::SessionId, None, None)
+                    .map_err(invalid)?,
+                text: args.text,
+                kinds: args.kinds,
+                snippet_chars: args.snippet_chars,
+                cursor: args.cursor,
+            })
+            .map_err(invalid)?;
+            result(reader.search(&query).await.and_then(encode).map(Some))
+        }
+        "kirin_session_search_messages" => {
+            let args: Messages = arguments(args)?;
+            let query = SessionMessageSearchQuery::try_new(SessionMessageSearchQueryData {
+                scope: runtime.scope(args.session).map_err(invalid)?,
+                text: args.text,
+                kinds: args.kinds,
+                limit: args.limit,
+                snippet_chars: args.snippet_chars,
+                cursor: args.cursor,
+            })
+            .map_err(invalid)?;
+            result(
+                reader
+                    .search_messages(&query)
+                    .await
+                    .and_then(|v| v.map(encode).transpose()),
+            )
+        }
+        "kirin_session_history" => {
+            let args: History = arguments(args)?;
+            let query = SessionHistoryQuery::try_new(SessionHistoryQueryData {
+                scope: runtime.scope(args.session).map_err(invalid)?,
+                from_revision: args.from_revision,
+                through_revision: args.through_revision,
+                limit: args.limit,
+                cursor: args.cursor,
+            })
+            .map_err(invalid)?;
+            result(
+                reader
+                    .history(&query)
+                    .await
+                    .and_then(|v| v.map(encode).transpose()),
+            )
+        }
+        _ => Err(ErrorData::invalid_params("unknown tool", None)),
+    }
+}
+fn tool(name: &'static str, description: &'static str, properties: Value, required: Value) -> Tool {
+    let schema = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+    Tool::new(
+        name,
+        description,
+        schema.as_object().expect("schema object").clone(),
+    )
+    .with_annotations(
+        ToolAnnotations::new()
+            .read_only(true)
+            .destructive(false)
+            .idempotent(true)
+            .open_world(false),
+    )
+}
+pub(super) fn tools() -> Vec<Tool> {
+    let session = json!({"type":"string","minLength":1,"maxLength":512});
+    let filters = json!({"type":"object","properties":{
+        "session_ids":{"type":["array","null"],"maxItems":1000,"items":session},
+        "cwds":{"type":["array","null"],"maxItems":1000,"items":{"type":["string","null"]}},
+        "min_turn":{"type":["integer","null"],"minimum":0},"max_turn":{"type":["integer","null"],"minimum":0},
+        "created_from_ms":{"type":["integer","null"],"minimum":0},"created_to_ms":{"type":["integer","null"],"minimum":0}
+    },"additionalProperties":false});
+    let limit = json!({"type":"integer","minimum":1,"maximum":1000,"default":20});
+    let cursor = json!({"type":["object","null"],"description":"Copy the preceding next_cursor; keep the original query options."});
+    let search = json!({
+        "text":{"type":"string","minLength":1,"maxLength":4096},
+        "kinds":{"type":["array","null"],"maxItems":5,"items":{"enum":["user","assistant","tool","context","skill_catalog"]}},
+        "limit":limit,"snippet_chars":{"type":"integer","minimum":1,"maximum":2000,"default":240},"cursor":cursor
+    });
+    let mut all_search = search.clone();
+    all_search["filters"] = filters.clone();
+    let mut messages = search;
+    messages["session"] = session.clone();
+    vec![
+        tool(
+            "kirin_session_get",
+            "Read one committed checkpoint in this host's principal/tenant. Omit revision for the current durable head. Does not repair unfinished calls.",
+            json!({"session":session,"revision":{"type":["integer","null"],"minimum":1}}),
+            json!(["session"]),
+        ),
+        tool(
+            "kirin_session_list",
+            "List committed sessions in this host's principal/tenant. Filters are ANDed; values within a filter are ORed. No live-only sessions.",
+            json!({"filters":filters,"order":{"enum":["session_id","created_newest"],"default":"created_newest"},"after":{"type":["string","null"]},"after_created_at_ms":{"type":["integer","null"],"minimum":0},"limit":limit}),
+            json!([]),
+        ),
+        tool(
+            "kirin_session_search",
+            "Rank literal-phrase matches in current committed checkpoint messages across this host's principal/tenant. One strongest message per session; no historical revision search.",
+            all_search,
+            json!(["text"]),
+        ),
+        tool(
+            "kirin_session_search_messages",
+            "Rank all literal-phrase message matches in one current committed checkpoint. Target changes invalidate continuation; unrelated changes do not.",
+            messages,
+            json!(["session", "text"]),
+        ),
+        tool(
+            "kirin_session_history",
+            "Read ascending saved checkpoint revisions from one pinned upper cut. Later commits do not enter continuation pages. This is not a complete semantic event log.",
+            json!({"session":session,"from_revision":{"type":"integer","minimum":1,"default":1},"through_revision":{"type":["integer","null"],"minimum":1},"limit":{"type":"integer","minimum":1,"maximum":100,"default":20},"cursor":cursor}),
+            json!(["session"]),
+        ),
+    ]
+}
