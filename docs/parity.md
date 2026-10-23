@@ -40,7 +40,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh; whole-configuration replacement publishes new guidance and removes retired guidance; 190 byte-exact actual-runtime MCP prompt snapshots across seven histories, per-server body visibility, literal text and UTF-16 server-name/body ordering; 66 shared exact-body cases cover ECMAScript trailing whitespace, attribution and UTF-8 admission boundaries before tool discovery; all 140 shared HTTP histories check scoped instruction publication, withdrawal, descendant inheritance, parent/sibling isolation and registration disposal through actual prompt assembly | Placement among non-MCP prompt sections; concurrent ancestry/recovery interleavings within scoped prompt assembly |
 | MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery; reload cancellation/drop cannot publish late, queued replacements serialize, accepted tool/resource requests retain their original hub after replacement/close; 32 shared legacy stdio/Streamable HTTP deadline/cancellation cases check exact requests, cancellation IDs, subsequent results and connection/session reuse; ten actual upstream supervisor/SDK stdio recovery histories, 24 HTTP startup recovery histories, sixteen established HTTP failure histories, 92 SSE response histories and eight standalone notification histories check discovery barriers, outage bounds, exact resume cursors, response correlation and disposal; stdio also checks process exclusion | Interactive protocol outcomes and broader shared conformance; no blanket claim of support for every MCP extension |
 | Skills discovery/loading | Local `SKILL.md` bundles and direct `.md` files, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; bounded structured provider diagnostics with exact registration identity and failure categories, host sink and CLI stderr reporting; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration; exclusive parent rebinding with independent 96-history graph PBT and seven shared histories against actual hash-pinned Cordis/SkillRegistry; common MCP/skills ancestry and publication epochs, three joint actual runtime histories and controlled in-flight reparenting | Broader shared conformance and shipped remote providers |
-| Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests; four shared actual skill-tool histories with 31 model-origin loads, exact body-access traces, scoped winners, cwd isolation and loaded-policy revocation; explicit user commands through CLI, HTTP and MCP with rejection atomicity and independent 48-history filesystem-backed PBT; durable catalog publication with seven actual Session histories and independent 64-history filesystem PBT; host control visibility with three shared scoped histories, actual Rust Runtime admission and independent persisted history PBT | Interactive terminal conformance; general inherited tool restriction composition, incomplete snapshots and broader agent/session integration |
+| Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests; four shared actual skill-tool histories with 31 model-origin loads, exact body-access traces, scoped winners, cwd isolation and loaded-policy revocation; explicit user commands through CLI, HTTP and MCP with rejection atomicity and independent 48-history filesystem-backed PBT; durable catalog publication with seven actual Session histories and independent 64-history filesystem PBT; host control visibility with three shared scoped histories, actual Rust Runtime admission and independent persisted history PBT; incomplete metadata publication with three actual Session histories, 18 pre-step decisions and independent 64-case FileStore PBT | Interactive terminal conformance; general inherited tool restriction composition, body loading from incomplete snapshots and broader agent/session integration |
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT; ranked default discovery in library/CLI, independent 96-history six-source PBT and real executable precedence/isolation tests; automatic cwd-aware local filesystem provider with bounded project LRU, registration-owned observation, independent 96-history remount PBT and controlled cancellation/concurrency tests | Shared upstream watcher fixtures and non-macOS execution; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package; opt-in direct prompt gestures with seventeen actual pre-step shared cases and independent 64-history filesystem PBT; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
 | Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition with explicit branch/tag/default resolution, blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries/catalogs, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
@@ -1902,7 +1902,7 @@ instructions; its fixed 500-unit limit preserves Unicode scalars rather than
 splitting a surrogate pair as a JS slice can. Catalogs contain at most 1,024
 unique validated entries and malformed persisted catalogs fail validation rather
 than being ignored. Complete reference prompt wording, general inherited tool
-restriction composition, incomplete provider snapshots and whole-agent/session
+restriction composition, loading bodies from incomplete provider snapshots and whole-agent/session
 behavior remain outside this comparison. The broader parity goal remains open.
 
 Host control visibility now uses the typed `Toolbox::control_visible` callback.
@@ -1953,9 +1953,48 @@ Intentional boundary: reference scopes can shadow an inherited skill tool with
 a distinct same-name definition; Kirin rejects reserved names in foreign adapter
 catalogs. The three shadow probes establish upstream behavior only. The callback
 does not implement the reference's general dynamic tool registry, inherited
-restriction intersection or disposal semantics. Incomplete reference snapshots
-skip catalog publication; Kirin's incomplete provider refresh still fails the
-step. Those gaps and the broader parity goal remain open.
+restriction intersection or disposal semantics. Those gaps and the broader
+parity goal remain open.
+
+Inactive skill catalog refresh now distinguishes complete observations from
+incomplete discovery. The latter lets the model step proceed without publishing
+either partial entries or last-good entries as fresh metadata. The view retains
+its last complete selection, while durable history retains any previously
+published catalog. Recovery publishes a changed complete catalog; pruning cannot
+cause incomplete metadata to be republished. A hidden loader withdraws the catalog
+without observing providers, even during an outage. Cancellation and deadlines
+remain errors, and existing `SkillSource` adapters retain their strict default.
+
+Three [shared completeness histories](../crates/kirin-core/tests/fixtures/deepseek_skill_catalog_completeness.json)
+cover 18 pre-step decisions against the actual hash-pinned registry, tool-skill
+listener, Cordis restrictions and Session append/JSON restoration/surface replacement:
+
+```sh
+node --experimental-vm-modules scripts/check_skill_catalog_completeness_reference.mjs \
+  /path/to/pinned/source/root /path/to/typescript/lib/typescript.js
+```
+
+The Rust interpreter uses the real async SkillView and Engine and reopens FileStore
+after every action. An independent 64-case property generates 1–23 operations:
+complete/partial/failed metadata and policy changes, loader visibility, prompt/resume,
+catalog pruning and stale revision writes. Every action checks durable turn,
+publication and catalog state; every dispatched request checks the exact catalog
+history and loader visibility, with no body reads. Initial red execution shrank
+the failure to `Set { mode: 1, description: 0, model: false }, Run { resume: false }`;
+the saved regression seed replays this partial-discovery failure. Separate tests
+cover cancellation, repeated revision churn, complete recovery and unchanged
+storage/model/body access on rejected explicit or retained-skill refresh.
+An additional red regression exposed the inline-shell wrapper falling back to
+strict refresh; it now forwards the catalog status while preserving strict
+selection, unchanged durable history during discovery failure and complete recovery.
+Executable JSON task and MCP stdio tests also check that malformed filesystem
+metadata permits inactive runs with sanitized stderr diagnostics, while explicit
+and retained selections still reject it, both with and without periodic watching.
+
+This establishes metadata publication behavior, not AgentService or backend
+event-log conformance. The reference can load candidates from incomplete snapshots;
+Kirin still requires complete refresh for explicit selection, gesture resolution
+and retained active skills. That body-loading difference remains open.
 
 Skill collection caching is opt-in through a validated 0–1,024-entry capacity.
 Unlike the reference's default of 128, Kirin defaults to zero to retain polling

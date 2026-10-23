@@ -238,6 +238,24 @@ impl SkillView {
         check_cancel(&cancel)?;
         self.publish(observation)
     }
+    /// Refresh only a complete catalog. Incomplete discovery or a revision race
+    /// preserves the last complete selection without presenting it as fresh.
+    pub async fn refresh_catalog_async(
+        &self,
+        cancel: CancellationToken,
+    ) -> Result<SkillCatalogRefresh> {
+        let observation = self.observe_async(cancel.clone()).await?;
+        check_cancel(&cancel)?;
+        if !observation.complete {
+            return Ok(SkillCatalogRefresh::Incomplete);
+        }
+        match self.publish(observation) {
+            Ok(()) => Ok(SkillCatalogRefresh::Complete),
+            // Publication validates the revision again while holding topology.
+            Err(Error::Transient) => Ok(SkillCatalogRefresh::Incomplete),
+            Err(error) => Err(error),
+        }
+    }
     pub async fn activate_for_async(
         &self,
         name: &str,

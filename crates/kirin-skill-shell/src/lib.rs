@@ -97,6 +97,12 @@ impl SkillSource for InlineShellSource {
     async fn refresh_async(&self, cancel: CancellationToken) -> Result<()> {
         self.inner.refresh_async(cancel).await
     }
+    async fn refresh_catalog_async(
+        &self,
+        cancel: CancellationToken,
+    ) -> Result<SkillCatalogRefresh> {
+        self.inner.refresh_catalog_async(cancel).await
+    }
     async fn activate_for_async(
         &self,
         name: &str,

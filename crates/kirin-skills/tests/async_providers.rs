@@ -162,6 +162,82 @@ fn registry() -> (SkillLayers, Arc<Provider>, SkillRegistration) {
     (layers, provider, handle)
 }
 
+#[tokio::test]
+async fn catalog_refresh_distinguishes_failure_churn_and_recovery_without_replacing_last_good() {
+    let (layers, provider, handle) = registry();
+    let view = layers.view_in(SkillLayer::default(), lookup("kirin-catalog-status"));
+    assert_eq!(
+        view.refresh_catalog_async(CancellationToken::new())
+            .await
+            .unwrap(),
+        SkillCatalogRefresh::Complete
+    );
+    let old = view.catalog();
+    provider.changed.store(true, Ordering::SeqCst);
+    provider.fail.store(true, Ordering::SeqCst);
+    handle.invalidate().unwrap();
+    assert_eq!(
+        view.refresh_catalog_async(CancellationToken::new())
+            .await
+            .unwrap(),
+        SkillCatalogRefresh::Incomplete
+    );
+    assert_eq!(view.catalog(), old);
+    assert!(matches!(
+        view.refresh_async(CancellationToken::new()).await,
+        Err(Error::Transient)
+    ));
+    provider.fail.store(false, Ordering::SeqCst);
+    *provider.registration.lock().unwrap() = Some(handle.clone());
+    provider.churn.store(2, Ordering::SeqCst);
+    assert_eq!(
+        view.refresh_catalog_async(CancellationToken::new())
+            .await
+            .unwrap(),
+        SkillCatalogRefresh::Incomplete
+    );
+    assert_eq!(view.catalog(), old);
+    assert_eq!(
+        view.refresh_catalog_async(CancellationToken::new())
+            .await
+            .unwrap(),
+        SkillCatalogRefresh::Complete
+    );
+    assert_ne!(view.catalog(), old);
+    assert_eq!(provider.loads.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn catalog_refresh_cancellation_remains_an_error_and_discards_late_metadata() {
+    let (layers, provider, handle) = registry();
+    let view = layers.view_in(SkillLayer::default(), lookup("kirin-catalog-cancel"));
+    view.refresh_async(CancellationToken::new()).await.unwrap();
+    let old = view.catalog();
+    provider.changed.store(true, Ordering::SeqCst);
+    provider.block_list.store(true, Ordering::SeqCst);
+    handle.invalidate().unwrap();
+    let cancel = CancellationToken::new();
+    let future = view.refresh_catalog_async(cancel.clone());
+    tokio::pin!(future);
+    tokio::select! {
+        result = &mut future => panic!("unexpected completion: {result:?}"),
+        _ = provider.started.notified() => {},
+    }
+    cancel.cancel();
+    assert!(matches!(future.await, Err(Error::Cancelled)));
+    assert_eq!(provider.dropped.load(Ordering::SeqCst), 1);
+    assert_eq!(view.catalog(), old);
+    let reads = provider.lists.load(Ordering::SeqCst);
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(matches!(
+        view.refresh_catalog_async(cancelled).await,
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(provider.lists.load(Ordering::SeqCst), reads);
+    assert_eq!(provider.loads.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn lookup_is_validated_and_normalized_without_filesystem_io() {
     for invalid in [

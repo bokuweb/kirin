@@ -1148,6 +1148,10 @@ visible catalog, the next normal step republishes it as a replacement.
 Catalogs contain summaries only and never load package bodies. Existing system
 metadata is replaced by these durable publications; active instructions retain
 their system-context placement. Legacy checkpoints default to unpublished.
+For inactive skills, an incomplete provider observation lets the model step
+proceed without publishing partial or last-complete summaries. A complete refresh
+can publish again, including after history pruning. Hiding the loader still
+withdraws a previously published catalog without querying providers.
 
 Hosts can implement `Toolbox::control_visible(HarnessControl)` to hide individual
 harness controls in that adapter's context; the default exposes all applicable
@@ -1227,7 +1231,13 @@ The engine refreshes its `SkillSource` automatically. Embedding callers can use
 `refresh()` for synchronous providers or `refresh_async(cancel)` for either kind.
 An `observe()` skips
 failed providers and retains candidates from explicitly incomplete providers.
-An incomplete refresh preserves the view's last complete catalog and fails.
+An incomplete `refresh` or `refresh_async` preserves the view's last complete
+catalog and fails. Metadata-only `refresh_catalog_async(cancel)` instead returns
+`SkillCatalogRefresh::Incomplete`, allowing the engine to skip publication for
+inactive skills. Explicit selection, gesture resolution and retained active
+skills still require the strict refresh. Cancellation and deadlines remain
+errors; legacy `SkillSource` adapters default to strict refresh behavior unless
+they implement the new metadata-only method.
 A revision change during collection retries once; repeated changes remain incomplete.
 Loads reject stale selections before and after provider I/O. `subscribe()` supplies
 unfiltered revision notifications; mutable providers call their registration's
@@ -1267,7 +1277,7 @@ Async providers receive the context and a cancellation token for metadata, body 
 reference operations. Synchronous access to a visible async provider, or async
 access without its cwd, fails before any provider I/O, including on cache hits.
 
-`observe_async`, `refresh_async`, `activate_for_async` and `reference_at_async` check
+`observe_async`, `refresh_async`, `refresh_catalog_async`, `activate_for_async` and `reference_at_async` check
 cancellation before cache/body access and discard interrupted results. Dropping an
 operation or disposing its registration interrupts the provider future and cancels
 its operation token; adapters owning detached work must observe that token. A

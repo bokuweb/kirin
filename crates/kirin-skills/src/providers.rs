@@ -714,6 +714,12 @@ impl SkillSource for SkillView {
     async fn refresh_async(&self, cancel: tokio_util::sync::CancellationToken) -> Result<()> {
         SkillView::refresh_async(self, cancel).await
     }
+    async fn refresh_catalog_async(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<SkillCatalogRefresh> {
+        SkillView::refresh_catalog_async(self, cancel).await
+    }
     async fn activate_for_async(
         &self,
         name: &str,

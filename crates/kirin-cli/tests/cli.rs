@@ -21,14 +21,14 @@ async fn executable_reports_skill_refresh_failure_to_stderr_without_corrupting_j
     let app = axum::Router::new().route("/chat", axum::routing::post({
         let requests = requests.clone();
         move || {
-            requests.fetch_add(1, Ordering::SeqCst);
+            let first = requests.fetch_add(1, Ordering::SeqCst) == 0;
             // Corrupt the provider after host construction and initial refresh.
             std::fs::write(&file, "private adapter payload: secret-token").unwrap();
-            async { axum::Json(json!({"choices":[{"message":{
+            async move { axum::Json(if first { json!({"choices":[{"message":{
                 "content":null,"tool_calls":[{"id":"step","type":"function","function":{
                     "name":"update_task_state","arguments":"{\"goal\":\"test\",\"steps\":[]}"
                 }}]
-            }}]})) }
+            }}]}) } else { json!({"choices":[{"message":{"content":"done"}}]}) }) }
         }
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -60,17 +60,21 @@ async fn executable_reports_skill_refresh_failure_to_stderr_without_corrupting_j
     .unwrap()
     .unwrap();
     server.abort();
-    assert_eq!(requests.load(Ordering::SeqCst), 1);
-    assert!(!output.status.success());
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    assert!(output.status.success());
     let records: Vec<Value> = std::str::from_utf8(&output.stdout)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).expect("stdout must remain JSON lines"))
         .collect();
     assert!(
-        records.iter().any(|record| record["type"] == "error"),
+        records
+            .last()
+            .is_some_and(|record| record["type"] == "final"),
         "{records:?}"
     );
+    assert!(!records.iter().any(|record| record["type"] == "error"));
+    assert_eq!(records.last().unwrap()["text"], "done");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
         stderr.contains(
@@ -516,20 +520,39 @@ async fn optional_skills_after_startup(watch_skills: bool, flat: bool) {
             version.map_or_else(|| "none".into(), |v| format!("skill-body-v{v}"))
         );
     }
-    // No sleeps: observation must not weaken per-invocation validation or allow
-    // a stale catalog to authorize edited instructions for an existing session.
+    // Discovery failure permits an unselected run, while explicit and retained
+    // selections still fail without loading stale instructions. No sleeps.
     std::fs::write(&file, "invalid frontmatter").unwrap();
-    let invalid = ToolCall::try_call(
-        "invalid",
+    let unselected = ToolCall::try_call(
+        "unselected",
         "agent__kirin_run",
-        json!({"session":"invalid","prompt":"report the active skill body"}),
+        json!({"session":"unselected","prompt":"report the active skill body"}),
     )
     .unwrap();
-    assert!(
-        hub.execute(&invalid, CancellationToken::new())
-            .await
-            .is_err()
-    );
+    let result = hub
+        .execute(&unselected, CancellationToken::new())
+        .await
+        .unwrap();
+    let run: RunResult =
+        serde_json::from_value(result.structured_content.clone().unwrap()).unwrap();
+    assert_eq!(run.termination, Termination::FinalResponse);
+    assert_eq!(run.output, "none");
+    for (id, session, selected) in [
+        ("invalid", "invalid", vec!["research"]),
+        ("invalid-retained", "session4", vec![]),
+    ] {
+        let invalid = ToolCall::try_call(
+            id,
+            "agent__kirin_run",
+            json!({"session":session,"prompt":"report the active skill body","skills":selected}),
+        )
+        .unwrap();
+        assert!(
+            hub.execute(&invalid, CancellationToken::new())
+                .await
+                .is_err()
+        );
+    }
     std::fs::write(
         &file,
         "---\nname: research\ndescription: Research\n---\nskill-body-v2",

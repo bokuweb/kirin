@@ -1356,6 +1356,13 @@ pub struct ActiveSkillData {
     pub references: Vec<String>,
 }
 validated_type!(ActiveSkill, ActiveSkillData);
+/// Whether a metadata refresh can supply a complete model-facing catalog.
+/// Incomplete observations must not publish either partial or last-good entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillCatalogRefresh {
+    Complete,
+    Incomplete,
+}
 #[async_trait]
 pub trait SkillSource: Send + Sync {
     /// Refresh metadata atomically. Errors must not publish a partial catalog.
@@ -1409,6 +1416,18 @@ pub trait SkillSource: Send + Sync {
             return Err(Error::Cancelled);
         }
         result
+    }
+    /// Metadata-only pre-step refresh. An incomplete observation allows the
+    /// model step to proceed without publishing a catalog. Errors, cancellation
+    /// and deadlines still fail the operation. Explicit selection and retained
+    /// active skills use the stricter `refresh_async` boundary instead.
+    /// Existing adapters retain their strict refresh behavior by default.
+    async fn refresh_catalog_async(
+        &self,
+        cancel: CancellationToken,
+    ) -> Result<SkillCatalogRefresh> {
+        self.refresh_async(cancel).await?;
+        Ok(SkillCatalogRefresh::Complete)
     }
     async fn activate_for_async(
         &self,

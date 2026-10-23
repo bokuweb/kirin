@@ -153,7 +153,18 @@ impl Engine<'_> {
                 || input.skill_command.is_some()
                 || input.invoke_skill_gestures)
         {
-            Self::skill_io(work_deadline, &cancel, |token| skills.refresh_async(token)).await?;
+            if !cp.active_skills.is_empty()
+                || !input.skills.is_empty()
+                || input.skill_command.is_some()
+                || input.invoke_skill_gestures
+            {
+                Self::skill_io(work_deadline, &cancel, |token| skills.refresh_async(token)).await?;
+            } else {
+                Self::skill_io(work_deadline, &cancel, |token| {
+                    skills.refresh_catalog_async(token)
+                })
+                .await?;
+            }
         }
         let mut data = input.into_data();
         // Only newly admitted direct user input can select implicit gestures.
@@ -397,11 +408,9 @@ impl Engine<'_> {
                     .await;
             }
             self.compact(s, &cancel).await?;
-            match self
-                .refresh_active_skills(s, s.work_deadline, &cancel)
-                .await
+            let skill_catalog_refresh = match self.refresh_skills(s, s.work_deadline, &cancel).await
             {
-                Ok(()) => {}
+                Ok(status) => status,
                 Err(Error::Cancelled) => {
                     return self
                         .finish(s, Termination::Cancelled, None, false, &cancel)
@@ -419,7 +428,7 @@ impl Engine<'_> {
                         .await;
                 }
                 Err(error) => return Err(error),
-            }
+            };
             // Resumed calls, checkpoint hooks and skill refresh can change tools
             // after the catalog used to settle pending work was obtained.
             let current = self.current_catalog(s.work_deadline).await?;
@@ -433,7 +442,9 @@ impl Engine<'_> {
             let skill_loader_visible = tools
                 .iter()
                 .any(|tool| tool.name == HarnessControl::ActivateSkill.name());
-            if self.publish_skill_catalog(&mut s.cp, skill_loader_visible)? {
+            if (!skill_loader_visible || skill_catalog_refresh == SkillCatalogRefresh::Complete)
+                && self.publish_skill_catalog(&mut s.cp, skill_loader_visible)?
+            {
                 self.commit(s).await?;
             }
             let mut messages = s.cp.messages.clone();
@@ -631,15 +642,16 @@ impl Engine<'_> {
         }
         result
     }
-    async fn refresh_active_skills(
+    async fn refresh_skills(
         &self,
         s: &RunState,
         until: Instant,
         cancel: &CancellationToken,
-    ) -> Result<()> {
-        if let Some(skills) = self.skills
-            && (!s.active.is_empty() || self.tools.control_visible(HarnessControl::ActivateSkill))
-        {
+    ) -> Result<SkillCatalogRefresh> {
+        let Some(skills) = self.skills else {
+            return Ok(SkillCatalogRefresh::Complete);
+        };
+        if !s.active.is_empty() {
             Self::skill_io(until, cancel, |token| skills.refresh_async(token)).await?;
             for (name, old) in &s.active {
                 let origin =
@@ -657,8 +669,14 @@ impl Engine<'_> {
                     ));
                 }
             }
+            Ok(SkillCatalogRefresh::Complete)
+        } else if self.tools.control_visible(HarnessControl::ActivateSkill) {
+            Self::skill_io(until, cancel, |token| skills.refresh_catalog_async(token)).await
+        } else {
+            // No observation was made. A later visibility change must not publish
+            // last-good metadata as if a complete refresh had just occurred.
+            Ok(SkillCatalogRefresh::Incomplete)
         }
-        Ok(())
     }
     async fn activate(
         &self,
@@ -1472,8 +1490,8 @@ impl Engine<'_> {
             && Instant::now() < s.deadline
             && !cancel.is_cancelled()
         {
-            let refreshed = match self.refresh_active_skills(s, s.deadline, cancel).await {
-                Ok(()) => true,
+            let refreshed = match self.refresh_skills(s, s.deadline, cancel).await {
+                Ok(_) => true,
                 Err(Error::Cancelled) => false,
                 Err(Error::Transient) if Instant::now() >= s.deadline => false,
                 Err(error) => return Err(error),

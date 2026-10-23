@@ -1,0 +1,48 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "histories": [
+    { "name": "initial-partial-and-recovery", "actions": [
+      { "op": "set", "description": "Partial", "mode": "partial", "model": true },
+      { "op": "step", "expected": null },
+      { "op": "restore" },
+      { "op": "set", "description": "Failed", "mode": "failed", "model": true },
+      { "op": "step", "expected": null },
+      { "op": "set", "description": "Research", "mode": "complete", "model": true },
+      { "op": "step", "expected": { "entries": [{ "name": "research", "description": "Research" }], "update": false } },
+      { "op": "set", "description": "Changed", "mode": "partial", "model": true },
+      { "op": "step", "expected": null },
+      { "op": "prune" },
+      { "op": "step", "expected": null },
+      { "op": "set", "description": "Changed", "mode": "complete", "model": true },
+      { "op": "step", "expected": { "entries": [{ "name": "research", "description": "Changed" }], "update": true } }
+    ] },
+    { "name": "failure-retains-catalog-until-complete", "actions": [
+      { "op": "set", "description": "Research", "mode": "complete", "model": true },
+      { "op": "step", "expected": { "entries": [{ "name": "research", "description": "Research" }], "update": false } },
+      { "op": "set", "description": "Changed", "mode": "failed", "model": true },
+      { "op": "step", "expected": null },
+      { "op": "restore" },
+      { "op": "step", "expected": null },
+      { "op": "set", "description": "Changed", "mode": "complete", "model": true },
+      { "op": "step", "expected": { "entries": [{ "name": "research", "description": "Changed" }], "update": true } },
+      { "op": "set", "description": "Private", "mode": "partial", "model": false },
+      { "op": "step", "expected": null },
+      { "op": "set", "description": "Private", "mode": "complete", "model": false },
+      { "op": "step", "expected": { "entries": [], "update": true } }
+    ] },
+    { "name": "hidden-loader-withdraws-despite-incomplete-provider", "actions": [
+      { "op": "set", "description": "Research", "mode": "complete", "model": true },
+      { "op": "step", "expected": { "entries": [{ "name": "research", "description": "Research" }], "update": false } },
+      { "op": "set", "description": "Partial", "mode": "partial", "model": true },
+      { "op": "step", "expected": null },
+      { "op": "visibility", "enabled": false },
+      { "op": "step", "expected": { "entries": [], "update": true } },
+      { "op": "prune" },
+      { "op": "step", "expected": { "entries": [], "update": true } },
+      { "op": "visibility", "enabled": true },
+      { "op": "step", "expected": null },
+      { "op": "set", "description": "Partial", "mode": "complete", "model": true },
+      { "op": "step", "expected": { "entries": [{ "name": "research", "description": "Partial" }], "update": true } }
+    ] }
+  ]
+}
