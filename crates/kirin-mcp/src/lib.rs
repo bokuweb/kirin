@@ -20,7 +20,7 @@ pub use reloading::{McpConfiguration, ReloadableMcpTools};
 use rmcp::{RoleClient, model::CallToolRequestParams, service::RunningService};
 pub use scoped_resources::{
     McpResourceParentBinding, McpResourceProvider, McpResourceRegistration, McpResourceRequest,
-    McpResourceScope, ScopedMcpResourceView, ScopedMcpResources,
+    McpResourceScope, McpServerInstructions, ScopedMcpResourceView, ScopedMcpResources,
 };
 use std::{collections::BTreeMap, sync::Arc};
 pub use timeout::McpRequestTimeout;

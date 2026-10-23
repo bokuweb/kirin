@@ -35,9 +35,9 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Area | Current evidence | Remaining acceptance work |
 | --- | --- | --- |
 | MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI; explicit validated whole-configuration replacement with atomic publication, failure preservation and independent 96-history HTTP PBT; per-server differential updates with an additional independent 96-history HTTP PBT; opt-in CLI polling with independent 48-history file/wire PBT and nested stdio executable test; per-server required/optional/background startup with independent 64-history HTTP PBT and initial-crash stdio recovery; 32 shared legacy stdio/Streamable HTTP deadline/cancellation wire scenarios against the pinned SDK; ten shared legacy/modern stdio recovery histories, 24 shared HTTP startup recovery histories, sixteen established HTTP failure histories, 92 SSE response resumption/cancellation/concurrent histories, including GET rejection/exhaustion, server retry timing, backoff cancellation/disposal, session fallback, RPC errors, cursorless resumed streams, ignored-event IDs and shared retry preferences across completed responses, eight standalone notification reconnect/exhaustion histories and nine shared disposable stdio and thirty shared HTTP negotiation scenarios through the actual pinned DeepSeek supervisor and SDK; admitted per-server protocol selection in library and CLI with watched reload and a native HTTP negotiation matrix | Further resumed-stream control/error, concurrent retry preference updates and additional notification error/disconnect interleavings; HTTP 404 recovery, strict GET content-type validation and terminal call-settlement timing differ (see README) |
-| MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection; exact resource/template page and aggregate item boundaries; interrupted HTTP pagination fails without replay across sessions; 24 shared legacy stdio/Streamable HTTP resource deadline/cancellation scenarios against the actual pinned SDK; host-bound global/ancestor/child resource providers with sibling isolation, exact-registration disposal, cache epochs and accepted-request retention; independent 64-history scoped registry PBT; ten shared resource mapping/projection fixtures; exclusive host parent-binding capability, atomic cycle rejection and live descendant inheritance with independent 96-history graph PBT and three shared upstream parent/merge histories; six shared histories through actual hash-pinned Cordis, ToolRuntime, SystemPrompt and McpResourceRuntime, including real scope disposal and an accepted read during reparenting; shared skills/resource topology with three actual runtime histories and independent 64-history joint PBT | Shared pagination timing, remaining read/disconnect interleavings and agent/programmatic-tool integration |
+| MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection; exact resource/template page and aggregate item boundaries; interrupted HTTP pagination fails without replay across sessions; 24 shared legacy stdio/Streamable HTTP resource deadline/cancellation scenarios against the actual pinned SDK; host-bound global/ancestor/child resource providers with sibling isolation, exact-registration disposal, cache epochs and accepted-request retention; independent 64-history scoped registry PBT; ten shared resource mapping/projection fixtures; exclusive host parent-binding capability, atomic cycle rejection and live descendant inheritance with independent 96-history graph PBT and three shared upstream parent/merge histories; seven shared histories through actual hash-pinned Cordis, ToolRuntime, SystemPrompt, McpResourceRuntime and server-context registration, including real scope disposal and an accepted read during reparenting; shared skills/resource topology with three actual runtime histories and independent 64-history joint PBT | Shared pagination timing, remaining read/disconnect interleavings and agent/programmatic-tool integration |
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; independent resource/template pagination graph PBT; independent 96-history tool graph/publication PBT with exact request and execution traces; inclusive page/item/UTF-8 cursor/aggregate byte boundaries; malformed pages and dropped second-page refreshes never publish a partial generation; failed recovery discovery preserves the last complete snapshot; eight shared tool-generation scenarios executed against pinned DeepSeek `syncTools`; 36 shared resource/template pagination scenarios over stdio/JSON HTTP/SSE HTTP against the actual SDK, including first-page metadata and repeated failures; 48 shared tool-pagination histories through actual `syncTools` and SDK over all three transports with legacy/modern negotiation, repeated refresh, cache bypass and last-complete catalog/call retention | Shared pagination timing and notification/disconnect interleavings |
-| MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh; whole-configuration replacement publishes new guidance and removes retired guidance; shared actual-runtime resource guidance visibility and UTF-16 server-name ordering | Shared upstream multi-scope per-server instruction-body visibility conformance |
+| MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh; whole-configuration replacement publishes new guidance and removes retired guidance; shared actual-runtime resource guidance and per-server body visibility, literal text and UTF-16 server-name ordering | Complete prompt formatting/section ordering and connection-recovery interleavings within scoped prompt assembly |
 | MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery; reload cancellation/drop cannot publish late, queued replacements serialize, accepted tool/resource requests retain their original hub after replacement/close; 32 shared legacy stdio/Streamable HTTP deadline/cancellation cases check exact requests, cancellation IDs, subsequent results and connection/session reuse; ten actual upstream supervisor/SDK stdio recovery histories, 24 HTTP startup recovery histories, sixteen established HTTP failure histories, 92 SSE response histories and eight standalone notification histories check discovery barriers, outage bounds, exact resume cursors, response correlation and disposal; stdio also checks process exclusion | Interactive protocol outcomes and broader shared conformance; no blanket claim of support for every MCP extension |
 | Skills discovery/loading | Local `SKILL.md` bundles and direct `.md` files, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; bounded structured provider diagnostics with exact registration identity and failure categories, host sink and CLI stderr reporting; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration; exclusive parent rebinding with independent 96-history graph PBT and seven shared histories against actual hash-pinned Cordis/SkillRegistry; common MCP/skills ancestry and publication epochs, three joint actual runtime histories and controlled in-flight reparenting | Broader shared conformance and shipped remote providers |
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests; explicit user commands through CLI, HTTP and MCP with rejection atomicity and independent 48-history filesystem-backed PBT | Shared cross-implementation conformance; interactive terminal integration; scoped provider ownership has validation and deterministic interleaving coverage |
@@ -567,8 +567,8 @@ before reparenting a session; the resource registry cannot inspect its history.
 An independent transitive-closure model checks 96 histories of up to 72 mixed
 register/dispose, initial bind, rebind, authority drop, read/cancel and close
 commands. Every step compares six caller views and two server names (an emoji and
-a private-use BMP character), exact guidance name order,
-catalogs, epochs, selected-provider traces and errors without ancestor fallback.
+a private-use BMP character), exact guidance name order and the selected
+registration's literal instruction body, catalogs, epochs, selected-provider traces and errors without ancestor fallback.
 This is ephemeral registry state, not a persistence boundary. No counterexample
 was found. Three [shared histories](../crates/kirin-mcp/tests/fixtures/deepseek_resource_parents.json)
 also run against the actual pinned parent-link functions, `NamedEntries` and
@@ -584,7 +584,8 @@ full-runtime executor below also runs these same three histories without the
 controlled context/effect adapters.
 
 Seven shared histories now execute the actual pinned Cordis runtime, native-mode
-`ToolRuntime`, `SystemPrompt` and `McpResourceRuntime` together. The
+`ToolRuntime`, `SystemPrompt`, `McpResourceRuntime` and client's
+`registerServerContext` together. The
 [full-runtime executor](../scripts/check_mcp_resource_runtime_reference.mjs)
 runs the three parent histories above plus four
 [resource lifecycle histories](../crates/kirin-mcp/tests/fixtures/deepseek_resource_runtime.json)
@@ -600,8 +601,12 @@ exposed Rust's UTF-8 ordering of supplementary characters differing from the
 reference's JavaScript UTF-16 ordering; shared guidance rendering now uses the
 latter for both scoped resource providers and connected MCP servers. A real
 in-process SDK connection test covers the connected-server path without issuing
-resource requests. This compares resource-server list guidance, not scoped
-per-server instruction bodies or complete prompt formatting.
+resource requests. The same histories now compare each visible server's exact
+literal instruction body through shadowing, disposal and reparenting. The
+reference uses the actual client registration function and real prompt assembly;
+rejected duplicate admission is probed directly at the actual resource registry
+boundary because Cordis injection callbacks report failures asynchronously.
+Complete prompt formatting and section ordering remain outside this comparison.
 Explicit calls cover all three methods, omitted/empty/opaque Unicode cursors,
 literal resource URIs, missing providers,
 provider failure without ancestor fallback, duplicate registration and stale
@@ -613,7 +618,20 @@ on both sides. These tests
 exercise registry mechanics; the host still owns the blank-session precondition
 for actual session recomposition.
 
-The executor checks SHA-256 of all 59 actual TypeScript modules and the LLM
+Scoped Rust providers can contribute `McpServerInstructions::try_new` values,
+which enforce the 32,768 UTF-8 byte bound before construction. A resource-only
+provider defaults to empty instructions. A view snapshots only its visible
+providers, releases topology and registry locks, then reads each server's current
+body and enforces the aggregate bound. An empty child body still shadows its
+ancestor, and a provider error propagates without fallback. Connected and
+reloadable adapters select the exact registered server from the hub rather than
+exposing other servers' instructions. SDK tests cover this isolation, live
+configuration replacement and namespace removal; separate tests cover literal
+text, empty-body shadowing, errors, byte limits and reentrant callbacks. These
+changes refresh body snapshots during prompt construction; they do not add
+resource I/O to prompt assembly.
+
+The executor checks SHA-256 of all 60 actual TypeScript modules and the LLM
 package's `package.json` against the
 [source manifest](../scripts/fixtures/deepseek_mcp_resource_runtime_sources.json)
 before evaluation, rejects unknown imports and requires the executed dependency

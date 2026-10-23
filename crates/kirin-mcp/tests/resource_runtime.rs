@@ -44,6 +44,9 @@ struct Provider {
 }
 #[async_trait]
 impl McpResourceProvider for Provider {
+    fn server_instructions(&self, _: &str) -> kirin_core::Result<kirin_mcp::McpServerInstructions> {
+        kirin_mcp::McpServerInstructions::try_new(instruction_text(&self.id))
+    }
     async fn request(
         &self,
         request: &McpResourceRequest,
@@ -62,6 +65,10 @@ impl McpResourceProvider for Provider {
             Ok(value)
         }
     }
+}
+
+fn instruction_text(id: &str) -> String {
+    format!("Literal ${{value}} {{{{secret}}}} 日本語 [provider:{id}]")
 }
 
 async fn execute(view: &ScopedMcpResourceView, command: &Value) -> kirin_core::Result<ToolResult> {
@@ -157,6 +164,16 @@ async fn assert_visible(
                 .0;
             assert_eq!(serde_json::from_str::<Vec<String>>(listed).unwrap(), names);
         }
+        let mut expected_bodies: Vec<_> = servers
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|id| instruction_text(id.as_str().unwrap()))
+            .collect();
+        expected_bodies.sort();
+        let mut actual_bodies: Vec<_> = guidance.lines().skip(1).map(str::to_owned).collect();
+        actual_bodies.sort();
+        assert_eq!(actual_bodies, expected_bodies);
         assert!(
             trace.lock().unwrap().is_empty(),
             "catalog/guidance must not read resources"

@@ -268,6 +268,12 @@ impl ReloadableMcpTools {
             .clone()
             .ok_or(Error::Cancelled)
     }
+    pub(super) fn resource_server_instructions(
+        &self,
+        server: &str,
+    ) -> Result<super::McpServerInstructions> {
+        super::McpResourceProvider::server_instructions(self.snapshot()?.view()?.as_ref(), server)
+    }
     async fn prepare(
         configuration: McpConfiguration,
         previous: Option<&Generation>,

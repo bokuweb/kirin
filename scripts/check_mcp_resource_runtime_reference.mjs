@@ -1,6 +1,7 @@
 /**
  * Execute the real pinned Cordis, ToolRuntime, SystemPrompt and McpResourceRuntime
- * on the shared Rust histories. Only external resource providers are fixtures.
+ * and client server-context registration on the shared Rust histories. Only
+ * external resource providers and their instruction snapshots are fixtures.
  *
  * node --experimental-vm-modules scripts/check_mcp_resource_runtime_reference.mjs \
  *   UPSTREAM_ROOT /absolute/path/to/typescript/lib/typescript.js
@@ -65,6 +66,7 @@ async function load(file) {
 }
 const resource = await load(resolve(root, 'packages/mcp/mcp-resources/src/index.ts'));
 const prompt = await load(resolve(root, 'packages/core/system-prompt/src/index.ts'));
+const serverContext = await load(resolve(root, 'packages/mcp/mcp-client/src/server-context.ts'));
 for (const module of modules.values()) {
   if (module.status === 'unlinked') {
     await module.link((specifier, parent) => modules.get(dependency(specifier, parent.identifier)));
@@ -74,6 +76,9 @@ assert.equal(modules.size, Object.keys(manifest.sha256).length + manifest.extern
   'manifest must match the executed dependency graph');
 await resource.evaluate();
 await prompt.evaluate();
+await serverContext.evaluate();
+const { registerServerContext } = serverContext.namespace;
+const instructionText = id => `Literal ${'${value}'} {{secret}} 日本語 [provider:${id}]`;
 const namespace = alias => modules.get(resolve(root, manifest.aliases[alias])).namespace;
 const { Context } = namespace('@deepseek-ai/cordis');
 const { bindScopeParent, createScope } = namespace('@deepseek-ai/dsh-scope');
@@ -170,6 +175,10 @@ for (const test of cases) {
         assert.ok(text.includes(marker));
         assert.deepEqual(JSON.parse(text.slice(text.indexOf(marker) + marker.length, -1)), names);
       }
+      const bodies = assembly.sections.filter(section => section.name.startsWith('mcp:') && section.text !== '');
+      assert.deepEqual(Object.fromEntries(bodies.map(section => [section.name.slice(4), section.text])),
+        Object.fromEntries(Object.entries(servers).map(([name, id]) => [name, instructionText(id)])),
+        'server instructions must follow the same scope, shadowing and literal-text rules');
       assert.deepEqual(trace, [], 'catalog/prompt assembly must not read a resource');
       for (const server of names) {
         trace.length = 0;
@@ -196,7 +205,7 @@ for (const test of cases) {
           case 'register': {
             const entered = deferred();
             const release = deferred();
-            const dispose = scopes[command.scope].ctx.mcpResources.register(command.server, {
+            const provider = {
               async request(request, exec) {
                 const value = { provider: command.id, request };
                 trace.push({ ...value, scope: keys.indexOf(exec.agent) });
@@ -205,7 +214,21 @@ for (const test of cases) {
                 if (command.fail) throw new Error('provider failure');
                 return value;
               },
-            });
+            };
+            if (command.error) {
+              // Preserve the shared admission-error probe at the public registry
+              // boundary; Cordis inject callbacks report failures asynchronously.
+              const dispose = scopes[command.scope].ctx.mcpResources.register(command.server, provider);
+              await dispose();
+              break;
+            }
+            const fiber = scopes[command.scope].ctx.plugin({ apply(inner) {
+              registerServerContext(inner, command.server, {
+                resources: provider, instructions: () => instructionText(command.id),
+              });
+            } });
+            try { await fiber; } catch (error) { await fiber.dispose(); throw error; }
+            const dispose = () => fiber.dispose();
             registrations.set(command.id, { dispose, entered, release });
             break;
           }

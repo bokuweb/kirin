@@ -261,6 +261,31 @@ async fn instructions_are_literal_bounded_and_attachment_is_atomic() {
 }
 
 #[tokio::test]
+async fn scoped_guidance_selects_only_the_registered_server_from_a_connected_hub() {
+    use kirin_mcp::{McpResourceScope, ScopedMcpResources};
+    let mut hub = McpTools::default();
+    let first = fixture("first");
+    let calls = first.calls.clone();
+    attach(&mut hub, "notes", first).await.unwrap();
+    let mut private = fixture("private");
+    private.guidance = "PRIVATE_OTHER_SERVER".into();
+    attach(&mut hub, "private", private).await.unwrap();
+    let hub = Arc::new(hub);
+    let registry = ScopedMcpResources::try_new(2).unwrap();
+    let root = McpResourceScope::try_new(vec![]).unwrap();
+    let view = registry.view(root.clone()).unwrap();
+    let registration = registry.register(root, "notes", hub.clone()).unwrap();
+    let guidance = view.instructions().unwrap();
+    assert!(guidance.contains("MCP server notes:\nUse literal {server_name} and ${value}."));
+    assert!(!guidance.contains("PRIVATE_OTHER_SERVER"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    registration.dispose().unwrap();
+    assert!(view.instructions().unwrap().is_empty());
+    drop(registration);
+    Arc::try_unwrap(hub).ok().unwrap().close().await;
+}
+
+#[tokio::test]
 async fn failed_refresh_never_returns_a_cached_resource_list() {
     let mut hub = McpTools::default();
     let resource = fixture("changing");

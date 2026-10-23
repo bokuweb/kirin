@@ -61,10 +61,34 @@ impl McpResourceRequest {
     }
 }
 
+/// Validated literal instructions contributed by one MCP server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpServerInstructions(String);
+impl McpServerInstructions {
+    /// Admit literal, already attributed text, with the same UTF-8 byte bound
+    /// as a connected server. Empty text withdraws the server's prompt body.
+    pub fn try_new(text: impl Into<String>) -> Result<Self> {
+        let text = text.into();
+        if text.len() > 32_768 {
+            return Err(Error::Invalid("MCP server instructions too large".into()));
+        }
+        Ok(Self(text))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// A host-owned provider. Errors are propagated; they never fall back to an
 /// ancestor. Implementations must honor cancellation and bound their own work.
 #[async_trait]
 pub trait McpResourceProvider: Send + Sync {
+    /// Read the current instruction snapshot for this exact server. Called
+    /// outside registry/topology locks; must not perform resource I/O. The
+    /// default preserves resource-only providers without prompt contributions.
+    fn server_instructions(&self, _server: &str) -> Result<McpServerInstructions> {
+        McpServerInstructions::try_new("")
+    }
     async fn request(
         &self,
         request: &McpResourceRequest,
@@ -73,6 +97,16 @@ pub trait McpResourceProvider: Send + Sync {
 }
 #[async_trait]
 impl McpResourceProvider for McpTools {
+    fn server_instructions(&self, server: &str) -> Result<McpServerInstructions> {
+        validate_namespace(server)?;
+        let state = self.catalog.state.read().map_err(|_| Error::Integrity)?;
+        let published = state
+            .servers
+            .values()
+            .find(|entry| entry.name == server)
+            .ok_or_else(|| Error::Invalid("MCP resource server unavailable".into()))?;
+        McpServerInstructions::try_new(published.instructions.clone())
+    }
     async fn request(
         &self,
         request: &McpResourceRequest,
@@ -83,6 +117,9 @@ impl McpResourceProvider for McpTools {
 }
 #[async_trait]
 impl McpResourceProvider for ReloadableMcpTools {
+    fn server_instructions(&self, server: &str) -> Result<McpServerInstructions> {
+        self.resource_server_instructions(server)
+    }
     async fn request(
         &self,
         request: &McpResourceRequest,
@@ -388,12 +425,27 @@ impl Toolbox for ScopedMcpResourceView {
         Ok(topology.revision())
     }
     fn instructions(&self) -> Result<String> {
-        let topology = self.registry.topology.read()?;
-        let state = self.registry.state.read().map_err(|_| Error::Integrity)?;
-        super::instructions_for(
-            self.visible(&state, &topology).keys().copied(),
-            &BTreeMap::new(),
-        )
+        let visible: BTreeMap<_, _> = {
+            let topology = self.registry.topology.read()?;
+            let state = self.registry.state.read().map_err(|_| Error::Integrity)?;
+            self.visible(&state, &topology)
+                .into_iter()
+                .map(|(name, entry)| (name.to_owned(), entry.provider.clone()))
+                .collect()
+        };
+        let mut sections = BTreeMap::new();
+        let mut bytes = 0;
+        for (name, provider) in &visible {
+            let text = provider.server_instructions(name)?;
+            bytes += text.as_str().len();
+            if bytes > 190_000 {
+                return Err(Error::Invalid("MCP combined instructions too large".into()));
+            }
+            if !text.as_str().is_empty() {
+                sections.insert(name.clone(), text.0);
+            }
+        }
+        super::instructions_for(visible.keys().map(String::as_str), &sections)
     }
     async fn catalog(&self) -> Result<Vec<ToolSpec>> {
         let topology = self.registry.topology.read()?;

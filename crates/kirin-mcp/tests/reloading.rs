@@ -352,6 +352,37 @@ async fn full_replacement_publishes_tools_and_guidance_together_and_rolls_back_f
 }
 
 #[tokio::test]
+async fn scoped_server_body_tracks_reload_without_exposing_other_servers() {
+    use kirin_mcp::{McpResourceScope, ScopedMcpResources};
+    let a = Fixture::start("a").await;
+    let b = Fixture::start("b").await;
+    let hub = Arc::new(
+        ReloadableMcpTools::connect(a.configuration(), token())
+            .await
+            .unwrap(),
+    );
+    let registry = ScopedMcpResources::try_new(1).unwrap();
+    let scope = McpResourceScope::try_new(vec![]).unwrap();
+    let view = registry.view(scope.clone()).unwrap();
+    let _registration = registry.register(scope, "primary", hub.clone()).unwrap();
+    assert!(view.instructions().unwrap().contains("Guidance a"));
+    hub.reload(
+        configuration(vec![b.connection("primary"), a.connection("secondary")]),
+        token(),
+    )
+    .await
+    .unwrap();
+    let guidance = view.instructions().unwrap();
+    assert!(guidance.contains("Guidance b"));
+    assert!(!guidance.contains("Guidance a"));
+    assert!(!guidance.contains("secondary"));
+    hub.reload(configuration(vec![]), token()).await.unwrap();
+    assert!(matches!(view.instructions(), Err(Error::Invalid(_))));
+    registry.close().unwrap();
+    hub.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn cancelled_preparation_preserves_current_generation_and_dropped_futures_cannot_publish() {
     let a = Fixture::start("a").await;
     let b = Fixture::start("b").await;

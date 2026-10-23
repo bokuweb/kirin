@@ -218,6 +218,15 @@ mod history {
     }
     #[async_trait]
     impl McpResourceProvider for Observed {
+        fn server_instructions(
+            &self,
+            _: &str,
+        ) -> kirin_core::Result<kirin_mcp::McpServerInstructions> {
+            kirin_mcp::McpServerInstructions::try_new(format!(
+                "literal ${{value}} {{{{secret}}}} provider:{}",
+                self.entry.id
+            ))
+        }
         async fn request(
             &self,
             _: &McpResourceRequest,
@@ -332,6 +341,11 @@ mod history {
                             let listed = guidance.strip_prefix("MCP resource servers: ").unwrap().split_once(". Use ").unwrap().0;
                             assert_eq!(serde_json::from_str::<Vec<String>>(listed).unwrap(),expected_names,"step {step}: {command:?}");
                         }
+                        let mut expected_bodies:Vec<_> = visible.iter().map(|&n| format!("literal ${{value}} {{{{secret}}}} provider:{}", selected(&entries,&reach,caller,n).unwrap().id)).collect();
+                        expected_bodies.sort();
+                        let mut actual_bodies:Vec<_> = guidance.lines().skip(1).map(str::to_owned).collect();
+                        actual_bodies.sort();
+                        assert_eq!(actual_bodies,expected_bodies,"step {step}: {command:?}");
                         for (n,name) in NAMES.iter().enumerate() {
                             assert_eq!(guidance.contains(&format!("\"{name}\"")),visible.contains(&n),"step {step}: {command:?}");
                             observe(view,selected(&entries,&reach,caller,n),closed,name,false,&journal).await;
