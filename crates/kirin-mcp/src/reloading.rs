@@ -1,7 +1,7 @@
 //! Atomic full and differential configuration replacement.
 use super::{
-    Connection, McpRequestTimeout, McpStartup, ReconnectPolicy, connection::ConnectionSpec,
-    generation::Generation,
+    Connection, McpProtocol, McpRequestTimeout, McpStartup, ReconnectPolicy,
+    connection::ConnectionSpec, generation::Generation,
 };
 use async_trait::async_trait;
 use kirin_core::{Error, Result, ToolCall, ToolResult, ToolSpec, Toolbox};
@@ -65,6 +65,24 @@ impl McpConfiguration {
             startup,
             timeouts,
         )
+    }
+    /// Select lifecycle negotiation by exact namespace. Unspecified servers keep
+    /// their current mode (initially legacy). Unknown namespaces reject before I/O.
+    pub fn try_with_protocols(mut self, protocols: BTreeMap<String, McpProtocol>) -> Result<Self> {
+        if protocols.keys().any(|name| {
+            !self
+                .connections
+                .iter()
+                .any(|(spec, _, _)| spec.name() == name)
+        }) {
+            return Err(Error::Invalid("unknown MCP protocol namespace".into()));
+        }
+        for (spec, _, _) in &mut self.connections {
+            if let Some(protocol) = protocols.get(spec.name()) {
+                *spec = spec.clone().with_protocol(*protocol);
+            }
+        }
+        Ok(self)
     }
     fn admit(
         connections: Vec<Connection>,

@@ -53,13 +53,15 @@ impl ConfigFile {
             &config.mcp_reconnect,
             &config.mcp_startup,
             &config.mcp_request_timeout_ms,
+            &config.mcp_protocols,
         ))?;
         let mcp = McpConfiguration::try_with_timeouts(
             config.mcp.clone(),
             config.mcp_reconnect.clone(),
             config.mcp_startup.clone(),
             config.mcp_request_timeout_ms.clone(),
-        )?;
+        )?
+        .try_with_protocols(config.mcp_protocols.clone())?;
         Ok(LoadedConfig {
             config,
             mcp,

@@ -606,3 +606,48 @@ async fn request_deadline_updates_are_watched_and_invalid_overrides_preserve_las
     assert_eq!(server.remote.lists.load(Ordering::SeqCst), 3);
     hub.close().unwrap();
 }
+
+#[tokio::test]
+async fn protocol_updates_are_watched_and_invalid_overrides_preserve_last_good_state() {
+    let server = Fixture::start("protocol").await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let mut config = document(Some(&server.url), false);
+    write(&path, &config);
+    let (hub, mut monitor) = setup(&path).await;
+    for (protocol, revision, lists) in [("legacy", 0, 1), ("auto", 1, 2), ("modern", 2, 3)] {
+        config["mcp_protocols"] = json!({"primary": protocol});
+        write(&path, &config);
+        assert_eq!(
+            monitor.scan(&CancellationToken::new()).await.unwrap(),
+            Scan::Applied(revision)
+        );
+        assert_eq!(
+            monitor.scan(&CancellationToken::new()).await.unwrap(),
+            Scan::Unchanged
+        );
+        observed(&hub, Some("protocol"), false, revision).await;
+        assert_eq!(server.remote.lists.load(Ordering::SeqCst), lists);
+    }
+    for invalid in [
+        json!({"unknown":"auto"}),
+        json!({"Primary":"auto"}),
+        json!({"primary":"invalid"}),
+        json!({"primary":null}),
+        json!({"primary":1}),
+    ] {
+        config["mcp_protocols"] = invalid;
+        write(&path, &config);
+        assert!(monitor.scan(&CancellationToken::new()).await.is_err());
+        observed(&hub, Some("protocol"), false, 2).await;
+        assert_eq!(server.remote.lists.load(Ordering::SeqCst), 3);
+    }
+    config.as_object_mut().unwrap().remove("mcp_protocols");
+    write(&path, &config);
+    assert_eq!(
+        monitor.scan(&CancellationToken::new()).await.unwrap(),
+        Scan::Applied(3)
+    );
+    assert_eq!(server.remote.lists.load(Ordering::SeqCst), 4);
+    hub.close().unwrap();
+}

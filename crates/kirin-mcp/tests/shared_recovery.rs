@@ -1,7 +1,7 @@
 //! Raw stdio recovery histories shared with the actual upstream supervisor/SDK.
 //! File barriers hold replacement discovery so publication is observed explicitly.
 use kirin_core::{ToolCall, ToolPolicy, Toolbox, Verification, VerificationData};
-use kirin_mcp::{Connection, McpTools, ReconnectPolicy};
+use kirin_mcp::{Connection, McpConfiguration, McpProtocol, McpTools, ReconnectPolicy};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -16,6 +16,8 @@ use tokio_util::sync::CancellationToken;
 #[derive(Deserialize)]
 struct Scenario {
     name: String,
+    #[serde(default)]
+    modern: bool,
     enabled: bool,
     rejected_generations: Vec<usize>,
     outcome: String,
@@ -52,21 +54,45 @@ fn serve(scenario: &Scenario, directory: &Path, address: &str) {
     let mut output = std::io::stdout().lock();
     for line in std::io::stdin().lines() {
         let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
-        if message["method"] == "initialize" {
+        if message["method"] == "initialize"
+            || (scenario.modern && (message["method"] == "server/discover" || generation == 0))
+        {
             generation = events(directory)
                 .iter()
-                .filter(|event| event["request"]["method"] == "initialize")
+                .filter(|event| {
+                    event["request"]["method"]
+                        == if scenario.modern {
+                            "tools/list"
+                        } else {
+                            "initialize"
+                        }
+                })
                 .count()
                 + 1;
         }
         record(
             directory,
-            json!({"generation":generation,"request":message}),
+            json!({"generation":generation,"pid":std::process::id(),"request":message}),
         );
         let Some(id) = message.get("id") else {
             continue;
         };
-        let result = match message["method"].as_str().unwrap() {
+        if scenario.modern {
+            let meta = &message["params"]["_meta"];
+            assert_eq!(
+                meta["io.modelcontextprotocol/protocolVersion"],
+                "2026-07-28"
+            );
+            assert!(meta["io.modelcontextprotocol/clientInfo"].is_object());
+            assert!(meta["io.modelcontextprotocol/clientCapabilities"].is_object());
+        }
+        let mut result = match message["method"].as_str().unwrap() {
+            "server/discover" if scenario.modern => json!({
+                "resultType":"complete", "supportedVersions":["2026-07-28"],
+                "capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private",
+                "instructions":format!("guidance-{generation}"),
+                "_meta":{"io.modelcontextprotocol/serverInfo":{"name":"recovery-fixture","version":"1"}}
+            }),
             "server/discover" => {
                 writeln!(
                     output,
@@ -79,7 +105,7 @@ fn serve(scenario: &Scenario, directory: &Path, address: &str) {
                 output.flush().unwrap();
                 continue;
             }
-            "initialize" => json!({
+            "initialize" if !scenario.modern => json!({
                 "protocolVersion":message["params"]["protocolVersion"],
                 "serverInfo":{"name":"recovery-fixture","version":"1"},
                 "capabilities":{"tools":{}},
@@ -123,6 +149,13 @@ fn serve(scenario: &Scenario, directory: &Path, address: &str) {
             },
             method => panic!("unexpected request: {method}"),
         };
+        if scenario.modern {
+            result["resultType"] = json!("complete");
+            if message["method"] == "tools/list" {
+                result["ttlMs"] = json!(0);
+                result["cacheScope"] = json!("private");
+            }
+        }
         writeln!(
             output,
             "{}",
@@ -173,7 +206,7 @@ async fn check(scenario: &Scenario) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap().to_string();
     drop(listener);
-    let hub = McpTools::connect_with_policy(
+    let config = McpConfiguration::try_new(
         vec![Connection::Stdio {
             name: "server".into(),
             command: std::env::current_exe().unwrap().to_str().unwrap().into(),
@@ -200,10 +233,22 @@ async fn check(scenario: &Scenario) {
                 ),
             ]),
         }],
-        ReconnectPolicy::try_new(scenario.enabled, 10, 30_000, 2).unwrap(),
+        BTreeMap::from([(
+            "server".into(),
+            ReconnectPolicy::try_new(scenario.enabled, 10, 30_000, 2).unwrap(),
+        )]),
     )
-    .await
+    .unwrap()
+    .try_with_protocols(BTreeMap::from([(
+        "server".into(),
+        if scenario.modern {
+            McpProtocol::Auto
+        } else {
+            McpProtocol::Legacy
+        },
+    )]))
     .unwrap();
+    let hub = McpTools::connect_configuration(config).await.unwrap();
     snapshot(&hub, 1).await;
     let failed = hub
         .execute(
@@ -292,10 +337,18 @@ async fn check(scenario: &Scenario) {
     assert_eq!(
         requests
             .iter()
-            .filter(|r| r["method"] == "initialize")
+            .filter(|r| r["method"]
+                == if scenario.modern {
+                    "server/discover"
+                } else {
+                    "initialize"
+                })
             .count(),
         scenario.expected_initializations
     );
+    if scenario.modern {
+        assert!(!requests.iter().any(|r| r["method"] == "initialize"));
+    }
     assert_eq!(
         requests
             .iter()
@@ -328,14 +381,19 @@ async fn check(scenario: &Scenario) {
             .iter()
             .map(|request| request["method"].as_str().unwrap())
             .collect();
+        let handshake = if scenario.modern {
+            "server/discover"
+        } else {
+            "initialize"
+        };
         let has_call = generation == 1
             || (scenario.outcome == "recovered" && generation == scenario.expected_initializations);
         assert_eq!(
             methods,
             if has_call {
-                vec!["initialize", "tools/list", "tools/call"]
+                vec![handshake, "tools/list", "tools/call"]
             } else {
-                vec!["initialize", "tools/list"]
+                vec![handshake, "tools/list"]
             }
         );
         let ids: BTreeSet<_> = generation_requests

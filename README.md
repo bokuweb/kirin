@@ -162,6 +162,26 @@ With `--watch-mcp`, a deadline change reconnects only the changed server; accept
 calls retain their original connection and deadline. Explicit and omitted default
 deadlines are equivalent.
 
+Lifecycle negotiation defaults to `legacy` for compatibility. Choose it per
+server with `mcp_protocols`:
+
+```json
+{
+  "mcp_protocols": {"local": "auto", "remote": "modern"}
+}
+```
+
+`modern` requires MCP 2026-07-28 discovery and sends self-contained request
+metadata. `auto` probes discovery and uses the Rust SDK's same-transport legacy
+fallback when the peer reports a legacy RPC error or discovery takes 10 seconds.
+Transport failures, malformed discovery and incompatible advertised versions fail
+initialization; they do not authorize replay. The complete handshake retains its
+15-second bound. Unknown namespaces and unsupported mode names reject admission.
+Library callers apply `McpConfiguration::try_with_protocols` to an admitted
+configuration. `--watch-mcp` reconnects only entries whose admitted mode changed;
+explicit `legacy` and the omitted default are equivalent. Unlike SDK 2.2.0's stdio
+negotiation, this does not probe in a disposable sibling process.
+
 Hosts can explicitly replace the complete configuration while sharing a
 `ReloadableMcpTools` as an `Arc<dyn Toolbox>` with the engine:
 
@@ -210,7 +230,8 @@ again. Failed or executor-interrupted cleanup records a stable `Error::Integrity
 Keep the original Tokio executor alive until shutdown finishes.
 Use `reload_changed(configuration, cancel)` for atomic per-server differential
 updates. Entries with identical admitted transports, captured credentials,
-allowlists, recovery and startup policies keep their connections and supervisors.
+allowlists, recovery/startup policies, request deadlines and protocol modes keep
+their connections and supervisors.
 Only added or changed entries perform initialization/discovery. Removal retires the
 old entry after its generation's operations finish. An identical set, including
 reordered entries or explicit default recovery/startup settings, preserves the revision
@@ -779,7 +800,7 @@ kirin mcp --config examples/config.json --watch-mcp
 ```
 
 The observer checks every 500 ms and serially applies changes to `mcp` and
-`mcp_reconnect`, `mcp_startup` and `mcp_request_timeout_ms`. Formatting, JSON object key order and changes
+`mcp_reconnect`, `mcp_startup`, `mcp_request_timeout_ms` and `mcp_protocols`. Formatting, JSON object key order and changes
 only to other settings do not reconnect servers. Host identity, model, skills roots, persistence
 and HTTP authentication settings require a restart. Configuration reads are
 limited to 1 MB, including at startup. The observer retains the absolute lexical
@@ -1717,16 +1738,18 @@ fixtures exercise legacy negotiation and the SDK directly. Cycle/size limits,
 whole-operation deadlines and transport recovery have separate Kirin tests;
 these pagination fixtures do not establish upstream equivalence for those policies.
 
-Five shared stdio recovery histories also run the actual pinned DeepSeek
+Ten shared stdio recovery histories (five legacy and five modern) run the actual pinned DeepSeek
 `startConnection` supervisor and `syncTools` with SDK 2.2.0. They check an accepted
 mutation losing its reply, failed replacement discovery followed by recovery,
 retry exhaustion, disabled recovery and disposal during replacement discovery.
 File barriers hold each replacement catalog so both implementations check that
 the old complete tools/guidance remain published until a successful replacement.
-They compare per-generation request order, unique request IDs, exact tool names
+They compare per-generation request order, unique request IDs per transport process, exact tool names
 and arguments, subsequent generation values, withdrawal/retention and quiescence
 after disposal. One socket held for each child's lifetime detects overlapping
-children, including the SDK's automatic legacy negotiation probes.
+children, including the SDK's automatic legacy and modern negotiation probes.
+Modern cases use Kirin's `auto` mode, assert self-contained request metadata and
+reject any attempt to send `initialize`.
 
 ```sh
 cargo test --locked -p kirin-mcp --test shared_recovery
@@ -1741,8 +1764,8 @@ factory are fixture boundaries; the factory creates real SDK stdio transports
 without replacing any SDK methods. Cordis/plugin/config admission, credential
 scrubbing and attachments are outside these cases. SDK-owned `_meta`, public
 name spelling, guidance attribution and canonical result wrapping retain their
-existing adapter differences. Successful modern negotiation and HTTP recovery
-still need shared comparison.
+existing adapter differences. Default negotiation and disposable stdio probe
+behavior still differ as described above; shared HTTP recovery remains open.
 
 MCP configuration PBT generates 96 histories per update mode (full and
 differential), each with 1–31 replacements, failed preparations, cancellations,

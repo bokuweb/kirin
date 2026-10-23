@@ -40,6 +40,20 @@ pub enum McpStartup {
     Background,
 }
 
+/// Lifecycle negotiation for an admitted MCP connection.
+/// The enum admits only supported modes, including during deserialization.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpProtocol {
+    /// Preserve the legacy initialize handshake (the compatibility default).
+    #[default]
+    Legacy,
+    /// Probe modern discovery; use the SDK's same-transport legacy fallback.
+    Auto,
+    /// Require modern discovery without a legacy fallback.
+    Modern,
+}
+
 /// Unvalidated transport configuration. `connect` admits the complete set before I/O.
 #[derive(serde::Deserialize, serde::Serialize, Clone)]
 #[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]

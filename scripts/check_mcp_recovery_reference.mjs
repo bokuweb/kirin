@@ -180,17 +180,23 @@ for (const scenario of scenarios) {
     await released(socket);
     assert.ok(!before.some(event => event.event === 'overlap'));
     const requests = before.filter(event => event.request).map(event => event.request);
-    assert.equal(requests.filter(r => r.method === 'server/discover').length, scenario.expected_initializations, 'each automatic SDK negotiation probes the legacy server');
-    assert.equal(requests.filter(r => r.method === 'initialize').length, scenario.expected_initializations);
+    assert.equal(requests.filter(r => r.method === 'server/discover').length, scenario.expected_initializations, 'each automatic SDK negotiation probes discovery');
+    assert.equal(requests.filter(r => r.method === 'initialize').length, scenario.modern ? 0 : scenario.expected_initializations);
     assert.equal(requests.filter(r => r.method === 'tools/list').length, scenario.expected_initializations);
     assert.deepEqual(requests.filter(r => r.method === 'tools/call').map(r => r.params.name),
       scenario.outcome === 'recovered' ? ['write', 'read'] : ['write']);
     for (let generation = 1; generation <= scenario.expected_initializations; generation++) {
       const generationRequests = before.filter(event => event.generation === generation && event.request?.id !== undefined).map(event => event.request);
       const hasCall = generation === 1 || (scenario.outcome === 'recovered' && generation === scenario.expected_initializations);
+      const handshake = scenario.modern ? 'server/discover' : 'initialize';
       assert.deepEqual(generationRequests.map(request => request.method), hasCall
-        ? ['initialize', 'tools/list', 'tools/call'] : ['initialize', 'tools/list']);
-      assert.equal(new Set(generationRequests.map(request => JSON.stringify(request.id))).size, generationRequests.length);
+        ? [handshake, 'tools/list', 'tools/call'] : [handshake, 'tools/list']);
+    }
+    // SDK auto uses a disposable probe process, then a separate session process.
+    // Request IDs are scoped to a transport, not the logical recovery generation.
+    for (const pid of new Set(before.filter(event => event.request?.id !== undefined).map(event => event.pid))) {
+      const processRequests = before.filter(event => event.pid === pid && event.request?.id !== undefined).map(event => event.request);
+      assert.equal(new Set(processRequests.map(request => JSON.stringify(request.id))).size, processRequests.length);
     }
     const expectedTrace = [[1, 'write', {}]];
     if (scenario.outcome === 'recovered') expectedTrace.push([scenario.expected_initializations, 'read', {}]);

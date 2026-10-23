@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 use command_runtime::{CommandRuntime, SignalHandler};
 use kirin_cli::{HostData, InvocationData};
 use kirin_core::*;
-use kirin_mcp::{Connection, McpRequestTimeout, McpStartup, ReconnectPolicy};
+use kirin_mcp::{Connection, McpProtocol, McpRequestTimeout, McpStartup, ReconnectPolicy};
 use kirin_model::ModelConfig;
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf};
@@ -116,6 +116,8 @@ struct ConfigData {
     mcp_startup: BTreeMap<String, McpStartup>,
     #[serde(default)]
     mcp_request_timeout_ms: BTreeMap<String, McpRequestTimeout>,
+    #[serde(default)]
+    mcp_protocols: BTreeMap<String, McpProtocol>,
     #[serde(default)]
     skill_roots: Vec<PathBuf>,
     #[serde(default)]

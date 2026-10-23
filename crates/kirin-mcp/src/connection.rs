@@ -1,8 +1,11 @@
-use super::{Connection, McpRequestTimeout, McpToolIdentity, lifecycle::CatalogClient};
+use super::{
+    Connection, McpProtocol, McpRequestTimeout, McpToolIdentity, lifecycle::CatalogClient,
+};
 use kirin_core::{Error, Result, ToolPolicy};
 use rmcp::{
-    RoleClient, ServiceExt,
-    service::RunningService,
+    RoleClient,
+    model::ProtocolVersion,
+    service::{ClientLifecycleMode, ClientServiceExt, RunningService},
     transport::{
         TokioChildProcess,
         streamable_http_client::{StreamableHttpClientTransportConfig, StreamableHttpClientWorker},
@@ -50,11 +53,22 @@ async fn initialize<T: rmcp::transport::Transport<RoleClient> + 'static>(
     changes: watch::Receiver<()>,
     stop: CancellationToken,
     tracking: Option<&super::quiescence::Quiescence>,
+    protocol: McpProtocol,
 ) -> std::result::Result<Opened, OpenFailure> {
     let (transport, mut closed) = super::transport::Tracked::try_tracked(transport, tracking)?;
+    let lifecycle = match protocol {
+        McpProtocol::Legacy => ClientLifecycleMode::Initialize,
+        McpProtocol::Modern => ClientLifecycleMode::Discover {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        },
+        McpProtocol::Auto => ClientLifecycleMode::Auto {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            legacy_version: Some(ProtocolVersion::V_2025_11_25),
+        },
+    };
     let error = tokio::select! { biased;
         _ = stop.cancelled()=>Error::Cancelled,
-        value = tokio::time::timeout(Duration::from_secs(15),handler.serve(transport))=>match value {
+        value = tokio::time::timeout(Duration::from_secs(15),handler.serve_with_lifecycle(transport, lifecycle))=>match value {
             Ok(Ok(service))=>return Ok(Opened { service, changes, closed }),
             Ok(Err(_))=>Error::Adapter("MCP initialize failed".into()),
             Err(_)=>Error::Transient,
@@ -74,6 +88,7 @@ pub(super) struct ConnectionSpec {
     tools: BTreeMap<String, ToolPolicy>,
     transport: Transport,
     timeout: McpRequestTimeout,
+    protocol: McpProtocol,
 }
 #[derive(Clone, PartialEq)]
 enum Transport {
@@ -148,6 +163,7 @@ impl ConnectionSpec {
             tools,
             transport,
             timeout: McpRequestTimeout::default(),
+            protocol: McpProtocol::default(),
         })
     }
     pub(super) fn try_all(config: Vec<Connection>) -> Result<Vec<Self>> {
@@ -180,6 +196,10 @@ impl ConnectionSpec {
         &self.tools
     }
 
+    pub(super) fn with_protocol(mut self, protocol: McpProtocol) -> Self {
+        self.protocol = protocol;
+        self
+    }
     pub(super) fn with_timeout(mut self, timeout: McpRequestTimeout) -> Self {
         self.timeout = timeout;
         self
@@ -203,7 +223,7 @@ impl ConnectionSpec {
                 cmd.args(args).env_clear().envs(env).kill_on_drop(true);
                 let transport = TokioChildProcess::new(cmd)
                     .map_err(|_| Error::Adapter("MCP process launch failed".into()))?;
-                initialize(handler, transport, changes, stop, tracking).await
+                initialize(handler, transport, changes, stop, tracking, self.protocol).await
             }
             Transport::Http { url, bearer } => {
                 let mut config = StreamableHttpClientTransportConfig::with_uri(url.clone());
@@ -224,7 +244,7 @@ impl ConnectionSpec {
                     StreamableHttpClientWorker::new(http, config),
                     cancellation,
                 );
-                initialize(handler, transport, changes, stop, tracking).await
+                initialize(handler, transport, changes, stop, tracking, self.protocol).await
             }
         }
     }
@@ -243,7 +263,14 @@ mod tests {
         let stop = CancellationToken::new();
         stop.cancel();
         let (handler, changes) = CatalogClient::new();
-        let task = tokio::spawn(initialize(handler, transport, changes, stop, None));
+        let task = tokio::spawn(initialize(
+            handler,
+            transport,
+            changes,
+            stop,
+            None,
+            McpProtocol::Legacy,
+        ));
         entered.acquire().await.unwrap().forget();
         assert!(!task.is_finished());
         release.add_permits(1);
@@ -262,7 +289,14 @@ mod tests {
         let stop = CancellationToken::new();
         stop.cancel();
         let (handler, changes) = CatalogClient::new();
-        let task = tokio::spawn(initialize(handler, transport, changes, stop, None));
+        let task = tokio::spawn(initialize(
+            handler,
+            transport,
+            changes,
+            stop,
+            None,
+            McpProtocol::Legacy,
+        ));
         entered.acquire().await.unwrap().forget();
         tokio::time::advance(Duration::from_secs(5)).await;
         let Err(failure) = task.await.unwrap() else {
