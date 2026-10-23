@@ -1,4 +1,4 @@
-/** Execute actual pinned DeepSeek SQLite schema, query helpers and _querySessions
+/** Execute actual pinned DeepSeek SQLite schema, query helpers, _querySessions and _queryEvents
  * against the shared Rust corpus. Time is zero for every document: Kirin's
  * checkpoints have message indices but no per-event timestamps.
  * node --experimental-vm-modules scripts/check_session_search_reference.mjs /path/to/sqlite/src
@@ -37,8 +37,8 @@ const context = vm.createContext({Buffer, ...Object.fromEntries(Object.getOwnPro
 const index = sources['index.ts'];
 const functions = index.slice(index.indexOf('function selectedDocumentsSql()'),index.indexOf('function observeLive('));
 vm.runInContext(stripTypeScriptTypes(functions),context);
-const method = index.slice(index.indexOf('  private _querySessions('), index.indexOf('  private _queryEvents(')).replace('private ','');
-const runner = vm.runInContext(stripTypeScriptTypes(`({${method}})`),context);
+const method = index.slice(index.indexOf('  private _querySessions('), index.indexOf('  private _targetObservation(')).replaceAll('private ','');
+const runner = vm.runInContext(stripTypeScriptTypes(`new (class {${method}})()`),context);
 runner._requireDb = ()=>db;
 const fixturePath = new URL('../crates/kirin-store/tests/fixtures/session_search.json',import.meta.url);
 const fixtures = JSON.parse(await readFile(fixturePath,'utf8'));
@@ -57,5 +57,14 @@ for(const test of fixtures.cases) {
     snippet:query.namespace.makeSnippet(r.marked_text,test.snippet_chars)}));
   assert.deepEqual(actual,test.expected,`${test.text} / ${test.snippet_chars}`);
 }
+for (const test of fixtures.message_cases) {
+  const normalized = query.namespace.normalizeEventRequest({sessionId:test.id, query:test.text, limit:test.limit},
+    {defaultLimit:100,maxLimit:1000});
+  const rows = runner._queryEvents(normalized,test.offset,{service:{}});
+  const actual = rows.slice(0,test.limit).map(r=>({id:r.session_id,index:r.seq,matches:r.match_count,chars:r.document_length,
+    snippet:query.namespace.makeSnippet(r.marked_text,test.snippet_chars)}));
+  assert.deepEqual(actual,test.expected,`messages ${test.id} / ${test.text} / ${test.offset}`);
+  assert.equal(rows.length > test.limit,test.more);
+}
 db.close();
-console.log(`DeepSeek FTS5 actual SQL/helpers: ${fixtures.cases.length} shared cases passed`);
+console.log(`DeepSeek FTS5 actual SQL/helpers: ${fixtures.cases.length} session + ${fixtures.message_cases.length} message shared cases passed`);

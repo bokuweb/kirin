@@ -509,6 +509,24 @@ the first page after a conflict. Observations are per-session head cuts, not a g
 transaction. Session ID/cwd/turn/creation filters match `session list`; `--kind`
 accepts user, assistant, tool, context or skill-catalog, and can be repeated.
 
+To enumerate every matching message in one exact session, use:
+
+```sh
+kirin session search-messages --state-dir .kirin/state --principal local --tenant workspace \
+  --session-id example --text 'cache invalidation' --limit 20 --kind user
+```
+
+This returns `session`, ranked `hits` and nullable `next_cursor`. It uses the same
+phrase, kind, excerpt and pagination rules, retaining all matching message indices.
+Only that session's checked head is read: unrelated updates or corrupt sessions do
+not affect the query. Continuation binds the exact scope and target head; changing
+the target returns a conflict, including changes that leave its visible text equal.
+These cursors cannot be reused with `session search`. A missing target is an error
+with empty stdout; an existing target without matches returns an empty page.
+Rust hosts use `SessionMessageSearch` and validated `SessionMessageSearchQuery` /
+`SessionMessageSearchPage`; the adapter returns `None` for a missing scope. Legacy
+checkpoints without embedded scope remain readable by exact identity.
+
 Search indexes visible message text, assistant tool names/arguments, canonical
 text tool-result blocks, context messages and rendered skill catalogs. It excludes
 reasoning, provider replay metadata, opaque/binary tool payloads, structured result

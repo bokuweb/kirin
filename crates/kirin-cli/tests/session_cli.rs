@@ -417,3 +417,107 @@ async fn searches_offline_with_reopenable_json_cursor_and_atomic_output() {
     }
     assert!(!dir.path().join("no-host").exists());
 }
+
+#[tokio::test]
+async fn searches_all_messages_offline_and_rejects_changed_target_without_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::try_new(dir.path()).unwrap();
+    let identity = scope();
+    let key = identity.key().unwrap();
+    let cp = Checkpoint::try_new(CheckpointData {
+        session_scope: Some(identity.clone()),
+        messages: vec![
+            Message::User {
+                text: "needle".into(),
+            },
+            Message::User {
+                text: "needle needle".into(),
+            },
+        ],
+        ..Default::default()
+    })
+    .unwrap();
+    store.save(&key, 0, &cp).await.unwrap();
+    let _lease = store.acquire(&key).await.unwrap();
+    let run = |extra: Vec<String>| {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"));
+        command
+            .args(["session", "search-messages", "--state-dir"])
+            .arg(dir.path())
+            .args([
+                "--principal",
+                "local",
+                "--tenant",
+                "workspace",
+                "--session-id",
+                "session-one",
+                "--text",
+                "needle",
+                "--limit",
+                "1",
+            ])
+            .args(extra)
+            .env("OPENAI_API_KEY", "")
+            .env("KIRIN_HOME", dir.path().join("no-host"));
+        command.output()
+    };
+    let output = run(vec![]).await.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let page: SessionMessageSearchPage = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(page.hits[0].message_index, 1);
+    let cursor = serde_json::to_string(page.next_cursor.as_ref().unwrap()).unwrap();
+    let output = run(vec!["--cursor".into(), cursor.clone()]).await.unwrap();
+    assert!(output.status.success());
+    let page: SessionMessageSearchPage = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(page.hits[0].message_index, 0);
+    assert!(page.next_cursor.is_none());
+    let output = run(vec!["--kind".into(), "assistant".into()])
+        .await
+        .unwrap();
+    assert!(output.status.success());
+    assert!(
+        serde_json::from_slice::<SessionMessageSearchPage>(&output.stdout)
+            .unwrap()
+            .hits
+            .is_empty()
+    );
+    for args in [
+        vec!["--cursor", "{}"],
+        vec!["--snippet-chars", "0"],
+        vec!["--max-snapshot-bytes", "1"],
+        vec!["--kind", "invalid"],
+    ] {
+        let output = run(args.into_iter().map(str::to_owned).collect())
+            .await
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"))
+        .args(["session", "search-messages", "--state-dir"])
+        .arg(dir.path())
+        .args([
+            "--principal",
+            "local",
+            "--tenant",
+            "workspace",
+            "--session-id",
+            "missing",
+            "--text",
+            "needle",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    store.save(&key, 1, &cp).await.unwrap();
+    let output = run(vec!["--cursor".into(), cursor]).await.unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(!dir.path().join("no-host").exists());
+}

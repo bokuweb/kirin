@@ -56,6 +56,8 @@ macro_rules! validated_type {
         }
     };
 }
+mod message_search;
+pub use message_search::*;
 mod session_search;
 pub use session_search::*;
 

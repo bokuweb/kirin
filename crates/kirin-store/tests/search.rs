@@ -370,6 +370,7 @@ proptest::proptest! {
             // Independent model: raw user strings and accepted-write count.
             let mut model=std::collections::BTreeMap::<String,(u64,Vec<String>)>::new();
             let mut previous_cursor:Option<SessionSearchCursor>=None;
+            let mut message_cursors=std::collections::BTreeMap::<String,(u64,SessionSearchCursor)>::new();
             for (step,op) in ops.iter().enumerate() {
                 let before=disk_tree(root.path());
                 let mut changed=false;
@@ -420,12 +421,34 @@ proptest::proptest! {
                     else {assert!(result.is_ok(),"step {step}: {op:?}");}
                 }
                 let mut expected=Vec::new();
-                for (id,(_,texts)) in &model {
+                for (id,(revision,texts)) in &model {
                     let mut candidates:Vec<_>=texts.iter().enumerate().filter_map(|(index,text)| {
                         let count=text.split(' ').filter(|s|*s=="red").count();
                         (count>0).then_some((count,text.len(),index,text.clone()))
                     }).collect();
                     candidates.sort_by_key(|(count,len,index,_)|(std::cmp::Reverse(*count),*len,std::cmp::Reverse(*index)));
+                    let message_query = || SessionMessageSearchQueryData {
+                        scope: Scope::try_new(ScopeData {principal:"p".into(),tenant:"t".into(),session:id.clone()}).unwrap(),
+                        text:"red".into(), kinds:None, limit:1, snippet_chars:240, cursor:None,
+                    };
+                    if let Some((old_revision,cursor))=message_cursors.remove(id) {
+                        let mut raw=message_query(); raw.cursor=Some(cursor);
+                        let result=reader.search_messages(&SessionMessageSearchQuery::try_new(raw).unwrap()).await;
+                        if old_revision != *revision { assert!(matches!(result,Err(Error::Conflict)),"step {step}: {op:?}"); }
+                        else { assert!(result.is_ok(),"step {step}: {op:?}"); }
+                    }
+                    let mut actual_messages=Vec::new(); let mut cursor=None;
+                    loop {
+                        let mut raw=message_query(); raw.cursor=cursor;
+                        let page=reader.search_messages(&SessionMessageSearchQuery::try_new(raw).unwrap()).await.unwrap().unwrap();
+                        assert_eq!(page.session.revision,*revision);
+                        for hit in &page.hits { actual_messages.push((hit.match_count,hit.document_chars,hit.message_index,hit.snippet.clone())); }
+                        if actual_messages.len()==1 && let Some(c)=&page.next_cursor { message_cursors.insert(id.clone(),(*revision,c.clone())); }
+                        cursor=page.next_cursor.clone(); if cursor.is_none() {break;}
+                        assert!(actual_messages.len()<=texts.len(),"message cursor failed to progress at step {step}: {op:?}");
+                        reader=FileStoreReader::try_new(root.path()).unwrap();
+                    }
+                    assert_eq!(actual_messages,candidates,"messages at step {step}: {op:?}, model {model:?}");
                     if let Some((count,len,index,text))=candidates.first() {expected.push((id.clone(),*count,*len,*index,text.clone()));}
                 }
                 expected.sort_by_key(|(id,count,len,index,_)|(std::cmp::Reverse(*count),*len,id.clone(),std::cmp::Reverse(*index)));

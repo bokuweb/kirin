@@ -83,7 +83,7 @@ fn search_request_digest(data: &SessionSearchQueryData) -> String {
     )
 }
 
-fn normalize_search_text(text: &str) -> String {
+pub(super) fn normalize_search_text(text: &str) -> String {
     text.split(crate::skill_commands::ecmascript_whitespace)
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()

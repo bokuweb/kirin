@@ -108,6 +108,30 @@ pub(super) enum SessionCommand {
         #[arg(long, default_value = "64000000")]
         max_snapshot_bytes: u64,
     },
+    /// Search every matching message in one durable session without host startup.
+    SearchMessages {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        principal: String,
+        #[arg(long)]
+        tenant: String,
+        #[arg(long)]
+        session_id: String,
+        #[arg(long)]
+        text: String,
+        #[arg(long, value_enum)]
+        kind: Vec<SearchKind>,
+        /// JSON object copied from the preceding page's next_cursor.
+        #[arg(long)]
+        cursor: Option<String>,
+        #[arg(long, default_value = "100")]
+        limit: usize,
+        #[arg(long, default_value = "240")]
+        snippet_chars: usize,
+        #[arg(long, default_value = "64000000")]
+        max_snapshot_bytes: u64,
+    },
     /// Write a detached validated checkpoint as JSON to stdout.
     Show {
         #[arg(long)]
@@ -227,6 +251,41 @@ impl SessionCommand {
                 })?;
                 let reader = FileStoreReader::try_with_limit(state_dir, max_snapshot_bytes)?;
                 serde_json::to_vec_pretty(&reader.search(&query).await?)?
+            }
+            Self::SearchMessages {
+                state_dir,
+                principal,
+                tenant,
+                session_id,
+                text,
+                kind,
+                cursor,
+                limit,
+                snippet_chars,
+                max_snapshot_bytes,
+            } => {
+                let query = SessionMessageSearchQuery::try_new(SessionMessageSearchQueryData {
+                    scope: Scope::try_new(ScopeData {
+                        principal,
+                        tenant,
+                        session: session_id,
+                    })?,
+                    text,
+                    limit,
+                    snippet_chars,
+                    kinds: if kind.is_empty() {
+                        None
+                    } else {
+                        Some(kind.into_iter().map(Into::into).collect())
+                    },
+                    cursor: cursor.map(|s| serde_json::from_str(&s)).transpose()?,
+                })?;
+                let reader = FileStoreReader::try_with_limit(state_dir, max_snapshot_bytes)?;
+                let page = reader
+                    .search_messages(&query)
+                    .await?
+                    .ok_or_else(|| Error::Invalid("session not found".into()))?;
+                serde_json::to_vec_pretty(&page)?
             }
             Self::Show {
                 state_dir,

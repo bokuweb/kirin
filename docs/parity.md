@@ -46,7 +46,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition with explicit branch/tag/default resolution, blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries/catalogs, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
 | Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; twenty-five shared stream fixtures against the pinned translator/replay/assembler plus real HTTP adapter; explicit max-token partial output without tool dispatch; reasoning-only completion with empty answer text; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Broader Chat/Messages streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
-| Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, literal-phrase FTS5 search with ranked checkpoint-message hits and corpus-bound cursors, 14 shared actual upstream SQL/excerpt cases, independent stateful property tests and concurrent readers/writers | Live-preferred query projections, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
+| Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, literal-phrase FTS5 search with ranked checkpoint-message hits and corpus-bound cursors, 14 session and 17 within-session shared actual upstream SQL/excerpt cases, independent stateful property tests and concurrent readers/writers | Live-preferred query projections, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
@@ -420,25 +420,38 @@ documents or 64,000,000 text bytes, and never publish partial results or write f
 Each query builds a fresh disposable index, trading repeated scan work for no
 persistent derived-index state or repair requirement.
 
-The shared `session_search.json` corpus exercises 14 phrase/operator/quote,
+The shared `session_search.json` corpus exercises 14 cross-session and 17 within-session
+phrase/operator/quote,
 accent/combining-mark/Japanese, overlapping-match, whitespace/reserved-marker,
 Unicode excerpt and ordering cases. `check_session_search_reference.mjs` verifies
 SHA-256-pinned sources at the cited DeepSeek commit and executes its actual schema,
-`_querySessions` SQL method, selected-document SQL, query normalization and excerpt
+`_querySessions` and `_queryEvents` SQL methods, selected-document SQL, query normalization and excerpt
 helpers. Empty metadata materializers are fixture scaffolding; filter semantics
 remain covered by the separate 15-case filter suite. All reference document times
 are zero: this establishes phrase/rank/excerpt agreement for the checkpoint
 projection, not per-event timestamp parity. An independent 64-history PBT generates
 1..=24 replace/append/prune/stale-CAS/reopen operations, reloads real FileStore data
-after every step, compares ranked paginated results with a raw-string model and
+after every step, compares ranked paginated session and message results with a raw-string model and
 checks that rejected CAS writes preserve payloads and searches leave the complete
 file tree unchanged. Focused tests cover constructors/deserialization, semantic
 field exclusions, scopes/filters, stale cursors, corrupt/oversized snapshots and
 real offline CLI continuation with empty stdout on failure. No generated failure
 required a new regression seed.
 
+`SessionMessageSearch` and offline `session search-messages` add exact-scope
+enumeration of all retained matching checkpoint messages with the same ranked
+phrase/excerpt semantics. Queries and pages validate through construction and
+deserialization; pages reject duplicate indices, mixed summaries and invalid order.
+The target's checked head digest binds continuation, while unrelated sessions are
+never read. Stateful history tests check target-update conflicts and continuation
+through unrelated writes, rejected CAS and reader reopening. Missing targets are
+`None` in the adapter and errors with empty stdout in the CLI; existing sessions
+with no matches return their summary and an empty page. Legacy scope-less snapshots
+support exact reads without becoming discoverable through catalog traversal.
+This covers the within-session checkpoint projection, not complete event history.
+
 Remaining gaps include live-preferred source selection, the complete event log,
-within-session event search, true event timestamps and separate tool-call events,
+true event timestamps and separate tool-call events,
 parent/availability filters, tracing, persistent derived-index lifecycle, cancellation
 and attachment/archive surfaces. Current-message search does not recover compacted
 or historical revision content. The reference is

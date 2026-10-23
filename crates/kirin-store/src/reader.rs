@@ -35,6 +35,16 @@ impl FileStoreReader {
         }
         Ok(Self { root, limit })
     }
+    /// Fix one checked immutable head cut for exact-scope consumers.
+    pub(super) fn current(&self, scope: &Scope) -> Result<Option<(Checkpoint, Head)>> {
+        let key = scope.key()?;
+        let directory = self.root.join(digest(&key));
+        let Some(head) = read_head(&directory)? else {
+            return Ok(None);
+        };
+        let checkpoint = self.revision(&directory, &key, head.revision, Some(&head.digest))?;
+        Ok(Some((checkpoint, head)))
+    }
     fn revision(
         &self,
         directory: &Path,
@@ -83,12 +93,11 @@ impl SessionReader for FileStoreReader {
     async fn read(&self, query: &SessionQuery) -> Result<Option<SessionSnapshot>> {
         let key = query.scope.key()?;
         let directory = self.root.join(digest(&key));
-        let Some(head) = read_head(&directory)? else {
-            return Ok(None);
-        };
         // Validate the observed head even for an older or out-of-range query.
         // Corruption must not be mistaken for a missing requested revision.
-        let current = self.revision(&directory, &key, head.revision, Some(&head.digest))?;
+        let Some((current, head)) = self.current(&query.scope)? else {
+            return Ok(None);
+        };
         let selected = query.revision.unwrap_or(head.revision);
         if selected > head.revision {
             return Ok(None);
