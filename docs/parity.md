@@ -50,7 +50,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
-| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins; checked lifetime-owned child scopes with recursive closure, descendant joins and independent 64-history tree PBT; owned async effect setup and reverse sequential cleanup, ancestor joins, rollback, failure aggregation, two shared actual Cordis histories and independent 64-history effect PBT; automatic configured-command cleanup and shared permanent run shutdown, with independent 64-history durable invocation PBT and 64 controlled admission races; typed named registries with common topology/epochs and ownership, ordered shadows, retained snapshots, two actual upstream shared histories and independent 96-history PBT | Per-session scope composition, a general plugin framework, layered profiles, anonymous registries/live iteration, configuration reload and credentials integration |
+| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins; checked lifetime-owned child scopes with recursive closure, descendant joins and independent 64-history tree PBT; owned async effect setup and reverse sequential cleanup, ancestor joins, rollback, failure aggregation, two shared actual Cordis histories and independent 64-history effect PBT; automatic configured-command cleanup and shared permanent run shutdown, with independent 64-history durable invocation PBT and 64 controlled admission races; typed named and anonymous registries with common topology/epochs and ownership, ordered shadows/accumulation, retained snapshots, four actual upstream shared histories and independent 96-history PBT for each registry | Per-session scope composition, a general plugin framework, layered profiles, live iteration, configuration reload and credentials integration |
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
 | Memory and observability | Checkpoint state and event sink | Memory providers, telemetry, observer hooks and debugging/export surfaces not yet audited |
 
@@ -793,9 +793,30 @@ retained values and common epochs. Separate controlled tests cover an individual
 claimed suspended destructor with cancelled/concurrent close waiters, reentrant
 and panicking destructors, and 64 barrier races between admission and close. A
 controlled admission-before-close test also verifies rollback when closure wins
-publication. A mixed-adapter test checks MCP/skills/value budget and epoch sharing. This is an
-in-memory host composition boundary; it does not implement anonymous tables, live
-JavaScript iterators, the complete plugin framework or session recomposition.
+publication. A mixed-adapter test checks MCP/skills/value budget and epoch sharing.
+
+Anonymous host contributions use `ScopedRuntime::try_anonymous_registry::<T>` and
+`RuntimeScope::append_value`, sharing the named table's bounded storage, exact
+publication identity, owner admission and cleanup path. Equal values (including
+the same `Arc`) remain independently disposable. Snapshots concatenate global,
+farthest-to-nearest ancestor and exact-layer insertion order; values never shadow
+one another. Constructors reject capacities outside 1–256, and views and appends
+reject foreign runtimes before publication. Removing the last contribution
+reclaims its layer, while a stale disposer cannot affect a later append.
+
+Two [shared anonymous histories](../crates/kirin-runtime/tests/fixtures/deepseek_anonymous_values.json)
+execute through the real `AnonymousEntries`, `ScopedLayers`, parent bindings and
+Cordis context effects in the same hash-pinned reference executor. The
+[Rust integration suite](../crates/kirin-runtime/tests/anonymous_values.rs) runs
+those histories, identical-Arc registration, capacity and common-budget rejection,
+trait objects, retained snapshots, reentrant/panicking cleanup and stable owner
+failure. Sixty-four barrier races check concurrent identical-Arc append capacity
+and independent exact receipts. An [independent flat-contribution model](../crates/kirin-runtime/tests/support/anonymous_state_machine.rs)
+checks 96 histories of 1–80 public operations over four owners, comparing ordered
+values, lengths, retained observations and shared epochs after every append,
+disposal, forgotten handle, close, owner replacement or parent rebind. Both
+registry comparisons exercise the in-memory host boundary. JavaScript live
+iterators, the complete plugin framework and session recomposition remain open.
 
 Filesystem skills now expose borrowed, repeatable shutdown on both their provider
 and registration guard. Closing admission retains completion receipts for queued

@@ -1330,6 +1330,15 @@ panic records cleanup failure while older registrations continue to close. These
 are trusted host composition APIs, not model-selected registry access. Snapshots
 are stable observations rather than JavaScript live iterators.
 
+`ScopedRuntime::try_anonymous_registry::<T>(capacity)` creates a checked registry
+for contributions that accumulate instead of shadowing. Use
+`owner.append_value(&registry, Arc::new(value))`; even equal values or the same
+`Arc` appended twice have independent registrations and exact disposers. Its
+`registry.view(&owner)?.snapshot()?` exposes `values()`, `len()`, `is_empty()` and
+the common `revision()`. Values follow global, farthest-to-nearest ancestor, then
+exact-layer insertion order. The same 1–256 total capacity, owner budget,
+foreign-runtime rejection, recursive cleanup and retained-snapshot rules apply.
+
 `RuntimeScope::try_effect` admits asynchronous setup and owns its collected cleanup
 callbacks. It requires a current Tokio executor and spends one owner slot until
 cleanup finishes. The checked `EffectSetup` capability permits up to 256

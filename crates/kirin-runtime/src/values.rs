@@ -7,23 +7,23 @@ use std::{
     sync::{Arc, RwLock, Weak},
 };
 
-struct Stored<T: ?Sized> {
+struct Stored<K, T: ?Sized> {
     id: u64,
-    name: String,
+    name: K,
     value: Arc<T>,
 }
-struct Registry<T: ?Sized> {
+struct Registry<K, T: ?Sized> {
     identity: Arc<()>,
     topology: ScopeTopology,
     capacity: usize,
-    layers: RwLock<BTreeMap<ScopePath, Vec<Stored<T>>>>,
+    layers: RwLock<BTreeMap<ScopePath, Vec<Stored<K, T>>>>,
 }
 
 /// An insertion-ordered typed host registry. Values may be trait objects.
 /// The 1..=256 capacity bounds all registrations, including shadowed layers.
 /// Only owners from the creating runtime may register or obtain a scoped view.
 pub struct ScopedRegistry<T: ?Sized> {
-    inner: Arc<Registry<T>>,
+    inner: Arc<Registry<String, T>>,
 }
 impl<T: ?Sized> Clone for ScopedRegistry<T> {
     fn clone(&self) -> Self {
@@ -34,28 +34,14 @@ impl<T: ?Sized> Clone for ScopedRegistry<T> {
 }
 impl<T: ?Sized + Send + Sync + 'static> ScopedRegistry<T> {
     pub(super) fn try_new(runtime: &ScopedRuntime, capacity: usize) -> Result<Self> {
-        if !(1..=256).contains(&capacity) {
-            return Err(Error::Invalid("scoped value registry capacity".into()));
-        }
         Ok(Self {
-            inner: Arc::new(Registry {
-                identity: runtime.identity.clone(),
-                topology: runtime.topology.clone(),
-                capacity,
-                layers: RwLock::new(BTreeMap::new()),
-            }),
+            inner: Registry::try_new(runtime, capacity)?,
         })
-    }
-    fn check_owner(&self, owner: &RuntimeScope) -> Result<()> {
-        if !Arc::ptr_eq(&self.inner.identity, &owner.0.runtime.identity) {
-            return Err(Error::Invalid("foreign scoped value registry".into()));
-        }
-        Ok(())
     }
     /// A routing view does not retain its owner. It may still inherit live
     /// ancestor values after that owner closes, like skills/resource views.
     pub fn view(&self, owner: &RuntimeScope) -> Result<ScopedValueView<T>> {
-        self.check_owner(owner)?;
+        self.inner.check_owner(owner)?;
         Ok(ScopedValueView {
             registry: self.clone(),
             path: ScopePath::try_new(owner.layer().path().to_vec())?,
@@ -67,33 +53,63 @@ impl<T: ?Sized + Send + Sync + 'static> ScopedRegistry<T> {
         name: &str,
         value: Arc<T>,
     ) -> Result<Box<dyn ValueRemoval>> {
-        self.check_owner(owner)?;
+        self.inner.check_owner(owner)?;
         check_name(name)?;
+        self.inner.insert(owner, name.to_owned(), value, true)
+    }
+}
+
+// String keys implement named uniqueness; unit keys allow independent anonymous
+// contributions. Exact receipts use only the unique publication ID in both.
+impl<K: Eq + Send + Sync + 'static, T: ?Sized + Send + Sync + 'static> Registry<K, T> {
+    fn try_new(runtime: &ScopedRuntime, capacity: usize) -> Result<Arc<Self>> {
+        if !(1..=256).contains(&capacity) {
+            return Err(Error::Invalid("scoped value registry capacity".into()));
+        }
+        Ok(Arc::new(Self {
+            identity: runtime.identity.clone(),
+            topology: runtime.topology.clone(),
+            capacity,
+            layers: RwLock::new(BTreeMap::new()),
+        }))
+    }
+    fn check_owner(&self, owner: &RuntimeScope) -> Result<()> {
+        if !Arc::ptr_eq(&self.identity, &owner.0.runtime.identity) {
+            return Err(Error::Invalid("foreign scoped value registry".into()));
+        }
+        Ok(())
+    }
+    fn insert(
+        self: &Arc<Self>,
+        owner: &RuntimeScope,
+        name: K,
+        value: Arc<T>,
+        unique: bool,
+    ) -> Result<Box<dyn ValueRemoval>> {
+        self.check_owner(owner)?;
         let path = ScopePath::try_new(owner.layer().path().to_vec())?;
-        let name = name.to_owned();
-        let mut topology = self.inner.topology.write()?;
-        let mut layers = self.inner.layers.write().map_err(|_| Error::Integrity)?;
-        if layers.values().map(Vec::len).sum::<usize>() == self.inner.capacity {
+        let mut topology = self.topology.write()?;
+        let mut layers = self.layers.write().map_err(|_| Error::Integrity)?;
+        if layers.values().map(Vec::len).sum::<usize>() == self.capacity {
             return Err(Error::Invalid(
                 "scoped value registry capacity exceeded".into(),
             ));
         }
-        if layers
-            .get(&path)
-            .is_some_and(|layer| layer.iter().any(|s| s.name == name))
+        if unique
+            && layers
+                .get(&path)
+                .is_some_and(|layer| layer.iter().any(|s| s.name == name))
         {
             return Err(Error::Invalid("duplicate scoped value name".into()));
         }
         let id = topology.advance()?;
-        layers.entry(path.clone()).or_default().push(Stored {
-            id,
-            name: name.clone(),
-            value,
-        });
+        layers
+            .entry(path.clone())
+            .or_default()
+            .push(Stored { id, name, value });
         Ok(Box::new(Removal {
-            registry: Arc::downgrade(&self.inner),
+            registry: Arc::downgrade(self),
             path,
-            name,
             id,
         }))
     }
@@ -192,6 +208,98 @@ impl<T: ?Sized + Send + Sync + 'static> ScopedValueView<T> {
     }
 }
 
+/// An insertion-ordered, typed anonymous registry with 1..=256 registrations
+/// across all layers. Each append has independent identity, even for equal Arcs.
+pub struct ScopedAnonymousRegistry<T: ?Sized> {
+    inner: Arc<Registry<(), T>>,
+}
+impl<T: ?Sized> Clone for ScopedAnonymousRegistry<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+impl<T: ?Sized + Send + Sync + 'static> ScopedAnonymousRegistry<T> {
+    pub(super) fn try_new(runtime: &ScopedRuntime, capacity: usize) -> Result<Self> {
+        Ok(Self {
+            inner: Registry::try_new(runtime, capacity)?,
+        })
+    }
+    /// A view retains the registry and routing identity, not its lifetime owner.
+    pub fn view(&self, owner: &RuntimeScope) -> Result<ScopedAnonymousView<T>> {
+        self.inner.check_owner(owner)?;
+        Ok(ScopedAnonymousView {
+            registry: self.clone(),
+            path: ScopePath::try_new(owner.layer().path().to_vec())?,
+        })
+    }
+    pub(super) fn insert(
+        &self,
+        owner: &RuntimeScope,
+        value: Arc<T>,
+    ) -> Result<Box<dyn ValueRemoval>> {
+        self.inner.insert(owner, (), value, false)
+    }
+}
+
+/// A stable retained observation of anonymous values and their common
+/// MCP/skills/routing epoch. Removal does not wait for externally retained Arcs.
+pub struct ScopedAnonymousSnapshot<T: ?Sized> {
+    revision: u64,
+    values: Vec<Arc<T>>,
+}
+impl<T: ?Sized> ScopedAnonymousSnapshot<T> {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+    pub fn values(&self) -> impl ExactSizeIterator<Item = &Arc<T>> {
+        self.values.iter()
+    }
+}
+
+pub struct ScopedAnonymousView<T: ?Sized> {
+    registry: ScopedAnonymousRegistry<T>,
+    path: ScopePath,
+}
+impl<T: ?Sized> Clone for ScopedAnonymousView<T> {
+    fn clone(&self) -> Self {
+        Self {
+            registry: self.registry.clone(),
+            path: self.path.clone(),
+        }
+    }
+}
+impl<T: ?Sized + Send + Sync + 'static> ScopedAnonymousView<T> {
+    /// Capture global, farthest-to-nearest ancestor, then exact contributions
+    /// in insertion order. Equal values are preserved. No layer is allocated.
+    pub fn snapshot(&self) -> Result<ScopedAnonymousSnapshot<T>> {
+        let topology = self.registry.inner.topology.read()?;
+        let layers = self
+            .registry
+            .inner
+            .layers
+            .read()
+            .map_err(|_| Error::Integrity)?;
+        let mut values = Vec::new();
+        for path in topology.chain(&self.path).into_iter().rev() {
+            if let Some(layer) = layers.get(&path) {
+                values.extend(layer.iter().map(|stored| stored.value.clone()));
+            }
+        }
+        Ok(ScopedAnonymousSnapshot {
+            revision: topology.revision(),
+            values,
+        })
+    }
+}
+
 fn check_name(name: &str) -> Result<()> {
     if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
         return Err(Error::Invalid("scoped value name".into()));
@@ -202,13 +310,12 @@ fn check_name(name: &str) -> Result<()> {
 pub(super) trait ValueRemoval: Send + Sync {
     fn dispose(&self) -> Result<bool>;
 }
-struct Removal<T: ?Sized> {
-    registry: Weak<Registry<T>>,
+struct Removal<K, T: ?Sized> {
+    registry: Weak<Registry<K, T>>,
     path: ScopePath,
-    name: String,
     id: u64,
 }
-impl<T: ?Sized + Send + Sync + 'static> ValueRemoval for Removal<T> {
+impl<K: Send + Sync + 'static, T: ?Sized + Send + Sync + 'static> ValueRemoval for Removal<K, T> {
     fn dispose(&self) -> Result<bool> {
         let Some(registry) = self.registry.upgrade() else {
             return Ok(false);
@@ -216,11 +323,10 @@ impl<T: ?Sized + Send + Sync + 'static> ValueRemoval for Removal<T> {
         let removed = {
             let mut topology = registry.topology.write()?;
             let mut layers = registry.layers.write().map_err(|_| Error::Integrity)?;
-            let Some(index) = layers.get(&self.path).and_then(|layer| {
-                layer
-                    .iter()
-                    .position(|s| s.id == self.id && s.name == self.name)
-            }) else {
+            let Some(index) = layers
+                .get(&self.path)
+                .and_then(|layer| layer.iter().position(|s| s.id == self.id))
+            else {
                 return Ok(false);
             };
             topology.advance()?;

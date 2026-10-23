@@ -15,7 +15,10 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 use tokio::sync::watch;
-pub use values::{ScopedRegistry, ScopedValueSnapshot, ScopedValueView};
+pub use values::{
+    ScopedAnonymousRegistry, ScopedAnonymousSnapshot, ScopedAnonymousView, ScopedRegistry,
+    ScopedValueSnapshot, ScopedValueView,
+};
 
 /// Shared routing and registries. Owners created here have independent lifetimes,
 /// even when they use the same identity or their routing ancestry changes.
@@ -53,6 +56,15 @@ impl ScopedRuntime {
         capacity: usize,
     ) -> Result<ScopedRegistry<T>> {
         ScopedRegistry::try_new(self, capacity)
+    }
+
+    /// Create a bounded insertion-ordered registry where equal values remain
+    /// independent registrations. Capacity includes all scopes.
+    pub fn try_anonymous_registry<T: ?Sized + Send + Sync + 'static>(
+        &self,
+        capacity: usize,
+    ) -> Result<ScopedAnonymousRegistry<T>> {
+        ScopedAnonymousRegistry::try_new(self, capacity)
     }
 
     /// Admit 1..=256 simultaneous registrations/admissions for this owner.
@@ -146,6 +158,17 @@ struct ParentLink {
 #[derive(Clone)]
 pub struct RuntimeScope(Arc<Owner>);
 impl RuntimeScope {
+    /// Append an independently owned value; equal values are not deduplicated.
+    /// Values inherit global then ancestor insertion order without shadowing.
+    pub fn append_value<T: ?Sized + Send + Sync + 'static>(
+        &self,
+        registry: &ScopedAnonymousRegistry<T>,
+        value: Arc<T>,
+    ) -> Result<ScopeRegistration> {
+        let ticket = self.0.reserve()?;
+        let registration = registry.insert(self, value)?;
+        ticket.publish(Entry::Value(registration))
+    }
     /// Retain a named value until exact disposal or owner closure. A nearest
     /// layer shadows ancestors without changing the name's insertion position.
     /// Foreign registries are rejected; views cannot change ownership or routing.
