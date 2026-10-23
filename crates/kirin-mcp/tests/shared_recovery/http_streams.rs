@@ -1,5 +1,5 @@
 //! Raw SSE replay fixture. A resumed GET never accepts a second mutation.
-use super::{Scenario, Wire, events, record, snapshot, wait_for};
+use super::{HttpScopes, Scenario, Wire, events, record, snapshot, wait_for};
 use axum::{
     body::{Body, Bytes},
     extract::State,
@@ -243,8 +243,10 @@ pub(super) async fn check_stream(
     scenario: &Scenario,
     directory: &Path,
     hub: Arc<McpTools>,
+    scoped: &HttpScopes,
 ) -> Option<Arc<McpTools>> {
     snapshot(&hub, 1).await;
+    scoped.check(Some(1)).await;
     match scenario.failure.as_str() {
         failure if failure.starts_with("shared_retry") => {
             for _ in 0..scenario.stream_calls() {
@@ -312,12 +314,14 @@ pub(super) async fn check_stream(
                 async move { execute(&hub, json!({}), cancel).await }
             });
             wait_for(|| events(directory).iter().any(|e| e["get"] == "stream-1-0")).await;
+            scoped.check(Some(1)).await;
             if scenario.failure.ends_with("cancel") {
                 cancel.cancel();
             } else {
                 // Rust close consumes the hub; first abandon its borrowed request.
                 pending.abort();
                 assert!(pending.await.unwrap_err().is_cancelled());
+                scoped.close().await;
                 Arc::try_unwrap(hub)
                     .unwrap_or_else(|_| panic!("request retained hub"))
                     .close()
@@ -364,6 +368,7 @@ pub(super) async fn check_stream(
     }
     if !scenario.failure.ends_with("dispose") {
         snapshot(&hub, 1).await;
+        scoped.check(Some(1)).await;
         let read = hub
             .execute(
                 &ToolCall::try_call("read", "server__read", json!({})).unwrap(),

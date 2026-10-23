@@ -1,5 +1,5 @@
 //! Standalone notification streams use the same raw server for both clients.
-use super::{Scenario, Wire, events, record, snapshot, wait_for};
+use super::{HttpScopes, Scenario, Wire, events, record, snapshot, wait_for};
 use axum::{
     body::{Body, Bytes},
     http::{HeaderMap, StatusCode},
@@ -50,9 +50,15 @@ pub(super) async fn resume(wire: Wire, headers: HeaderMap) -> Response {
     ([("content-type", "text/event-stream")], body).into_response()
 }
 
-pub(super) async fn check(scenario: &Scenario, directory: &Path, hub: &McpTools) {
+pub(super) async fn check(
+    scenario: &Scenario,
+    directory: &Path,
+    hub: &McpTools,
+    scoped: &HttpScopes,
+) {
     wait_for(|| hub.instructions().unwrap().contains("guidance-1")).await;
     snapshot(hub, 1).await;
+    scoped.check(Some(1)).await;
     std::fs::write(directory.join("release-notifications"), b"").unwrap();
     wait_for(|| {
         events(directory)
@@ -75,6 +81,7 @@ pub(super) async fn check(scenario: &Scenario, directory: &Path, hub: &McpTools)
     // Exhaustion/405 must stop this stream without retiring the live session.
     tokio::time::sleep(Duration::from_millis(100)).await;
     snapshot(hub, 1).await;
+    scoped.check(Some(1)).await;
     let value = hub
         .execute(
             &ToolCall::try_call("after-notification", "server__read", json!({})).unwrap(),

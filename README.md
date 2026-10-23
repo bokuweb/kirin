@@ -1902,6 +1902,17 @@ multibyte text at 32,768 and 32,769 bytes. Trimming precedes the byte limit, inc
 large entirely blank bodies. Rejected bodies publish no tools and perform no
 tool discovery; disposal releases the process lease and scoped body.
 
+All 140 shared HTTP histories also observe the live connection through a registered
+scope and its descendant, with empty global and sibling scopes. Held discovery
+keeps the configured server name and three resource tools visible while the body
+is absent; publication exposes exactly the current generation's guidance.
+Request errors, resumed streams and notification-stream exhaustion retain the
+live body; registry disposal removes names, bodies and tools. The reference uses
+actual asynchronous `SystemPrompt` assembly for the child and descendant, including
+snapshots while a resumed request is pending before cancellation or disposal.
+These observations use controlled transport barriers, not a concurrent ancestry
+mutation model or full aggregate prompt comparison.
+
 ```sh
 cargo test --locked -p kirin-mcp --test shared_recovery
 cargo test --locked -p kirin-mcp --test shared_recovery -- --http-negotiation-only
@@ -1915,8 +1926,8 @@ paths in `scripts/fixtures/deepseek_mcp_resource_runtime_sources.json` from the
 pinned DeepSeek commit into `/path/to/upstream`, preserving directories. The
 script checks every source/data hash before execution. Its registry/logger and transport
 factory are fixture boundaries; the factory creates real SDK stdio and HTTP transports
-without replacing any SDK methods. The stdio histories execute real Cordis scoped
-prompt assembly; client plugin/config admission, credential scrubbing and
+without replacing any SDK methods. Both stdio and HTTP histories execute real
+Cordis scoped prompt assembly; client plugin/config admission, credential scrubbing and
 attachments remain outside these cases. SDK-owned `_meta`, public
 name spelling and canonical result wrapping retain their
 existing adapter differences. Kirin now defaults to auto like the supervisor;

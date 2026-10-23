@@ -128,6 +128,8 @@ async function scopedPrompt(handle) {
   const { registerServerContext } = scopedRuntime.serverContext.namespace;
   const ctx = new Context();
   const key = {};
+  const nestedKey = {};
+  const siblingKey = {};
   try {
     await ctx.plugin(scopedRuntime.prompt.namespace.default);
     await ctx.plugin(tools.default);
@@ -135,24 +137,41 @@ async function scopedPrompt(handle) {
     let scope;
     await ctx.plugin({ inject: ['tools', 'mcpResources'], apply(inner) {
       scope = createScope(inner, key);
+      createScope(scope.ctx, nestedKey, { parent: key });
+      createScope(inner, siblingKey);
     } });
-    await scope.ctx.plugin({ apply(inner) { registerServerContext(inner, 'server', handle); } });
+    const registration = scope.ctx.plugin({ apply(inner) { registerServerContext(inner, 'server', handle); } });
+    await registration;
+    async function isolated(scope) {
+      const assembly = await ctx.systemPrompt.assemble({ scope });
+      assert.deepEqual(assembly.tools, [], 'a connection must not expose resource tools outside its scope');
+      assert.equal(assembly.sections.filter(section =>
+        (section.name === 'mcp-resource-servers' || section.name.startsWith('mcp:')) && section.text !== '').length, 0,
+      'a connection must not expose server names or guidance outside its scope');
+    }
     return {
       async snapshot(generation, body = generation === undefined ? '' : `### MCP server: server\n\nguidance-${generation}`) {
-        const assembly = await ctx.systemPrompt.assemble({ scope: key });
-        assert.deepEqual(assembly.tools.map(tool => tool.name).sort(),
-          ['list_mcp_resource_templates', 'list_mcp_resources', 'read_mcp_resource']);
-        const names = assembly.sections.filter(section => section.name === 'mcp-resource-servers' && section.text !== '');
-        assert.equal(names.length, 1, 'connection outage must retain resource registration');
-        const marker = 'as the server argument: ';
-        assert.ok(names[0].text.includes(marker));
-        assert.deepEqual(JSON.parse(names[0].text.slice(names[0].text.indexOf(marker) + marker.length, -1)), ['server']);
-        const bodies = assembly.sections.filter(section => section.name.startsWith('mcp:') && section.text !== '');
-        assert.deepEqual(bodies.map(section => [section.name, section.text]), body === '' ? [] :
-          [['mcp:server', body]],
-          'scoped prompt must consume the current successful connection snapshot');
-        assert.equal((await ctx.systemPrompt.assemble({})).sections.filter(section => section.name.startsWith('mcp:') && section.text !== '').length, 0,
-          'child connection instructions must not escape to the global scope');
+        // Assemble the registered scope and its descendant alongside unrelated
+        // scopes through the real asynchronous SystemPrompt service.
+        await Promise.all([key, nestedKey].map(async scope => {
+          const assembly = await ctx.systemPrompt.assemble({ scope });
+          assert.deepEqual(assembly.tools.map(tool => tool.name).sort(),
+            ['list_mcp_resource_templates', 'list_mcp_resources', 'read_mcp_resource']);
+          const names = assembly.sections.filter(section => section.name === 'mcp-resource-servers' && section.text !== '');
+          assert.equal(names.length, 1, 'connection outage must retain resource registration');
+          const marker = 'as the server argument: ';
+          assert.ok(names[0].text.includes(marker));
+          assert.deepEqual(JSON.parse(names[0].text.slice(names[0].text.indexOf(marker) + marker.length, -1)), ['server']);
+          const bodies = assembly.sections.filter(section => section.name.startsWith('mcp:') && section.text !== '');
+          assert.deepEqual(bodies.map(section => [section.name, section.text]), body === '' ? [] :
+            [['mcp:server', body]],
+            'scoped prompt must consume the current successful connection snapshot');
+        }));
+        await Promise.all([undefined, siblingKey].map(isolated));
+      },
+      async retire() {
+        await registration.dispose();
+        await Promise.all([key, nestedKey, undefined, siblingKey].map(isolated));
       },
       dispose: () => ctx.fiber.dispose(),
     };
@@ -332,6 +351,7 @@ for (const scenario of httpScenarios) {
       const registered = new Map();
       const logs = [];
       let handle;
+      let prompt;
       try {
         let url;
         await waitFor(async () => {
@@ -350,6 +370,7 @@ for (const scenario of httpScenarios) {
           serverName: 'server', transport: 'http', url,
           failOnStartupError: true, toolCallTimeoutMs: 3000,
         }, resolveReconnectPolicy({ enabled: scenario.enabled, initialDelayMs: 10, maxDelayMs: 30000, maxAttempts: 2 }, 'test'));
+        prompt = await scopedPrompt(handle);
         for (let generation = 1; generation <= scenario.expected_initializations; generation++) {
           await waitFor(async () => {
             assert.equal(child.exitCode, null, stderr);
@@ -358,6 +379,7 @@ for (const scenario of httpScenarios) {
             logs: logs.slice(-6), events: (await events(directory)).slice(-8) }));
           assert.equal(registered.size, 0, 'failed/incomplete startup catalog must not publish');
           assert.equal(handle.instructions(), '');
+          await prompt.snapshot();
           if (scenario.outcome === 'disposed' && generation > 1) break;
           await writeFile(join(directory, `release-${generation}`), '');
           if (generation === 1) {
@@ -369,6 +391,7 @@ for (const scenario of httpScenarios) {
         if (scenario.outcome === 'stream') {
           await waitFor(() => handle.instructions().includes('guidance-1'));
           snapshot(registered, handle, 1);
+          await prompt.snapshot(1);
           const execute = (args = {}, signal = new AbortController().signal) => registered.get('mcp__server__write').execute(args, { signal });
           if (scenario.failure.startsWith('shared_retry')) {
             const cancel = new AbortController();
@@ -403,6 +426,7 @@ for (const scenario of httpScenarios) {
             const cancel = new AbortController();
             const pending = execute({}, cancel.signal).then(value => ({ value }), error => ({ error }));
             await waitFor(async () => (await events(directory)).some(e => e.get === 'stream-1-0'));
+            await prompt.snapshot(1);
             if (scenario.failure.endsWith('cancel')) cancel.abort();
             else await handle.dispose();
             assert.ok((await pending).error);
@@ -418,11 +442,13 @@ for (const scenario of httpScenarios) {
           }
           if (!scenario.failure.endsWith('dispose')) {
             snapshot(registered, handle, 1);
+            await prompt.snapshot(1);
             assert.deepEqual(await registered.get('mcp__server__read').execute({}, { signal: new AbortController().signal }), { content: [], structuredContent: { generation: 1 } });
           }
         } else if (scenario.outcome === 'notification') {
           await waitFor(() => handle.instructions().includes('guidance-1'));
           snapshot(registered, handle, 1);
+          await prompt.snapshot(1);
           await writeFile(join(directory, 'release-notifications'), '');
           await waitFor(async () => (await events(directory)).filter(e => Object.hasOwn(e, 'notification_get')).length >= scenario.get_tokens.length);
           if (['cursor_reset', 'retry_reset'].includes(scenario.failure)) {
@@ -430,16 +456,19 @@ for (const scenario of httpScenarios) {
           }
           await delay(100);
           snapshot(registered, handle, 1);
+          await prompt.snapshot(1);
           assert.deepEqual(await registered.get('mcp__server__read').execute({}, { signal: new AbortController().signal }), { content: [], structuredContent: { generation: 1 } });
           assert.deepEqual((await events(directory)).filter(e => Object.hasOwn(e, 'notification_get')).map(e => e.notification_get), scenario.get_tokens);
         } else if (['recovered', 'request_failed'].includes(scenario.outcome)) {
           const generation = scenario.expected_initializations;
           await waitFor(() => handle.instructions().includes(`guidance-${generation}`));
           snapshot(registered, handle, generation);
+          await prompt.snapshot(generation);
           if (scenario.outcome === 'request_failed') {
             await assert.rejects(registered.get('mcp__server__write').execute({}, { signal: new AbortController().signal }));
             await delay(100);
             snapshot(registered, handle, generation);
+            await prompt.snapshot(generation);
           }
           assert.deepEqual(await registered.get('mcp__server__read').execute({}, { signal: new AbortController().signal }), {
             content: [], structuredContent: { generation },
@@ -449,6 +478,7 @@ for (const scenario of httpScenarios) {
           await delay(100);
           assert.equal(registered.size, 0);
           assert.equal(handle.instructions(), '');
+          await prompt.snapshot();
         }
         await handle.dispose();
         if (scenario.outcome === 'stream' && ['cancel', 'dispose'].includes(scenario.failure)) {
@@ -456,6 +486,8 @@ for (const scenario of httpScenarios) {
         }
         assert.equal(registered.size, 0);
         assert.equal(handle.instructions(), '');
+        await prompt.snapshot();
+        await prompt.retire();
         const before = await events(directory);
         await delay(scenario.failure.startsWith('retry_') ? 1100 : 100);
         assert.deepEqual(await events(directory), before, 'closed HTTP supervisor must remain quiescent');
@@ -494,14 +526,17 @@ for (const scenario of httpScenarios) {
         if (scenario.outcome === 'request_failed') assert.equal(before.filter(e => e.event === 'mutation-accepted').length, 1);
         assert.deepEqual(trace, expectedTrace);
       } finally {
-        try { if (handle) await handle.dispose(); }
+        try {
+          if (handle) await handle.dispose();
+          if (prompt) await prompt.dispose();
+        }
         finally { child.kill('SIGKILL'); await exited; await rm(directory, { recursive: true, force: true }); }
       }
       console.log(`Pinned DeepSeek supervisor/SDK HTTP recovery: ${scenario.name}/${modern ? 'modern' : 'legacy'}/${sse ? 'sse' : 'json'} passed`);
     }
   }
 }
-console.log(`Pinned DeepSeek supervisor/SDK HTTP recovery: ${httpScenarios.reduce((count, scenario) => count + (scenario.outcome === 'notification' ? 2 : 4), 0)} shared histories passed`);
+console.log(`Pinned DeepSeek supervisor/SDK HTTP recovery: ${httpScenarios.reduce((count, scenario) => count + (scenario.outcome === 'notification' ? 2 : 4), 0)} shared histories passed with scoped prompt assembly`);
 
 const negotiationCases = JSON.parse(await readFile(new URL('../crates/kirin-mcp/tests/fixtures/stdio_negotiation.json', import.meta.url), 'utf8'));
 for (const mode of negotiationCases) {

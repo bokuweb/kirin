@@ -26,6 +26,9 @@ mod streams;
 use streams::{check_stream, check_stream_trace, resume, stream_call};
 #[path = "http_notifications.rs"]
 mod notifications;
+#[path = "http_scopes.rs"]
+mod scopes;
+use scopes::HttpScopes;
 
 #[derive(Clone, Deserialize)]
 struct Scenario {
@@ -327,6 +330,7 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
     )]))
     .unwrap();
     let hub = Arc::new(McpTools::connect_configuration(config).await.unwrap());
+    let scoped = HttpScopes::try_new(hub.clone()).unwrap();
     for generation in 1..=scenario.expected_initializations {
         wait_for(|| {
             events(directory.path())
@@ -336,6 +340,7 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
         .await;
         assert!(hub.catalog().await.unwrap().is_empty());
         assert_eq!(hub.instructions().unwrap(), "");
+        scoped.check(None).await;
         if scenario.outcome == "disposed" && generation > 1 {
             break;
         }
@@ -343,9 +348,9 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
     }
     let hub = if scenario.outcome == "stream" {
         wait_for(|| hub.instructions().unwrap().contains("guidance-1")).await;
-        check_stream(scenario, directory.path(), hub).await
+        check_stream(scenario, directory.path(), hub, &scoped).await
     } else if scenario.outcome == "notification" {
-        notifications::check(scenario, directory.path(), &hub).await;
+        notifications::check(scenario, directory.path(), &hub, &scoped).await;
         Some(hub)
     } else if matches!(scenario.outcome.as_str(), "recovered" | "request_failed") {
         let generation = scenario.expected_initializations;
@@ -356,6 +361,7 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
         })
         .await;
         snapshot(&hub, generation).await;
+        scoped.check(Some(generation)).await;
         if scenario.outcome == "request_failed" {
             assert!(
                 hub.execute(
@@ -367,6 +373,7 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
             snapshot(&hub, generation).await;
+            scoped.check(Some(generation)).await;
         }
         let value = hub
             .execute(
@@ -382,9 +389,11 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
             tokio::time::sleep(Duration::from_millis(100)).await;
             assert!(hub.catalog().await.unwrap().is_empty());
             assert_eq!(hub.instructions().unwrap(), "");
+            scoped.check(None).await;
         }
         Some(hub)
     };
+    scoped.close().await;
     if let Some(hub) = hub {
         Arc::try_unwrap(hub)
             .unwrap_or_else(|_| panic!("request retained hub"))
