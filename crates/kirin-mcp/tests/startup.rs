@@ -193,6 +193,42 @@ async fn optional_initial_failure_recovers_without_reloading() {
     tools.close().unwrap();
 }
 #[tokio::test]
+async fn scoped_guidance_survives_optional_and_background_startup() {
+    use kirin_mcp::{McpResourceProvider, McpResourceScope, ScopedMcpResources};
+    for mode in [McpStartup::Optional, McpStartup::Background] {
+        let f = Fixture::start().await;
+        f.remote.broken.store(true, Ordering::SeqCst);
+        if mode == McpStartup::Background {
+            f.remote.held.store(true, Ordering::SeqCst);
+        }
+        let tools = Arc::new(
+            ReloadableMcpTools::connect(f.config(mode, true, 10), token())
+                .await
+                .unwrap(),
+        );
+        let registry = ScopedMcpResources::try_new(1).unwrap();
+        let scope = McpResourceScope::try_new(vec![]).unwrap();
+        let view = registry.view(scope.clone()).unwrap();
+        let _registration = registry.register(scope, "server", tools.clone()).unwrap();
+        assert_eq!(
+            view.instructions().unwrap().trim(),
+            "MCP resource servers: [\"server\"]. Use list_mcp_resources, list_mcp_resource_templates or read_mcp_resource with an explicit server argument."
+        );
+        assert!(matches!(
+            tools.server_instructions("missing"),
+            Err(Error::Invalid(_))
+        ));
+        f.remote.broken.store(false, Ordering::SeqCst);
+        f.remote.held.store(false, Ordering::SeqCst);
+        f.remote.release.notify_one();
+        visible(tools.as_ref()).await;
+        assert!(view.instructions().unwrap().contains("startup guidance"));
+        registry.close().unwrap();
+        assert!(view.instructions().unwrap().is_empty());
+        tools.shutdown().await.unwrap();
+    }
+}
+#[tokio::test]
 async fn background_discovery_does_not_block_other_servers() {
     let slow = Fixture::start().await;
     let healthy = Fixture::start().await;
@@ -431,7 +467,12 @@ proptest::proptest! {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             let f = Fixture::start().await;
             f.remote.broken.store(true, Ordering::SeqCst);
-            let tools = ReloadableMcpTools::connect(McpConfiguration::try_new(vec![], BTreeMap::new()).unwrap(), token()).await.unwrap();
+            use kirin_mcp::{McpResourceScope, ScopedMcpResources};
+            let tools = Arc::new(ReloadableMcpTools::connect(McpConfiguration::try_new(vec![], BTreeMap::new()).unwrap(), token()).await.unwrap());
+            let registry = ScopedMcpResources::try_new(1).unwrap();
+            let scope = McpResourceScope::try_new(vec![]).unwrap();
+            let view = registry.view(scope.clone()).unwrap();
+            let _registration = registry.register(scope, "server", tools.clone()).unwrap();
             let mut model = Model::default();
             for (step, command) in history.iter().enumerate() {
                 let expected = model.next(command);
@@ -450,7 +491,16 @@ proptest::proptest! {
                 };
                 assert_eq!(result.is_ok(), expected == Outcome::Success, "step {step}: {command:?}, {model:?}: {result:?}");
                 until(|| f.remote.attempts.load(Ordering::SeqCst) >= model.attempts).await;
-                if model.visible { visible(&tools).await; }
+                if model.visible { visible(tools.as_ref()).await; }
+                let scoped_guidance = view.instructions();
+                if model.mode.is_none() {
+                    assert!(matches!(scoped_guidance, Err(Error::Invalid(_))), "step {step}: {command:?}, {model:?}");
+                } else {
+                    let text = scoped_guidance.unwrap();
+                    let body: Vec<_> = text.lines().skip(1).collect();
+                    let expected = if model.visible { vec!["MCP server server:", "startup guidance"] } else { vec![] };
+                    assert_eq!(body, expected, "step {step}: {command:?}, {model:?}");
+                }
                 assert_eq!(tools.catalog().await.unwrap().len(), if model.visible { 4 } else { 0 }, "step {step}: {command:?}, {model:?}");
                 assert_eq!(!tools.instructions().unwrap().is_empty(), model.visible, "step {step}: {command:?}, {model:?}");
                 assert_eq!(tools.revision().unwrap(), model.revision, "step {step}: {command:?}, {model:?}");
@@ -462,6 +512,8 @@ proptest::proptest! {
                 }
                 assert_eq!(f.remote.attempts.load(Ordering::SeqCst), model.attempts);
             }
+            registry.close().unwrap();
+            assert!(view.instructions().unwrap().is_empty());
             tools.close().unwrap();
         });
     }

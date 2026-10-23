@@ -1820,7 +1820,12 @@ and arguments, subsequent generation values, withdrawal/retention and quiescence
 after disposal. One socket held for each child's lifetime detects overlapping
 children, including the SDK's automatic legacy and modern negotiation probes.
 Modern cases use Kirin's `auto` mode, assert self-contained request metadata and
-reject any attempt to send `initialize`.
+reject any attempt to send `initialize`. Scoped Rust views also check the current
+server body throughout these histories. The reference connects the real handle
+through `registerServerContext`, Cordis, the resource service and `SystemPrompt`,
+checking body updates/withdrawal, retained resource registration and child/global
+isolation. Pending optional/background startup also returns an empty scoped body;
+unknown or configuration-removed namespaces remain errors.
 
 Another 24 shared HTTP startup recovery histories run six cases over legacy and
 modern negotiation with JSON and SSE responses. Initial catalog requests fail
@@ -1891,12 +1896,14 @@ node --experimental-vm-modules scripts/check_mcp_recovery_reference.mjs /path/to
 ```
 
 Use the executable printed by Cargo, TypeScript 6.0.3 and the SDK installation
-above. Download the five source paths listed in the script from the pinned
-DeepSeek commit into `/path/to/upstream`, preserving directories; the script
-checks every source hash before execution. Its registry/logger and transport
+above. Download the five source paths listed in the script plus the source/data
+paths in `scripts/fixtures/deepseek_mcp_resource_runtime_sources.json` from the
+pinned DeepSeek commit into `/path/to/upstream`, preserving directories. The
+script checks every source/data hash before execution. Its registry/logger and transport
 factory are fixture boundaries; the factory creates real SDK stdio and HTTP transports
-without replacing any SDK methods. Cordis/plugin/config admission, credential
-scrubbing and attachments are outside these cases. SDK-owned `_meta`, public
+without replacing any SDK methods. The stdio histories execute real Cordis scoped
+prompt assembly; client plugin/config admission, credential scrubbing and
+attachments remain outside these cases. SDK-owned `_meta`, public
 name spelling, guidance attribution and canonical result wrapping retain their
 existing adapter differences. Kirin now defaults to auto like the supervisor;
 the nine shared stdio negotiation cases use an omitted mode. A native HTTP

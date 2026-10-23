@@ -99,13 +99,19 @@ pub trait McpResourceProvider: Send + Sync {
 impl McpResourceProvider for McpTools {
     fn server_instructions(&self, server: &str) -> Result<McpServerInstructions> {
         validate_namespace(server)?;
-        let state = self.catalog.state.read().map_err(|_| Error::Integrity)?;
-        let published = state
+        let configured = self
             .servers
-            .values()
-            .find(|entry| entry.name == server)
-            .ok_or_else(|| Error::Invalid("MCP resource server unavailable".into()))?;
-        McpServerInstructions::try_new(published.instructions.clone())
+            .get(server)
+            .ok_or_else(|| Error::Invalid("unknown MCP resource server".into()))?;
+        let state = self.catalog.state.read().map_err(|_| Error::Integrity)?;
+        // Pending startup and exhausted recovery withdraw the published body,
+        // while the configured resource provider remains registered. Unknown
+        // namespaces (including ones removed by a reload) still fail closed.
+        let text = state
+            .servers
+            .get(&configured.connection)
+            .map_or("", |published| published.instructions.as_str());
+        McpServerInstructions::try_new(text)
     }
     async fn request(
         &self,

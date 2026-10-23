@@ -6,8 +6,10 @@
  *   UPSTREAM_ROOT TYPESCRIPT_COMPILER SDK_PROJECT RUST_SHARED_RECOVERY_BINARY
  *
  * Source commit: 687f282e8625c6b8d11ff58211a90524be2e4317. Download the five
- * paths/hashes below into UPSTREAM_ROOT. This exercises startConnection, not
- * Cordis/plugin/config admission or the credential-scrubbing transport factory.
+ * paths/hashes below and fixtures/deepseek_mcp_resource_runtime_sources.json
+ * into UPSTREAM_ROOT. Stdio histories also execute actual Cordis scoped resource
+ * registration and SystemPrompt assembly. Config admission and the credential-
+ * scrubbing transport factory remain outside this comparison.
  * The transport factory seam constructs real SDK transports without modifying
  * any SDK methods. The registry/logger are observation fixtures. Unused schema
  * rendering and attachment admission fail closed. No simulated supervisor.
@@ -23,6 +25,7 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
+import { loadMcpResourceRuntime } from './pinned_mcp_resource_runtime.mjs';
 
 assert.equal(process.argv.length, 6, 'Pass upstream root, TypeScript compiler, SDK project and fixture binary');
 const [root, compiler, sdkRoot, fixture] = process.argv.slice(2).map(path => resolve(path));
@@ -117,12 +120,54 @@ function snapshot(registered, handle, generation) {
   ]);
   assert.equal(handle.instructions(), `### MCP server: server\n\nguidance-${generation}`);
 }
+const scopedRuntime = await loadMcpResourceRuntime(root, ts);
+async function scopedPrompt(handle) {
+  const { Context } = scopedRuntime.namespace('@deepseek-ai/cordis');
+  const { createScope } = scopedRuntime.namespace('@deepseek-ai/dsh-scope');
+  const tools = scopedRuntime.namespace('@deepseek-ai/dsh-tools');
+  const { registerServerContext } = scopedRuntime.serverContext.namespace;
+  const ctx = new Context();
+  const key = {};
+  try {
+    await ctx.plugin(scopedRuntime.prompt.namespace.default);
+    await ctx.plugin(tools.default);
+    await ctx.plugin(scopedRuntime.resource.namespace.default);
+    let scope;
+    await ctx.plugin({ inject: ['tools', 'mcpResources'], apply(inner) {
+      scope = createScope(inner, key);
+    } });
+    await scope.ctx.plugin({ apply(inner) { registerServerContext(inner, 'server', handle); } });
+    return {
+      async snapshot(generation) {
+        const assembly = await ctx.systemPrompt.assemble({ scope: key });
+        assert.deepEqual(assembly.tools.map(tool => tool.name).sort(),
+          ['list_mcp_resource_templates', 'list_mcp_resources', 'read_mcp_resource']);
+        const names = assembly.sections.filter(section => section.name === 'mcp-resource-servers' && section.text !== '');
+        assert.equal(names.length, 1, 'connection outage must retain resource registration');
+        const marker = 'as the server argument: ';
+        assert.ok(names[0].text.includes(marker));
+        assert.deepEqual(JSON.parse(names[0].text.slice(names[0].text.indexOf(marker) + marker.length, -1)), ['server']);
+        const bodies = assembly.sections.filter(section => section.name.startsWith('mcp:') && section.text !== '');
+        assert.deepEqual(bodies.map(section => [section.name, section.text]), generation === undefined ? [] :
+          [['mcp:server', `### MCP server: server\n\nguidance-${generation}`]],
+          'scoped prompt must consume the current successful connection snapshot');
+        assert.equal((await ctx.systemPrompt.assemble({})).sections.filter(section => section.name.startsWith('mcp:') && section.text !== '').length, 0,
+          'child connection instructions must not escape to the global scope');
+      },
+      dispose: () => ctx.fiber.dispose(),
+    };
+  } catch (error) {
+    await ctx.fiber.dispose();
+    throw error;
+  }
+}
 for (const scenario of scenarios) {
   const directory = await mkdtemp(join(tmpdir(), 'kirin-reference-recovery-'));
   const socket = await address();
   const registered = new Map();
   const logs = [];
   let handle;
+  let prompt;
   try {
     handle = startConnection({
       tools: { register(tool) {
@@ -137,13 +182,16 @@ for (const scenario of scenarios) {
       failOnStartupError: true, toolCallTimeoutMs: 3000,
     }, resolveReconnectPolicy({ enabled: scenario.enabled, initialDelayMs: 10, maxDelayMs: 30000, maxAttempts: 2 }, 'test'));
     assert.deepEqual(await handle.ready, {});
+    prompt = await scopedPrompt(handle);
     snapshot(registered, handle, 1);
+    await prompt.snapshot(1);
     const execution = () => ({ signal: new AbortController().signal });
     await assert.rejects(registered.get('mcp__server__write').execute({}, execution()), 'accepted call without a reply must fail');
     if (scenario.enabled) {
       for (let generation = 2; generation <= scenario.expected_initializations; generation++) {
         await waitFor(async () => (await events(directory)).some(event => event.event === 'catalog-held' && event.generation === generation));
         snapshot(registered, handle, 1);
+        await prompt.snapshot(1);
         if (scenario.outcome === 'disposed') break;
         await writeFile(join(directory, `release-${generation}`), '');
       }
@@ -153,6 +201,7 @@ for (const scenario of scenarios) {
         const generation = scenario.expected_initializations;
         await waitFor(() => handle.instructions().includes(`guidance-${generation}`));
         snapshot(registered, handle, generation);
+        await prompt.snapshot(generation);
         assert.deepEqual(await registered.get('mcp__server__read').execute({}, execution()), {
           content: [], structuredContent: { generation },
         });
@@ -163,11 +212,13 @@ for (const scenario of scenarios) {
         await delay(100);
         assert.equal(registered.size, 0);
         assert.equal(handle.instructions(), '');
+        await prompt.snapshot();
         assert.ok(logs.some(log => log.level === 'error' && log.message.includes('giving up after 2')));
         break;
       case 'retained':
         await delay(100);
         snapshot(registered, handle, 1);
+        await prompt.snapshot(1);
         await assert.rejects(registered.get('mcp__server__read').execute({}, execution()));
         break;
       case 'disposed': break;
@@ -176,6 +227,7 @@ for (const scenario of scenarios) {
     await handle.dispose();
     assert.equal(registered.size, 0);
     assert.equal(handle.instructions(), '');
+    await prompt.snapshot();
     const before = await events(directory);
     await delay(100);
     assert.deepEqual(await events(directory), before, 'closed supervisor must remain quiescent');
@@ -206,11 +258,12 @@ for (const scenario of scenarios) {
 
   } finally {
     if (handle) await handle.dispose();
+    if (prompt) await prompt.dispose();
     await rm(directory, { recursive: true, force: true });
   }
   console.log(`Pinned DeepSeek supervisor/SDK recovery: ${scenario.name} passed`);
 }
-console.log(`Pinned DeepSeek supervisor/SDK recovery: ${scenarios.length} shared histories passed`);
+console.log(`Pinned DeepSeek supervisor/SDK recovery: ${scenarios.length} shared histories passed with scoped prompt assembly (${Object.keys(scopedRuntime.manifest.sha256).length} actual resource/prompt source modules)`);
 
 const httpScenarios = (await Promise.all(['http_recovery.json', 'http_calls.json', 'http_streams.json', 'http_notifications.json'].map(async name => JSON.parse(await readFile(new URL(`../crates/kirin-mcp/tests/fixtures/${name}`, import.meta.url), 'utf8'))))).flat();
 const streamCalls = scenario => scenario.failure === 'shared_retry_update' ? 3 :

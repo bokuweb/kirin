@@ -1,7 +1,10 @@
 //! Raw stdio recovery histories shared with the actual upstream supervisor/SDK.
 //! File barriers hold replacement discovery so publication is observed explicitly.
 use kirin_core::{ToolCall, ToolPolicy, Toolbox, Verification, VerificationData};
-use kirin_mcp::{Connection, McpConfiguration, McpProtocol, McpTools, ReconnectPolicy};
+use kirin_mcp::{
+    Connection, McpConfiguration, McpProtocol, McpResourceScope, McpTools, ReconnectPolicy,
+    ScopedMcpResourceView, ScopedMcpResources,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -9,6 +12,7 @@ use std::{
     io::Write,
     net::TcpListener,
     path::Path,
+    sync::Arc,
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
@@ -207,6 +211,18 @@ async fn snapshot(hub: &McpTools, generation: usize) {
         )
     );
 }
+fn scoped_snapshot(view: &ScopedMcpResourceView, generation: Option<usize>) {
+    let body = generation
+        .map(|generation| format!("MCP server server:\nguidance-{generation}"))
+        .unwrap_or_default();
+    assert_eq!(
+        view.instructions().unwrap().trim(),
+        format!(
+            "MCP resource servers: [\"server\"]. Use list_mcp_resources, list_mcp_resource_templates or read_mcp_resource with an explicit server argument.\n{body}"
+        ).trim(),
+        "a configured server retains its resource registration when its body is withdrawn"
+    );
+}
 async fn check(scenario: &Scenario) {
     let directory = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -254,8 +270,13 @@ async fn check(scenario: &Scenario) {
         },
     )]))
     .unwrap();
-    let hub = McpTools::connect_configuration(config).await.unwrap();
+    let hub = Arc::new(McpTools::connect_configuration(config).await.unwrap());
+    let registry = ScopedMcpResources::try_new(1).unwrap();
+    let scope = McpResourceScope::try_new(vec![]).unwrap();
+    let view = registry.view(scope.clone()).unwrap();
+    let _registration = registry.register(scope, "server", hub.clone()).unwrap();
     snapshot(&hub, 1).await;
+    scoped_snapshot(&view, Some(1));
     let failed = hub
         .execute(
             &ToolCall::try_call("uncertain", "server__write", json!({})).unwrap(),
@@ -272,6 +293,7 @@ async fn check(scenario: &Scenario) {
             })
             .await;
             snapshot(&hub, 1).await;
+            scoped_snapshot(&view, Some(1));
             if scenario.outcome == "disposed" {
                 break;
             }
@@ -288,6 +310,7 @@ async fn check(scenario: &Scenario) {
             })
             .await;
             snapshot(&hub, generation).await;
+            scoped_snapshot(&view, Some(generation));
             let result = hub
                 .execute(
                     &ToolCall::try_call("fresh", "server__read", json!({})).unwrap(),
@@ -308,10 +331,12 @@ async fn check(scenario: &Scenario) {
             tokio::time::sleep(Duration::from_millis(100)).await;
             assert!(hub.catalog().await.unwrap().is_empty());
             assert_eq!(hub.instructions().unwrap(), "");
+            scoped_snapshot(&view, None);
         }
         "retained" => {
             tokio::time::sleep(Duration::from_millis(100)).await;
             snapshot(&hub, 1).await;
+            scoped_snapshot(&view, Some(1));
             assert!(
                 hub.execute(
                     &ToolCall::try_call("stale", "server__read", json!({})).unwrap(),
@@ -324,6 +349,9 @@ async fn check(scenario: &Scenario) {
         "disposed" => {}
         outcome => panic!("unknown outcome: {outcome}"),
     }
+    registry.close().unwrap();
+    assert!(view.instructions().unwrap().is_empty());
+    let hub = Arc::try_unwrap(hub).ok().unwrap();
     tokio::time::timeout(Duration::from_secs(8), hub.close())
         .await
         .unwrap();
