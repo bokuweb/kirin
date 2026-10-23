@@ -361,7 +361,14 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
             .await;
     }
     let before = events(directory.path());
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_millis(
+        if scenario.failure.starts_with("retry_") {
+            1_100
+        } else {
+            100
+        },
+    ))
+    .await;
     assert_eq!(
         events(directory.path()),
         before,
@@ -398,7 +405,7 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
             if scenario.failure == "concurrent" {
                 expected.push("tools/call");
             }
-            if scenario.failure != "dispose" {
+            if !scenario.failure.ends_with("dispose") {
                 expected.push("tools/call");
             }
         } else if scenario.outcome == "request_failed" {

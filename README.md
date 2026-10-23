@@ -140,9 +140,12 @@ initialization/discovery deadlines; choose `background` to avoid awaiting them.
 HTTP status errors, invalid replies and unresumable response stream endings fail
 the individual request while retaining the current connection, tools and guidance.
 SSE responses with event IDs resume using GET and `Last-Event-ID`; the original
-tool POST is never replayed. A response ending before any event ID fails without
-resuming. Completed responses stop resumption. An expired HTTP session (404) still
-starts recovery without replaying the uncertain call.
+tool POST is never replayed. Resumption allows at most two consecutive GET
+failures, honors the latest server retry delay (otherwise 1 second, then 1.5
+seconds), and stops on HTTP 405. An omitted response session header retains the
+request session. A response ending before any event ID fails without resuming.
+Completed responses stop resumption. An HTTP 404 response to a POST still starts
+session recovery without replaying the uncertain call.
 Recovery does not replay tool calls. Exhausted or disabled initial recovery needs
 an explicit full reload or an effective entry change to start again.
 
@@ -1778,14 +1781,22 @@ legacy/modern and JSON/SSE. They verify unchanged tools/guidance, exactly one
 mutation, a subsequent read on the same generation, no additional handshake,
 unique request IDs and quiescence after disposal.
 
-Twenty-eight shared SSE response histories cover one or two resumptions, normal
-completion, EOF before an event ID, cancellation, disposal and concurrent calls,
-across legacy/modern and JSON/SSE catalog responses. Both runners check exact
-resume cursors, one accepted mutation per invocation, response correlation,
+Sixty-eight shared SSE response histories cover one or two resumptions, normal
+completion, EOF before an event ID, cancellation, disposal, concurrent calls,
+503/404/401 GET failures, retry exhaustion, HTTP 405, invalid GET content, session
+header fallback and RPC errors, across legacy/modern and JSON/SSE catalog responses.
+After disposal, backoff histories wait beyond the next retry deadline to verify
+that GET traffic stays stopped; successful retries check the server delay. Both
+runners check exact resume cursors, one accepted mutation per invocation, response correlation,
 retained tools/guidance and no traffic after disposal. Rust disposal abandons the
 borrowed request before consuming the hub; the reference disposes its shared
 handle with the request pending. Legacy cancellation may retain the open stream
-until disposal; both runners verify that disposal closes it.
+until disposal; both runners verify that disposal closes it. The reference can
+leave ordinary calls pending until their deadline after terminal GET failures;
+these cases check GET quiescence before cancelling the pending call. Kirin rejects
+an invalid GET content type immediately; the reference parses its body and can
+open an additional GET without a cursor. The malformed-content case compares
+cursor-bearing GETs, request failure and retained connection state.
 
 Nine additional shared stdio negotiation cases check the separate probe/session
 processes against the same supervisor and SDK. They cover modern discovery,
@@ -1814,8 +1825,9 @@ Kirin defaults to legacy while the supervisor selects auto; Kirin bounds stdio
 discovery at 15 seconds while the reference SDK defaults to 60 seconds.
 Established HTTP request rejection now has shared coverage. Session expiry remains
 an intentional difference: Kirin recovers from HTTP 404 without replaying the call,
-while the pinned supervisor does not reconnect on a POST error alone. SSE GET
-rejection/retry and notification/disconnect interleavings remain open comparisons.
+while the pinned supervisor does not reconnect on a POST error alone. Further
+resumed-stream control/error interleavings and standalone notification reconnect
+and disconnect behavior remain open comparisons.
 
 MCP configuration PBT generates 96 histories per update mode (full and
 differential), each with 1–31 replacements, failed preparations, cancellations,

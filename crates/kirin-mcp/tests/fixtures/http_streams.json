@@ -73,5 +73,117 @@
       0,
       0
     ]
+  },
+  {
+    "name": "sse_get_503_once",
+    "failure": "get_503_once",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0,
+      0
+    ]
+  },
+  {
+    "name": "sse_get_503_exhausted",
+    "failure": "get_503_exhausted",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0,
+      0
+    ]
+  },
+  {
+    "name": "sse_get_405",
+    "failure": "get_405",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_get_404_once",
+    "failure": "get_404_once",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0,
+      0
+    ]
+  },
+  {
+    "name": "sse_get_401_once",
+    "failure": "get_401_once",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0,
+      0
+    ]
+  },
+  {
+    "name": "sse_get_content_invalid",
+    "failure": "get_content_invalid",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_session_fallback",
+    "failure": "session_fallback",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_retry_cancel",
+    "failure": "retry_cancel",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_retry_dispose",
+    "failure": "retry_dispose",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_error",
+    "failure": "error",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": []
   }
 ]

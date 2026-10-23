@@ -13,6 +13,9 @@ use tokio_util::sync::CancellationToken;
 type HttpResult<T> = Result<T, StreamableHttpError<reqwest::Error>>;
 type Events = BoxStream<'static, Result<Sse, SseError>>;
 
+#[path = "http_response.rs"]
+mod response;
+
 /// A rejected POST or invalid reply does not establish that its session closed.
 /// Keep the SDK's typed session-expiry and channel errors on the recovery path.
 pub(super) fn is_request_local(error: &rmcp::transport::DynamicTransportError) -> bool {
@@ -86,6 +89,13 @@ impl StreamableHttpClient for CancellableClient {
         custom_headers: HashMap<HeaderName, HeaderValue>,
         max_sse_event_size: usize,
     ) -> HttpResult<StreamableHttpPostResponse> {
+        let resume = response::Request {
+            uri: uri.clone(),
+            session_id: session_id.clone(),
+            auth_header: auth_header.clone(),
+            custom_headers: custom_headers.clone(),
+            max_sse_event_size,
+        };
         let response = self
             .request(self.inner.post_message_with_max_sse_event_size(
                 uri,
@@ -98,6 +108,7 @@ impl StreamableHttpClient for CancellableClient {
             .await?;
         Ok(match response {
             StreamableHttpPostResponse::Sse(events, session) => {
+                let events = response::resumable(self.clone(), resume, session.clone(), events);
                 StreamableHttpPostResponse::Sse(self.events(events), session)
             }
             response => response,

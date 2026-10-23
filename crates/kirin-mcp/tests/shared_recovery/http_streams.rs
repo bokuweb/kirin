@@ -54,7 +54,18 @@ pub(super) fn stream_call(wire: &Wire, message: &Value) -> Response {
         &wire.directory,
         json!({"event":"mutation-accepted","generation":1}),
     );
-    match wire.scenario.failure.as_str() {
+    let mut response = match wire.scenario.failure.as_str() {
+        "error" => sse(
+            wire,
+            format!(
+                "id: stream-{index}-done\ndata: {}\n\n",
+                json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32603,"message":"failed"}})
+            ),
+        ),
+        "retry_cancel" | "retry_dispose" => sse(
+            wire,
+            prime(&format!("stream-{index}-0")).replace("retry: 5", "retry: 1000"),
+        ),
         "complete" => sse(
             wire,
             format!(
@@ -64,7 +75,11 @@ pub(super) fn stream_call(wire: &Wire, message: &Value) -> Response {
         ),
         "unprimed" => sse(wire, ": disconnected before an event ID\n\n"),
         _ => sse(wire, prime(&format!("stream-{index}-0"))),
+    };
+    if wire.scenario.failure == "session_fallback" {
+        response.headers_mut().remove("mcp-session-id");
     }
+    response
 }
 struct Held(PathBuf);
 impl Drop for Held {
@@ -92,6 +107,21 @@ pub(super) async fn resume(State(wire): State<Wire>, headers: HeaderMap) -> Resp
     let index: usize = parts[1].parse().unwrap();
     let step: usize = parts[2].parse().unwrap();
     let message = wire.streams.lock().unwrap()[index - 1].clone();
+    let attempts = events(&wire.directory)
+        .iter()
+        .filter(|e| e["get"] == token)
+        .count();
+    match wire.scenario.failure.as_str() {
+        "get_405" => return StatusCode::METHOD_NOT_ALLOWED.into_response(),
+        "retry_cancel" | "retry_dispose" | "get_503_exhausted" => {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        "get_503_once" if attempts == 1 => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        "get_404_once" if attempts == 1 => return StatusCode::NOT_FOUND.into_response(),
+        "get_401_once" if attempts == 1 => return StatusCode::UNAUTHORIZED.into_response(),
+        "get_content_invalid" => return "not an SSE response".into_response(),
+        _ => {}
+    }
     match wire.scenario.failure.as_str() {
         "resume_twice" if step == 0 => return sse(&wire, prime(&format!("stream-{index}-1"))),
         "cancel" | "dispose" => {
@@ -148,7 +178,54 @@ pub(super) async fn check_stream(
 ) -> Option<Arc<McpTools>> {
     snapshot(&hub, 1).await;
     match scenario.failure.as_str() {
-        "cancel" | "dispose" => {
+        failure if failure.starts_with("get_") => {
+            // The server supplies retry: 5. Completion must come from its
+            // bounded resumption policy, not the 3-second request deadline.
+            let cancel = CancellationToken::new();
+            let pending = tokio::spawn({
+                let hub = hub.clone();
+                let cancel = cancel.clone();
+                async move { execute(&hub, json!({}), cancel).await }
+            });
+            if matches!(
+                failure,
+                "get_405" | "get_503_exhausted" | "get_content_invalid"
+            ) {
+                tokio::time::timeout(
+                    Duration::from_millis(750),
+                    wait_for(|| {
+                        events(directory)
+                            .iter()
+                            .filter(|e| e["get"].is_string())
+                            .count()
+                            >= scenario.resume_steps.len()
+                    }),
+                )
+                .await
+                .expect("SSE retry ignored the server interval");
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                assert_eq!(
+                    events(directory)
+                        .iter()
+                        .filter(|e| e["get"].is_string())
+                        .count(),
+                    scenario.resume_steps.len()
+                );
+                // The reference SDK leaves ordinary requests pending until their
+                // deadline after stream exhaustion. Observe quiescence first,
+                // then cancel; prompt EOF failure is a native adapter behavior.
+                cancel.cancel();
+                assert!(pending.await.unwrap().is_err());
+            } else {
+                let result = tokio::time::timeout(Duration::from_millis(750), pending)
+                    .await
+                    .expect("SSE retry ignored the server interval")
+                    .unwrap();
+                assert_eq!(result.unwrap(), json!({"generation":1}));
+            }
+        }
+        "cancel" | "dispose" | "retry_cancel" | "retry_dispose" => {
+            let retrying = scenario.failure.starts_with("retry_");
             let cancel = CancellationToken::new();
             let pending = tokio::spawn({
                 let hub = hub.clone();
@@ -156,7 +233,7 @@ pub(super) async fn check_stream(
                 async move { execute(&hub, json!({}), cancel).await }
             });
             wait_for(|| events(directory).iter().any(|e| e["get"] == "stream-1-0")).await;
-            if scenario.failure == "cancel" {
+            if scenario.failure.ends_with("cancel") {
                 cancel.cancel();
             } else {
                 // Rust close consumes the hub; first abandon its borrowed request.
@@ -166,23 +243,27 @@ pub(super) async fn check_stream(
                     .unwrap_or_else(|_| panic!("request retained hub"))
                     .close()
                     .await;
+                if !retrying {
+                    wait_for(|| {
+                        events(directory)
+                            .iter()
+                            .any(|e| e["event"] == "resume-closed")
+                    })
+                    .await;
+                }
+                return None;
+            }
+            assert!(pending.await.unwrap().is_err());
+            if !retrying {
                 wait_for(|| {
                     events(directory)
                         .iter()
                         .any(|e| e["event"] == "resume-closed")
                 })
                 .await;
-                return None;
             }
-            assert!(pending.await.unwrap().is_err());
-            wait_for(|| {
-                events(directory)
-                    .iter()
-                    .any(|e| e["event"] == "resume-closed")
-            })
-            .await;
         }
-        "unprimed" => assert!(
+        "unprimed" | "error" => assert!(
             execute(&hub, json!({}), CancellationToken::new())
                 .await
                 .is_err()
@@ -202,7 +283,7 @@ pub(super) async fn check_stream(
             json!({"generation":1})
         ),
     }
-    if scenario.failure != "dispose" {
+    if !scenario.failure.ends_with("dispose") {
         snapshot(&hub, 1).await;
         let read = hub
             .execute(

@@ -258,16 +258,32 @@ for (const scenario of httpScenarios) {
           await waitFor(() => handle.instructions().includes('guidance-1'));
           snapshot(registered, handle, 1);
           const execute = (args = {}, signal = new AbortController().signal) => registered.get('mcp__server__write').execute(args, { signal });
-          if (['cancel', 'dispose'].includes(scenario.failure)) {
+          if (scenario.failure.startsWith('get_')) {
+            const cancel = new AbortController();
+            const pending = execute({}, cancel.signal).then(value => ({ value }), error => ({ error }));
+            let timeout;
+            try {
+              const check = async () => {
+                if (['get_405', 'get_503_exhausted', 'get_content_invalid'].includes(scenario.failure)) {
+                  await waitFor(async () => (await events(directory)).filter(e => typeof e.get === 'string').length >= scenario.resume_steps.length);
+                  await delay(150);
+                  assert.equal((await events(directory)).filter(e => typeof e.get === 'string').length, scenario.resume_steps.length);
+                  cancel.abort();
+                  assert.ok((await pending).error);
+                } else assert.deepEqual((await pending).value, { content: [], structuredContent: { generation: 1 } });
+              };
+              await Promise.race([check(), new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('SSE retry ignored the server interval or exhausted budget')), 750); })]);
+            } finally { clearTimeout(timeout); cancel.abort(); }
+          } else if (['cancel', 'dispose', 'retry_cancel', 'retry_dispose'].includes(scenario.failure)) {
             const cancel = new AbortController();
             const pending = execute({}, cancel.signal).then(value => ({ value }), error => ({ error }));
             await waitFor(async () => (await events(directory)).some(e => e.get === 'stream-1-0'));
-            if (scenario.failure === 'cancel') cancel.abort();
+            if (scenario.failure.endsWith('cancel')) cancel.abort();
             else await handle.dispose();
             assert.ok((await pending).error);
             // Legacy cancellation can retain the response stream for protocol cleanup.
             // Disposal below must close it, regardless of when cancellation settles.
-          } else if (scenario.failure === 'unprimed') {
+          } else if (['unprimed', 'error'].includes(scenario.failure)) {
             await assert.rejects(execute());
           } else if (scenario.failure === 'concurrent') {
             const values = await Promise.all([execute({ slot: 'first' }), execute({ slot: 'second' })]);
@@ -275,7 +291,7 @@ for (const scenario of httpScenarios) {
           } else {
             assert.deepEqual(await execute(), { content: [], structuredContent: { generation: 1 } });
           }
-          if (scenario.failure !== 'dispose') {
+          if (!scenario.failure.endsWith('dispose')) {
             snapshot(registered, handle, 1);
             assert.deepEqual(await registered.get('mcp__server__read').execute({}, { signal: new AbortController().signal }), { content: [], structuredContent: { generation: 1 } });
           }
@@ -304,7 +320,7 @@ for (const scenario of httpScenarios) {
         assert.equal(registered.size, 0);
         assert.equal(handle.instructions(), '');
         const before = await events(directory);
-        await delay(100);
+        await delay(scenario.failure.startsWith('retry_') ? 1100 : 100);
         assert.deepEqual(await events(directory), before, 'closed HTTP supervisor must remain quiescent');
         assert.equal(child.exitCode, null, stderr);
         const requests = before.filter(event => event.request).map(event => event.request);
@@ -316,7 +332,7 @@ for (const scenario of httpScenarios) {
           if (scenario.outcome === 'stream') {
             expected.push('tools/call');
             if (scenario.failure === 'concurrent') expected.push('tools/call');
-            if (scenario.failure !== 'dispose') expected.push('tools/call');
+            if (!scenario.failure.endsWith('dispose')) expected.push('tools/call');
           } else if (scenario.outcome === 'request_failed') expected.push('tools/call');
           if (['recovered', 'request_failed'].includes(scenario.outcome) && generation === scenario.expected_initializations) expected.push('tools/call');
           assert.deepEqual(generationRequests.map(request => request.method), expected);
@@ -331,7 +347,7 @@ for (const scenario of httpScenarios) {
           assert.deepEqual(gets, concurrent ? ['stream-1-0', 'stream-2-0'] : scenario.resume_steps.map(step => `stream-1-${step}`));
           assert.equal(before.filter(e => e.event === 'mutation-accepted').length, concurrent ? 2 : 1);
           expectedTrace.push(...(concurrent ? [[1, 'write', { slot: 'first' }], [1, 'write', { slot: 'second' }]] : [[1, 'write', {}]]));
-          if (scenario.failure !== 'dispose') expectedTrace.push([1, 'read', {}]);
+          if (!scenario.failure.endsWith('dispose')) expectedTrace.push([1, 'read', {}]);
           if (concurrent) { const order = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)); trace.sort(order); expectedTrace.sort(order); }
         }
         if (scenario.outcome === 'request_failed') assert.equal(before.filter(e => e.event === 'mutation-accepted').length, 1);
