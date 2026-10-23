@@ -71,9 +71,14 @@ impl SkillCatalog {
 }
 
 impl Engine<'_> {
-    pub(crate) fn publish_skill_catalog(&self, checkpoint: &mut CheckpointData) -> Result<bool> {
+    pub(crate) fn publish_skill_catalog(
+        &self,
+        checkpoint: &mut CheckpointData,
+        loader_visible: bool,
+    ) -> Result<bool> {
         let skills = self
             .skills
+            .filter(|_| loader_visible)
             .map(|source| source.catalog_for(SkillOrigin::Model))
             .unwrap_or_default();
         if !checkpoint.skill_catalog_published && skills.is_empty() {

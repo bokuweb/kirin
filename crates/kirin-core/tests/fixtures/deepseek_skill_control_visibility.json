@@ -1,0 +1,267 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "histories": [
+    {
+      "name": "sibling-restrictions-and-restoration",
+      "actions": [
+        {
+          "op": "visibility",
+          "scope": 0,
+          "enabled": false
+        },
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": null
+        },
+        {
+          "op": "step",
+          "scope": 1,
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "Research"
+              }
+            ],
+            "update": false
+          }
+        },
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": null
+        },
+        {
+          "op": "visibility",
+          "scope": 0,
+          "enabled": true
+        },
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "Research"
+              }
+            ],
+            "update": false
+          }
+        },
+        {
+          "op": "visibility",
+          "scope": 1,
+          "enabled": false
+        },
+        {
+          "op": "step",
+          "scope": 1,
+          "expected": {
+            "entries": [],
+            "update": true
+          }
+        },
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": null
+        },
+        {
+          "op": "visibility",
+          "scope": 1,
+          "enabled": true
+        },
+        {
+          "op": "step",
+          "scope": 1,
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "Research"
+              }
+            ],
+            "update": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "metadata-changes-while-hidden",
+      "actions": [
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "Research"
+              }
+            ],
+            "update": false
+          }
+        },
+        {
+          "op": "visibility",
+          "scope": 0,
+          "enabled": false
+        },
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": {
+            "entries": [],
+            "update": true
+          }
+        },
+        {
+          "op": "set",
+          "description": "Updated"
+        },
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": null
+        },
+        {
+          "op": "step",
+          "scope": 1,
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "Updated"
+              }
+            ],
+            "update": false
+          }
+        },
+        {
+          "op": "visibility",
+          "scope": 0,
+          "enabled": true
+        },
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "Updated"
+              }
+            ],
+            "update": true
+          }
+        },
+        {
+          "op": "visibility",
+          "scope": 0,
+          "enabled": true
+        },
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "name": "hidden-catalog-after-restore-and-prune",
+      "actions": [
+        {
+          "op": "visibility",
+          "scope": 0,
+          "enabled": false
+        },
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": null
+        },
+        {
+          "op": "visibility",
+          "scope": 0,
+          "enabled": true
+        },
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "Research"
+              }
+            ],
+            "update": false
+          }
+        },
+        {
+          "op": "visibility",
+          "scope": 0,
+          "enabled": false
+        },
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": {
+            "entries": [],
+            "update": true
+          }
+        },
+        {
+          "op": "restore",
+          "scope": 0
+        },
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": null
+        },
+        {
+          "op": "prune",
+          "scope": 0
+        },
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": {
+            "entries": [],
+            "update": true
+          }
+        },
+        {
+          "op": "visibility",
+          "scope": 0,
+          "enabled": true
+        },
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "Research"
+              }
+            ],
+            "update": true
+          }
+        },
+        {
+          "op": "restore",
+          "scope": 0
+        },
+        {
+          "op": "step",
+          "scope": 0,
+          "expected": null
+        }
+      ]
+    }
+  ]
+}

@@ -1115,8 +1115,42 @@ pub trait Model: Send + Sync {
         self.complete(request, cancel).await
     }
 }
+/// A harness-owned definition; adapter tool names cannot shadow these controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HarnessControl {
+    UpdateTaskState,
+    PresentUi,
+    ActivateSkill,
+    LoadSkillReference,
+}
+impl HarnessControl {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::UpdateTaskState => "update_task_state",
+            Self::PresentUi => "present_ui",
+            Self::ActivateSkill => "activate_skill",
+            Self::LoadSkillReference => "load_skill_reference",
+        }
+    }
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "update_task_state" => Some(Self::UpdateTaskState),
+            "present_ui" => Some(Self::PresentUi),
+            "activate_skill" => Some(Self::ActivateSkill),
+            "load_skill_reference" => Some(Self::LoadSkillReference),
+            _ => None,
+        }
+    }
+}
 #[async_trait]
 pub trait Toolbox: Send + Sync {
+    /// Host-owned visibility in this adapter's context, rechecked before dispatch.
+    /// It affects model controls, not explicit user skill selection. Existing
+    /// adapters expose all applicable controls. Request data cannot override it.
+    /// An admitted control call may finish after a later visibility change.
+    fn control_visible(&self, _control: HarnessControl) -> bool {
+        true
+    }
     /// Identity of the read-result cache scope. Dynamic adapters must advance it
     /// when the configured data source changes without changing tool definitions.
     /// Never reuse a previous epoch during this toolbox's lifetime. Sampling an

@@ -1149,6 +1149,21 @@ Catalogs contain summaries only and never load package bodies. Existing system
 metadata is replaced by these durable publications; active instructions retain
 their system-context placement. Legacy checkpoints default to unpublished.
 
+Hosts can implement `Toolbox::control_visible(HarnessControl)` to hide individual
+harness controls in that adapter's context; the default exposes all applicable
+controls. Hiding `ActivateSkill` withdraws an already published catalog with an
+empty replacement. Without active skills or user-requested selection/gesture
+resolution, a hidden loader does not query skill metadata or bodies. Restoring
+it republishes the current summaries. The request's tools and
+catalog use the same visibility observation, and dispatch checks visibility again
+before admitting a control call; admitted calls may finish after a later change.
+The harness's task-tool guidance is included only when that tool is offered.
+Explicit user skill selection remains independent;
+retained active instructions still undergo refresh and policy checks. These are
+host adapter decisions, unavailable as invocation data. Adapter catalogs cannot
+register reserved harness names. General inherited tool restriction composition
+is outside this API.
+
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`
 list or `skill_command`, and leaves implicit prompt gestures as prose. Both
