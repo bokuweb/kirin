@@ -145,6 +145,16 @@ impl Engine<'_> {
             }
             (None, cp) => cp.unwrap_or_default(),
         };
+        if cp
+            .session_scope
+            .as_ref()
+            .is_some_and(|scope| scope != &input.scope)
+        {
+            return Err(Error::Integrity);
+        }
+        let mut bound = cp.into_data();
+        bound.session_scope = Some(input.scope.clone());
+        cp = Checkpoint::try_new(bound)?;
         if let Some(skills) = self.skills {
             Self::skill_io(work_deadline, &cancel, |token| skills.refresh_async(token)).await?;
         }

@@ -16,8 +16,8 @@ const HEAD_LIMIT: u64 = 4096;
 
 #[derive(Clone)]
 pub struct FileStoreReader {
-    root: PathBuf,
-    limit: u64,
+    pub(super) root: PathBuf,
+    pub(super) limit: u64,
 }
 impl FileStoreReader {
     pub fn try_new(root: impl AsRef<Path>) -> Result<Self> {
@@ -48,7 +48,7 @@ impl FileStoreReader {
     }
 }
 
-fn read_bounded(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
+pub(super) fn read_bounded(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -62,24 +62,30 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+pub(super) fn read_head(directory: &Path) -> Result<Option<Head>> {
+    let Some(bytes) = read_bounded(&directory.join("head.json"), HEAD_LIMIT)? else {
+        return Ok(None);
+    };
+    let head: Head = serde_json::from_slice(&bytes).map_err(|_| Error::Integrity)?;
+    if head.revision == 0 || !is_digest(&head.digest) {
+        return Err(Error::Integrity);
+    }
+    Ok(Some(head))
+}
+pub(super) fn is_digest(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 #[async_trait]
 impl SessionReader for FileStoreReader {
     async fn read(&self, query: &SessionQuery) -> Result<Option<SessionSnapshot>> {
         let key = query.scope.key()?;
         let directory = self.root.join(digest(&key));
-        let Some(bytes) = read_bounded(&directory.join("head.json"), HEAD_LIMIT)? else {
+        let Some(head) = read_head(&directory)? else {
             return Ok(None);
         };
-        let head: Head = serde_json::from_slice(&bytes).map_err(|_| Error::Integrity)?;
-        if head.revision == 0
-            || head.digest.len() != 64
-            || !head
-                .digest
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(Error::Integrity);
-        }
         // Validate the observed head even for an older or out-of-range query.
         // Corruption must not be mistaken for a missing requested revision.
         let current = self.revision(&directory, &key, head.revision, Some(&head.digest))?;

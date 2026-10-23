@@ -8,6 +8,35 @@ use tokio::io::AsyncWriteExt;
 
 #[derive(Subcommand)]
 pub(super) enum SessionCommand {
+    /// List durable sessions in ascending session ID order, without host startup.
+    List {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        principal: String,
+        #[arg(long)]
+        tenant: String,
+        /// Repeat to match any of these exact IDs.
+        #[arg(long)]
+        session_id: Vec<String>,
+        /// Repeat to match any of these exact persisted working directories.
+        #[arg(long)]
+        cwd: Vec<String>,
+        /// Include unbound sessions in the working-directory filter.
+        #[arg(long)]
+        unbound: bool,
+        #[arg(long)]
+        min_turn: Option<u64>,
+        #[arg(long)]
+        max_turn: Option<u64>,
+        /// Exclusive session ID cursor from the preceding page's next_after.
+        #[arg(long)]
+        after: Option<String>,
+        #[arg(long, default_value = "100")]
+        limit: usize,
+        #[arg(long, default_value = "64000000")]
+        max_snapshot_bytes: u64,
+    },
     /// Write a detached validated checkpoint as JSON to stdout.
     Show {
         #[arg(long)]
@@ -28,7 +57,41 @@ pub(super) enum SessionCommand {
 }
 impl SessionCommand {
     pub(super) async fn execute(self) -> Result<()> {
-        match self {
+        let mut bytes = match self {
+            Self::List {
+                state_dir,
+                principal,
+                tenant,
+                session_id,
+                cwd,
+                unbound,
+                min_turn,
+                max_turn,
+                after,
+                limit,
+                max_snapshot_bytes,
+            } => {
+                let mut cwds: Vec<_> = cwd.into_iter().map(Some).collect();
+                if unbound {
+                    cwds.push(None);
+                }
+                let query = SessionListQuery::try_new(SessionListQueryData {
+                    principal,
+                    tenant,
+                    session_ids: if session_id.is_empty() {
+                        None
+                    } else {
+                        Some(session_id)
+                    },
+                    cwds: if cwds.is_empty() { None } else { Some(cwds) },
+                    min_turn,
+                    max_turn,
+                    after,
+                    limit,
+                })?;
+                let reader = FileStoreReader::try_with_limit(state_dir, max_snapshot_bytes)?;
+                serde_json::to_vec_pretty(&reader.list(&query).await?)?
+            }
             Self::Show {
                 state_dir,
                 principal,
@@ -50,14 +113,14 @@ impl SessionCommand {
                     .read(&query)
                     .await?
                     .ok_or_else(|| Error::Invalid("session or revision not found".into()))?;
-                // Finish validation and serialization before the first output byte.
-                let mut bytes = serde_json::to_vec_pretty(&snapshot)?;
-                bytes.push(b'\n');
-                let mut stdout = tokio::io::stdout();
-                stdout.write_all(&bytes).await?;
-                stdout.flush().await?;
+                serde_json::to_vec_pretty(&snapshot)?
             }
-        }
+        };
+        // Finish validation and serialization before the first output byte.
+        bytes.push(b'\n');
+        let mut stdout = tokio::io::stdout();
+        stdout.write_all(&bytes).await?;
+        stdout.flush().await?;
         Ok(())
     }
 }

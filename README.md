@@ -383,10 +383,14 @@ kirin session show --state-dir .kirin/state --principal local --tenant workspace
   --session-id session-UUID
 kirin session show --state-dir .kirin/state --principal local --tenant workspace \
   --session-id session-UUID --revision 1 > checkpoint.json
+kirin session list --state-dir .kirin/state --principal local --tenant workspace \
+  --limit 20
+kirin session list --state-dir .kirin/state --principal local --tenant workspace \
+  --cwd /absolute/project --min-turn 1 --after session-UUID
 ```
 
 Use the same state directory, principal and tenant as the host that saved the
-session. Output is one JSON object with `scope` and a validated `checkpoint`.
+session. `session show` outputs one JSON object with `scope` and a validated `checkpoint`.
 Omitting `--revision` selects one atomically published head; a positive revision
 selects that immutable checkpoint. Reads work while a run owns the session and
 include only committed state. Unfinished calls retain their original state;
@@ -401,8 +405,30 @@ validated when selecting an older revision. Rust hosts can use the portable
 `SessionQuery` / `SessionSnapshot` values. These are scoped trusted-host reads;
 filesystem permissions control local access. A checkpoint export includes pending
 calls, reasoning and canonical tool results. It is a snapshot of retained state;
-session listing, ranked search, complete event-log/attachment archives and branching
-remain separate work.
+ranked search, complete event-log/attachment archives and branching remain separate
+work.
+
+`session list` returns `sessions` (scope, revision, turn, nullable cwd) and a nullable
+`next_after` cursor. Results are sorted by session ID in ascending UTF-8 order;
+pass the returned cursor as `--after` with the same filters to continue. Repeat
+`--session-id` or `--cwd` to match any listed value; different filter fields are
+ANDed. `--unbound` includes sessions without a persisted cwd in the cwd filter.
+Turn bounds are inclusive and the page limit is 1 through 1000 (default 100).
+The Rust `SessionCatalog` trait accepts checked `SessionListQuery` values; optional
+empty filter lists match nothing. `SessionSummary` and `SessionPage` also validate
+before construction or deserialization.
+
+New engine checkpoints include a validated logical scope. Stores reject saving
+it under another key, changing it, or removing it after binding. Legacy snapshots
+without this identity remain readable by exact ID and become discoverable after
+their next committed engine invocation. Listing skips legacy and unpublished
+state; it never infers identity from a hashed directory. Each session has its own
+committed head cut; the whole catalog and subsequent pages are not one transaction
+and can reflect concurrent updates. Listing validates every encountered head,
+including legacy and other scopes, before returning output. It fails without
+partial stdout on corruption, per-file read limits or more than 10,000 root
+entries. It reads no live host state and does not establish creation-time ordering
+or full upstream session-query parity.
 
 `run --json` flushes an opening `session` record (`sessionId`, `cwd`), then `status`,
 `thinking`, `text`, `tool_call` and `tool_result` records from immutable committed

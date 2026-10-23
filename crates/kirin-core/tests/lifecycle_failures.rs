@@ -178,6 +178,7 @@ async fn direct_resume_preserves_recovered_history_when_replacement_admission_fa
     assert_eq!(expected.repair_interrupted(), 2);
     let mut data = expected.into_data();
     data.revision += 1;
+    data.session_scope = Some(input("hello").scope.clone());
     let recovered = store.load(&key).await.unwrap().unwrap();
     assert_eq!(recovered, Checkpoint::try_new(data).unwrap());
     assert_eq!(
@@ -215,6 +216,7 @@ async fn failed_final_save_balances_lifecycle_without_claiming_a_commit() {
     );
     let key = input("hello").scope.key().unwrap();
     let cp = store.load(&key).await.unwrap().unwrap();
+    assert_eq!(cp.session_scope.as_ref(), Some(&input("hello").scope));
     assert_eq!(
         cp.messages,
         vec![Message::User {

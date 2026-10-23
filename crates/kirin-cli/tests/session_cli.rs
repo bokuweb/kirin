@@ -10,6 +10,94 @@ fn scope() -> Scope {
     })
     .unwrap()
 }
+
+#[tokio::test]
+async fn lists_committed_sessions_offline_and_never_prints_partial_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::try_new(dir.path()).unwrap();
+    let identity = scope();
+    let key = identity.key().unwrap();
+    store
+        .save(
+            &key,
+            0,
+            &Checkpoint::try_new(CheckpointData {
+                session_scope: Some(identity),
+                turn: 2,
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let _owner = store.acquire(&key).await.unwrap();
+    let run_list = |extra: Vec<&str>| {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"));
+        command
+            .args(["session", "list", "--state-dir"])
+            .arg(dir.path())
+            .args(["--principal", "local", "--tenant", "workspace"])
+            .args(extra)
+            .env("OPENAI_API_KEY", "")
+            .env("KIRIN_HOME", dir.path().join("no-host"));
+        command.output()
+    };
+    let output = run_list(vec![]).await.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let page: SessionPage = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(page.sessions.len(), 1);
+    assert_eq!(page.sessions[0].scope.session, "session-one");
+    let output = run_list(vec!["--session-id", "absent"]).await.unwrap();
+    assert!(output.status.success());
+    assert!(
+        serde_json::from_slice::<SessionPage>(&output.stdout)
+            .unwrap()
+            .sessions
+            .is_empty()
+    );
+    for (args, count) in [
+        (vec!["--cwd", "/absent"], 0),
+        (vec!["--unbound"], 1),
+        (vec!["--cwd", "/absent", "--unbound"], 1),
+        (
+            vec!["--session-id", "absent", "--session-id", "session-one"],
+            1,
+        ),
+    ] {
+        let output = run_list(args).await.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<SessionPage>(&output.stdout)
+                .unwrap()
+                .sessions
+                .len(),
+            count
+        );
+    }
+    for extra in [
+        vec!["--limit", "0"],
+        vec!["--min-turn", "3", "--max-turn", "2"],
+        vec!["--max-snapshot-bytes", "1"],
+    ] {
+        let output = run_list(extra).await.unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+    std::fs::write(store.revision_path(&key, 1), "PRIVATE corrupt payload").unwrap();
+    let output = run_list(vec![]).await.unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("PRIVATE"));
+    assert!(!dir.path().join("no-host").exists());
+}
 async fn run(root: &Path, extra: &[&str]) -> Output {
     tokio::time::timeout(
         std::time::Duration::from_secs(10),

@@ -397,6 +397,9 @@ impl Validate for SessionAdmissionData {
 #[serde(default, deny_unknown_fields)]
 pub struct CheckpointData {
     pub revision: u64,
+    /// Logical identity for catalog discovery. Legacy checkpoints omit it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_scope: Option<Scope>,
     /// Durable invocation counter; old checkpoints start at zero.
     pub turn: u64,
     /// Boundaries for the latest turn, atomically persisted with its state.
@@ -446,8 +449,130 @@ impl Validate for SessionSnapshotData {
         self.scope.validate()?;
         self.checkpoint.validate()?;
         invalid_if(
+            self.checkpoint
+                .session_scope
+                .as_ref()
+                .is_some_and(|s| s != &self.scope),
+            "session snapshot scope",
+        )?;
+        invalid_if(
             self.checkpoint.revision == 0,
             "uncommitted session snapshot",
+        )
+    }
+}
+
+/// Durable catalog query. Filter fields are ANDed; each optional list is ORed,
+/// with an empty list matching nothing. Ranges are inclusive. The cursor is an
+/// exclusive session ID in ascending UTF-8 order, within one principal/tenant.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionListQueryData {
+    pub principal: String,
+    pub tenant: String,
+    pub session_ids: Option<Vec<String>>,
+    /// None in a list matches an unbound session; strings match exact cwd values.
+    pub cwds: Option<Vec<Option<String>>>,
+    pub min_turn: Option<u64>,
+    pub max_turn: Option<u64>,
+    pub after: Option<String>,
+    pub limit: usize,
+}
+validated_type!(SessionListQuery, SessionListQueryData);
+impl Validate for SessionListQueryData {
+    fn check(&self) -> Result<()> {
+        Scope::try_new(ScopeData {
+            principal: self.principal.clone(),
+            tenant: self.tenant.clone(),
+            session: "catalog".into(),
+        })?;
+        invalid_if(
+            !(1..=1000).contains(&self.limit)
+                || matches!((self.min_turn, self.max_turn), (Some(a), Some(b)) if a > b)
+                || self
+                    .after
+                    .as_ref()
+                    .is_some_and(|s| s.trim().is_empty() || s.len() > 512)
+                || self.session_ids.as_ref().is_some_and(|ids| {
+                    ids.len() > 1000 || ids.iter().any(|s| s.trim().is_empty() || s.len() > 512)
+                })
+                || self.cwds.as_ref().is_some_and(|cwds| {
+                    cwds.len() > 1000 || cwds.iter().flatten().any(|s| !valid_session_cwd(s))
+                }),
+            "session list query",
+        )
+    }
+}
+impl SessionListQuery {
+    pub fn matches(&self, session: &SessionSummary) -> bool {
+        session.scope.principal == self.principal
+            && session.scope.tenant == self.tenant
+            && self
+                .after
+                .as_ref()
+                .is_none_or(|id| session.scope.session > *id)
+            && self
+                .session_ids
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&session.scope.session))
+            && self
+                .cwds
+                .as_ref()
+                .is_none_or(|cwds| cwds.contains(&session.cwd))
+            && self.min_turn.is_none_or(|min| session.turn >= min)
+            && self.max_turn.is_none_or(|max| session.turn <= max)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSummaryData {
+    pub scope: Scope,
+    pub revision: u64,
+    pub turn: u64,
+    pub cwd: Option<String>,
+}
+validated_type!(SessionSummary, SessionSummaryData);
+impl Validate for SessionSummaryData {
+    fn check(&self) -> Result<()> {
+        self.scope.validate()?;
+        invalid_if(
+            self.revision == 0 || self.cwd.as_ref().is_some_and(|s| !valid_session_cwd(s)),
+            "session summary",
+        )
+    }
+}
+fn valid_session_cwd(s: &str) -> bool {
+    !s.trim().is_empty() && s.len() <= 32_768 && !s.chars().any(char::is_control)
+}
+
+/// Detached per-session head observations, not a transaction over the catalog.
+/// A concurrent insert/update can change the next page; no live projection or
+/// repair is performed. Legacy checkpoints without identity are not discoverable.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPageData {
+    pub sessions: Vec<SessionSummary>,
+    pub next_after: Option<String>,
+}
+validated_type!(SessionPage, SessionPageData);
+impl Validate for SessionPageData {
+    fn check(&self) -> Result<()> {
+        for session in &self.sessions {
+            session.validate()?;
+        }
+        invalid_if(
+            self.sessions.len() > 1000
+                || self.sessions.windows(2).any(|pair| {
+                    pair[0].scope.principal != pair[1].scope.principal
+                        || pair[0].scope.tenant != pair[1].scope.tenant
+                        || pair[0].scope.session >= pair[1].scope.session
+                })
+                || self
+                    .next_after
+                    .as_ref()
+                    .is_some_and(|id| self.sessions.last().is_none_or(|s| &s.scope.session != id)),
+            "session page",
         )
     }
 }
@@ -944,6 +1069,11 @@ pub trait SessionLease: Send + Sync {}
 pub trait SessionReader: Send + Sync {
     async fn read(&self, query: &SessionQuery) -> Result<Option<SessionSnapshot>>;
 }
+
+#[async_trait]
+pub trait SessionCatalog: Send + Sync {
+    async fn list(&self, query: &SessionListQuery) -> Result<SessionPage>;
+}
 #[async_trait]
 pub trait CheckpointStore: Send + Sync {
     /// Held for the entire run so crash repair cannot race a live dispatcher.
@@ -1369,6 +1499,9 @@ impl Validate for PendingVerificationData {
 }
 impl Validate for CheckpointData {
     fn check(&self) -> Result<()> {
+        if let Some(scope) = &self.session_scope {
+            scope.validate()?;
+        }
         if let Some(journal) = &self.run_journal {
             journal.validate()?;
             invalid_if(journal.turn() != self.turn, "checkpoint journal turn")?;

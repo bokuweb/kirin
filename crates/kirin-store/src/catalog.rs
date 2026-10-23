@@ -1,0 +1,75 @@
+//! Discovery uses the same immutable, checked head cut as exact reads. Identity
+//! comes from the checked payload, never from guessing or reversing hashed keys.
+use super::{
+    FileStoreReader, decode_revision_at,
+    reader::{is_digest, read_bounded, read_head},
+};
+use async_trait::async_trait;
+use kirin_core::*;
+use std::collections::BTreeMap;
+
+// Bound traversal as well as each physical file. Never return an incomplete
+// result that appears complete when this safety bound is exceeded.
+const MAX_ENTRIES: usize = 10_000;
+
+#[async_trait]
+impl SessionCatalog for FileStoreReader {
+    async fn list(&self, query: &SessionListQuery) -> Result<SessionPage> {
+        let mut selected = BTreeMap::new();
+        for (index, entry) in std::fs::read_dir(&self.root)?.enumerate() {
+            if index >= MAX_ENTRIES {
+                return Err(Error::Invalid("session catalog exceeds scan limit".into()));
+            }
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str().filter(|s| is_digest(s)) else {
+                continue;
+            };
+            let kind = entry.file_type()?;
+            if kind.is_symlink() {
+                return Err(Error::Integrity);
+            }
+            if !kind.is_dir() {
+                continue;
+            }
+            let directory = entry.path();
+            let Some(head) = read_head(&directory)? else {
+                continue;
+            };
+            let bytes = read_bounded(
+                &directory.join(format!("{:020}.json", head.revision)),
+                self.limit,
+            )?
+            .ok_or(Error::Integrity)?;
+            let cp = decode_revision_at(&bytes, name, head.revision, Some(&head.digest))?;
+            let Some(scope) = &cp.session_scope else {
+                continue;
+            };
+            let summary = SessionSummary::try_new(SessionSummaryData {
+                scope: scope.clone(),
+                revision: cp.revision,
+                turn: cp.turn,
+                cwd: cp.session_binding.as_ref().map(|b| b.cwd.clone()),
+            })?;
+            if query.matches(&summary) {
+                selected.insert(summary.scope.session.clone(), summary);
+                if selected.len() > query.limit + 1 {
+                    selected.pop_last();
+                }
+            }
+        }
+        let more = selected.len() > query.limit;
+        if more {
+            selected.pop_last();
+        }
+        let next_after = if more {
+            selected.last_key_value().map(|(id, _)| id.clone())
+        } else {
+            None
+        };
+        SessionPage::try_new(SessionPageData {
+            sessions: selected.into_values().collect(),
+            next_after,
+        })
+    }
+}

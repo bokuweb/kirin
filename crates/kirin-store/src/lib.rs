@@ -1,4 +1,5 @@
 //! Immutable local snapshots with process-safe compare-and-swap commits.
+mod catalog;
 mod reader;
 use async_trait::async_trait;
 use fs2::FileExt;
@@ -55,6 +56,7 @@ impl CheckpointStore for MemoryStore {
         if history.len() as u64 != expected {
             return Err(Error::Conflict);
         }
+        check_scope(key, cp, history.last())?;
         let mut data = cp.to_data();
         data.revision = expected.checked_add(1).ok_or(Error::Integrity)?;
         let cp = Checkpoint::try_new(data)?;
@@ -97,18 +99,46 @@ fn decode_revision(
     revision: u64,
     expected_digest: Option<&str>,
 ) -> Result<Checkpoint> {
+    let cp = decode_revision_at(bytes, &digest(key), revision, expected_digest)?;
+    check_scope(key, &cp, None)?;
+    Ok(cp)
+}
+fn decode_revision_at(
+    bytes: &[u8],
+    directory_name: &str,
+    revision: u64,
+    expected_digest: Option<&str>,
+) -> Result<Checkpoint> {
     if revision == 0 || expected_digest.is_some_and(|d| digest(bytes) != d) {
         return Err(Error::Integrity);
     }
     let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| Error::Integrity)?;
-    if envelope.scope != digest(key) || digest(&envelope.payload) != envelope.digest {
+    if envelope.scope != directory_name || digest(&envelope.payload) != envelope.digest {
         return Err(Error::Integrity);
     }
     let cp: Checkpoint = serde_json::from_str(&envelope.payload).map_err(|_| Error::Integrity)?;
     if cp.revision != revision || cp.validate().is_err() {
         return Err(Error::Integrity);
     }
+    if let Some(scope) = &cp.session_scope
+        && digest(scope.key()?) != directory_name
+    {
+        return Err(Error::Integrity);
+    }
     Ok(cp)
+}
+fn check_scope(key: &str, cp: &Checkpoint, previous: Option<&Checkpoint>) -> Result<()> {
+    if cp
+        .session_scope
+        .as_ref()
+        .is_some_and(|s| !s.key().is_ok_and(|k| k == key))
+        || previous
+            .and_then(|cp| cp.session_scope.as_ref())
+            .is_some_and(|s| cp.session_scope.as_ref() != Some(s))
+    {
+        return Err(Error::Integrity);
+    }
+    Ok(())
 }
 impl FileStore {
     pub fn try_new(root: impl AsRef<Path>) -> Result<Self> {
@@ -208,9 +238,10 @@ impl CheckpointStore for FileStore {
         if head.as_ref().map_or(0, |h| h.revision) != expected {
             return Err(Error::Conflict);
         }
-        if let Some(h) = head {
-            self.read_revision(key, h.revision, Some(&h.digest))?;
-        }
+        let previous = head
+            .map(|h| self.read_revision(key, h.revision, Some(&h.digest)))
+            .transpose()?;
+        check_scope(key, checkpoint, previous.as_ref())?;
         let revision = expected.checked_add(1).ok_or(Error::Integrity)?;
         let mut data = checkpoint.to_data();
         data.revision = revision;
