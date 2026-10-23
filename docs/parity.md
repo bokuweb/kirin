@@ -50,7 +50,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
-| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins; checked lifetime-owned child scopes with recursive closure, descendant joins and independent 64-history tree PBT; owned async effect setup and reverse sequential cleanup, ancestor joins, rollback, failure aggregation, two shared actual Cordis histories and independent 64-history effect PBT; automatic configured-command cleanup and shared permanent run shutdown, with independent 64-history durable invocation PBT and 64 controlled admission races; typed named and anonymous registries with common topology/epochs and ownership, ordered shadows/accumulation, retained snapshots, exact-layer live cursors, eight actual upstream shared histories and independent 96-history PBT for each registry, plus 64 cursor/drain races | Per-session scope composition, a general plugin framework, layered profiles, configuration reload and credentials integration |
+| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins; checked lifetime-owned child scopes with recursive closure, descendant joins and independent 64-history tree PBT; owned async effect setup and reverse sequential cleanup, ancestor joins, rollback, failure aggregation, two shared actual Cordis histories and independent 64-history effect PBT; automatic configured-command cleanup and shared permanent run shutdown, with independent 64-history durable invocation PBT and 64 controlled admission races; typed named and anonymous registries with common topology/epochs and ownership, ordered shadows/accumulation, retained snapshots, exact-layer live cursors, eight actual upstream shared histories and independent 96-history PBT for each registry, plus 64 cursor/drain races; atomic bounded per-session adapter publication and invocation admission, real scoped MCP/skills Engine integration, independent 64-history registration PBT and 64 publication races | Awaited agent/session setup transactions and lifecycle events, a general plugin framework, layered profiles, configuration reload and credentials integration |
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
 | Memory and observability | Checkpoint state and event sink | Memory providers, telemetry, observer hooks and debugging/export surfaces not yet audited |
 
@@ -757,7 +757,42 @@ invocation: it exposed the test adapter echoing injected harness context instead
 of its task prompt; that adapter was corrected before replaying the seed and all
 64 histories.
 
-Per-session scope composition, a general plugin framework, broader agent/session
+Per-session adapter composition now reaches actual invocation through
+`kirin_cli::Runtime::try_new_scoped` and `register_session`. The host prepares a
+model, toolbox and optional skill source, then publishes the checked set under
+one admission lock. Host identity and persistence are fixed, missing bindings
+fail closed before store access, duplicate registrations conflict, and capacity
+is checked at publication. Exact weak registration handles cannot retain a
+runtime or adapters, remove replacements, or delete durable history. Accepted
+runs retain their selected set while subsequent admissions observe replacement;
+the existing same-session run exclusion and cancellation-safe shutdown apply.
+Shutdown removes all bindings and releases adapters outside the admission lock.
+Concurrent shutdown callers join that release, including a blocked final
+destructor; a release panic persistently fails shutdown with `Error::Integrity`.
+
+The [integration suite](../crates/kirin-cli/tests/session_composition.rs) uses
+actual `RuntimeScope` skill/resource views in Engine calls, checking same-named
+providers remain isolated between sessions and that closing one scope leaves its
+sibling usable. It also checks shared-store host isolation, validation rollback,
+replacement during an accepted run, destructor/callback reentry, joining a
+blocked final adapter release before shutdown completes during normal completion
+and panic unwinding, concurrent shutdown joins and persistent release failures,
+and 64 controlled same-session publication races. Worker completion includes
+release of its retained adapter reference before the shutdown join completes;
+host-held adapter references keep their own lifetime.
+The independent
+[history model](../crates/kirin-cli/tests/support/session_composition_model.rs)
+generates 64 histories of up to 64 register, dispose, drop and invalid operations,
+observing invocation outputs and committed checkpoints after every operation.
+These are Rust host integration tests, not shared upstream session histories.
+
+The pinned upstream
+[agent factory contract](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/agent/src/index.ts)
+awaits unpublished setup and its optional final publication commit, with rollback
+and paired creation/disposal announcements. Kirin's prepared-set registration
+does not yet provide that asynchronous factory transaction, session lifecycle
+events, or automatic ownership of the adapter scope. Configured CLI commands
+still use shared adapters. A general plugin framework, broader agent/session
 recomposition, programmatic-tool modes and transport/disconnect interleavings
 remain acceptance work. Generic provider adapters and custom host effects still
 own any work they start outside the joined filesystem and MCP adapters.
@@ -1078,8 +1113,10 @@ selection, cycle rejection, scope disposal, exact stale disposer/invalidation
 ownership and incomplete catalogs. Actual Cordis fiber teardown must abort every
 provider lifecycle signal. Kirin adapts scope disposal to disposal of that scope's
 registration handles; this does not establish general Cordis plugin parity.
-Full agent/session recomposition, MCP scoped-service integration and changed-body
-loading without invalidation remain outside these shared histories. Kirin's active
+Full agent/session recomposition and changed-body loading without invalidation
+remain outside these shared histories. MCP/skills views now reach per-session
+Engine invocation in separate Rust host integration tests described above;
+upstream session creation/resume transactions are not covered. Kirin's active
 package digest/reactivation policy remains distinct.
 Upstream cache identity contains the ancestry chain. Kirin instead advances its
 global revision on effective parent changes, also invalidating strict selections

@@ -1293,6 +1293,43 @@ access. Treat the state directory as private application data. Historical snapsh
 are available through `CheckpointStore::load_revision`; modifying the returned DTO
 does not modify stored history.
 
+Hosts can select a separate model, toolbox and skill source for each session with
+`kirin_cli::Runtime::try_new_scoped(host, store, capacity)` (1–4,096 registrations).
+The runtime fixes principal, tenant, system instructions, budget and persistence.
+`register_session(session, model, tools, skills)` validates the prepared adapters
+before atomically publishing the whole set. An equal live session conflicts; an
+unregistered session fails before checkpoint access, with no shared fallback.
+Keep the returned `SessionRegistration`: explicit disposal or its drop unregisters
+only that exact set. Replacement affects subsequent admissions; an accepted run
+retains its adapters through completion, and still excludes another run for the
+same session. Views inside those adapters remain live and keep their own refresh
+and definition checks.
+
+For example, bind a prepared `kirin_runtime::RuntimeScope` to actual invocation:
+
+```rust,ignore
+let runtime = kirin_cli::Runtime::try_new_scoped(host, store, 64)?;
+// Register providers and finish host setup on session_scope before publication.
+let _session = runtime.register_session(
+    "session-a".into(),
+    model,
+    Arc::new(session_scope.resources()?),
+    Some(Arc::new(session_scope.skills())),
+)?;
+let result = runtime.invoke(invocation, cancellation).await?;
+runtime.shutdown().await?;
+session_scope.dispose().await?;
+```
+
+Registration owns visibility, not the provider lifecycle. The host retains and
+closes its scope, transports and effects after joining accepted runs. Shutdown
+permanently closes registration/admission and releases registered sets outside
+the host lock. Concurrent shutdown callers join the same release; a destructor
+panic records a persistent integrity failure. Existing `Runtime::try_new`
+continues to use shared adapters and rejects per-session registration.
+Configured CLI commands currently use that shared constructor; dynamic session
+provisioning is a trusted Rust host API.
+
 For hosts composing scoped resources and skills, `ScopedRuntime::try_new` creates
 both registries with a shared topology. `try_scope` admits a checked `SkillLayer`
 and a registration budget of 1–256. Register providers through that `RuntimeScope`
@@ -1381,9 +1418,9 @@ Changing routing parents does not move ownership. Scope closure aborts stale ski
 loads, while accepted MCP requests retain their provider and can finish. It leaves
 other owners and ancestor visibility intact. The registry accessors are privileged
 host APIs: registrations made directly through them are outside scope ownership.
-Per-session scope composition and a general plugin framework remain separate
-work; configured commands already own their shared runtime cleanup. See the
-[comparison ledger](docs/parity.md).
+Asynchronous session setup transactions and a general plugin framework remain
+separate work; configured commands already own their shared runtime cleanup.
+See the [comparison ledger](docs/parity.md).
 
 ## Validation
 

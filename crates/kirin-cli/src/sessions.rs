@@ -1,0 +1,142 @@
+//! Atomic publication of host-prepared per-session adapters.
+use crate::{HostData, Inner, Runtime};
+use kirin_core::*;
+use std::{
+    collections::BTreeMap,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, Weak},
+};
+
+pub(super) struct Adapters {
+    pub model: Arc<dyn Model>,
+    pub tools: Arc<dyn Toolbox>,
+    pub skills: Option<Arc<dyn SkillSource>>,
+}
+pub(super) enum Composition {
+    Shared(Arc<Adapters>),
+    Sessions { capacity: usize },
+}
+
+pub(super) fn release_sessions(inner: &Inner, sessions: BTreeMap<String, Arc<Adapters>>) {
+    if sessions.is_empty() {
+        return;
+    }
+    // Destructors may reenter the host. Release outside its lock, but keep all
+    // shutdown waiters joined until release succeeds or records a sticky failure.
+    let failed = catch_unwind(AssertUnwindSafe(|| drop(sessions))).is_err();
+    {
+        let mut active = inner.active.lock().unwrap_or_else(|e| e.into_inner());
+        active.releasing_sessions = false;
+        active.failed |= failed;
+    }
+    inner.changes.send_replace(());
+}
+
+impl Runtime {
+    /// Create a host with explicit, bounded session composition and no fallback.
+    /// Register each prepared session before invoking it. Host identity, budget,
+    /// system instructions and persistence remain fixed across registrations.
+    pub fn try_new_scoped(
+        host: HostData,
+        store: Arc<dyn CheckpointStore>,
+        capacity: usize,
+    ) -> Result<Self> {
+        host.validate()?;
+        if !(1..=4096).contains(&capacity) {
+            return Err(Error::Invalid("session adapter capacity".into()));
+        }
+        Ok(Self::from_validated(
+            host,
+            store,
+            Composition::Sessions { capacity },
+        ))
+    }
+
+    /// Validate and publish a complete adapter set for this host's exact session.
+    /// Publication is atomic with invocation admission and shutdown. An existing
+    /// registration conflicts; remove it explicitly before publishing a replacement.
+    /// Accepted runs retain their selected adapters, even if this registration is
+    /// removed or replaced. Mutable adapter contents retain their own revalidation
+    /// policies. This handle owns registration only; the host owns adapter cleanup.
+    pub fn register_session(
+        &self,
+        session: String,
+        model: Arc<dyn Model>,
+        tools: Arc<dyn Toolbox>,
+        skills: Option<Arc<dyn SkillSource>>,
+    ) -> Result<SessionRegistration> {
+        let key = self.scope(session)?.key()?;
+        let Composition::Sessions { capacity } = self.inner.composition else {
+            return Err(Error::Invalid("runtime uses shared adapters".into()));
+        };
+        // Host callbacks run before publication, outside the admission lock.
+        Engine::try_new(EngineOptions {
+            model: model.as_ref(),
+            tools: tools.as_ref(),
+            store: self.inner.store.as_ref(),
+            skills: skills.as_deref(),
+            events: &NoEvents,
+            budget: self.inner.host.budget.clone(),
+            system: self.inner.host.system.clone(),
+        })?;
+        let adapters = Arc::new(Adapters {
+            model,
+            tools,
+            skills,
+        });
+        let registration = SessionRegistration {
+            inner: Arc::downgrade(&self.inner),
+            key: key.clone(),
+            adapters: Arc::downgrade(&adapters),
+        };
+        {
+            let mut active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
+            if active.closed {
+                return Err(Error::Cancelled);
+            }
+            if active.sessions.contains_key(&key) {
+                return Err(Error::Conflict);
+            }
+            if active.sessions.len() == capacity {
+                return Err(Error::Invalid("session adapter capacity exceeded".into()));
+            }
+            active.sessions.insert(key, adapters);
+        }
+        Ok(registration)
+    }
+}
+
+/// Exact registration capability. Dropping it unregisters this adapter set.
+/// It retains neither the runtime nor the adapters. Old handles cannot remove a
+/// replacement, cancel accepted runs or delete durable session history.
+#[must_use = "dropping the handle immediately unregisters the session adapters"]
+pub struct SessionRegistration {
+    inner: Weak<Inner>,
+    key: String,
+    adapters: Weak<Adapters>,
+}
+impl SessionRegistration {
+    pub fn dispose(&self) -> Result<bool> {
+        let Some(inner) = self.inner.upgrade() else {
+            return Ok(false);
+        };
+        let removed = {
+            let mut active = inner.active.lock().map_err(|_| Error::Integrity)?;
+            if active
+                .sessions
+                .get(&self.key)
+                .is_some_and(|current| Weak::ptr_eq(&self.adapters, &Arc::downgrade(current)))
+            {
+                active.sessions.remove(&self.key)
+            } else {
+                None
+            }
+        };
+        Ok(removed.is_some())
+    }
+}
+impl Drop for SessionRegistration {
+    fn drop(&mut self) {
+        let _ = self.dispose();
+    }
+}

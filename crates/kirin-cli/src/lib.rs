@@ -1,4 +1,5 @@
 //! Host-bound invocation API. Configuration and request DTOs are untrusted until validated.
+mod sessions;
 mod task;
 use axum::{
     Json, Router,
@@ -10,6 +11,8 @@ use axum::{
 };
 use kirin_core::*;
 use serde::{Deserialize, Serialize};
+pub use sessions::SessionRegistration;
+use sessions::{Adapters, Composition};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
@@ -62,10 +65,8 @@ pub struct InvocationData {
 }
 struct Inner {
     host: HostData,
-    model: Arc<dyn Model>,
-    tools: Arc<dyn Toolbox>,
+    composition: Composition,
     store: Arc<dyn CheckpointStore>,
-    skills: Option<Arc<dyn SkillSource>>,
     active: Mutex<Active>,
     changes: tokio::sync::watch::Sender<()>,
 }
@@ -74,6 +75,8 @@ struct Active {
     closed: bool,
     failed: bool,
     runs: BTreeMap<String, CancellationToken>,
+    sessions: BTreeMap<String, Arc<Adapters>>,
+    releasing_sessions: bool,
 }
 #[derive(Clone)]
 pub struct Runtime {
@@ -83,18 +86,28 @@ struct Registration {
     inner: Arc<Inner>,
     key: String,
     completed: bool,
+    adapters: Option<Arc<Adapters>>,
 }
 impl Registration {
-    fn complete(&mut self) {
+    fn release_adapters(&mut self) -> Result<()> {
+        // Also runs during unwinding or an unpolled worker's destruction. The
+        // admission stays active until this worker's selected reference is gone.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(self.adapters.take())))
+            .map_err(|_| Error::Integrity)
+    }
+    fn complete(&mut self) -> Result<()> {
+        self.release_adapters()?;
         self.completed = true;
+        Ok(())
     }
 }
 impl Drop for Registration {
     fn drop(&mut self) {
+        let release_failed = self.release_adapters().is_err();
         {
             let mut active = self.inner.active.lock().unwrap_or_else(|e| e.into_inner());
             active.runs.remove(&self.key);
-            active.failed |= !self.completed;
+            active.failed |= !self.completed || release_failed;
         }
         self.inner.changes.send_replace(());
     }
@@ -117,17 +130,30 @@ impl Runtime {
             budget: host.budget.clone(),
             system: host.system.clone(),
         })?;
-        Ok(Self {
-            inner: Arc::new(Inner {
-                host,
+        Ok(Self::from_validated(
+            host,
+            store,
+            Composition::Shared(Arc::new(Adapters {
                 model,
                 tools,
-                store,
                 skills,
+            })),
+        ))
+    }
+    fn from_validated(
+        host: HostData,
+        store: Arc<dyn CheckpointStore>,
+        composition: Composition,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                host,
+                composition,
+                store,
                 active: Mutex::new(Active::default()),
                 changes: tokio::sync::watch::channel(()).0,
             }),
-        })
+        }
     }
     fn scope(&self, session: String) -> Result<Scope> {
         Scope::try_new(ScopeData {
@@ -185,7 +211,7 @@ impl Runtime {
         let handle = tokio::runtime::Handle::try_current()
             .map_err(|_| Error::Invalid("invocation requires a Tokio runtime".into()))?;
         let cancel = cancel.child_token();
-        {
+        let adapters = {
             let mut active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
             if active.closed {
                 return Err(Error::Cancelled);
@@ -193,23 +219,34 @@ impl Runtime {
             if active.runs.contains_key(&key) {
                 return Err(Error::Conflict);
             }
+            let adapters = match &self.inner.composition {
+                Composition::Shared(adapters) => adapters.clone(),
+                Composition::Sessions { .. } => active
+                    .sessions
+                    .get(&key)
+                    .cloned()
+                    .ok_or_else(|| Error::Invalid("session adapters not registered".into()))?,
+            };
             active.runs.insert(key.clone(), cancel.clone());
-        }
+            adapters
+        };
         let registration = Registration {
             inner: self.inner.clone(),
             key,
             completed: false,
+            adapters: Some(adapters),
         };
         let inner = self.inner.clone();
         // A disconnected client must not abort a mutation between dispatch and read-back.
         Ok(handle.spawn(async move {
             let mut registration = registration;
             let result = async {
+                let adapters = registration.adapters.as_ref().ok_or(Error::Integrity)?;
                 let engine = Engine::try_new(EngineOptions {
-                    model: inner.model.as_ref(),
-                    tools: inner.tools.as_ref(),
+                    model: adapters.model.as_ref(),
+                    tools: adapters.tools.as_ref(),
                     store: inner.store.as_ref(),
-                    skills: inner.skills.as_deref(),
+                    skills: adapters.skills.as_deref(),
                     events: events.as_ref(),
                     budget: inner.host.budget.clone(),
                     system: inner.host.system.clone(),
@@ -220,28 +257,34 @@ impl Runtime {
                 }
             }
             .await;
-            registration.complete();
+            registration.complete()?;
             result
         }))
     }
     /// Permanently close admission, cancel every run, and join durable completion.
     /// Clones share shutdown. Dropping a waiter never aborts an accepted run.
-    /// A panicked or interrupted worker makes every shutdown return Integrity.
+    /// Failed adapter release or a panicked/interrupted worker makes shutdown
+    /// permanently return Integrity. Clones join the same adapter release.
     pub async fn shutdown(&self) -> Result<()> {
         let mut changes = self.inner.changes.subscribe();
-        let tokens = {
+        let (tokens, sessions) = {
             let mut active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
             active.closed = true;
-            active.runs.values().cloned().collect::<Vec<_>>()
+            active.releasing_sessions |= !active.sessions.is_empty();
+            (
+                active.runs.values().cloned().collect::<Vec<_>>(),
+                std::mem::take(&mut active.sessions),
+            )
         };
         for token in tokens {
             token.cancel();
         }
+        sessions::release_sessions(&self.inner, sessions);
         loop {
             changes.borrow_and_update();
             {
                 let active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
-                if active.runs.is_empty() {
+                if active.runs.is_empty() && !active.releasing_sessions {
                     return if active.failed {
                         Err(Error::Integrity)
                     } else {
