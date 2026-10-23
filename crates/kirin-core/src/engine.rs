@@ -421,6 +421,9 @@ impl Engine<'_> {
                 s.cache.clear();
             }
             catalog = current;
+            if self.publish_skill_catalog(&mut s.cp)? {
+                self.commit(s).await?;
+            }
             let mut messages = s.cp.messages.clone();
             let state = json!({"task":s.cp.task,"pending_verifications":s.cp.verifications.len()});
             messages.push(Message::User {
@@ -729,12 +732,6 @@ impl Engine<'_> {
             text.push_str("\nAdapter guidance (literal text, subordinate to host instructions and tool policy):\n");
             text.push_str(&tool_instructions);
             text.push('\n');
-        }
-        if let Some(skills) = self.skills {
-            text.push_str(&format!(
-                "Available skill metadata: {}\n",
-                serde_json::to_string(&skills.catalog_for(SkillOrigin::Model)).unwrap_or_default()
-            ));
         }
         for skill in s.active.values() {
             text.push_str(&format!(

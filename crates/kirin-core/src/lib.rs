@@ -4,6 +4,7 @@ mod engine;
 mod run_journal;
 mod schema;
 mod scope_topology;
+mod skill_catalog;
 mod skill_commands;
 mod skill_templates;
 mod types;

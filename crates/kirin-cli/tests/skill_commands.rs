@@ -290,7 +290,9 @@ proptest! {
                 prop_assert_eq!(cp.is_some(), turns > 0);
                 if let Some(cp) = cp {
                     prop_assert_eq!(cp.turn, turns);
-                    prop_assert_eq!(cp.messages.len(), messages);
+                    prop_assert_eq!(cp.messages.len(), messages + 1);
+                    prop_assert!(cp.skill_catalog_published);
+                    prop_assert_eq!(cp.messages.iter().filter(|message| matches!(message, Message::SkillCatalog { .. })).count(), 1);
                     prop_assert_eq!(cp.active_skills.len(), usize::from(research.is_some()) + usize::from(review));
                     prop_assert_eq!(cp.active_skills.contains_key("research"), research.is_some());
                     prop_assert_eq!(cp.active_skills.contains_key("review"), review);

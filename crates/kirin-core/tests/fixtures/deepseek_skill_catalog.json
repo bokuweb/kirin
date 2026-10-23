@@ -1,0 +1,391 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "histories": [
+    {
+      "name": "changed-and-empty-replacement",
+      "actions": [
+        {
+          "op": "step",
+          "expected": null
+        },
+        {
+          "op": "set",
+          "skills": [
+            {
+              "name": "research",
+              "description": "Research",
+              "model": true,
+              "version": 0
+            },
+            {
+              "name": "private",
+              "description": "Hidden",
+              "model": false,
+              "version": 0
+            }
+          ]
+        },
+        {
+          "op": "step",
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "Research"
+              }
+            ],
+            "update": false
+          }
+        },
+        {
+          "op": "step",
+          "expected": null
+        },
+        {
+          "op": "set",
+          "skills": [
+            {
+              "name": "research",
+              "description": "  Research\n  ",
+              "model": true,
+              "version": 1
+            }
+          ]
+        },
+        {
+          "op": "step",
+          "expected": null
+        },
+        {
+          "op": "set",
+          "skills": [
+            {
+              "name": "research",
+              "description": "Updated",
+              "model": true,
+              "version": 0
+            }
+          ]
+        },
+        {
+          "op": "step",
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "Updated"
+              }
+            ],
+            "update": true
+          }
+        },
+        {
+          "op": "set",
+          "skills": []
+        },
+        {
+          "op": "step",
+          "expected": {
+            "entries": [],
+            "update": true
+          }
+        },
+        {
+          "op": "step",
+          "expected": null
+        }
+      ]
+    },
+    {
+      "name": "restore-does-not-republish",
+      "actions": [
+        {
+          "op": "set",
+          "skills": [
+            {
+              "name": "research",
+              "description": "Research",
+              "model": true,
+              "version": 0
+            }
+          ]
+        },
+        {
+          "op": "step",
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "Research"
+              }
+            ],
+            "update": false
+          }
+        },
+        {
+          "op": "resume"
+        },
+        {
+          "op": "step",
+          "expected": null
+        }
+      ]
+    },
+    {
+      "name": "compacted-catalog-republishes",
+      "actions": [
+        {
+          "op": "set",
+          "skills": [
+            {
+              "name": "research",
+              "description": "Research",
+              "model": true,
+              "version": 0
+            }
+          ]
+        },
+        {
+          "op": "step",
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "Research"
+              }
+            ],
+            "update": false
+          }
+        },
+        {
+          "op": "compact"
+        },
+        {
+          "op": "resume"
+        },
+        {
+          "op": "step",
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "Research"
+              }
+            ],
+            "update": true
+          }
+        },
+        {
+          "op": "step",
+          "expected": null
+        }
+      ]
+    },
+    {
+      "name": "model-policy-changes",
+      "actions": [
+        {
+          "op": "set",
+          "skills": [
+            {
+              "name": "private",
+              "description": "Hidden",
+              "model": false,
+              "version": 0
+            }
+          ]
+        },
+        {
+          "op": "step",
+          "expected": null
+        },
+        {
+          "op": "set",
+          "skills": [
+            {
+              "name": "private",
+              "description": "Hidden",
+              "model": true,
+              "version": 0
+            }
+          ]
+        },
+        {
+          "op": "step",
+          "expected": {
+            "entries": [
+              {
+                "name": "private",
+                "description": "Hidden"
+              }
+            ],
+            "update": false
+          }
+        },
+        {
+          "op": "set",
+          "skills": [
+            {
+              "name": "private",
+              "description": "Hidden",
+              "model": false,
+              "version": 0
+            }
+          ]
+        },
+        {
+          "op": "step",
+          "expected": {
+            "entries": [],
+            "update": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "ecmascript-normalization-and-xml",
+      "actions": [
+        {
+          "op": "set",
+          "skills": [
+            {
+              "name": "research",
+              "description": "﻿  Research\n <facts>&  evidence ﻿",
+              "model": true,
+              "version": 0
+            }
+          ]
+        },
+        {
+          "op": "step",
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "Research <facts>& evidence"
+              }
+            ],
+            "update": false
+          }
+        },
+        {
+          "op": "set",
+          "skills": [
+            {
+              "name": "research",
+              "description": "Researchevidence",
+              "model": true,
+              "version": 0
+            }
+          ]
+        },
+        {
+          "op": "step",
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "Researchevidence"
+              }
+            ],
+            "update": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "description-boundaries",
+      "actions": [
+        {
+          "op": "set",
+          "skills": [
+            {
+              "name": "research",
+              "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "model": true,
+              "version": 0
+            }
+          ]
+        },
+        {
+          "op": "step",
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              }
+            ],
+            "update": false
+          }
+        },
+        {
+          "op": "set",
+          "skills": [
+            {
+              "name": "research",
+              "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "model": true,
+              "version": 0
+            }
+          ]
+        },
+        {
+          "op": "step",
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."
+              }
+            ],
+            "update": true
+          }
+        },
+        {
+          "op": "set",
+          "skills": [
+            {
+              "name": "research",
+              "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "model": true,
+              "version": 0
+            }
+          ]
+        },
+        {
+          "op": "step",
+          "expected": null
+        }
+      ]
+    },
+    {
+      "name": "utf16-intact-pair-boundary",
+      "actions": [
+        {
+          "op": "set",
+          "skills": [
+            {
+              "name": "research",
+              "description": "a😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+              "model": true,
+              "version": 0
+            }
+          ]
+        },
+        {
+          "op": "step",
+          "expected": {
+            "entries": [
+              {
+                "name": "research",
+                "description": "a😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀..."
+              }
+            ],
+            "update": false
+          }
+        }
+      ]
+    }
+  ]
+}

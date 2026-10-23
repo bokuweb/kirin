@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f24fa6e15ba016eaffad4db5afe1bf6be644b0435ade60a4d414295d0f7e2b43 # shrinks to operations = [Set { visible: true, description: 0, version: 0 }, Run { connected: false, resume: false }, Run { connected: false, resume: false }, Run { connected: false, resume: false }, Run { connected: true, resume: false }, Run { connected: false, resume: false }, Run { connected: true, resume: false }, Set { visible: false, description: 0, version: 0 }, Run { connected: false, resume: false }, Set { visible: true, description: 0, version: 0 }, Run { connected: false, resume: false }, Run { connected: false, resume: false }, Set { visible: false, description: 0, version: 0 }, Run { connected: false, resume: false }, Run { connected: false, resume: false }]

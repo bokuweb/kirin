@@ -182,6 +182,10 @@ pub enum Message {
     User {
         text: String,
     },
+    /// Harness-authored availability, projected as a user message by model adapters.
+    SkillCatalog {
+        catalog: SkillCatalog,
+    },
     Assistant {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -411,6 +415,9 @@ pub struct CheckpointData {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_binding: Option<SessionBinding>,
     pub messages: Vec<Message>,
+    /// Survives compaction so a republished catalog is marked as a replacement.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skill_catalog_published: bool,
     pub pending: BTreeMap<String, PendingCall>,
     pub verifications: Vec<PendingVerification>,
     pub task: Option<TaskState>,
@@ -1249,6 +1256,47 @@ fn permit_invocation() -> bool {
     true
 }
 validated_type!(SkillInfo, SkillInfoData);
+
+/// Canonical, unescaped fact published beside the model-facing catalog prose.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SkillCatalogEntryData {
+    pub name: String,
+    pub description: String,
+}
+validated_type!(SkillCatalogEntry, SkillCatalogEntryData);
+impl Validate for SkillCatalogEntryData {
+    fn check(&self) -> Result<()> {
+        invalid_if(
+            !valid_skill_name(&self.name)
+                || self.description.encode_utf16().count() > 500
+                || crate::skill_catalog::normalize_description(&self.description)
+                    != self.description,
+            "skill catalog entry",
+        )
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SkillCatalogData {
+    pub entries: Vec<SkillCatalogEntry>,
+    pub update: bool,
+}
+validated_type!(SkillCatalog, SkillCatalogData);
+impl Validate for SkillCatalogData {
+    fn check(&self) -> Result<()> {
+        let mut names = BTreeSet::new();
+        invalid_if(self.entries.len() > 1024, "skill catalog size")?;
+        for entry in &self.entries {
+            entry.validate()?;
+            invalid_if(!names.insert(&entry.name), "duplicate skill catalog entry")?;
+        }
+        invalid_if(
+            self.entries.is_empty() && !self.update,
+            "empty initial skill catalog",
+        )
+    }
+}
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillOrigin {
@@ -1605,6 +1653,14 @@ impl Validate for CheckpointData {
             binding.validate()?;
         }
         self.validate_data()?;
+        invalid_if(
+            !self.skill_catalog_published
+                && self
+                    .messages
+                    .iter()
+                    .any(|m| matches!(m, Message::SkillCatalog { .. })),
+            "unrecorded skill catalog publication",
+        )?;
         for pending in self.pending.values() {
             pending.validate()?;
         }

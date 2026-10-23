@@ -1074,7 +1074,7 @@ async fn skills_load_progressively_and_changed_active_packages_require_reactivat
     assert_eq!(result.termination, Termination::FinalResponse);
     {
         let requests = model.requests.lock().unwrap();
-        assert!(requests[0].system.contains("Research resources"));
+        assert!(requests[0].messages.iter().any(|message| matches!(message, Message::SkillCatalog { catalog } if catalog.render().contains("Research resources"))));
         assert!(!requests[0].system.contains("PRIVATE_SKILL_BODY"));
         assert!(requests[1].system.contains("PRIVATE_SKILL_BODY"));
         assert!(
@@ -1222,7 +1222,7 @@ async fn skill_catalog_and_activation_enforce_origin_and_resume_keeps_it() {
                     let requests = model.requests.lock().unwrap();
                     if origin == SkillOrigin::Model {
                         assert_eq!(
-                            requests[0].system.contains("Research metadata"),
+                            requests[0].messages.iter().any(|message| matches!(message, Message::SkillCatalog { catalog } if catalog.render().contains("Research metadata"))),
                             model_permitted
                         );
                     }

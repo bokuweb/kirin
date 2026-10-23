@@ -1136,6 +1136,19 @@ same host review as local packages.
 
 ### Activation and refresh
 
+Before each normal model step, the engine publishes changed model-invocable
+skill summaries as a durable `Message::SkillCatalog`. Non-model consumers read
+its validated `entries` rather than parse prompt text. Model adapters render it
+as a user-role catalog, with XML text escaping and normalized descriptions capped
+at 500 UTF-16 units. Truncation preserves complete Unicode scalars.
+Unchanged entries, including body-only changes, produce no new catalog.
+Removing every available skill publishes an empty replacement. Publication
+history survives checkpoint reload and compaction; when compaction removes the
+visible catalog, the next normal step republishes it as a replacement.
+Catalogs contain summaries only and never load package bodies. Existing system
+metadata is replaced by these durable publications; active instructions retain
+their system-context placement. Legacy checkpoints default to unpublished.
+
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`
 list or `skill_command`, and leaves implicit prompt gestures as prose. Both
