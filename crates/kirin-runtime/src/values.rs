@@ -1,0 +1,294 @@
+//! Typed host registrations sharing routing, epochs and lifetime ownership.
+use super::{RuntimeScope, ScopedRuntime};
+use kirin_core::{Error, Result, ScopePath, ScopeTopology};
+use std::{
+    collections::BTreeMap,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, RwLock, Weak},
+};
+
+struct Stored<T: ?Sized> {
+    id: u64,
+    name: String,
+    value: Arc<T>,
+}
+struct Registry<T: ?Sized> {
+    identity: Arc<()>,
+    topology: ScopeTopology,
+    capacity: usize,
+    layers: RwLock<BTreeMap<ScopePath, Vec<Stored<T>>>>,
+}
+
+/// An insertion-ordered typed host registry. Values may be trait objects.
+/// The 1..=256 capacity bounds all registrations, including shadowed layers.
+/// Only owners from the creating runtime may register or obtain a scoped view.
+pub struct ScopedRegistry<T: ?Sized> {
+    inner: Arc<Registry<T>>,
+}
+impl<T: ?Sized> Clone for ScopedRegistry<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+impl<T: ?Sized + Send + Sync + 'static> ScopedRegistry<T> {
+    pub(super) fn try_new(runtime: &ScopedRuntime, capacity: usize) -> Result<Self> {
+        if !(1..=256).contains(&capacity) {
+            return Err(Error::Invalid("scoped value registry capacity".into()));
+        }
+        Ok(Self {
+            inner: Arc::new(Registry {
+                identity: runtime.identity.clone(),
+                topology: runtime.topology.clone(),
+                capacity,
+                layers: RwLock::new(BTreeMap::new()),
+            }),
+        })
+    }
+    fn check_owner(&self, owner: &RuntimeScope) -> Result<()> {
+        if !Arc::ptr_eq(&self.inner.identity, &owner.0.runtime.identity) {
+            return Err(Error::Invalid("foreign scoped value registry".into()));
+        }
+        Ok(())
+    }
+    /// A routing view does not retain its owner. It may still inherit live
+    /// ancestor values after that owner closes, like skills/resource views.
+    pub fn view(&self, owner: &RuntimeScope) -> Result<ScopedValueView<T>> {
+        self.check_owner(owner)?;
+        Ok(ScopedValueView {
+            registry: self.clone(),
+            path: ScopePath::try_new(owner.layer().path().to_vec())?,
+        })
+    }
+    pub(super) fn insert(
+        &self,
+        owner: &RuntimeScope,
+        name: &str,
+        value: Arc<T>,
+    ) -> Result<Box<dyn ValueRemoval>> {
+        self.check_owner(owner)?;
+        check_name(name)?;
+        let path = ScopePath::try_new(owner.layer().path().to_vec())?;
+        let name = name.to_owned();
+        let mut topology = self.inner.topology.write()?;
+        let mut layers = self.inner.layers.write().map_err(|_| Error::Integrity)?;
+        if layers.values().map(Vec::len).sum::<usize>() == self.inner.capacity {
+            return Err(Error::Invalid(
+                "scoped value registry capacity exceeded".into(),
+            ));
+        }
+        if layers
+            .get(&path)
+            .is_some_and(|layer| layer.iter().any(|s| s.name == name))
+        {
+            return Err(Error::Invalid("duplicate scoped value name".into()));
+        }
+        let id = topology.advance()?;
+        layers.entry(path.clone()).or_default().push(Stored {
+            id,
+            name: name.clone(),
+            value,
+        });
+        Ok(Box::new(Removal {
+            registry: Arc::downgrade(&self.inner),
+            path,
+            name,
+            id,
+        }))
+    }
+}
+
+/// A stable, retained observation. Shadowing keeps the first inherited name's
+/// position; new names append in layer/insertion order. Existing Arc values
+/// remain usable after removal. Removal does not join callers retaining a value.
+pub struct ScopedValueSnapshot<T: ?Sized> {
+    revision: u64,
+    entries: Vec<(String, Arc<T>)>,
+}
+impl<T: ?Sized> ScopedValueSnapshot<T> {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = (&str, &Arc<T>)> {
+        self.entries
+            .iter()
+            .map(|(name, value)| (name.as_str(), value))
+    }
+    pub fn get(&self, name: &str) -> Option<&Arc<T>> {
+        self.entries
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, value)| value)
+    }
+}
+
+pub struct ScopedValueView<T: ?Sized> {
+    registry: ScopedRegistry<T>,
+    path: ScopePath,
+}
+impl<T: ?Sized> Clone for ScopedValueView<T> {
+    fn clone(&self) -> Self {
+        Self {
+            registry: self.registry.clone(),
+            path: self.path.clone(),
+        }
+    }
+}
+impl<T: ?Sized + Send + Sync + 'static> ScopedValueView<T> {
+    /// Capture values and their common MCP/skills/routing publication epoch
+    /// atomically. Reads do not allocate a layer or advance that epoch.
+    pub fn snapshot(&self) -> Result<ScopedValueSnapshot<T>> {
+        let topology = self.registry.inner.topology.read()?;
+        let layers = self
+            .registry
+            .inner
+            .layers
+            .read()
+            .map_err(|_| Error::Integrity)?;
+        let mut entries: Vec<(String, Arc<T>)> = Vec::new();
+        let mut positions = BTreeMap::new();
+        for path in topology.chain(&self.path).into_iter().rev() {
+            if let Some(layer) = layers.get(&path) {
+                for stored in layer {
+                    if let Some(&index) = positions.get(&stored.name) {
+                        entries[index] = (stored.name.clone(), stored.value.clone());
+                    } else {
+                        positions.insert(stored.name.clone(), entries.len());
+                        entries.push((stored.name.clone(), stored.value.clone()));
+                    }
+                }
+            }
+        }
+        Ok(ScopedValueSnapshot {
+            revision: topology.revision(),
+            entries,
+        })
+    }
+    pub fn get(&self, name: &str) -> Result<Option<Arc<T>>> {
+        check_name(name)?;
+        let topology = self.registry.inner.topology.read()?;
+        let layers = self
+            .registry
+            .inner
+            .layers
+            .read()
+            .map_err(|_| Error::Integrity)?;
+        for path in topology.chain(&self.path) {
+            if let Some(stored) = layers
+                .get(&path)
+                .and_then(|layer| layer.iter().find(|s| s.name == name))
+            {
+                return Ok(Some(stored.value.clone()));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn check_name(name: &str) -> Result<()> {
+    if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+        return Err(Error::Invalid("scoped value name".into()));
+    }
+    Ok(())
+}
+
+pub(super) trait ValueRemoval: Send + Sync {
+    fn dispose(&self) -> Result<bool>;
+}
+struct Removal<T: ?Sized> {
+    registry: Weak<Registry<T>>,
+    path: ScopePath,
+    name: String,
+    id: u64,
+}
+impl<T: ?Sized + Send + Sync + 'static> ValueRemoval for Removal<T> {
+    fn dispose(&self) -> Result<bool> {
+        let Some(registry) = self.registry.upgrade() else {
+            return Ok(false);
+        };
+        let removed = {
+            let mut topology = registry.topology.write()?;
+            let mut layers = registry.layers.write().map_err(|_| Error::Integrity)?;
+            let Some(index) = layers.get(&self.path).and_then(|layer| {
+                layer
+                    .iter()
+                    .position(|s| s.id == self.id && s.name == self.name)
+            }) else {
+                return Ok(false);
+            };
+            topology.advance()?;
+            let layer = layers.get_mut(&self.path).expect("selected layer");
+            let removed = layer.remove(index);
+            if layer.is_empty() {
+                layers.remove(&self.path);
+            }
+            removed
+        };
+        // Destructors may call the host again. Never execute one under either
+        // lock; a panic cannot skip the owner's older cleanup registrations.
+        catch_unwind(AssertUnwindSafe(|| drop(removed))).map_err(|_| Error::Integrity)?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kirin_skills::SkillLayer;
+
+    #[test]
+    fn accepted_registration_rolls_back_when_close_wins_publication() {
+        let runtime = ScopedRuntime::try_new(1, 0).unwrap();
+        let registry = runtime.try_registry::<usize>(1).unwrap();
+        let owner = runtime.try_scope(SkillLayer::default(), 1).unwrap();
+        // Hold publication, then observe admission under the owner mutex. No
+        // production hook or scheduling delay is needed to fix this ordering.
+        let publication = runtime.topology().write().unwrap();
+        let registering = owner.clone();
+        let values = registry.clone();
+        let worker =
+            std::thread::spawn(move || registering.register_value(&values, "held", Arc::new(1)));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let admitted = loop {
+            if owner.0.state.lock().unwrap().pending == 1 {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::yield_now();
+        };
+        if !admitted {
+            drop(publication);
+            let _ = worker.join();
+            panic!("registration was not admitted");
+        }
+        let mut waiting = Box::pin(owner.dispose());
+        let pending = std::future::Future::poll(
+            waiting.as_mut(),
+            &mut std::task::Context::from_waker(futures::task::noop_waker_ref()),
+        )
+        .is_pending();
+        drop(waiting);
+        drop(publication);
+        assert!(matches!(worker.join().unwrap(), Err(Error::Cancelled)));
+        assert!(pending, "close must join an already accepted registration");
+        futures::executor::block_on(owner.dispose()).unwrap();
+        assert!(
+            registry
+                .view(&owner)
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(runtime.topology().revision().unwrap(), 2);
+    }
+}

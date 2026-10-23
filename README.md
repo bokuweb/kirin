@@ -1310,6 +1310,26 @@ Cancelling a caller waiting on closure leaves that cleanup running. Explicit chi
 closure releases its exact parent slot. Ownership may nest up to 64 levels and is
 independent of routing identity or ancestry.
 
+`ScopedRuntime::try_registry::<T>(capacity)` creates a typed named host registry
+with a checked capacity of 1–256 registrations across all layers. `T` may be a
+trait object. Register an `Arc<T>` through `owner.register_value(&registry, name,
+value)` to spend one slot in that owner's common registration budget. Names are
+literal, nonblank strings of at most 128 UTF-8 bytes without control characters;
+same-layer duplicates and registries from another runtime are rejected atomically.
+
+`registry.view(&owner)` uses the same ancestry and publication epoch as MCP
+resources and skills. `get` selects the nearest value. `snapshot` captures an
+ordered map and its epoch together: global names come first, ancestor layers
+follow, and a nearer shadow retains the name's original position. Views do not
+retain their owner or create empty layers. Exact disposal and owner/ancestor
+closure remove contributions; forgotten disposer handles leave them owned. A
+previous snapshot or returned `Arc` retains its selected values after removal.
+Removal joins an immediately released value's destructor, not callers still
+retaining that value. Destructors run outside registry/owner locks; a destructor
+panic records cleanup failure while older registrations continue to close. These
+are trusted host composition APIs, not model-selected registry access. Snapshots
+are stable observations rather than JavaScript live iterators.
+
 `RuntimeScope::try_effect` admits asynchronous setup and owns its collected cleanup
 callbacks. It requires a current Tokio executor and spends one owner slot until
 cleanup finishes. The checked `EffectSetup` capability permits up to 256

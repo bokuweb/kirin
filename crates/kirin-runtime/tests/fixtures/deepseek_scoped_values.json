@@ -1,0 +1,60 @@
+[
+  {
+    "name": "ordered shadows, exact replacement and independent routing",
+    "commands": [
+      {"op":"bind", "scope":3, "parent":1},
+      {"op":"register", "scope":0, "id":"g", "name":"shared", "value":"global"},
+      {"op":"register", "scope":0, "id":"tail", "name":"tail", "value":"tail"},
+      {"op":"register", "scope":1, "id":"a", "name":"shared", "value":"a"},
+      {"op":"register", "scope":1, "id":"alpha", "name":"alpha", "value":"alpha"},
+      {"op":"register", "scope":2, "id":"b", "name":"shared", "value":"b"},
+      {"op":"register", "scope":2, "id":"beta", "name":"beta", "value":"beta"},
+      {"op":"register", "scope":3, "id":"c", "name":"shared", "value":"child"},
+      {"op":"register", "scope":3, "id":"local", "name":"local", "value":"local"},
+      {"op":"check", "scope":0, "expected":[["shared","global"],["tail","tail"]]},
+      {"op":"check", "scope":1, "expected":[["shared","a"],["tail","tail"],["alpha","alpha"]]},
+      {"op":"check", "scope":2, "expected":[["shared","b"],["tail","tail"],["beta","beta"]]},
+      {"op":"check", "scope":3, "expected":[["shared","child"],["tail","tail"],["alpha","alpha"],["local","local"]]},
+      {"op":"capture", "scope":3, "id":"before"},
+      {"op":"dispose", "id":"c"},
+      {"op":"check", "scope":3, "expected":[["shared","a"],["tail","tail"],["alpha","alpha"],["local","local"]]},
+      {"op":"rebind", "scope":3, "parent":2},
+      {"op":"check", "scope":3, "expected":[["shared","b"],["tail","tail"],["beta","beta"],["local","local"]]},
+      {"op":"register", "scope":3, "id":"c2", "name":"shared", "value":"replacement"},
+      {"op":"dispose", "id":"c"},
+      {"op":"forget", "id":"local"},
+      {"op":"close", "scope":1},
+      {"op":"register", "scope":1, "id":"late", "name":"late", "value":"late", "error":"cancelled"},
+      {"op":"check", "scope":3, "expected":[["shared","replacement"],["tail","tail"],["beta","beta"],["local","local"]]},
+      {"op":"close", "scope":3},
+      {"op":"check", "scope":3, "expected":[["shared","b"],["tail","tail"],["beta","beta"]]},
+      {"op":"check_capture", "id":"before", "expected":[["shared","child"],["tail","tail"],["alpha","alpha"],["local","local"]]}
+    ]
+  },
+  {
+    "name": "lifetime parent closes reparented named contributions",
+    "commands": [
+      {"op":"nest", "scope":3, "parent":1},
+      {"op":"bind", "scope":3, "parent":2},
+      {"op":"register", "scope":0, "id":"gy", "name":"y", "value":"global-y"},
+      {"op":"register", "scope":0, "id":"gx", "name":"x", "value":"global-x"},
+      {"op":"register", "scope":1, "id":"ax", "name":"x", "value":"a-x"},
+      {"op":"register", "scope":2, "id":"bx", "name":"x", "value":"b-x"},
+      {"op":"register", "scope":2, "id":"bz", "name":"z", "value":"b-z"},
+      {"op":"register", "scope":3, "id":"cy", "name":"y", "value":"child-y"},
+      {"op":"register", "scope":3, "id":"cx", "name":"x", "value":"child-x"},
+      {"op":"register", "scope":2, "id":"duplicate", "name":"x", "value":"duplicate", "error":"invalid"},
+      {"op":"check", "scope":3, "expected":[["y","child-y"],["x","child-x"],["z","b-z"]]},
+      {"op":"capture", "scope":3, "id":"retained"},
+      {"op":"forget", "id":"cx"},
+      {"op":"close", "scope":1},
+      {"op":"dispose", "id":"cy"},
+      {"op":"check", "scope":1, "expected":[["y","global-y"],["x","global-x"]]},
+      {"op":"check", "scope":3, "expected":[["y","global-y"],["x","b-x"],["z","b-z"]]},
+      {"op":"close", "scope":1},
+      {"op":"close", "scope":2},
+      {"op":"check", "scope":3, "expected":[["y","global-y"],["x","global-x"]]},
+      {"op":"check_capture", "id":"retained", "expected":[["y","child-y"],["x","child-x"],["z","b-z"]]}
+    ]
+  }
+]

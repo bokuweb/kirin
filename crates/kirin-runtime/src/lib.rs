@@ -1,5 +1,6 @@
-//! Host-owned composition of scoped MCP resources and skills.
+//! Host-owned composition of scoped MCP resources, skills and typed values.
 mod effects;
+mod values;
 pub use effects::{EffectSetup, ScopeEffect};
 use kirin_core::{Error, Result, ScopeTopology};
 use kirin_mcp::{
@@ -14,11 +15,13 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 use tokio::sync::watch;
+pub use values::{ScopedRegistry, ScopedValueSnapshot, ScopedValueView};
 
 /// Shared routing and registries. Owners created here have independent lifetimes,
 /// even when they use the same identity or their routing ancestry changes.
 #[derive(Clone)]
 pub struct ScopedRuntime {
+    identity: Arc<()>,
     topology: ScopeTopology,
     skills: SkillLayers,
     resources: ScopedMcpResources,
@@ -29,6 +32,7 @@ impl ScopedRuntime {
         let skills = SkillLayers::try_with_topology(skill_cache_capacity, topology.clone())?;
         let resources = ScopedMcpResources::try_with_topology(resource_capacity, topology.clone())?;
         Ok(Self {
+            identity: Arc::new(()),
             topology,
             skills,
             resources,
@@ -42,6 +46,13 @@ impl ScopedRuntime {
     }
     pub fn resource_registry(&self) -> &ScopedMcpResources {
         &self.resources
+    }
+    /// Create a typed, bounded named registry sharing this runtime's topology.
+    pub fn try_registry<T: ?Sized + Send + Sync + 'static>(
+        &self,
+        capacity: usize,
+    ) -> Result<ScopedRegistry<T>> {
+        ScopedRegistry::try_new(self, capacity)
     }
 
     /// Admit 1..=256 simultaneous registrations/admissions for this owner.
@@ -100,6 +111,7 @@ enum Entry {
     Resource(McpResourceRegistration),
     Child(Arc<Owner>),
     Effect(Arc<effects::Effect>),
+    Value(Box<dyn values::ValueRemoval>),
 }
 impl Entry {
     fn dispose(&self) -> Result<bool> {
@@ -108,6 +120,7 @@ impl Entry {
             Self::Resource(r) => r.dispose(),
             Self::Child(child) => child.start_dispose().map(|()| true),
             Self::Effect(effect) => effect.close(None).map(|()| true),
+            Self::Value(value) => value.dispose(),
         }
     }
 }
@@ -133,6 +146,19 @@ struct ParentLink {
 #[derive(Clone)]
 pub struct RuntimeScope(Arc<Owner>);
 impl RuntimeScope {
+    /// Retain a named value until exact disposal or owner closure. A nearest
+    /// layer shadows ancestors without changing the name's insertion position.
+    /// Foreign registries are rejected; views cannot change ownership or routing.
+    pub fn register_value<T: ?Sized + Send + Sync + 'static>(
+        &self,
+        registry: &ScopedRegistry<T>,
+        name: &str,
+        value: Arc<T>,
+    ) -> Result<ScopeRegistration> {
+        let ticket = self.0.reserve()?;
+        let registration = registry.insert(self, name, value)?;
+        ticket.publish(Entry::Value(registration))
+    }
     /// Create a lifetime-owned child, spending one slot in this owner's budget.
     /// Its routing identity/ancestry remains independent of ownership. Children
     /// may nest 64 levels; explicit child closure releases the exact parent slot.

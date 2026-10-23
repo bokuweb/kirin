@@ -16,6 +16,33 @@ mod nested_state_machine;
 #[path = "support/ownership_state_machine.rs"]
 mod state_machine;
 
+#[tokio::test]
+async fn generic_values_share_provider_epochs_and_owner_budget() {
+    let runtime = ScopedRuntime::try_new(1, 0).unwrap();
+    let owner = runtime.try_scope(layer("a"), 3).unwrap();
+    let registry = runtime.try_registry::<String>(2).unwrap();
+    let view = registry.view(&owner).unwrap();
+    let value = owner
+        .register_value(&registry, "host", Arc::new("adapter".into()))
+        .unwrap();
+    let (skill, _resource) = pair(&owner, "a");
+    assert_eq!(view.snapshot().unwrap().revision(), 3);
+    assert!(matches!(
+        owner.register_value(&registry, "overflow", Arc::new("full".into())),
+        Err(Error::Invalid(_))
+    ));
+    skill.invalidate().unwrap();
+    assert_eq!(view.snapshot().unwrap().revision(), 4);
+    value.dispose().unwrap();
+    assert_eq!(view.snapshot().unwrap().revision(), 5);
+    owner
+        .register_value(&registry, "host", Arc::new("replacement".into()))
+        .unwrap();
+    owner.dispose().await.unwrap();
+    assert_eq!(view.snapshot().unwrap().revision(), 9);
+    assert!(view.snapshot().unwrap().is_empty());
+}
+
 fn layer(name: &str) -> SkillLayer {
     SkillLayer::try_new(if name.is_empty() {
         vec![]
