@@ -62,11 +62,30 @@ impl Engine<'_> {
             .expect("validated lifecycle"),
         );
     }
-    pub(super) fn start_step(&self, s: &mut RunState) -> Result<()> {
+    pub(super) fn journal(s: &mut RunState, data: RunLifecycleData) -> Result<()> {
+        s.cp.run_journal = Some(
+            s.cp.run_journal
+                .as_ref()
+                .ok_or(Error::Integrity)?
+                .try_append(RunLifecycle::try_new(data)?)?,
+        );
+        Ok(())
+    }
+    pub(super) async fn start_step(&self, s: &mut RunState) -> Result<()> {
         s.steps = s
             .steps
             .checked_add(1)
             .ok_or_else(|| Error::Invalid("step counter exhausted".into()))?;
+        Self::journal(
+            s,
+            RunLifecycleData::StepStart {
+                turn: s.cp.turn,
+                step: s.steps,
+            },
+        )?;
+        // An accepted model request must have a durable step/start, including
+        // finalization requests. Failed persistence never authorizes dispatch.
+        self.commit(s).await?;
         s.step = Some(StepUsage::default());
         self.lifecycle(
             s,
@@ -79,14 +98,13 @@ impl Engine<'_> {
     }
     pub(super) fn end_step(&self, s: &mut RunState) {
         if let Some(step) = s.step.take() {
-            self.lifecycle(
-                s,
-                RunLifecycleData::StepEnd {
-                    turn: s.cp.turn,
-                    step: s.steps,
-                    usage: step.finish(),
-                },
-            );
+            let event = RunLifecycleData::StepEnd {
+                turn: s.cp.turn,
+                step: s.steps,
+                usage: step.finish(),
+            };
+            Self::journal(s, event.clone()).expect("an admitted step has room for its closer");
+            self.lifecycle(s, event);
         }
     }
 }

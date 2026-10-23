@@ -443,7 +443,7 @@ proptest::proptest! {
                     let key = key(&state.id);
                     let cp = reopened.load(&key).await.unwrap().unwrap();
                     assert_eq!(cp.turn, state.turns, "{step} {command:?}");
-                    assert_eq!(cp.revision, state.turns * 2);
+                    assert_eq!(cp.revision, state.turns * 3);
                     assert_eq!(cp.session_binding.as_ref().unwrap().cwd, format!("/p{}", state.cwd));
                     let profile = [
                         "7c760adfbd40257e4483135922a52affb16ea89c077dc23b7310819b29398425",

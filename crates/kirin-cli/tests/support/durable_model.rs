@@ -237,6 +237,7 @@ proptest! {
                                 Some(cp) if cp.pending.is_empty() => {
                                     let mut data = cp.into_data();
                                     data.turn += 1;
+                                    data.run_journal = None;
                                     let call = ToolCall::try_call(&format!("crash{step}"), "write", serde_json::json!({})).unwrap();
                                     data.messages.push(Message::User { text: "interrupted".into() });
                                     data.messages.push(Message::Assistant { replay: None, reasoning: None, text: String::new(), calls: vec![call.clone()] });

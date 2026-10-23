@@ -886,16 +886,16 @@ ownership and loads/validates create/adopt admission before unpublished setup.
 A detached checked checkpoint is available to setup; creation stages revision
 zero with its binding. Only successful setup, final commit and adapter validation
 allow the initial creation save. Adoption repairs interrupted started/unstarted
-tool calls through the existing checked checkpoint operation, commits only when
-changed, and exposes the committed revision before setup. It preserves approval
+tool calls, then supplies missing step/turn boundaries in the checked latest-turn
+journal, commits only when changed, and exposes the committed revision before setup. It preserves approval
 and local-result waits, bindings, turn count and other state, without dispatching
 models or tools. Admission mismatches never repair. Repeated repair is a no-op;
 a later setup/commit failure retains an already committed repair. Cancellation
 observed after loading skips repair; an accepted repair save is joined even when
 publication is subsequently cancelled. This follows the pinned upstream
 [resume ownership/repair/setup ordering](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/agent-loop/src/index.ts#L852-L930);
-Kirin recovers checkpoint tool state rather than upstream event-log turn/step
-closers. Ordinary invocations inherit the checked admission.
+Kirin recovers checkpoint tool state and a bounded latest-turn journal rather
+than reconstructing an arbitrary upstream event log. Ordinary invocations inherit the checked admission.
 Disposal joins accepted runs and scope cleanup before releasing backing ownership,
 including idle sessions and separate FileStore instances, and retains history.
 An accepted save is joined on cancellation; durable data can survive a cancelled
@@ -1038,10 +1038,40 @@ stale receipts, setup and creation rollback, 260 same-name replacements, accepte
 dispatch across scope closure, parent-owned lifetime and real FileStore create/adopt.
 The registry history PBT runs each of 64 generated histories through both manual and automatic dispatch,
 checking local generation isolation alongside exact global event counts and actual
-checkpoint reloads after every command. Event-log turn/step recovery remains open.
+checkpoint reloads after every command. Generic session event-log recovery remains open.
 
-Durable adoption now commits interrupted-tool repair before setup;
-upstream event-log turn/step reconstruction is not represented by checkpoint repair.
+Durable adoption commits interrupted-tool and latest-turn boundary repair before
+setup. The checked `RunJournal` accepts only one positive turn and consecutive
+paired steps, rejecting mismatched turns, gaps, duplicate starts/ends, events
+after turn end and more than 10,001 steps / 20,004 boundaries. It is optional for
+old checkpoints and must match the checkpoint turn when present. Engine admission
+saves turn/start; each step/start must commit before the model can dispatch,
+including finalization. Ordinary finish commits the step/end and turn/end with
+its resulting checkpoint. Tentative observer closures after a failed store write
+do not close the durable journal.
+
+Under exclusive session ownership, recovery repairs uncertain tools first,
+then closes an open step with unknown usage and its turn with `interrupted`.
+Already closed steps keep their reported usage; balanced journals are unchanged.
+Direct engine invocation commits a recovered previous turn in its own immutable
+revision before admitting a replacement. Live cancellation/budget repair uses
+`repair_interrupted_tools` and leaves its owned lifecycle open until normal finish.
+This follows the pinned upstream [missing-boundary recovery scenarios](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/session/src/repair.ts#L38-L88).
+
+The [journal contract tests](../crates/kirin-core/tests/run_journal.rs) cover
+turn-only, open-step, known-usage, already-closed, invalid-prefix, maximum-capacity
+and legacy scenarios. Their 64-case command PBT mixes up to 64 append/recovery/reload
+operations, checking an independent model and actual MemoryStore reload after
+each command. The existing failure/resume PBT tracks recovery revisions and
+immutable history; controlled dropped-model and failed-step-write tests check
+that a model observes its committed step/start and cannot dispatch after a
+failed start write. A failed replacement admission preserves the recovered prior
+turn as its own revision. Real FileStore durable preparation tests cover both
+journal-only prefixes and interrupted tools with open steps, requiring repair
+to commit before setup, survive setup/commit failure, and remain a no-op on
+repeated adoption. A bounded latest-turn journal does not establish generic
+session event-log persistence, attachment/branch export, or full upstream log
+reconstruction conformance.
 Configured CLI commands still use shared adapters. A general plugin framework, broader agent/session recomposition, programmatic-tool
 modes and transport/disconnect interleavings remain acceptance work. Generic provider adapters and custom host effects still
 own any work they start outside the joined filesystem and MCP adapters.

@@ -25,10 +25,16 @@ async fn headless_projects_only_new_committed_text_and_flushes_session_before_co
         assert_eq!(session["type"], "session");
         assert_eq!(session["sessionId"], "committed");
         let mut initial = vec![];
-        for _ in 0..3 {
+        for phase in [
+            "checkpoint_committed",
+            "turn_start",
+            "checkpoint_committed",
+            "step_start",
+        ] {
             let status: Value =
                 serde_json::from_str(&deadline(lines.next_line()).await.unwrap().unwrap()).unwrap();
             assert_eq!(status["type"], "status");
+            assert_eq!(status["phase"], phase);
             initial.push(status);
         }
         assert!(
@@ -458,7 +464,7 @@ impl CheckpointStore for FailedAnswerSave {
         self.inner.load_revision(key, revision).await
     }
     async fn save(&self, key: &str, expected: u64, cp: &Checkpoint) -> Result<u64> {
-        if self.saves.fetch_add(1, Ordering::SeqCst) == 1 {
+        if self.saves.fetch_add(1, Ordering::SeqCst) == 2 {
             return Err(Error::Adapter("secret storage failure".into()));
         }
         self.inner.save(key, expected, cp).await
@@ -486,7 +492,7 @@ async fn headless_failed_answer_save_balances_statuses_before_the_redacted_error
         &json!({"type":"error","code":"runtime_error"})
     );
     let statuses: Vec<_> = records.iter().filter(|r| r["type"] == "status").collect();
-    assert_eq!(statuses.len(), 5);
+    assert_eq!(statuses.len(), 6);
     assert_eq!(statuses[0]["phase"], "checkpoint_committed");
     assert_eq!(statuses[0]["revision"], 1);
     assert_eq!(
@@ -495,14 +501,18 @@ async fn headless_failed_answer_save_balances_statuses_before_the_redacted_error
     );
     assert_eq!(
         statuses[2],
-        &json!({"type":"status","phase":"step_start","turn":1,"step":1})
+        &json!({"type":"status","phase":"checkpoint_committed","revision":2})
     );
     assert_eq!(
         statuses[3],
-        &json!({"type":"status","phase":"step_end","turn":1,"step":1})
+        &json!({"type":"status","phase":"step_start","turn":1,"step":1})
     );
     assert_eq!(
         statuses[4],
+        &json!({"type":"status","phase":"step_end","turn":1,"step":1})
+    );
+    assert_eq!(
+        statuses[5],
         &json!({"type":"status","phase":"turn_end","turn":1,"reason":"fatal_error"})
     );
     assert!(
@@ -520,7 +530,7 @@ async fn headless_failed_answer_save_balances_statuses_before_the_redacted_error
     .key()
     .unwrap();
     let cp = store.load(&key).await.unwrap().unwrap();
-    assert_eq!(cp.revision, 1);
+    assert_eq!(cp.revision, 2);
     assert_eq!(
         cp.messages,
         vec![Message::User {

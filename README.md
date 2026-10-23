@@ -436,6 +436,16 @@ that bucket and its sum fits `u64`. Required fields are `inputTokens` and
 `outputTokens`; unknown buckets are never inferred. Existing model adapters with
 only legacy budget counters continue to work, with unknown aggregate usage.
 Summary/compaction model requests are outside these step usage records.
+The latest turn's checked `run_journal` is saved with checkpoint state. A step
+start must commit before its model request; a successful result commits its step
+and turn ends together. Durable adoption closes an interrupted journal before
+setup, after repairing uncertain tool results. Missing step usage stays unknown;
+the recovered turn ends with `interrupted`. Direct invocation retains that repair
+in a separate revision before admitting the next turn. Repeated recovery is a
+no-op, and old checkpoints without a journal remain readable. The journal retains
+at most 10,001 steps (including finalization); older turns remain in immutable
+checkpoint revisions. This is bounded latest-turn recovery, not a general event
+log or an attachment/branch export API.
 Returned adapter/store errors close any started step/turn before returning the
 original error. Their end reason is `fatal_error`, or `cancelled` when cancellation
 is observed. End statuses describe execution; only `checkpoint_committed`

@@ -1,6 +1,7 @@
 //! Document-independent agent harness. Adapters own models, tools and persistence.
 mod context;
 mod engine;
+mod run_journal;
 mod schema;
 mod scope_topology;
 mod skill_commands;

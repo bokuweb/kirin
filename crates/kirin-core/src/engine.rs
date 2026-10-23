@@ -166,11 +166,17 @@ impl Engine<'_> {
         // the complete input again before changing checkpoint state.
         let input = RunInput::try_new(data)?;
         cp.validate()?;
+        let recovery = if cp.repair_interrupted() > 0 {
+            Some(cp.clone())
+        } else {
+            None
+        };
         let mut cp_data = cp.into_data();
         cp_data.turn = cp_data
             .turn
             .checked_add(1)
             .ok_or_else(|| Error::Invalid("turn counter exhausted".into()))?;
+        cp_data.run_journal = Some(RunJournal::try_start(cp_data.turn)?);
         for name in &input.deactivate_skills {
             cp_data.active_skills.remove(name);
             cp_data.skill_origins.remove(name);
@@ -256,7 +262,6 @@ impl Engine<'_> {
                 spec.policy.read_only(),
             );
         }
-        Self::repair(&mut s.cp)?;
         if input.prompt.is_some() && !s.cp.pending.is_empty() {
             return Err(Error::Invalid(
                 "resume pending call before submitting a new prompt".into(),
@@ -277,6 +282,14 @@ impl Engine<'_> {
                 .prepare(skill, &s.scope, s.work_deadline, &cancel)
                 .await?;
             s.prepared.insert(name.clone(), prepared);
+        }
+        // Preserve recovered boundaries before admitting the replacement turn.
+        if let Some(recovered) = recovery {
+            s.cp.revision = self
+                .store
+                .save(&s.key, recovered.revision, &recovered)
+                .await?;
+            self.emit(&s, "checkpoint_committed", None);
         }
         self.commit(&mut s).await?;
         self.lifecycle(&s, RunLifecycleData::TurnStart { turn: s.cp.turn });
@@ -412,7 +425,7 @@ impl Engine<'_> {
                 &tools,
                 &s.cp.active_skills,
             ))?);
-            self.start_step(s)?;
+            self.start_step(s).await?;
             self.emit(s, "model_started", None);
             s.progress.model_turns += 1;
             let response = match self
@@ -721,7 +734,7 @@ impl Engine<'_> {
     }
     fn repair(data: &mut CheckpointData) -> Result<()> {
         let mut checkpoint = Checkpoint::try_new(data.clone())?;
-        checkpoint.repair_interrupted();
+        checkpoint.repair_interrupted_tools();
         *data = checkpoint.into_data();
         Ok(())
     }
@@ -1441,7 +1454,7 @@ impl Engine<'_> {
                     tools: vec![],
                     max_output_tokens: 2048,
                 })?;
-                self.start_step(s)?;
+                self.start_step(s).await?;
                 let observer = AttemptObserver {
                     sink: self.events,
                     revision: s.cp.revision,
@@ -1517,6 +1530,14 @@ impl Engine<'_> {
                 calls: vec![],
             });
         }
+        self.end_step(s);
+        Self::journal(
+            s,
+            RunLifecycleData::TurnEnd {
+                turn: s.cp.turn,
+                reason: termination,
+            },
+        )?;
         self.commit(s).await?;
         RunResult::try_new(RunResultData {
             verifications: s.cp.verifications.clone(),

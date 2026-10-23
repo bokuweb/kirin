@@ -399,6 +399,9 @@ pub struct CheckpointData {
     pub revision: u64,
     /// Durable invocation counter; old checkpoints start at zero.
     pub turn: u64,
+    /// Boundaries for the latest turn, atomically persisted with its state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_journal: Option<RunJournal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_binding: Option<SessionBinding>,
     pub messages: Vec<Message>,
@@ -448,8 +451,23 @@ impl Validate for SessionSnapshotData {
         )
     }
 }
+/// A valid committed prefix of the latest turn's lifecycle. Historical turns
+/// remain in immutable checkpoint revisions; this is not a general session log.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunJournalData {
+    pub events: Vec<RunLifecycle>,
+}
+validated_type!(RunJournal, RunJournalData);
+impl Validate for RunJournalData {
+    fn check(&self) -> Result<()> {
+        crate::run_journal::validate(self)
+    }
+}
 impl Checkpoint {
-    pub fn repair_interrupted(&mut self) -> usize {
+    /// Repair uncertain tools without closing an owned live turn. Approval and
+    /// local-result waits remain pending; no external operation is dispatched.
+    pub fn repair_interrupted_tools(&mut self) -> usize {
         let ids: Vec<_> = self
             .pending
             .iter()
@@ -472,6 +490,19 @@ impl Checkpoint {
         }
         *self = Self::try_new(data).expect("repair preserves checkpoint invariants");
         ids.len()
+    }
+    /// Repair uncertain tools first, then close the interrupted step and turn.
+    /// Returns the number of inserted tool results and lifecycle boundaries.
+    pub fn repair_interrupted(&mut self) -> usize {
+        let mut inserted = self.repair_interrupted_tools();
+        let mut data = self.to_data();
+        if let Some(journal) = &data.run_journal {
+            let (repaired, count) = journal.repair_interrupted();
+            data.run_journal = Some(repaired);
+            inserted += count;
+        }
+        *self = Self::try_new(data).expect("repair preserves checkpoint invariants");
+        inserted
     }
 }
 /// Tool batches must be fully settled before the next user/assistant message.
@@ -587,6 +618,8 @@ pub enum Termination {
     BudgetExhausted,
     Cancelled,
     FatalError,
+    /// A persisted turn was closed during crash recovery.
+    Interrupted,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunResultData {
@@ -1336,6 +1369,10 @@ impl Validate for PendingVerificationData {
 }
 impl Validate for CheckpointData {
     fn check(&self) -> Result<()> {
+        if let Some(journal) = &self.run_journal {
+            journal.validate()?;
+            invalid_if(journal.turn() != self.turn, "checkpoint journal turn")?;
+        }
         if let Some(binding) = &self.session_binding {
             binding.validate()?;
         }

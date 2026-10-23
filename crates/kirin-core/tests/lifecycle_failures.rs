@@ -142,6 +142,53 @@ fn engine<'a>(
 }
 
 #[tokio::test]
+async fn direct_resume_preserves_recovered_history_when_replacement_admission_fails() {
+    let model = Model {
+        call: false,
+        calls: AtomicUsize::new(0),
+    };
+    let tools = Tools::default();
+    let store = FaultStore::default();
+    let events = Events::default();
+    let key = input("hello").scope.key().unwrap();
+    let original = Checkpoint::try_new(CheckpointData {
+        turn: 1,
+        run_journal: Some(
+            RunJournal::try_start(1)
+                .unwrap()
+                .try_append(
+                    RunLifecycle::try_new(RunLifecycleData::StepStart { turn: 1, step: 1 })
+                        .unwrap(),
+                )
+                .unwrap(),
+        ),
+        ..Default::default()
+    })
+    .unwrap();
+    store.save(&key, 0, &original).await.unwrap();
+    let original = store.load(&key).await.unwrap().unwrap();
+    store.fail_save.store(2, Ordering::SeqCst);
+    assert!(matches!(
+        engine(&model, &tools, &store, &events)
+            .run(input("hello"), CancellationToken::new())
+            .await,
+        Err(Error::Adapter(_))
+    ));
+    let mut expected = original.clone();
+    assert_eq!(expected.repair_interrupted(), 2);
+    let mut data = expected.into_data();
+    data.revision += 1;
+    let recovered = store.load(&key).await.unwrap().unwrap();
+    assert_eq!(recovered, Checkpoint::try_new(data).unwrap());
+    assert_eq!(
+        store.load_revision(&key, original.revision).await.unwrap(),
+        original
+    );
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+    assert!(events.phases().is_empty());
+}
+
+#[tokio::test]
 async fn failed_final_save_balances_lifecycle_without_claiming_a_commit() {
     let model = Model {
         call: false,
@@ -150,7 +197,7 @@ async fn failed_final_save_balances_lifecycle_without_claiming_a_commit() {
     let tools = Tools::default();
     let store = FaultStore::default();
     let events = Events::default();
-    store.fail_save.store(2, Ordering::SeqCst);
+    store.fail_save.store(3, Ordering::SeqCst);
     assert!(matches!(
         engine(&model, &tools, &store, &events)
             .run(input("hello"), CancellationToken::new())
@@ -174,7 +221,7 @@ async fn failed_final_save_balances_lifecycle_without_claiming_a_commit() {
             text: "hello".into()
         }]
     );
-    assert_eq!(cp.revision, 1);
+    assert_eq!(cp.revision, 2);
     assert!(
         events
             .0
@@ -213,9 +260,9 @@ async fn catalog_failure_before_a_step_closes_only_the_open_turn() {
 
 #[tokio::test]
 async fn tool_save_failures_balance_events_and_preserve_the_last_durable_state() {
-    // Admission, planned call, dispatch intent, result. A failed write must not
+    // Admission, step start, planned call, dispatch intent, result. A failed write must not
     // advance the durable revision or authorize an unrecorded dispatch.
-    for failed_save in 2..=4 {
+    for failed_save in 3..=5 {
         let model = Model {
             call: true,
             calls: AtomicUsize::new(0),
@@ -251,18 +298,18 @@ async fn tool_save_failures_balance_events_and_preserve_the_last_durable_state()
         assert_eq!(cp.revision, (failed_save - 1) as u64);
         assert_eq!(
             tools.calls.load(Ordering::SeqCst),
-            usize::from(failed_save == 4)
+            usize::from(failed_save == 5)
         );
         assert!(
             !cp.messages
                 .iter()
                 .any(|m| matches!(m, Message::Tool { .. }))
         );
-        if failed_save >= 3 {
+        if failed_save >= 4 {
             let pending = cp.pending.values().next().unwrap();
             assert_eq!(
                 pending.state,
-                if failed_save == 4 {
+                if failed_save == 5 {
                     PendingState::Started
                 } else {
                     PendingState::Unstarted
@@ -310,7 +357,7 @@ async fn catalog_failure_after_a_tool_result_does_not_repeat_step_end() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(cp.revision, 4);
+    assert_eq!(cp.revision, 5);
     assert!(matches!(cp.messages.last(), Some(Message::Tool { .. })));
     assert!(cp.pending.is_empty());
 }
@@ -343,6 +390,7 @@ proptest! {
             let key = input("scope").scope.key().unwrap();
             let mut revision = 0u64;
             let mut turn = 0u64;
+            let mut interrupted = false;
             let mut messages = Vec::<Message>::new();
             let mut historical = std::collections::BTreeMap::<u64, Value>::new();
             for (index, command) in commands.iter().enumerate() {
@@ -350,7 +398,9 @@ proptest! {
                 let tools = Tools::default();
                 let events = Events::default();
                 let prompt = format!("request {index}");
-                store.fail_save.store(match command { Command::FailAdmission => 1, Command::FailFinalSave => 2, _ => 0 }, Ordering::SeqCst);
+                let recover = interrupted && !matches!(command, Command::Reject);
+                let admission_revision = revision + u64::from(recover);
+                store.fail_save.store(match command { Command::FailAdmission => 1 + usize::from(recover), Command::FailFinalSave => 3 + usize::from(recover), _ => 0 }, Ordering::SeqCst);
                 tools.fail_catalog.store(usize::from(matches!(command, Command::FailCatalog)) * 2, Ordering::SeqCst);
                 let previous_revision = revision;
                 let expected_phases = match command {
@@ -361,17 +411,21 @@ proptest! {
                     _ => {
                         let result = engine(&model, &tools, &store, &events).run(input(&prompt), CancellationToken::new()).await;
                         if matches!(command, Command::Complete) {
-                            assert!(matches!(result, Ok(ref r) if r.termination == Termination::FinalResponse && r.revision == revision + 2), "step {index}: {command:?}: {result:?}");
+                            assert!(matches!(result, Ok(ref r) if r.termination == Termination::FinalResponse && r.revision == admission_revision + 3), "step {index}: {command:?}: {result:?}");
                         } else {
                             let expected_error = if matches!(command, Command::FailCatalog) { "private catalog error" } else { "private storage error" };
                             assert!(matches!(result, Err(Error::Adapter(ref e)) if e == expected_error), "step {index}: {command:?}: {result:?}");
                         }
+                        revision = admission_revision;
+                        if recover { interrupted = false; }
                         if matches!(command, Command::FailAdmission) { vec![] } else {
+                            interrupted = !matches!(command, Command::Complete);
                             turn += 1;
                             revision += 1;
                             messages.push(Message::User { text: prompt });
                             let mut phases = vec![json!({"phase":"turn_start","turn":turn})];
                             if !matches!(command, Command::FailCatalog) {
+                                revision += 1;
                                 phases.push(json!({"phase":"step_start","turn":turn,"step":1}));
                                 phases.push(json!({"phase":"step_end","turn":turn,"step":1,"usage":{"inputTokens":3,"outputTokens":4}}));
                             }
@@ -395,8 +449,8 @@ proptest! {
                     assert_eq!(commits, ((previous_revision + 1)..=revision).collect::<Vec<_>>(), "step {index}: {command:?}");
                     let lifecycle_revisions: Vec<_> = emitted.iter().filter(|e| e.lifecycle.is_some()).map(|e| e.revision).collect();
                     let expected_revisions = match command {
-                        Command::Complete => vec![previous_revision + 1, previous_revision + 1, revision, revision],
-                        Command::FailFinalSave => vec![revision; 4],
+                        Command::Complete => vec![admission_revision + 1, admission_revision + 2, admission_revision + 2, revision],
+                        Command::FailFinalSave => vec![admission_revision + 1, revision, revision, revision],
                         Command::FailCatalog => vec![revision; 2],
                         Command::FailAdmission | Command::Reject => vec![],
                     };
@@ -410,6 +464,7 @@ proptest! {
                     assert_eq!(cp.turn, turn, "step {index}: {command:?}");
                     assert_eq!(cp.messages, messages, "step {index}: {command:?}");
                     assert!(cp.pending.is_empty());
+                    assert_eq!(matches!(&**cp.run_journal.as_ref().unwrap().events.last().unwrap(), RunLifecycleData::TurnEnd {..}), !interrupted);
                     let value = serde_json::to_value(&cp).unwrap();
                     let restored: Checkpoint = serde_json::from_value(value.clone()).unwrap();
                     assert_eq!(serde_json::to_value(restored).unwrap(), value);
@@ -435,7 +490,7 @@ async fn concurrent_cancellation_closes_the_turn_without_replacing_the_storage_e
     let events = Events::default();
     let cancel = CancellationToken::new();
     *store.cancel_on_failure.lock().unwrap() = Some(cancel.clone());
-    store.fail_save.store(2, Ordering::SeqCst);
+    store.fail_save.store(3, Ordering::SeqCst);
     assert!(
         matches!(engine(&model, &tools, &store, &events).run(input("hello"), cancel).await, Err(Error::Adapter(ref e)) if e == "private storage error")
     );
@@ -467,7 +522,7 @@ async fn failed_finalization_save_closes_both_steps_once() {
         system: "Help".into(),
     })
     .unwrap();
-    store.fail_save.store(5, Ordering::SeqCst);
+    store.fail_save.store(7, Ordering::SeqCst);
     assert!(matches!(
         engine.run(input("hello"), CancellationToken::new()).await,
         Err(Error::Adapter(_))
@@ -488,7 +543,106 @@ async fn failed_finalization_save_closes_both_steps_once() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(cp.revision, 4);
+    assert_eq!(cp.revision, 6);
     assert!(matches!(cp.messages.last(), Some(Message::Tool { .. })));
     assert_eq!(model.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn failed_step_start_write_never_dispatches_the_model() {
+    let model = Model {
+        call: false,
+        calls: AtomicUsize::new(0),
+    };
+    let tools = Tools::default();
+    let store = FaultStore::default();
+    let events = Events::default();
+    store.fail_save.store(2, Ordering::SeqCst);
+    assert!(
+        engine(&model, &tools, &store, &events)
+            .run(input("hello"), CancellationToken::new())
+            .await
+            .is_err()
+    );
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        events.phases(),
+        vec![
+            json!({"phase":"turn_start","turn":1}),
+            json!({"phase":"turn_end","turn":1,"reason":"fatal_error"})
+        ]
+    );
+    let mut cp = store
+        .load(&input("hello").scope.key().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cp.run_journal.as_ref().unwrap().events.len(), 1);
+    assert_eq!(cp.repair_interrupted(), 1);
+}
+
+#[tokio::test]
+async fn dropped_model_future_leaves_a_durable_step_that_recovers_once() {
+    struct Waiting<'a> {
+        store: &'a MemoryStore,
+        entered: &'a tokio::sync::Notify,
+    }
+    #[async_trait]
+    impl kirin_core::Model for Waiting<'_> {
+        async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+            let saved = self
+                .store
+                .load(&input("hello").scope.key()?)
+                .await?
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(saved.run_journal.as_ref().unwrap().events.last().unwrap())?,
+                json!({"phase":"step_start","turn":1,"step":1})
+            );
+            self.entered.notify_one();
+            std::future::pending().await
+        }
+    }
+    let store = MemoryStore::default();
+    let entered = tokio::sync::Notify::new();
+    let model = Waiting {
+        store: &store,
+        entered: &entered,
+    };
+    let tools = Tools::default();
+    let events = Events::default();
+    let engine = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &tools,
+        store: &store,
+        events: &events,
+        skills: None,
+        budget: Budget::default(),
+        system: "Help".into(),
+    })
+    .unwrap();
+    {
+        let run = engine.run(input("hello"), CancellationToken::new());
+        tokio::pin!(run);
+        tokio::select! { _ = entered.notified() => {}, r = &mut run => panic!("unexpected result: {r:?}"), _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("model never entered") }
+    }
+    let key = input("hello").scope.key().unwrap();
+    let _lease = store.acquire(&key).await.unwrap();
+    let before = store.load(&key).await.unwrap().unwrap();
+    let mut recovered = before.clone();
+    assert_eq!(recovered.repair_interrupted(), 2);
+    let revision = store.save(&key, before.revision, &recovered).await.unwrap();
+    let mut saved = store.load(&key).await.unwrap().unwrap();
+    assert_eq!(saved.revision, revision);
+    assert_eq!(saved.repair_interrupted(), 0);
+    assert_eq!(saved.run_journal.as_ref().unwrap().events.len(), 4);
+    assert_eq!(
+        serde_json::to_value(saved.run_journal.as_ref().unwrap().events.last().unwrap()).unwrap(),
+        json!({"phase":"turn_end","turn":1,"reason":"interrupted"})
+    );
+    assert_eq!(
+        store.load_revision(&key, before.revision).await.unwrap(),
+        before
+    );
+    assert_eq!(tools.calls.load(Ordering::SeqCst), 0);
 }

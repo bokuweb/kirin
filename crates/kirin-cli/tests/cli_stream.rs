@@ -324,10 +324,16 @@ async fn executable_json_projects_committed_text_and_one_final_answer() {
         serde_json::from_str(&deadline(lines.next_line()).await.unwrap().unwrap()).unwrap();
     assert_eq!(opening["type"], "session");
     let mut initial = vec![];
-    for _ in 0..3 {
+    for phase in [
+        "checkpoint_committed",
+        "turn_start",
+        "checkpoint_committed",
+        "step_start",
+    ] {
         let status: Value =
             serde_json::from_str(&deadline(lines.next_line()).await.unwrap().unwrap()).unwrap();
         assert_eq!(status["type"], "status");
+        assert_eq!(status["phase"], phase);
         initial.push(status);
     }
     assert!(

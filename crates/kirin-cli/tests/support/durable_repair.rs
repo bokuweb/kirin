@@ -4,6 +4,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(super) fn interrupted_checkpoint() -> Checkpoint {
     let mut data = CheckpointData {
         turn: 1,
+        run_journal: Some(
+            RunJournal::try_start(1)
+                .unwrap()
+                .try_append(
+                    RunLifecycle::try_new(RunLifecycleData::StepStart { turn: 1, step: 1 })
+                        .unwrap(),
+                )
+                .unwrap(),
+        ),
         session_binding: Some(admission(SessionMode::Create, "/a").binding.clone()),
         extensions: [("host_state".into(), serde_json::json!({"keep": true}))].into(),
         ..Default::default()
@@ -50,6 +59,10 @@ pub(super) fn assert_repaired(before: &Checkpoint, after: &Checkpoint) {
     assert_eq!(after.revision, before.revision + 1);
     let mut expected = before.to_data();
     expected.revision = after.revision;
+    expected.run_journal = Some(serde_json::from_value(serde_json::json!({"events":[
+        {"phase":"turn_start","turn":1}, {"phase":"step_start","turn":1,"step":1},
+        {"phase":"step_end","turn":1,"step":1}, {"phase":"turn_end","turn":1,"reason":"interrupted"}
+    ]})).unwrap());
     expected.pending.remove("started");
     expected.pending.remove("unstarted");
     expected.messages.extend([
@@ -67,6 +80,73 @@ pub(super) fn assert_repaired(before: &Checkpoint, after: &Checkpoint) {
         },
     ]);
     assert_eq!(after, &Checkpoint::try_new(expected).unwrap());
+}
+
+#[tokio::test]
+async fn adoption_repairs_journal_only_prefixes_once_and_leaves_closed_or_legacy_history_unchanged()
+{
+    let start = RunJournal::try_start(1).unwrap();
+    let step = start
+        .try_append(
+            RunLifecycle::try_new(RunLifecycleData::StepStart { turn: 1, step: 1 }).unwrap(),
+        )
+        .unwrap();
+    let ended = step
+        .try_append(
+            RunLifecycle::try_new(RunLifecycleData::StepEnd {
+                turn: 1,
+                step: 1,
+                usage: None,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    let closed = ended.repair_interrupted().0;
+    for journal in [None, Some(start), Some(step), Some(ended), Some(closed)] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileStore::try_new(directory.path()).unwrap());
+        let cp = Checkpoint::try_new(CheckpointData {
+            turn: 1,
+            run_journal: journal,
+            session_binding: Some(admission(SessionMode::Create, "/a").binding.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        store.save(&key("one"), 0, &cp).await.unwrap();
+        let before = store.load(&key("one")).await.unwrap().unwrap();
+        let needs_repair = before
+            .run_journal
+            .as_ref()
+            .is_some_and(|j| j.repair_interrupted().1 > 0);
+        let host = runtime(store.clone());
+        for _ in 0..2 {
+            let preparation = host
+                .try_prepare_durable_session(
+                    "one".into(),
+                    admission(SessionMode::Adopt, "/a"),
+                    |setup| async move {
+                        assert!(setup.checkpoint().unwrap().pending.is_empty());
+                        if let Some(journal) = &setup.checkpoint().unwrap().run_journal {
+                            assert_eq!(journal.repair_interrupted().1, 0);
+                        }
+                        setup.try_adapters(Arc::new(Answer), Arc::new(McpTools::default()), None)
+                    },
+                )
+                .unwrap();
+            deadline(preparation.ready()).await.unwrap();
+            preparation.dispose().await.unwrap();
+            let saved = store.load(&key("one")).await.unwrap().unwrap();
+            assert_eq!(saved.revision, before.revision + u64::from(needs_repair));
+            assert_eq!(
+                store
+                    .load_revision(&key("one"), before.revision)
+                    .await
+                    .unwrap(),
+                before
+            );
+        }
+        host.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]
