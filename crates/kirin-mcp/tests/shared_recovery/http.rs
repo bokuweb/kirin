@@ -24,6 +24,8 @@ use tokio_util::sync::CancellationToken;
 #[path = "http_streams.rs"]
 mod streams;
 use streams::{check_stream, check_stream_trace, resume, stream_call};
+#[path = "http_notifications.rs"]
+mod notifications;
 
 #[derive(Clone, Deserialize)]
 struct Scenario {
@@ -37,6 +39,8 @@ struct Scenario {
     resume_steps: Vec<usize>,
     #[serde(default)]
     cursorless_steps: usize,
+    #[serde(default)]
+    get_tokens: Vec<Option<String>>,
 }
 impl Scenario {
     fn stream_calls(&self) -> usize {
@@ -57,10 +61,17 @@ fn scenarios() -> Vec<Scenario> {
         serde_json::from_str::<Vec<Scenario>>(include_str!("../fixtures/http_streams.json"))
             .unwrap(),
     );
+    scenarios.extend(
+        serde_json::from_str::<Vec<Scenario>>(include_str!("../fixtures/http_notifications.json"))
+            .unwrap(),
+    );
     scenarios
 }
 pub fn count() -> usize {
-    scenarios().len() * 4
+    scenarios()
+        .iter()
+        .map(|s| if s.outcome == "notification" { 2 } else { 4 })
+        .sum()
 }
 #[derive(Clone)]
 struct Wire {
@@ -191,6 +202,9 @@ async fn receive(
         }
         method => panic!("unexpected request: {method}"),
     };
+    if method == "initialize" && wire.scenario.outcome == "notification" {
+        result["capabilities"]["tools"]["listChanged"] = json!(true);
+    }
     if wire.modern {
         result["resultType"] = json!("complete");
         if method == "tools/list" {
@@ -266,6 +280,9 @@ pub async fn serve(args: &[String]) {
 pub async fn check_all() {
     for scenario in scenarios() {
         for modern in [false, true] {
+            if modern && scenario.outcome == "notification" {
+                continue;
+            }
             for sse in [false, true] {
                 check(&scenario, modern, sse).await;
             }
@@ -327,6 +344,9 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
     let hub = if scenario.outcome == "stream" {
         wait_for(|| hub.instructions().unwrap().contains("guidance-1")).await;
         check_stream(scenario, directory.path(), hub).await
+    } else if scenario.outcome == "notification" {
+        notifications::check(scenario, directory.path(), &hub).await;
+        Some(hub)
     } else if matches!(scenario.outcome.as_str(), "recovered" | "request_failed") {
         let generation = scenario.expected_initializations;
         wait_for(|| {
@@ -411,6 +431,12 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
             .map(|e| &e["request"])
             .collect();
         let mut expected = vec![handshake, "tools/list"];
+        if scenario.outcome == "notification" {
+            if matches!(scenario.failure.as_str(), "cursor_reset" | "retry_reset") {
+                expected.push("tools/list");
+            }
+            expected.push("tools/call");
+        }
         if scenario.outcome == "stream" {
             expected.extend(std::iter::repeat_n("tools/call", scenario.stream_calls()));
             if !scenario.failure.ends_with("dispose") {

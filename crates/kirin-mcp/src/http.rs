@@ -92,6 +92,23 @@ impl CancellableClient {
             .take_until(self.stop.clone().cancelled_owned())
             .boxed()
     }
+    async fn open_stream(
+        &self,
+        request: &response::Request,
+        last_event_id: Option<String>,
+    ) -> HttpResult<Events> {
+        let events = self
+            .request(self.inner.get_stream_with_max_sse_event_size(
+                request.uri.clone(),
+                request.session_id.clone(),
+                last_event_id,
+                request.auth_header.clone(),
+                request.custom_headers.clone(),
+                request.max_sse_event_size,
+            ))
+            .await?;
+        Ok(self.events(self.observe_retry(events)))
+    }
 }
 impl StreamableHttpClient for CancellableClient {
     type Error = reqwest::Error;
@@ -192,16 +209,14 @@ impl StreamableHttpClient for CancellableClient {
         custom_headers: HashMap<HeaderName, HeaderValue>,
         max_sse_event_size: usize,
     ) -> HttpResult<Events> {
-        let events = self
-            .request(self.inner.get_stream_with_max_sse_event_size(
-                uri,
-                session_id,
-                last_event_id,
-                auth_header,
-                custom_headers,
-                max_sse_event_size,
-            ))
-            .await?;
-        Ok(self.events(self.observe_retry(events)))
+        let request = response::Request {
+            uri,
+            session_id,
+            auth_header,
+            custom_headers,
+            max_sse_event_size,
+        };
+        let events = self.open_stream(&request, last_event_id).await?;
+        Ok(self.events(response::notifications(self.clone(), request, events)))
     }
 }

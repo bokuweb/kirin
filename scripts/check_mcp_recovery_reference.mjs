@@ -212,11 +212,12 @@ for (const scenario of scenarios) {
 }
 console.log(`Pinned DeepSeek supervisor/SDK recovery: ${scenarios.length} shared histories passed`);
 
-const httpScenarios = (await Promise.all(['http_recovery.json', 'http_calls.json', 'http_streams.json'].map(async name => JSON.parse(await readFile(new URL(`../crates/kirin-mcp/tests/fixtures/${name}`, import.meta.url), 'utf8'))))).flat();
+const httpScenarios = (await Promise.all(['http_recovery.json', 'http_calls.json', 'http_streams.json', 'http_notifications.json'].map(async name => JSON.parse(await readFile(new URL(`../crates/kirin-mcp/tests/fixtures/${name}`, import.meta.url), 'utf8'))))).flat();
 const streamCalls = scenario => scenario.failure === 'shared_retry_update' ? 3 :
   ['concurrent', 'shared_retry', 'shared_retry_zero'].includes(scenario.failure) ? 2 : 1;
 for (const scenario of httpScenarios) {
   for (const modern of [false, true]) {
+    if (modern && scenario.outcome === 'notification') continue;
     for (const sse of [false, true]) {
       const directory = await mkdtemp(join(tmpdir(), 'kirin-reference-http-recovery-'));
       const child = spawn(fixture, ['--http-server', scenario.name, directory, modern ? 'modern' : 'legacy', sse ? 'sse' : 'json', '127.0.0.1:0'], { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -252,7 +253,7 @@ for (const scenario of httpScenarios) {
           await writeFile(join(directory, `release-${generation}`), '');
           if (generation === 1) {
             const ready = await handle.ready;
-            if (['request_failed', 'stream'].includes(scenario.outcome)) assert.ok(!ready.error);
+            if (['request_failed', 'stream', 'notification'].includes(scenario.outcome)) assert.ok(!ready.error);
             else assert.ok(ready.error, 'startup reports the initial failure');
           }
         }
@@ -310,6 +311,18 @@ for (const scenario of httpScenarios) {
             snapshot(registered, handle, 1);
             assert.deepEqual(await registered.get('mcp__server__read').execute({}, { signal: new AbortController().signal }), { content: [], structuredContent: { generation: 1 } });
           }
+        } else if (scenario.outcome === 'notification') {
+          await waitFor(() => handle.instructions().includes('guidance-1'));
+          snapshot(registered, handle, 1);
+          await writeFile(join(directory, 'release-notifications'), '');
+          await waitFor(async () => (await events(directory)).filter(e => Object.hasOwn(e, 'notification_get')).length >= scenario.get_tokens.length);
+          if (['cursor_reset', 'retry_reset'].includes(scenario.failure)) {
+            await waitFor(async () => (await events(directory)).filter(e => e.request?.method === 'tools/list').length === 2);
+          }
+          await delay(100);
+          snapshot(registered, handle, 1);
+          assert.deepEqual(await registered.get('mcp__server__read').execute({}, { signal: new AbortController().signal }), { content: [], structuredContent: { generation: 1 } });
+          assert.deepEqual((await events(directory)).filter(e => Object.hasOwn(e, 'notification_get')).map(e => e.notification_get), scenario.get_tokens);
         } else if (['recovered', 'request_failed'].includes(scenario.outcome)) {
           const generation = scenario.expected_initializations;
           await waitFor(() => handle.instructions().includes(`guidance-${generation}`));
@@ -344,6 +357,10 @@ for (const scenario of httpScenarios) {
         for (let generation = 1; generation <= scenario.expected_initializations; generation++) {
           const generationRequests = before.filter(event => event.generation === generation && event.request?.id !== undefined).map(event => event.request);
           const expected = [modern ? 'server/discover' : 'initialize', 'tools/list'];
+          if (scenario.outcome === 'notification') {
+            if (['cursor_reset', 'retry_reset'].includes(scenario.failure)) expected.push('tools/list');
+            expected.push('tools/call');
+          }
           if (scenario.outcome === 'stream') {
             expected.push(...Array(streamCalls(scenario)).fill('tools/call'));
             if (!scenario.failure.endsWith('dispose')) expected.push('tools/call');
@@ -352,7 +369,7 @@ for (const scenario of httpScenarios) {
           assert.deepEqual(generationRequests.map(request => request.method), expected);
           assert.equal(new Set(generationRequests.map(request => JSON.stringify(request.id))).size, generationRequests.length);
         }
-        const expectedTrace = scenario.outcome === 'request_failed' ? [[1, 'write', {}], [1, 'read', {}]] : scenario.outcome === 'recovered' ? [[scenario.expected_initializations, 'read', {}]] : [];
+        const expectedTrace = scenario.outcome === 'request_failed' ? [[1, 'write', {}], [1, 'read', {}]] : ['recovered', 'notification'].includes(scenario.outcome) ? [[scenario.expected_initializations, 'read', {}]] : [];
         const trace = before.filter(event => event.request?.method === 'tools/call').map(event => [event.generation, event.request.params.name, event.request.params.arguments]);
         if (scenario.outcome === 'stream') {
           const concurrent = scenario.failure === 'concurrent';
@@ -375,7 +392,7 @@ for (const scenario of httpScenarios) {
     }
   }
 }
-console.log(`Pinned DeepSeek supervisor/SDK HTTP recovery: ${httpScenarios.length * 4} shared histories passed`);
+console.log(`Pinned DeepSeek supervisor/SDK HTTP recovery: ${httpScenarios.reduce((count, scenario) => count + (scenario.outcome === 'notification' ? 2 : 4), 0)} shared histories passed`);
 
 const negotiationCases = JSON.parse(await readFile(new URL('../crates/kirin-mcp/tests/fixtures/stdio_negotiation.json', import.meta.url), 'utf8'));
 for (const mode of negotiationCases) {

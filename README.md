@@ -1805,6 +1805,16 @@ an invalid GET content type immediately; the reference parses its body and can
 open an additional GET without a cursor. The malformed-content case compares
 cursor-bearing GETs, request failure and retained connection state.
 
+Eight shared legacy notification-stream histories run four cases with JSON and
+SSE catalog replies against the same supervisor/SDK. They check cursor omission
+after a successful cursorless GET, reset of the consecutive failure budget after
+a successful GET, exhaustion after two failed GETs and HTTP 405 termination.
+Resumed list-change notifications trigger fresh discovery; terminal notification
+failures preserve the existing session and a subsequent tool call succeeds.
+Both clients must produce the same GET cursors, exact request sequence, one
+handshake and no new traffic after disposal. Kirin owns notification resumption
+and keeps a terminal stream idle until disposal, preventing nested SDK retries.
+
 Nine additional shared stdio negotiation cases check the separate probe/session
 processes against the same supervisor and SDK. They cover modern discovery,
 legacy RPC error/exit, malformed discovery, version mismatch, legacy-only and
@@ -1834,7 +1844,7 @@ Established HTTP request rejection now has shared coverage. Session expiry remai
 an intentional difference: Kirin recovers from HTTP 404 without replaying the call,
 while the pinned supervisor does not reconnect on a POST error alone. Further
 resumed-stream control/error interleavings, concurrent retry preference updates,
-and standalone notification reconnect and disconnect behavior remain open
+and additional notification-stream error/disconnect interleavings remain open
 comparisons.
 
 MCP configuration PBT generates 96 histories per update mode (full and

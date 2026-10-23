@@ -1,0 +1,55 @@
+[
+  {
+    "name": "notification_cursor_reset",
+    "failure": "cursor_reset",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "notification",
+    "expected_initializations": 1,
+    "get_tokens": [
+      null,
+      "notification-0",
+      null
+    ]
+  },
+  {
+    "name": "notification_retry_reset",
+    "failure": "retry_reset",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "notification",
+    "expected_initializations": 1,
+    "get_tokens": [
+      null,
+      "notification-0",
+      "notification-0",
+      null,
+      null
+    ]
+  },
+  {
+    "name": "notification_exhausted",
+    "failure": "exhausted",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "notification",
+    "expected_initializations": 1,
+    "get_tokens": [
+      null,
+      "notification-0",
+      "notification-0"
+    ]
+  },
+  {
+    "name": "notification_unsupported",
+    "failure": "unsupported",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "notification",
+    "expected_initializations": 1,
+    "get_tokens": [
+      null,
+      "notification-0"
+    ]
+  }
+]

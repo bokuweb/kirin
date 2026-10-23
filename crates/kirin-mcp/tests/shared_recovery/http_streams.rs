@@ -107,6 +107,9 @@ impl Drop for Held {
     }
 }
 pub(super) async fn resume(State(wire): State<Wire>, headers: HeaderMap) -> Response {
+    if wire.scenario.outcome == "notification" {
+        return super::notifications::resume(wire, headers).await;
+    }
     let Some(token) = headers.get("last-event-id") else {
         // Distinguish resumed cursorless traffic from the independent startup
         // notification stream. The first cursor-bearing GET must precede it.

@@ -1,11 +1,12 @@
-//! Request-scoped SSE resumption. GET failures never replay the original POST
+//! Response and notification SSE resumption. GET failures never replay a POST
 //! or consume the endpoint supervisor's separate connection recovery budget.
 use super::{CancellableClient, Events};
 use futures::{StreamExt, stream};
 use reqwest::header::{HeaderName, HeaderValue};
-use rmcp::{model::ServerJsonRpcMessage, transport::streamable_http_client::StreamableHttpClient};
+use rmcp::model::ServerJsonRpcMessage;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
+#[derive(Clone)]
 pub(super) struct Request {
     pub(super) uri: Arc<str>,
     pub(super) session_id: Option<Arc<str>>,
@@ -23,23 +24,37 @@ enum Cursor {
 
 pub(super) fn resumable(
     client: CancellableClient,
-    request: Request,
+    mut request: Request,
     session: Option<String>,
     events: Events,
 ) -> Events {
-    let session = session
+    request.session_id = session
         .map(Arc::from)
         .or_else(|| request.session_id.clone());
+    reconnecting(client, request, events, Cursor::Unprimed)
+}
+
+pub(super) fn notifications(client: CancellableClient, request: Request, events: Events) -> Events {
+    // rmcp wraps this stream with its own reconnect policy. Keep an exhausted
+    // notification stream idle until transport disposal so that wrapper cannot
+    // start a second retry loop. Ordinary POST traffic remains usable.
+    reconnecting(client, request, events, Cursor::Reconnectable(None))
+        .chain(stream::pending())
+        .boxed()
+}
+
+fn reconnecting(
+    client: CancellableClient,
+    request: Request,
+    events: Events,
+    cursor: Cursor,
+) -> Events {
     // Cursors, retry counters and cancellation belong to this response. Only
     // the server's retry preference is shared by the transport's client clones.
-    let state = (events, Cursor::Unprimed, false);
+    let state = (events, cursor, false);
     stream::unfold(state, move |(mut events, mut cursor, finished)| {
         let client = client.clone();
-        let uri = request.uri.clone();
-        let session = session.clone();
-        let auth_header = request.auth_header.clone();
-        let headers = request.custom_headers.clone();
-        let max_size = request.max_sse_event_size;
+        let request = request.clone();
         async move {
             if finished {
                 return None;
@@ -86,17 +101,7 @@ pub(super) fn resumable(
                             }));
                     let deadline = tokio::time::Instant::now().checked_add(delay)?;
                     tokio::time::sleep_until(deadline).await;
-                    match client
-                        .get_stream_with_max_sse_event_size(
-                            uri.clone(),
-                            session.clone(),
-                            token.clone(),
-                            auth_header.clone(),
-                            headers.clone(),
-                            max_size,
-                        )
-                        .await
-                    {
+                    match client.open_stream(&request, token.clone()).await {
                         Ok(stream) => {
                             cursor = Cursor::Reconnectable(None);
                             resumed = Some(stream);
