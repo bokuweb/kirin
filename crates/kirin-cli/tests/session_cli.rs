@@ -324,3 +324,96 @@ async fn lists_newest_with_composite_cursor_and_inclusive_dates() {
     }
     assert!(!dir.path().join("absent").exists());
 }
+
+#[tokio::test]
+async fn searches_offline_with_reopenable_json_cursor_and_atomic_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::try_new(dir.path()).unwrap();
+    for id in ["a", "b"] {
+        let mut raw = scope().into_data();
+        raw.session = id.into();
+        let identity = Scope::try_new(raw).unwrap();
+        store
+            .save(
+                &identity.key().unwrap(),
+                0,
+                &Checkpoint::try_new(CheckpointData {
+                    session_scope: Some(identity),
+                    messages: vec![Message::User {
+                        text: "needle text".into(),
+                    }],
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    let run = |extra: Vec<String>| {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"));
+        command
+            .args(["session", "search", "--state-dir"])
+            .arg(dir.path())
+            .args([
+                "--principal",
+                "local",
+                "--tenant",
+                "workspace",
+                "--text",
+                "needle",
+                "--limit",
+                "1",
+            ])
+            .args(extra)
+            .env("OPENAI_API_KEY", "")
+            .env("KIRIN_HOME", dir.path().join("no-host"));
+        command.output()
+    };
+    let output = run(vec![]).await.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let page: SessionSearchPage = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(page.hits[0].session.scope.session, "a");
+    let cursor = serde_json::to_string(page.next_cursor.as_ref().unwrap()).unwrap();
+    let output = run(vec!["--cursor".into(), cursor]).await.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let page: SessionSearchPage = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(page.hits[0].session.scope.session, "b");
+    assert!(page.next_cursor.is_none());
+    for args in [
+        vec!["--kind", "assistant"],
+        vec!["--session-id", "absent"],
+        vec!["--cwd", "/absent"],
+    ] {
+        let output = run(args.into_iter().map(str::to_owned).collect())
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        assert!(
+            serde_json::from_slice::<SessionSearchPage>(&output.stdout)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+    }
+    for args in [
+        vec!["--cursor", "{}"],
+        vec!["--snippet-chars", "0"],
+        vec!["--max-snapshot-bytes", "1"],
+        vec!["--kind", "invalid"],
+    ] {
+        let output = run(args.into_iter().map(str::to_owned).collect())
+            .await
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+    assert!(!dir.path().join("no-host").exists());
+}

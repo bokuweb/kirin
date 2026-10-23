@@ -56,6 +56,9 @@ macro_rules! validated_type {
         }
     };
 }
+mod session_search;
+pub use session_search::*;
+
 trait Validate {
     fn check(&self) -> Result<()>;
 }

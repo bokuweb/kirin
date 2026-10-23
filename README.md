@@ -464,8 +464,7 @@ validated when selecting an older revision. Rust hosts can use the portable
 `SessionQuery` / `SessionSnapshot` values. These are scoped trusted-host reads;
 filesystem permissions control local access. A checkpoint export includes pending
 calls, reasoning and canonical tool results. It is a snapshot of retained state;
-ranked search, complete event-log/attachment archives and branching remain separate
-work.
+complete event-log/attachment archives and branching remain separate work.
 
 `session list` returns `sessions` (scope, revision, turn, nullable cwd and
 `created_at_ms`), `order`, and the nullable `next_after` / `next_after_created_at_ms`
@@ -483,6 +482,48 @@ bounds exclude sessions whose creation time is unknown. The page limit is 1 thro
 1000 (default 100). The Rust `SessionCatalog` trait accepts checked `SessionListQuery`
 values; optional empty filter lists match nothing. `SessionSummary` and `SessionPage`
 also validate before construction or deserialization.
+
+`session search` ranks literal phrases in current durable checkpoint messages,
+without provider credentials or runtime startup:
+
+```sh
+kirin session search --state-dir .kirin/state --principal local --tenant workspace \
+  --text 'cache invalidation' --limit 20 --snippet-chars 240
+kirin session search --state-dir .kirin/state --principal local --tenant workspace \
+  --text 'cache invalidation' --kind user --kind assistant --cwd /absolute/project
+```
+
+Search uses SQLite FTS5 `unicode61`, with the entire normalized query escaped as
+one literal phrase. Search operators are ordinary tokens. A session contributes
+its strongest message: descending highlighted match count, shorter document, then
+latest message index. Cross-session ties use ascending UTF-8 session ID. Checkpoints
+have no per-event timestamps. Excerpts collapse ECMAScript whitespace and count
+Unicode scalar values; `--snippet-chars` accepts 1..=2000 (default 240).
+
+The JSON result contains `hits` (session summary, `message_index`, `kind`, `snippet`,
+`match_count`, `document_chars`) and nullable `next_cursor`. Pass that whole cursor
+object as `--cursor '<JSON>'`, preserving the phrase, filters, page size and excerpt
+limit. Cursors work across process restarts; changed search conditions are rejected,
+and changed durable heads in the principal/tenant return a conflict. Restart from
+the first page after a conflict. Observations are per-session head cuts, not a global
+transaction. Session ID/cwd/turn/creation filters match `session list`; `--kind`
+accepts user, assistant, tool, context or skill-catalog, and can be repeated.
+
+Search indexes visible message text, assistant tool names/arguments, canonical
+text tool-result blocks, context messages and rendered skill catalogs. It excludes
+reasoning, provider replay metadata, opaque/binary tool payloads, structured result
+fields and model-only tool projections. It searches retained current messages;
+compacted or older revision messages require a separate history adapter. There is
+no live-preferred event-log projection or attachment search.
+
+Rust hosts use `SessionSearch` with `FileStoreReader` and checked
+`SessionSearchQuery`, cursor, hit and page types. The query's `sessions` supplies
+catalog metadata filters and page size, with ID order and no catalog cursor. An
+empty optional filter list matches nothing. Search creates an in-memory disposable
+index and never takes a writer lease or changes the state directory. It applies the
+same checked head traversal and per-file bounds as listing, plus limits of 250,000
+indexed documents and 64,000,000 indexed text bytes. Exceeding a bound or encountering
+corruption fails the whole request before stdout; there are no partial pages.
 
 Engine-created and durably prepared sessions capture creation time once before
 their first checkpoint is committed,

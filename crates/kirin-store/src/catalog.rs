@@ -16,6 +16,50 @@ const MAX_ENTRIES: usize = 10_000;
 impl SessionCatalog for FileStoreReader {
     async fn list(&self, query: &SessionListQuery) -> Result<SessionPage> {
         let mut selected = BTreeMap::new();
+        self.visit_heads(|_, summary, _| {
+            if query.matches(&summary) {
+                let time = match query.order {
+                    SessionOrder::SessionId => None,
+                    SessionOrder::CreatedNewest => summary.created_at_ms,
+                };
+                selected.insert((Reverse(time), summary.scope.session.clone()), summary);
+                if selected.len() > query.limit + 1 {
+                    selected.pop_last();
+                }
+            }
+            Ok(())
+        })?;
+        let more = selected.len() > query.limit;
+        if more {
+            selected.pop_last();
+        }
+        let next_after = if more {
+            selected
+                .last_key_value()
+                .map(|(_, summary)| summary.scope.session.clone())
+        } else {
+            None
+        };
+        SessionPage::try_new(SessionPageData {
+            next_after_created_at_ms: if more && query.order == SessionOrder::CreatedNewest {
+                selected
+                    .last_key_value()
+                    .and_then(|(_, summary)| summary.created_at_ms)
+            } else {
+                None
+            },
+            order: query.order,
+            sessions: selected.into_values().collect(),
+            next_after,
+        })
+    }
+}
+
+impl FileStoreReader {
+    pub(super) fn visit_heads(
+        &self,
+        mut visit: impl FnMut(&Checkpoint, SessionSummary, &str) -> Result<()>,
+    ) -> Result<()> {
         for (index, entry) in std::fs::read_dir(&self.root)?.enumerate() {
             if index >= MAX_ENTRIES {
                 return Err(Error::Invalid("session catalog exceeds scan limit".into()));
@@ -52,39 +96,8 @@ impl SessionCatalog for FileStoreReader {
                 cwd: cp.session_binding.as_ref().map(|b| b.cwd.clone()),
                 created_at_ms: cp.created_at_ms,
             })?;
-            if query.matches(&summary) {
-                let time = match query.order {
-                    SessionOrder::SessionId => None,
-                    SessionOrder::CreatedNewest => summary.created_at_ms,
-                };
-                selected.insert((Reverse(time), summary.scope.session.clone()), summary);
-                if selected.len() > query.limit + 1 {
-                    selected.pop_last();
-                }
-            }
+            visit(&cp, summary, &head.digest)?;
         }
-        let more = selected.len() > query.limit;
-        if more {
-            selected.pop_last();
-        }
-        let next_after = if more {
-            selected
-                .last_key_value()
-                .map(|(_, summary)| summary.scope.session.clone())
-        } else {
-            None
-        };
-        SessionPage::try_new(SessionPageData {
-            next_after_created_at_ms: if more && query.order == SessionOrder::CreatedNewest {
-                selected
-                    .last_key_value()
-                    .and_then(|(_, summary)| summary.created_at_ms)
-            } else {
-                None
-            },
-            order: query.order,
-            sessions: selected.into_values().collect(),
-            next_after,
-        })
+        Ok(())
     }
 }

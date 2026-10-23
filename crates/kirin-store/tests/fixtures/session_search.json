@@ -1,0 +1,372 @@
+{
+  "records": [
+    {
+      "id": "a",
+      "texts": [
+        "café noir",
+        "cafe noir"
+      ]
+    },
+    {
+      "id": "b",
+      "texts": [
+        "cafe noir cafe noir"
+      ]
+    },
+    {
+      "id": "c",
+      "texts": [
+        "cafe noir other words"
+      ]
+    },
+    {
+      "id": "quotes",
+      "texts": [
+        "cafe OR noir",
+        "literal \" OR *",
+        "日本語 テスト 日本語",
+        "x—café\n y",
+        "abcde f",
+        "a a a",
+        "﻿\u0000cafe﷐noir﷑",
+        "prefix 😀 cafe noir and suffix"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "text": "cafe noir",
+      "snippet_chars": 240,
+      "expected": [
+        {
+          "id": "b",
+          "index": 0,
+          "matches": 2,
+          "chars": 19,
+          "snippet": "cafe noir cafe noir"
+        },
+        {
+          "id": "a",
+          "index": 1,
+          "matches": 1,
+          "chars": 9,
+          "snippet": "cafe noir"
+        },
+        {
+          "id": "quotes",
+          "index": 6,
+          "matches": 1,
+          "chars": 11,
+          "snippet": "�cafe�noir�"
+        },
+        {
+          "id": "c",
+          "index": 0,
+          "matches": 1,
+          "chars": 21,
+          "snippet": "cafe noir other words"
+        }
+      ]
+    },
+    {
+      "text": "﻿cafe\t noir  ",
+      "snippet_chars": 7,
+      "expected": [
+        {
+          "id": "b",
+          "index": 0,
+          "matches": 2,
+          "chars": 19,
+          "snippet": "cafe n…"
+        },
+        {
+          "id": "a",
+          "index": 1,
+          "matches": 1,
+          "chars": 9,
+          "snippet": "cafe n…"
+        },
+        {
+          "id": "quotes",
+          "index": 6,
+          "matches": 1,
+          "chars": 11,
+          "snippet": "�cafe�…"
+        },
+        {
+          "id": "c",
+          "index": 0,
+          "matches": 1,
+          "chars": 21,
+          "snippet": "cafe n…"
+        }
+      ]
+    },
+    {
+      "text": "cafe OR noir",
+      "snippet_chars": 240,
+      "expected": [
+        {
+          "id": "quotes",
+          "index": 0,
+          "matches": 1,
+          "chars": 12,
+          "snippet": "cafe OR noir"
+        }
+      ]
+    },
+    {
+      "text": "\" OR *",
+      "snippet_chars": 240,
+      "expected": [
+        {
+          "id": "quotes",
+          "index": 0,
+          "matches": 1,
+          "chars": 12,
+          "snippet": "cafe OR noir"
+        }
+      ]
+    },
+    {
+      "text": "日本語",
+      "snippet_chars": 9,
+      "expected": [
+        {
+          "id": "quotes",
+          "index": 2,
+          "matches": 2,
+          "chars": 11,
+          "snippet": "日本語 テスト …"
+        }
+      ]
+    },
+    {
+      "text": "cafe",
+      "snippet_chars": 1,
+      "expected": [
+        {
+          "id": "b",
+          "index": 0,
+          "matches": 2,
+          "chars": 19,
+          "snippet": "…"
+        },
+        {
+          "id": "a",
+          "index": 1,
+          "matches": 1,
+          "chars": 9,
+          "snippet": "…"
+        },
+        {
+          "id": "quotes",
+          "index": 3,
+          "matches": 1,
+          "chars": 10,
+          "snippet": "…"
+        },
+        {
+          "id": "c",
+          "index": 0,
+          "matches": 1,
+          "chars": 21,
+          "snippet": "…"
+        }
+      ]
+    },
+    {
+      "text": "cafe",
+      "snippet_chars": 2,
+      "expected": [
+        {
+          "id": "b",
+          "index": 0,
+          "matches": 2,
+          "chars": 19,
+          "snippet": "c…"
+        },
+        {
+          "id": "a",
+          "index": 1,
+          "matches": 1,
+          "chars": 9,
+          "snippet": "c…"
+        },
+        {
+          "id": "quotes",
+          "index": 3,
+          "matches": 1,
+          "chars": 10,
+          "snippet": "…c"
+        },
+        {
+          "id": "c",
+          "index": 0,
+          "matches": 1,
+          "chars": 21,
+          "snippet": "c…"
+        }
+      ]
+    },
+    {
+      "text": "cafe",
+      "snippet_chars": 3,
+      "expected": [
+        {
+          "id": "b",
+          "index": 0,
+          "matches": 2,
+          "chars": 19,
+          "snippet": "ca…"
+        },
+        {
+          "id": "a",
+          "index": 1,
+          "matches": 1,
+          "chars": 9,
+          "snippet": "ca…"
+        },
+        {
+          "id": "quotes",
+          "index": 3,
+          "matches": 1,
+          "chars": 10,
+          "snippet": "…c…"
+        },
+        {
+          "id": "c",
+          "index": 0,
+          "matches": 1,
+          "chars": 21,
+          "snippet": "ca…"
+        }
+      ]
+    },
+    {
+      "text": "cafe",
+      "snippet_chars": 5,
+      "expected": [
+        {
+          "id": "b",
+          "index": 0,
+          "matches": 2,
+          "chars": 19,
+          "snippet": "cafe…"
+        },
+        {
+          "id": "a",
+          "index": 1,
+          "matches": 1,
+          "chars": 9,
+          "snippet": "cafe…"
+        },
+        {
+          "id": "quotes",
+          "index": 3,
+          "matches": 1,
+          "chars": 10,
+          "snippet": "…—ca…"
+        },
+        {
+          "id": "c",
+          "index": 0,
+          "matches": 1,
+          "chars": 21,
+          "snippet": "cafe…"
+        }
+      ]
+    },
+    {
+      "text": "cafe",
+      "snippet_chars": 20,
+      "expected": [
+        {
+          "id": "b",
+          "index": 0,
+          "matches": 2,
+          "chars": 19,
+          "snippet": "cafe noir cafe noir"
+        },
+        {
+          "id": "a",
+          "index": 1,
+          "matches": 1,
+          "chars": 9,
+          "snippet": "cafe noir"
+        },
+        {
+          "id": "quotes",
+          "index": 3,
+          "matches": 1,
+          "chars": 10,
+          "snippet": "x—café y"
+        },
+        {
+          "id": "c",
+          "index": 0,
+          "matches": 1,
+          "chars": 21,
+          "snippet": "cafe noir other wor…"
+        }
+      ]
+    },
+    {
+      "text": "a a",
+      "snippet_chars": 240,
+      "expected": [
+        {
+          "id": "quotes",
+          "index": 5,
+          "matches": 1,
+          "chars": 5,
+          "snippet": "a a a"
+        }
+      ]
+    },
+    {
+      "text": "!!!",
+      "snippet_chars": 240,
+      "expected": []
+    },
+    {
+      "text": "cafe﷐noir",
+      "snippet_chars": 240,
+      "expected": [
+        {
+          "id": "b",
+          "index": 0,
+          "matches": 2,
+          "chars": 19,
+          "snippet": "cafe noir cafe noir"
+        },
+        {
+          "id": "a",
+          "index": 1,
+          "matches": 1,
+          "chars": 9,
+          "snippet": "cafe noir"
+        },
+        {
+          "id": "quotes",
+          "index": 6,
+          "matches": 1,
+          "chars": 11,
+          "snippet": "�cafe�noir�"
+        },
+        {
+          "id": "c",
+          "index": 0,
+          "matches": 1,
+          "chars": 21,
+          "snippet": "cafe noir other words"
+        }
+      ]
+    },
+    {
+      "text": "missing",
+      "snippet_chars": 240,
+      "expected": []
+    }
+  ]
+}

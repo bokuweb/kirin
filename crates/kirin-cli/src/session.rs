@@ -12,6 +12,26 @@ pub(super) enum ListOrder {
     CreatedNewest,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+pub(super) enum SearchKind {
+    User,
+    Assistant,
+    Tool,
+    Context,
+    SkillCatalog,
+}
+impl From<SearchKind> for SessionSearchKind {
+    fn from(kind: SearchKind) -> Self {
+        match kind {
+            SearchKind::User => Self::User,
+            SearchKind::Assistant => Self::Assistant,
+            SearchKind::Tool => Self::Tool,
+            SearchKind::Context => Self::Context,
+            SearchKind::SkillCatalog => Self::SkillCatalog,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub(super) enum SessionCommand {
     /// List durable sessions without host startup; newest known creation time first.
@@ -49,6 +69,42 @@ pub(super) enum SessionCommand {
         after: Option<String>,
         #[arg(long, default_value = "100")]
         limit: usize,
+        #[arg(long, default_value = "64000000")]
+        max_snapshot_bytes: u64,
+    },
+    /// Search literal phrases in durable checkpoint messages without host startup.
+    Search {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        principal: String,
+        #[arg(long)]
+        tenant: String,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        session_id: Vec<String>,
+        #[arg(long)]
+        cwd: Vec<String>,
+        #[arg(long)]
+        unbound: bool,
+        #[arg(long)]
+        min_turn: Option<u64>,
+        #[arg(long)]
+        max_turn: Option<u64>,
+        #[arg(long)]
+        created_from_ms: Option<u64>,
+        #[arg(long)]
+        created_to_ms: Option<u64>,
+        #[arg(long, value_enum)]
+        kind: Vec<SearchKind>,
+        /// JSON object copied from the preceding page's next_cursor.
+        #[arg(long)]
+        cursor: Option<String>,
+        #[arg(long, default_value = "100")]
+        limit: usize,
+        #[arg(long, default_value = "240")]
+        snippet_chars: usize,
         #[arg(long, default_value = "64000000")]
         max_snapshot_bytes: u64,
     },
@@ -117,6 +173,60 @@ impl SessionCommand {
                 })?;
                 let reader = FileStoreReader::try_with_limit(state_dir, max_snapshot_bytes)?;
                 serde_json::to_vec_pretty(&reader.list(&query).await?)?
+            }
+            Self::Search {
+                state_dir,
+                principal,
+                tenant,
+                text,
+                session_id,
+                cwd,
+                unbound,
+                min_turn,
+                max_turn,
+                created_from_ms,
+                created_to_ms,
+                kind,
+                cursor,
+                limit,
+                snippet_chars,
+                max_snapshot_bytes,
+            } => {
+                let mut cwds: Vec<_> = cwd.into_iter().map(Some).collect();
+                if unbound {
+                    cwds.push(None);
+                }
+                let sessions = SessionListQuery::try_new(SessionListQueryData {
+                    principal,
+                    tenant,
+                    session_ids: if session_id.is_empty() {
+                        None
+                    } else {
+                        Some(session_id)
+                    },
+                    cwds: if cwds.is_empty() { None } else { Some(cwds) },
+                    min_turn,
+                    max_turn,
+                    created_from_ms,
+                    created_to_ms,
+                    order: SessionOrder::SessionId,
+                    after: None,
+                    after_created_at_ms: None,
+                    limit,
+                })?;
+                let query = SessionSearchQuery::try_new(SessionSearchQueryData {
+                    sessions,
+                    text,
+                    snippet_chars,
+                    kinds: if kind.is_empty() {
+                        None
+                    } else {
+                        Some(kind.into_iter().map(Into::into).collect())
+                    },
+                    cursor: cursor.map(|s| serde_json::from_str(&s)).transpose()?,
+                })?;
+                let reader = FileStoreReader::try_with_limit(state_dir, max_snapshot_bytes)?;
+                serde_json::to_vec_pretty(&reader.search(&query).await?)?
             }
             Self::Show {
                 state_dir,

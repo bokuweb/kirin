@@ -46,7 +46,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition with explicit branch/tag/default resolution, blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries/catalogs, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
 | Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; twenty-five shared stream fixtures against the pinned translator/replay/assembler plus real HTTP adapter; explicit max-token partial output without tool dispatch; reasoning-only completion with empty answer text; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Broader Chat/Messages streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
-| Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, independent stateful property tests and concurrent readers/writers | Ranked search, live-preferred query projections, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
+| Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, literal-phrase FTS5 search with ranked checkpoint-message hits and corpus-bound cursors, 14 shared actual upstream SQL/excerpt cases, independent stateful property tests and concurrent readers/writers | Live-preferred query projections, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
@@ -361,7 +361,7 @@ operation. Separate thread interleavings race 16 actual atomic publications agai
 reads and check that each result is a complete old or new revision. These are local
 contract tests; no shared reference query fixtures have been run. Kirin exposes
 retained checkpoints, not the upstream event log. Live-preferred observations,
-live-preferred corpus projections, tracing/search, and the upstream
+live-preferred corpus projections, tracing, complete event-log search, and the upstream
 [tree/attachment ZIP export](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-log-export/README.md)
 remain open. The CLI's JSON checkpoint export does not establish parity for those
 surfaces or for the query subsystem as a whole.
@@ -394,10 +394,56 @@ state. New sessions capture Unix millisecond creation time once, including durab
 preparation before the first turn. Both stores preserve it across updates and reject
 adding it to committed legacy checkpoints. Inclusive creation ranges exclude unknown
 times, without inferring them from file metadata. The upstream live-preferred corpus,
-parent/availability filters, ranked search, traces and archives remain open. UTF-8
+parent/availability filters, complete event-log search, traces and archives remain open. UTF-8
 ID ties intentionally differ from the reference corpus's locale-dependent comparison;
 Rust timestamps/range bounds are nonnegative integer milliseconds, while upstream
 accepts finite numeric bounds. Rust also rejects blank/oversized filter strings.
+
+Durable checkpoint search adds `SessionSearch` and offline `session search`.
+Requests/results/cursors validate through `try_new` and deserialization. The
+in-memory SQLite FTS5 `unicode61` index receives only semantic message text,
+assistant calls, canonical text tool results, context and rendered skill catalogs;
+reasoning, replay metadata, binary/opaque payloads and model-only projections are
+excluded. Queries collapse ECMAScript whitespace, reject NUL and escape the whole
+query as a literal phrase. Reserved highlight markers are sanitized before indexing.
+The strongest message per session wins by highlighted match count descending,
+Unicode document length ascending, then latest message index. Sessions use match
+count, document length and ascending UTF-8 IDs. Unicode scalar excerpts are bounded
+to 1..=2000 characters. Metadata/kind filters apply before selecting the winner.
+
+Continuation binds normalized query, canonicalized filters, page size and excerpt
+limit to a content digest of checked heads in the principal/tenant. It works across
+reader/process reopening; query mismatch is invalid input and changed heads are a
+conflict. Per-session observations are not a global transaction. Searches share the
+catalog's checked head traversal and physical file bounds, stop at 250,000 indexed
+documents or 64,000,000 text bytes, and never publish partial results or write files.
+Each query builds a fresh disposable index, trading repeated scan work for no
+persistent derived-index state or repair requirement.
+
+The shared `session_search.json` corpus exercises 14 phrase/operator/quote,
+accent/combining-mark/Japanese, overlapping-match, whitespace/reserved-marker,
+Unicode excerpt and ordering cases. `check_session_search_reference.mjs` verifies
+SHA-256-pinned sources at the cited DeepSeek commit and executes its actual schema,
+`_querySessions` SQL method, selected-document SQL, query normalization and excerpt
+helpers. Empty metadata materializers are fixture scaffolding; filter semantics
+remain covered by the separate 15-case filter suite. All reference document times
+are zero: this establishes phrase/rank/excerpt agreement for the checkpoint
+projection, not per-event timestamp parity. An independent 64-history PBT generates
+1..=24 replace/append/prune/stale-CAS/reopen operations, reloads real FileStore data
+after every step, compares ranked paginated results with a raw-string model and
+checks that rejected CAS writes preserve payloads and searches leave the complete
+file tree unchanged. Focused tests cover constructors/deserialization, semantic
+field exclusions, scopes/filters, stale cursors, corrupt/oversized snapshots and
+real offline CLI continuation with empty stdout on failure. No generated failure
+required a new regression seed.
+
+Remaining gaps include live-preferred source selection, the complete event log,
+within-session event search, true event timestamps and separate tool-call events,
+parent/availability filters, tracing, persistent derived-index lifecycle, cancellation
+and attachment/archive surfaces. Current-message search does not recover compacted
+or historical revision content. The reference is
+[DeepSeek's SQLite query implementation](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query-sqlite/src/index.ts)
+and [query/excerpt helpers](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query-sqlite/src/query.ts).
 
 Catalog coverage includes offline executable success/failure with empty stdout,
 AND/OR/null/empty-list/range/cursor semantics, detached results, immutable scope
