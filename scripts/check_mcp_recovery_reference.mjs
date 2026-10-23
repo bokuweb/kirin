@@ -1,6 +1,6 @@
 /**
  * Run the hash-pinned DeepSeek connection supervisor and syncTools, with actual
- * SDK 2.2.0 stdio transports, against the same raw wire fixture as Kirin.
+ * SDK 2.2.0 stdio/HTTP transports, against the same raw wire fixtures as Kirin.
  *
  * node --experimental-vm-modules scripts/check_mcp_recovery_reference.mjs \
  *   UPSTREAM_ROOT TYPESCRIPT_COMPILER SDK_PROJECT RUST_SHARED_RECOVERY_BINARY
@@ -13,6 +13,7 @@
  * rendering and attachment admission fail closed. No simulated supervisor.
  */
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -44,6 +45,7 @@ const externals = {
   '@deepseek-ai/dsh-attachment': { isImageAdmissionError: unavailable },
   '@deepseek-ai/dsh-tools': { assertSupportedJsonSchema: unavailable },
   'transport-fixture': { createTransport(config) {
+    if (config.transport === 'http') return new sdk.StreamableHTTPClientTransport(new URL(config.url));
     assert.equal(config.transport, 'stdio');
     return new StdioClientTransport({ command: config.command, args: config.args, env: config.env });
   } },
@@ -209,3 +211,83 @@ for (const scenario of scenarios) {
   console.log(`Pinned DeepSeek supervisor/SDK recovery: ${scenario.name} passed`);
 }
 console.log(`Pinned DeepSeek supervisor/SDK recovery: ${scenarios.length} shared histories passed`);
+
+const httpScenarios = JSON.parse(await readFile(new URL('../crates/kirin-mcp/tests/fixtures/http_recovery.json', import.meta.url), 'utf8'));
+for (const scenario of httpScenarios) {
+  for (const modern of [false, true]) {
+    for (const sse of [false, true]) {
+      const directory = await mkdtemp(join(tmpdir(), 'kirin-reference-http-recovery-'));
+      const child = spawn(fixture, ['--http-server', scenario.name, directory, modern ? 'modern' : 'legacy', sse ? 'sse' : 'json', '127.0.0.1:0'], { stdio: ['ignore', 'ignore', 'pipe'] });
+      let stderr = '';
+      child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8192); });
+      const exited = new Promise(done => child.once('exit', (code, signal) => done({ code, signal })));
+      const registered = new Map();
+      const logs = [];
+      let handle;
+      try {
+        let url;
+        await waitFor(async () => {
+          assert.equal(child.exitCode, null, stderr);
+          try { url = await readFile(join(directory, 'url'), 'utf8'); return true; }
+          catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+        });
+        handle = startConnection({
+          tools: { register(tool) {
+            assert.ok(!registered.has(tool.name));
+            registered.set(tool.name, tool);
+            return () => { assert.equal(registered.get(tool.name), tool); registered.delete(tool.name); };
+          } },
+          logger: Object.fromEntries(['info', 'warn', 'error'].map(level => [level, message => logs.push({ level, message })])),
+        }, {
+          serverName: 'server', transport: 'http', url,
+          failOnStartupError: true, toolCallTimeoutMs: 3000,
+        }, resolveReconnectPolicy({ enabled: scenario.enabled, initialDelayMs: 10, maxDelayMs: 30000, maxAttempts: 2 }, 'test'));
+        for (let generation = 1; generation <= scenario.expected_initializations; generation++) {
+          await waitFor(async () => (await events(directory)).some(event => event.event === 'catalog-held' && event.generation === generation));
+          assert.equal(registered.size, 0, 'failed/incomplete startup catalog must not publish');
+          assert.equal(handle.instructions(), '');
+          if (scenario.outcome === 'disposed' && generation > 1) break;
+          await writeFile(join(directory, `release-${generation}`), '');
+          if (generation === 1) assert.ok((await handle.ready).error, 'startup reports the initial failure');
+        }
+        if (scenario.outcome === 'recovered') {
+          const generation = scenario.expected_initializations;
+          await waitFor(() => handle.instructions().includes(`guidance-${generation}`));
+          snapshot(registered, handle, generation);
+          assert.deepEqual(await registered.get('mcp__server__read').execute({}, { signal: new AbortController().signal }), {
+            content: [], structuredContent: { generation },
+          });
+        } else if (scenario.outcome !== 'disposed') {
+          if (scenario.outcome === 'withdrawn') await waitFor(() => logs.some(log => log.message.includes('giving up after 2')));
+          await delay(100);
+          assert.equal(registered.size, 0);
+          assert.equal(handle.instructions(), '');
+        }
+        await handle.dispose();
+        assert.equal(registered.size, 0);
+        assert.equal(handle.instructions(), '');
+        const before = await events(directory);
+        await delay(100);
+        assert.deepEqual(await events(directory), before, 'closed HTTP supervisor must remain quiescent');
+        assert.equal(child.exitCode, null, stderr);
+        const requests = before.filter(event => event.request).map(event => event.request);
+        assert.equal(requests.filter(r => r.method === 'server/discover').length, scenario.expected_initializations);
+        assert.equal(requests.filter(r => r.method === 'initialize').length, modern ? 0 : scenario.expected_initializations);
+        for (let generation = 1; generation <= scenario.expected_initializations; generation++) {
+          const generationRequests = before.filter(event => event.generation === generation && event.request?.id !== undefined).map(event => event.request);
+          const expected = [modern ? 'server/discover' : 'initialize', 'tools/list'];
+          if (scenario.outcome === 'recovered' && generation === scenario.expected_initializations) expected.push('tools/call');
+          assert.deepEqual(generationRequests.map(request => request.method), expected);
+          assert.equal(new Set(generationRequests.map(request => JSON.stringify(request.id))).size, generationRequests.length);
+        }
+        const expectedTrace = scenario.outcome === 'recovered' ? [[scenario.expected_initializations, 'read', {}]] : [];
+        assert.deepEqual(before.filter(event => event.request?.method === 'tools/call').map(event => [event.generation, event.request.params.name, event.request.params.arguments]), expectedTrace);
+      } finally {
+        try { if (handle) await handle.dispose(); }
+        finally { child.kill('SIGKILL'); await exited; await rm(directory, { recursive: true, force: true }); }
+      }
+      console.log(`Pinned DeepSeek supervisor/SDK HTTP recovery: ${scenario.name}/${modern ? 'modern' : 'legacy'}/${sse ? 'sse' : 'json'} passed`);
+    }
+  }
+}
+console.log(`Pinned DeepSeek supervisor/SDK HTTP recovery: ${httpScenarios.length * 4} shared histories passed`);

@@ -1,0 +1,8 @@
+[
+  {"name":"rpc_failure_recovers","failure":"rpc","enabled":true,"rejected_generations":[1],"outcome":"recovered","expected_initializations":2},
+  {"name":"http_failure_recovers","failure":"http","enabled":true,"rejected_generations":[1],"outcome":"recovered","expected_initializations":2},
+  {"name":"malformed_catalog_recovers","failure":"malformed","enabled":true,"rejected_generations":[1],"outcome":"recovered","expected_initializations":2},
+  {"name":"retry_exhaustion","failure":"rpc","enabled":true,"rejected_generations":[1,2,3],"outcome":"withdrawn","expected_initializations":3},
+  {"name":"disabled_recovery","failure":"rpc","enabled":false,"rejected_generations":[1],"outcome":"retained","expected_initializations":1},
+  {"name":"dispose_during_catalog","failure":"rpc","enabled":true,"rejected_generations":[1],"outcome":"disposed","expected_initializations":2}
+]

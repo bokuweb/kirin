@@ -12,6 +12,8 @@ use std::{
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
+#[path = "shared_recovery/http.rs"]
+mod http;
 
 #[derive(Deserialize)]
 struct Scenario {
@@ -435,18 +437,28 @@ fn main() {
         serve(scenario, Path::new(&args[3]), &args[4]);
         return;
     }
+    if args.get(1).is_some_and(|arg| arg == "--http-server") {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(http::serve(&args[2..]));
+        return;
+    }
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
-            println!("running {} tests", scenarios.len());
+            let count = scenarios.len() + http::count();
+            println!("running {count} tests");
             for scenario in &scenarios {
                 check(scenario).await;
             }
+            http::check_all().await;
             println!(
                 "test result: ok. {} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
-                scenarios.len()
+                count
             );
         });
 }

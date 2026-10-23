@@ -1,0 +1,352 @@
+//! Shared raw HTTP startup recovery, deliberately independent of the server SDK.
+use super::{events, record, snapshot, wait_for};
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use kirin_core::{ToolCall, ToolPolicy, Toolbox};
+use kirin_mcp::{Connection, McpConfiguration, McpProtocol, McpStartup, McpTools, ReconnectPolicy};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Deserialize)]
+struct Scenario {
+    name: String,
+    failure: String,
+    enabled: bool,
+    rejected_generations: Vec<usize>,
+    outcome: String,
+    expected_initializations: usize,
+}
+fn scenarios() -> Vec<Scenario> {
+    serde_json::from_str(include_str!("../fixtures/http_recovery.json")).unwrap()
+}
+pub fn count() -> usize {
+    scenarios().len() * 4
+}
+#[derive(Clone)]
+struct Wire {
+    scenario: Scenario,
+    directory: PathBuf,
+    modern: bool,
+    sse: bool,
+    generation: Arc<Mutex<usize>>,
+}
+async fn receive(
+    State(wire): State<Wire>,
+    headers: HeaderMap,
+    Json(message): Json<Value>,
+) -> Response {
+    let method = message["method"].as_str().unwrap();
+    let generation = {
+        let mut generation = wire.generation.lock().unwrap();
+        if method == "initialize" || (wire.modern && method == "server/discover") {
+            *generation = events(&wire.directory)
+                .iter()
+                .filter(|event| event["request"]["method"] == "tools/list")
+                .count()
+                + 1;
+        }
+        // A legacy auto probe precedes the new initialize handshake and must
+        // not be attributed to the previous session's completed generation.
+        if !wire.modern && method == "server/discover" {
+            0
+        } else {
+            *generation
+        }
+    };
+    record(
+        &wire.directory,
+        json!({"generation":generation,"request":message}),
+    );
+    let Some(id) = message.get("id") else {
+        return StatusCode::ACCEPTED.into_response();
+    };
+    if wire.modern {
+        let meta = &message["params"]["_meta"];
+        assert_eq!(
+            meta["io.modelcontextprotocol/protocolVersion"],
+            "2026-07-28"
+        );
+        assert!(meta["io.modelcontextprotocol/clientInfo"].is_object());
+        assert!(meta["io.modelcontextprotocol/clientCapabilities"].is_object());
+    } else if !matches!(method, "initialize" | "server/discover") {
+        assert_eq!(
+            headers.get("mcp-session-id").unwrap(),
+            format!("generation-{generation}").as_str()
+        );
+    }
+    if method == "tools/list" {
+        record(
+            &wire.directory,
+            json!({"event":"catalog-held","generation":generation}),
+        );
+        while !wire
+            .directory
+            .join(format!("release-{generation}"))
+            .exists()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        if wire.scenario.rejected_generations.contains(&generation) {
+            let response = match wire.scenario.failure.as_str() {
+                "http" => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                "rpc" => {
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"catalog unavailable"}})
+                }
+                "malformed" => json!({"jsonrpc":"2.0","id":id,"result":{"tools":"invalid"}}),
+                kind => panic!("unexpected fault: {kind}"),
+            };
+            return encode(&wire, generation, response);
+        }
+    }
+    let mut result = match method {
+        "server/discover" if wire.modern => json!({
+            "resultType":"complete", "supportedVersions":["2026-07-28"],
+            "capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private",
+            "instructions":format!("guidance-{generation}"),
+            "_meta":{"io.modelcontextprotocol/serverInfo":{"name":"http-recovery-fixture","version":"1"}}
+        }),
+        "server/discover" => {
+            return encode(
+                &wire,
+                generation,
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"legacy fixture"}}),
+            );
+        }
+        "initialize" if !wire.modern => json!({
+            "protocolVersion":message["params"]["protocolVersion"],
+            "serverInfo":{"name":"http-recovery-fixture","version":"1"},
+            "capabilities":{"tools":{}},"instructions":format!("guidance-{generation}")
+        }),
+        "tools/list" => json!({"tools":(["read","write"].map(|name|json!({
+            "name":name,"description":format!("generation-{generation}"),"inputSchema":{"type":"object"}
+        })))}),
+        "tools/call" => {
+            assert_eq!(message["params"]["name"], "read");
+            assert_eq!(message["params"]["arguments"], json!({}));
+            json!({"content":[],"structuredContent":{"generation":generation}})
+        }
+        method => panic!("unexpected request: {method}"),
+    };
+    if wire.modern {
+        result["resultType"] = json!("complete");
+        if method == "tools/list" {
+            result["ttlMs"] = json!(0);
+            result["cacheScope"] = json!("private");
+        }
+    }
+    encode(
+        &wire,
+        generation,
+        json!({"jsonrpc":"2.0","id":id,"result":result}),
+    )
+}
+fn encode(wire: &Wire, generation: usize, response: Value) -> Response {
+    let mut response = if wire.sse {
+        (
+            [("content-type", "text/event-stream")],
+            format!("event: message\ndata: {response}\n\n"),
+        )
+            .into_response()
+    } else {
+        Json(response).into_response()
+    };
+    if !wire.modern {
+        response.headers_mut().insert(
+            "mcp-session-id",
+            format!("generation-{generation}").parse().unwrap(),
+        );
+    }
+    response
+}
+async fn start(
+    scenario: Scenario,
+    directory: &Path,
+    modern: bool,
+    sse: bool,
+    address: &str,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let wire = Wire {
+        scenario,
+        directory: directory.into(),
+        modern,
+        sse,
+        generation: Arc::default(),
+    };
+    let app = axum::Router::new()
+        .route(
+            "/mcp",
+            post(receive).delete(|| async { StatusCode::NO_CONTENT }),
+        )
+        .with_state(wire);
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, task)
+}
+pub async fn serve(args: &[String]) {
+    let scenario = scenarios().into_iter().find(|s| s.name == args[0]).unwrap();
+    let (url, task) = start(
+        scenario,
+        Path::new(&args[1]),
+        args[2] == "modern",
+        args[3] == "sse",
+        &args[4],
+    )
+    .await;
+    std::fs::write(Path::new(&args[1]).join("url"), url).unwrap();
+    task.await.unwrap();
+}
+pub async fn check_all() {
+    for scenario in scenarios() {
+        for modern in [false, true] {
+            for sse in [false, true] {
+                check(&scenario, modern, sse).await;
+            }
+        }
+    }
+}
+async fn check(scenario: &Scenario, modern: bool, sse: bool) {
+    let directory = tempfile::tempdir().unwrap();
+    let (url, task) = start(
+        scenario.clone(),
+        directory.path(),
+        modern,
+        sse,
+        "127.0.0.1:0",
+    )
+    .await;
+    let config = McpConfiguration::try_with_startup(
+        vec![Connection::Http {
+            name: "server".into(),
+            url,
+            bearer_env: None,
+            tools: BTreeMap::from([
+                ("read".into(), ToolPolicy::ReadOnly { poll: false }),
+                ("write".into(), ToolPolicy::ReadOnly { poll: false }),
+            ]),
+        }],
+        BTreeMap::from([(
+            "server".into(),
+            ReconnectPolicy::try_new(scenario.enabled, 10, 30_000, 2).unwrap(),
+        )]),
+        BTreeMap::from([("server".into(), McpStartup::Background)]),
+    )
+    .unwrap()
+    .try_with_protocols(BTreeMap::from([(
+        "server".into(),
+        if modern {
+            McpProtocol::Auto
+        } else {
+            McpProtocol::Legacy
+        },
+    )]))
+    .unwrap();
+    let hub = McpTools::connect_configuration(config).await.unwrap();
+    for generation in 1..=scenario.expected_initializations {
+        wait_for(|| {
+            events(directory.path())
+                .iter()
+                .any(|event| event["event"] == "catalog-held" && event["generation"] == generation)
+        })
+        .await;
+        assert!(hub.catalog().await.unwrap().is_empty());
+        assert_eq!(hub.instructions().unwrap(), "");
+        if scenario.outcome == "disposed" && generation > 1 {
+            break;
+        }
+        std::fs::write(directory.path().join(format!("release-{generation}")), b"").unwrap();
+    }
+    if scenario.outcome == "recovered" {
+        let generation = scenario.expected_initializations;
+        wait_for(|| {
+            hub.instructions()
+                .unwrap()
+                .contains(&format!("guidance-{generation}"))
+        })
+        .await;
+        snapshot(&hub, generation).await;
+        let value = hub
+            .execute(
+                &ToolCall::try_call("fresh", "server__read", json!({})).unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(value.data(), json!({"generation":generation}));
+    } else if scenario.outcome != "disposed" {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(hub.catalog().await.unwrap().is_empty());
+        assert_eq!(hub.instructions().unwrap(), "");
+    }
+    hub.close().await;
+    let before = events(directory.path());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        events(directory.path()),
+        before,
+        "closed HTTP supervisor must remain quiescent"
+    );
+    let handshake = if modern {
+        "server/discover"
+    } else {
+        "initialize"
+    };
+    assert_eq!(
+        before
+            .iter()
+            .filter(|e| e["request"]["method"] == handshake)
+            .count(),
+        scenario.expected_initializations
+    );
+    if modern {
+        assert!(
+            !before
+                .iter()
+                .any(|e| e["request"]["method"] == "initialize")
+        );
+    }
+    for generation in 1..=scenario.expected_initializations {
+        let requests: Vec<_> = before
+            .iter()
+            .filter(|e| e["generation"] == generation && e["request"].get("id").is_some())
+            .map(|e| &e["request"])
+            .collect();
+        let mut expected = vec![handshake, "tools/list"];
+        if scenario.outcome == "recovered" && generation == scenario.expected_initializations {
+            expected.push("tools/call");
+        }
+        assert_eq!(
+            requests
+                .iter()
+                .map(|r| r["method"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .map(|r| r["id"].to_string())
+                .collect::<BTreeSet<_>>()
+                .len(),
+            requests.len()
+        );
+    }
+    task.abort();
+    let _ = task.await;
+    println!(
+        "test shared_http_recovery::{}::{modern}::{sse} ... ok",
+        scenario.name
+    );
+}

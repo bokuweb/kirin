@@ -1751,6 +1751,14 @@ children, including the SDK's automatic legacy and modern negotiation probes.
 Modern cases use Kirin's `auto` mode, assert self-contained request metadata and
 reject any attempt to send `initialize`.
 
+Another 24 shared HTTP startup recovery histories run six cases over legacy and
+modern negotiation with JSON and SSE responses. Initial catalog requests fail
+with an HTTP error, an RPC error or malformed data; the cases check successful
+retry, retry exhaustion, disabled recovery and disposal during replacement
+discovery. Barriers verify that incomplete tools and guidance are never published.
+Both runners check exact request order and IDs, the recovered generation's read
+result and no further traffic after disposal.
+
 ```sh
 cargo test --locked -p kirin-mcp --test shared_recovery
 node --experimental-vm-modules scripts/check_mcp_recovery_reference.mjs /path/to/upstream /path/to/typescript/lib/typescript.js /path/to/sdk-project /path/to/shared_recovery-binary
@@ -1760,12 +1768,14 @@ Use the executable printed by Cargo, TypeScript 6.0.3 and the SDK installation
 above. Download the five source paths listed in the script from the pinned
 DeepSeek commit into `/path/to/upstream`, preserving directories; the script
 checks every source hash before execution. Its registry/logger and transport
-factory are fixture boundaries; the factory creates real SDK stdio transports
+factory are fixture boundaries; the factory creates real SDK stdio and HTTP transports
 without replacing any SDK methods. Cordis/plugin/config admission, credential
 scrubbing and attachments are outside these cases. SDK-owned `_meta`, public
 name spelling, guidance attribution and canonical result wrapping retain their
 existing adapter differences. Default negotiation and disposable stdio probe
-behavior still differ as described above; shared HTTP recovery remains open.
+behavior still differ as described above. Established-session HTTP recovery
+remains open: these HTTP histories begin with a failed initial catalog and do not
+establish equivalent handling of later session loss or ambiguous mutations.
 
 MCP configuration PBT generates 96 histories per update mode (full and
 differential), each with 1–31 replacements, failed preparations, cancellations,
