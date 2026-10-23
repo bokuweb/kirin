@@ -1,0 +1,63 @@
+[
+  {
+    "name":"descendants follow reparenting, shadow removal and ancestor restoration",
+    "commands":[
+      {"op":"register","scope":0,"id":"global"},
+      {"op":"register","scope":1,"id":"a"},
+      {"op":"register","scope":2,"id":"b"},
+      {"op":"bind","scope":3,"parent":1},
+      {"op":"bind","scope":4,"parent":3},
+      {"op":"check","selected":["global","a","b","a","a"]},
+      {"op":"rebind","scope":3,"parent":2},
+      {"op":"check","selected":["global","a","b","b","b"]},
+      {"op":"register","scope":3,"id":"child"},
+      {"op":"check","selected":["global","a","b","child","child"]},
+      {"op":"dispose","scope":3},
+      {"op":"check","selected":["global","a","b","b","b"]},
+      {"op":"dispose","scope":2},
+      {"op":"check","selected":["global","a","global","global","global"]},
+      {"op":"rebind","scope":3,"parent":1},
+      {"op":"check","selected":["global","a","global","a","a"]}
+    ]
+  },
+  {
+    "name":"cycles and duplicate binds retain the previous ancestry",
+    "commands":[
+      {"op":"register","scope":0,"id":"global"},
+      {"op":"register","scope":1,"id":"a"},
+      {"op":"bind","scope":3,"parent":1},
+      {"op":"bind","scope":4,"parent":3},
+      {"op":"bind","scope":1,"parent":4,"error":true},
+      {"op":"rebind","scope":3,"parent":4,"error":true},
+      {"op":"rebind","scope":3,"parent":3,"error":true},
+      {"op":"bind","scope":3,"parent":2,"error":true},
+      {"op":"check","selected":["global","a","global","a","a"]},
+      {"op":"rebind","scope":3,"parent":1},
+      {"op":"bind","scope":2,"parent":4},
+      {"op":"check","selected":["global","a","a","a","a"]},
+      {"op":"rebind","scope":3,"parent":2,"error":true},
+      {"op":"check","selected":["global","a","a","a","a"]},
+      {"op":"dispose","scope":1},
+      {"op":"check","selected":["global","global","global","global","global"]}
+    ]
+  },
+  {
+    "name":"losing a parent capability does not revert or reopen its binding",
+    "commands":[
+      {"op":"register","scope":0,"id":"global"},
+      {"op":"register","scope":1,"id":"a"},
+      {"op":"register","scope":2,"id":"b"},
+      {"op":"bind","scope":3,"parent":1},
+      {"op":"bind","scope":4,"parent":3},
+      {"op":"rebind","scope":3,"parent":2},
+      {"op":"drop_binding","scope":3},
+      {"op":"bind","scope":3,"parent":1,"error":true},
+      {"op":"check","selected":["global","a","b","b","b"]},
+      {"op":"dispose","scope":2},
+      {"op":"check","selected":["global","a","global","global","global"]},
+      {"op":"register","scope":3,"id":"child"},
+      {"op":"register","scope":3,"id":"duplicate","error":true},
+      {"op":"check","selected":["global","a","global","child","child"]}
+    ]
+  }
+]

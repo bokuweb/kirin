@@ -10,7 +10,8 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// A root-to-caller path. Empty is global; children inherit each prefix.
+/// A caller identity with default prefix ancestry. Empty is global. A privileged
+/// parent binding can override ancestry without changing this identity.
 /// Components are literal identifiers, never filesystem paths or model inputs.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "Vec<String>", into = "Vec<String>")]
@@ -101,9 +102,35 @@ struct Entry {
 }
 struct State {
     layers: BTreeMap<McpResourceScope, BTreeMap<String, Entry>>,
+    parents: BTreeMap<McpResourceScope, McpResourceScope>,
     revision: u64,
     count: usize,
     closed: bool,
+}
+impl State {
+    fn chain<'a>(
+        &'a self,
+        scope: &McpResourceScope,
+    ) -> impl Iterator<Item = McpResourceScope> + 'a {
+        std::iter::successors(Some(scope.clone()), |cursor| {
+            if cursor.0.is_empty() {
+                return None;
+            }
+            Some(self.parents.get(cursor).cloned().unwrap_or_else(|| {
+                let mut parent = cursor.clone();
+                parent.0.pop();
+                parent
+            }))
+        })
+    }
+    fn check_parent(&self, scope: &McpResourceScope, parent: &McpResourceScope) -> Result<()> {
+        if scope.0.is_empty() || self.chain(parent).any(|ancestor| &ancestor == scope) {
+            return Err(Error::Invalid(
+                "MCP resource parent cycle or global scope".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 struct Registry {
     state: RwLock<State>,
@@ -128,6 +155,7 @@ impl ScopedMcpResources {
             registry: Arc::new(Registry {
                 state: RwLock::new(State {
                     layers: BTreeMap::new(),
+                    parents: BTreeMap::new(),
                     revision: 0,
                     count: 0,
                     closed: false,
@@ -148,6 +176,40 @@ impl ScopedMcpResources {
         }
         Ok(ScopedMcpResourceView {
             registry: self.registry.clone(),
+            scope,
+        })
+    }
+    /// Override a non-global scope's default prefix parent, once. Only the
+    /// returned capability can rebind that identity. At most 256 bindings are
+    /// retained per registry, independently of provider capacity. Dropping the
+    /// capability does not undo the link. Bindings are host-only, never tools.
+    ///
+    /// The host must uphold the blank-session contract before changing ancestry:
+    /// do not retain a session's old-parent context and then resume it under a
+    /// different parent. This resource registry cannot inspect session history.
+    pub fn bind_parent(
+        &self,
+        scope: McpResourceScope,
+        parent: McpResourceScope,
+    ) -> Result<McpResourceParentBinding> {
+        let mut state = self.registry.state.write().map_err(|_| Error::Integrity)?;
+        if state.closed {
+            return Err(Error::Cancelled);
+        }
+        if state.parents.contains_key(&scope) {
+            return Err(Error::Invalid("MCP resource scope already bound".into()));
+        }
+        state.check_parent(&scope, &parent)?;
+        if state.parents.len() == 256 {
+            return Err(Error::Invalid(
+                "MCP resource parent binding capacity exceeded".into(),
+            ));
+        }
+        let revision = state.revision.checked_add(1).ok_or(Error::Integrity)?;
+        state.parents.insert(scope.clone(), parent);
+        state.revision = revision;
+        Ok(McpResourceParentBinding {
+            registry: Arc::downgrade(&self.registry),
             scope,
         })
     }
@@ -201,10 +263,39 @@ impl ScopedMcpResources {
             let mut state = self.registry.state.write().map_err(|_| Error::Integrity)?;
             state.closed = true;
             state.count = 0;
+            state.parents.clear();
             std::mem::take(&mut state.layers)
         };
         drop(retired);
         Ok(())
+    }
+}
+
+/// Exclusive authority to rebind one scope's parent. Obtained only through a
+/// successful initial bind. It neither keeps the registry alive nor undoes a
+/// link on drop. A caller must honor `bind_parent`'s blank-session contract.
+pub struct McpResourceParentBinding {
+    registry: Weak<Registry>,
+    scope: McpResourceScope,
+}
+impl McpResourceParentBinding {
+    /// Atomically publish a new ancestry and cache epoch. Same-parent no-ops
+    /// return false; cycles and closed registries leave the old state intact.
+    pub fn rebind(&self, parent: McpResourceScope) -> Result<bool> {
+        let registry = self.registry.upgrade().ok_or(Error::Cancelled)?;
+        let mut state = registry.state.write().map_err(|_| Error::Integrity)?;
+        if state.closed {
+            return Err(Error::Cancelled);
+        }
+        let current = state.parents.get(&self.scope).ok_or(Error::Integrity)?;
+        if current == &parent {
+            return Ok(false);
+        }
+        state.check_parent(&self.scope, &parent)?;
+        let revision = state.revision.checked_add(1).ok_or(Error::Integrity)?;
+        state.parents.insert(self.scope.clone(), parent);
+        state.revision = revision;
+        Ok(true)
     }
 }
 
@@ -257,7 +348,7 @@ impl Drop for McpResourceRegistration {
 }
 
 /// Caller identity is bound by the host at construction and cannot be changed
-/// by resource arguments. Siblings and descendants are invisible to this view.
+/// by resource arguments. Visibility follows the current host-owned ancestry.
 #[derive(Clone)]
 pub struct ScopedMcpResourceView {
     registry: Arc<Registry>,
@@ -267,10 +358,10 @@ impl ScopedMcpResourceView {
     fn visible<'a>(&self, state: &'a State) -> BTreeMap<&'a str, &'a Entry> {
         let mut visible = BTreeMap::new();
         if !state.closed {
-            for (scope, layer) in &state.layers {
-                if self.scope.0.starts_with(&scope.0) {
+            for scope in state.chain(&self.scope) {
+                if let Some(layer) = state.layers.get(&scope) {
                     for (name, entry) in layer {
-                        visible.insert(name.as_str(), entry);
+                        visible.entry(name.as_str()).or_insert(entry);
                     }
                 }
             }

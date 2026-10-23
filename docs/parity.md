@@ -35,7 +35,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Area | Current evidence | Remaining acceptance work |
 | --- | --- | --- |
 | MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI; explicit validated whole-configuration replacement with atomic publication, failure preservation and independent 96-history HTTP PBT; per-server differential updates with an additional independent 96-history HTTP PBT; opt-in CLI polling with independent 48-history file/wire PBT and nested stdio executable test; per-server required/optional/background startup with independent 64-history HTTP PBT and initial-crash stdio recovery; shared legacy stdio deadline/cancellation wire scenarios against the pinned SDK | Broader shared HTTP, negotiation and recovery scenarios |
-| MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection; exact resource/template page and aggregate item boundaries; interrupted HTTP pagination fails without replay across sessions; six shared legacy stdio deadline/cancellation scenarios against the actual pinned SDK; host-bound global/ancestor/child resource providers with sibling isolation, exact-registration disposal, cache epochs and accepted-request retention; independent 64-history scoped registry PBT; ten shared resource mapping/projection fixtures | Shared upstream Cordis scoped-service execution, mutable parent rebinding, pagination timing and remaining read/disconnect interleavings |
+| MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection; exact resource/template page and aggregate item boundaries; interrupted HTTP pagination fails without replay across sessions; six shared legacy stdio deadline/cancellation scenarios against the actual pinned SDK; host-bound global/ancestor/child resource providers with sibling isolation, exact-registration disposal, cache epochs and accepted-request retention; independent 64-history scoped registry PBT; ten shared resource mapping/projection fixtures; exclusive host parent-binding capability, atomic cycle rejection and live descendant inheritance with independent 96-history graph PBT and three shared upstream parent/merge histories | Shared upstream Cordis scoped-service execution, pagination timing and remaining read/disconnect interleavings |
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; independent resource/template pagination graph PBT; independent 96-history tool graph/publication PBT with exact request and execution traces; inclusive page/item/UTF-8 cursor/aggregate byte boundaries; malformed pages and dropped second-page refreshes never publish a partial generation; failed recovery discovery preserves the last complete snapshot; eight shared tool-generation scenarios executed against pinned DeepSeek `syncTools` | Shared upstream SDK pagination/transport scenarios and notification/disconnect interleavings |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh; whole-configuration replacement publishes new guidance and removes retired guidance | Shared upstream multi-scope instruction visibility conformance |
 | MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery; reload cancellation/drop cannot publish late, queued replacements serialize, accepted tool/resource requests retain their original hub after replacement/close; eight shared legacy stdio deadline/cancellation cases check exact requests, cancellation IDs and connection reuse | Interactive protocol outcomes and broader shared conformance; no blanket claim of support for every MCP extension |
@@ -459,9 +459,9 @@ Resource scoping follows the inspected pinned DeepSeek
 and [`ScopedLayers`](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/scope/src/store.ts):
 global providers merge with caller ancestors, nearer names shadow earlier ones,
 and registration ownership removes only its exact entry. `ScopedMcpResources`
-binds the caller's validated immutable path in a toolbox view. Model arguments
-cannot select another caller; siblings and descendants remain invisible. Duplicate
-registration and capacity rejection are atomic. Removal restores an ancestor;
+binds the caller's validated identity in a toolbox view. Model arguments
+cannot select another caller; views inherit only their current ancestor chain.
+Duplicate registration and capacity rejection are atomic. Removal restores an ancestor;
 provider failure does not. The final visible removal withdraws all shared resource
 tools and guidance. Cache epochs change even for shadowed registrations. Disposal,
 replacement and close do not reroute accepted requests. Real negotiated duplex
@@ -485,8 +485,40 @@ the upstream scoped registry, SDK or transport. List fixtures without an explici
 cursor have one page; Kirin's bounded automatic pagination remains a documented
 extension. The shared cases exposed a previously unredacted nested `blob` object
 and a Unicode metadata length mismatch; both are retained as regression fixtures.
-Full scoped-service conformance, mutable parent rebinding and integration
-with upstream agent/fiber/programmatic-tool contexts remain open.
+Full scoped-service conformance and integration with upstream
+agent/fiber/programmatic-tool contexts remain open.
+
+Parent rebinding follows the same pinned scope package's
+[`bindScopeParent` contract](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/scope/src/index.ts).
+`bind_parent` admits one non-global identity's explicit parent, overriding its
+implicit prefix ancestry. Only its returned `McpResourceParentBinding` can
+rebind it. Duplicate binds, self-links, cycles through explicit or implicit
+parents and binding-capacity overflow leave all state intact. Rebinding updates
+existing views and descendants atomically; unchanged parents preserve the cache
+epoch. Dropping authority leaves the link intact and does not let another host
+claim it. Close rejects all later binding operations. The registry retains at
+most 256 links independently of provider capacity; a boundary test exercises a
+256-link chain with an implicit descendant. An accepted negotiated duplex read
+keeps its selected provider while subsequent checked reads follow the new parent.
+As upstream requires, the privileged host must uphold the blank-session contract
+before reparenting a session; the resource registry cannot inspect its history.
+
+An independent transitive-closure model checks 96 histories of up to 72 mixed
+register/dispose, initial bind, rebind, authority drop, read/cancel and close
+commands. Every step compares six caller views and two server names, guidance,
+catalogs, epochs, selected-provider traces and errors without ancestor fallback.
+This is ephemeral registry state, not a persistence boundary. No counterexample
+was found. Three [shared histories](../crates/kirin-mcp/tests/fixtures/deepseek_resource_parents.json)
+also run against the actual pinned parent-link functions, `NamedEntries` and
+`ScopedLayers.merge`, using the
+[reference executor](../scripts/check_mcp_resource_parents_reference.mjs) with
+SHA-256-verified `scope/src/index.ts` and `scope/src/store.ts`. Run it with Node
+24 and `--experimental-vm-modules`; parameter-property transformation is needed.
+It uses controlled Cordis context/effect adapters, so it does not execute the
+Cordis runtime, full resource service, SDK, transport or asynchronous teardown.
+The shared cases cover descendant migration, shadow removal, ancestor
+restoration, cyclic/duplicate rejection and authority-drop persistence; broader
+cross-runtime lifecycle and context recomposition checks remain open.
 
 MCP transport configuration is admitted as a complete set before I/O. Validated
 private connection specifications hold names, policies, process bindings and HTTP

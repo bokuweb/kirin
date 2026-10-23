@@ -23,8 +23,9 @@ The complete guidance, including the escaped server-name list, is limited to
 
 Rust hosts can use `ScopedMcpResources::try_new(capacity)` to register resource
 providers globally or under a validated `McpResourceScope` path. Bind a caller's
-`ScopedMcpResourceView` as its `Toolbox`. A child inherits its ancestors and can
-shadow a server name; siblings cannot see one another. Keep each returned
+`ScopedMcpResourceView` as its `Toolbox`. With default prefix ancestry, a child
+inherits its ancestors and can shadow a server name; siblings cannot see one
+another. Keep each returned
 registration handle alive: disposal or drop removes that exact provider and
 restores an ancestor when present. The last visible removal withdraws all three
 resource tools. Guidance lists only visible server names; model arguments cannot
@@ -34,8 +35,16 @@ Registration changes advance the toolbox cache epoch, including changes to a
 shadowed provider. Accepted requests retain their selected provider after removal,
 replacement or registry close; provider errors propagate without ancestor retries.
 Scopes admit at most 32 literal components of 128 UTF-8 bytes each, and registry
-capacity is 1 through 256. Scope ancestry is fixed for a view. This library API
-does not add scope selection to CLI configuration.
+capacity is 1 through 256. Scopes inherit path prefixes by default. A host can
+call `bind_parent(scope, parent)` once and retain the returned
+`McpResourceParentBinding` to change that scope's parent later. Existing views
+and descendants follow the new ancestry; cycles are rejected atomically and
+same-parent rebinding preserves the epoch. Dropping the binding does not undo
+its link or reopen binding authority. At most 256 parent links are retained,
+independently of provider capacity. The host must honor the blank-session
+contract: do not resume a session carrying old-parent context under a new
+parent. These library APIs do not expose scope selection or parent changes to
+model arguments or CLI configuration.
 
 The complete transport configuration is validated before launching any subprocess
 or contacting a server: invalid identities, duplicate namespaces, excessive server

@@ -303,6 +303,58 @@ async fn accepted_wire_reads_keep_their_provider_after_disposal_replacement_and_
 }
 
 #[tokio::test]
+async fn parent_rebinding_does_not_reroute_an_accepted_wire_read() {
+    let registry = ScopedMcpResources::try_new(2).unwrap();
+    let view = registry.view(scope(&["caller"])).unwrap();
+    let binding = registry
+        .bind_parent(scope(&["caller"]), scope(&["old"]))
+        .unwrap();
+    let (old, fixture) = wire("old", true).await;
+    let _old = registry.register(scope(&["old"]), "docs", old).unwrap();
+    let _new = registry
+        .register(scope(&["new"]), "docs", provider("new"))
+        .unwrap();
+    let expected = view
+        .catalog()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == "read_mcp_resource")
+        .unwrap();
+    let pending_view = view.clone();
+    let pending_spec = expected.clone();
+    let pending = tokio::spawn(async move {
+        pending_view
+            .execute_checked(&pending_spec, &call("docs"), CancellationToken::new())
+            .await
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        fixture.started.notified(),
+    )
+    .await
+    .unwrap();
+    binding.rebind(scope(&["new"])).unwrap();
+    assert_eq!(
+        view.execute_checked(&expected, &call("docs"), CancellationToken::new())
+            .await
+            .unwrap()
+            .data()["contents"][0]["text"],
+        "new"
+    );
+    fixture.release.notify_one();
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), pending)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .data()["contents"][0]["text"],
+        "old"
+    );
+}
+
+#[tokio::test]
 async fn scoped_cancellation_reaches_the_selected_wire_provider() {
     let registry = ScopedMcpResources::try_new(1).unwrap();
     let view = registry.view(scope(&[])).unwrap();
