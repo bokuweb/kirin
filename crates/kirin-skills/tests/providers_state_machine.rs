@@ -4,12 +4,16 @@ use kirin_core::*;
 use kirin_skills::*;
 use proptest::prelude::*;
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 struct FixedProvider {
     name: String,
     rank: i8,
     skill: ActiveSkill,
+    loads: Arc<AtomicUsize>,
 }
 impl SkillProvider for FixedProvider {
     fn list(&self) -> Result<SkillObservation> {
@@ -24,6 +28,7 @@ impl SkillProvider for FixedProvider {
         )
     }
     fn get(&self, _: &SkillCandidate) -> Result<ActiveSkill> {
+        self.loads.fetch_add(1, Ordering::SeqCst);
         Ok(self.skill.clone())
     }
     fn reference(&self, _: &SkillCandidate, _: &str) -> Result<String> {
@@ -126,6 +131,7 @@ proptest! {
     #[test]
     fn precedence_policy_and_lifecycle_match_command_histories(commands in histories(), capacity in 0usize..6) {
         let registry = SkillLayers::try_new(capacity).unwrap();
+        let loads = Arc::new(AtomicUsize::new(0));
         let views: Vec<_> = (0..4).map(|scope| registry.view(path(scope))).collect();
         let mut handles: Vec<Option<SkillRegistration>> = (0..6).map(|_| None).collect();
         let mut retired = Vec::<SkillRegistration>::new();
@@ -137,7 +143,7 @@ proptest! {
             match *command {
                 Command::Register {slot,scope,rank,model,user} => {
                     let name = format!("source-{slot}");
-                    let provider = Arc::new(FixedProvider { name: name.clone(), rank, skill: definition(order + 1, model, user) });
+                    let provider = Arc::new(FixedProvider { name: name.clone(), rank, skill: definition(order + 1, model, user), loads: loads.clone() });
                     // A slot's active provider may belong to another layer. Use
                     // its existing layer to exercise duplicate registration.
                     let duplicate = rows[slot].as_ref().is_some_and(|r| r.active);
@@ -175,7 +181,9 @@ proptest! {
             prop_assert_eq!(registry.revision().unwrap(), revision, "step {}: {:?}", step, command);
             for (scope, view) in views.iter().enumerate() {
                 if before != revision && !view.catalog().is_empty() {
+                    let before_loads = loads.load(Ordering::SeqCst);
                     prop_assert!(matches!(view.activate("research"), Err(Error::Integrity)));
+                    prop_assert_eq!(loads.load(Ordering::SeqCst), before_loads, "stale selection read a body at step {}: {:?}", step, command);
                 }
                 view.refresh().unwrap();
                 let expected = winner(&rows, scope as u8);
@@ -184,9 +192,15 @@ proptest! {
                     prop_assert_eq!(&view.activate("research").unwrap().instructions, &format!("body {}", row.order));
                     for (origin, allowed) in [(SkillOrigin::Model,row.model), (SkillOrigin::User,row.user)] {
                         prop_assert_eq!(view.catalog_for(origin).len(), usize::from(allowed));
+                        let before_loads = loads.load(Ordering::SeqCst);
                         prop_assert_eq!(view.activate_for("research", origin).is_ok(), allowed, "step {}: {:?}", step, command);
+                        prop_assert_eq!(loads.load(Ordering::SeqCst) - before_loads, usize::from(allowed), "policy/body-access mismatch at step {}: {:?}, origin {:?}, rows {:?}", step, command, origin, rows);
                     }
-                } else { prop_assert!(view.activate("research").is_err()); }
+                } else {
+                    let before_loads = loads.load(Ordering::SeqCst);
+                    prop_assert!(view.activate("research").is_err());
+                    prop_assert_eq!(loads.load(Ordering::SeqCst), before_loads, "missing selection read a body at step {}: {:?}", step, command);
+                }
             }
         }
     }

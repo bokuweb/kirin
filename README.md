@@ -1970,7 +1970,12 @@ A spawned executable adds and removes a nested stdio MCP server through the
 observed file while its outer stdio session stays connected.
 Layered provider PBT generates 96 histories of 1–63 registration, disposal, drop,
 invalidation and observation operations across four scopes, comparing precedence,
-revision changes and both invocation policies with an independent model.
+revision changes, both invocation policies and exact body-access counts with an
+independent in-memory model. Denied, missing and stale selections read no bodies;
+permitted activations read exactly one. Four shared histories also compare 31
+model-origin loads against the actual pinned skill tool, registry and scope runtime,
+including policy revocation, scoped winners and caller cwd isolation. The
+[parity notes](docs/parity.md) record the runner and remaining lifecycle boundaries.
 Collection-cache PBT checks 128 histories of 1–95 source changes, registrations,
 disposals, handle drops, invalidations and observations across four scopes, with
 capacities 0–4. It compares metadata, completion, revisions and exact discovery
