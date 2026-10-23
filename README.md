@@ -21,6 +21,22 @@ limited to 32,768 UTF-8 bytes including attribution per server and 190 KB combin
 The complete guidance, including the escaped server-name list, is limited to
 200,000 bytes and validated before publishing an attachment.
 
+Rust hosts can use `ScopedMcpResources::try_new(capacity)` to register resource
+providers globally or under a validated `McpResourceScope` path. Bind a caller's
+`ScopedMcpResourceView` as its `Toolbox`. A child inherits its ancestors and can
+shadow a server name; siblings cannot see one another. Keep each returned
+registration handle alive: disposal or drop removes that exact provider and
+restores an ancestor when present. The last visible removal withdraws all three
+resource tools. Guidance lists only visible server names; model arguments cannot
+change the bound scope. `McpTools` and `ReloadableMcpTools` implement the provider
+trait, and host adapters can implement `McpResourceProvider` directly.
+Registration changes advance the toolbox cache epoch, including changes to a
+shadowed provider. Accepted requests retain their selected provider after removal,
+replacement or registry close; provider errors propagate without ancestor retries.
+Scopes admit at most 32 literal components of 128 UTF-8 bytes each, and registry
+capacity is 1 through 256. Scope ancestry is fixed for a view. This library API
+does not add scope selection to CLI configuration.
+
 The complete transport configuration is validated before launching any subprocess
 or contacting a server: invalid identities, duplicate namespaces, excessive server
 counts, invalid process arguments/environment bindings and invalid HTTP settings

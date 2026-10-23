@@ -20,6 +20,45 @@ const RESULT_LIMIT: usize = 2_000_000;
 const ITEM_LIMIT: usize = 2048;
 const PAGE_LIMIT: usize = 64;
 
+pub(super) fn checked_call(call: &ToolCall) -> Result<&str> {
+    let spec = catalog()?
+        .into_iter()
+        .find(|spec| spec.name == call.name)
+        .ok_or_else(|| Error::Invalid("MCP resource operation".into()))?;
+    validate_arguments(&spec, &call.arguments)?;
+    for field in ["uri", "cursor"] {
+        if call
+            .arguments
+            .get(field)
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.len() > 8192)
+        {
+            return Err(Error::Invalid("MCP resource argument too large".into()));
+        }
+    }
+    call.arguments["server"]
+        .as_str()
+        .ok_or_else(|| Error::Invalid("MCP resource server".into()))
+}
+
+pub(super) fn project_result(server: &str, data: Value) -> Result<ToolResult> {
+    if serde_json::to_vec(&data)?.len() > RESULT_LIMIT {
+        return Err(Error::Adapter("MCP resource result too large".into()));
+    }
+    let mut projection = data.clone();
+    hide_binary(&mut projection);
+    let model_text = format!(
+        "MCP server: {server}\n{}",
+        serde_json::to_string(&projection)?
+    );
+    ToolResult::try_new(ToolResultData {
+        content: vec![json!({"type":"text","text":model_text})],
+        structured_content: Some(data),
+        model_text: Some(model_text),
+        is_error: false,
+    })
+}
+
 pub(super) fn is_resource_tool(name: &str) -> bool {
     matches!(name, LIST | TEMPLATES | READ)
 }
@@ -50,28 +89,11 @@ impl McpTools {
         call: &ToolCall,
         cancel: CancellationToken,
     ) -> Result<ToolResult> {
-        let spec = catalog()?
-            .into_iter()
-            .find(|spec| spec.name == call.name)
-            .ok_or_else(|| Error::Invalid("MCP resource operation".into()))?;
-        validate_arguments(&spec, &call.arguments)?;
-        let server = call.arguments["server"]
-            .as_str()
-            .ok_or_else(|| Error::Invalid("MCP resource server".into()))?;
+        let server = checked_call(call)?;
         let index = self
             .servers
             .get(server)
             .ok_or_else(|| Error::Invalid("MCP resource server unavailable".into()))?;
-        for field in ["uri", "cursor"] {
-            if call
-                .arguments
-                .get(field)
-                .and_then(Value::as_str)
-                .is_some_and(|s| s.len() > 8192)
-            {
-                return Err(Error::Invalid("MCP resource argument too large".into()));
-            }
-        }
         let endpoint = self.catalog.endpoint(index.connection)?;
         let future = self.resource_result(&endpoint, call);
         let data = tokio::select! {
@@ -79,18 +101,7 @@ impl McpTools {
             _ = cancel.cancelled() => return Err(Error::Cancelled),
             result = tokio::time::timeout(endpoint.timeout.duration(), future) => result.map_err(|_| Error::Transient)??,
         };
-        let mut projection = data.clone();
-        hide_binary(&mut projection);
-        let model_text = format!(
-            "MCP server: {server}\n{}",
-            serde_json::to_string(&projection)?
-        );
-        ToolResult::try_new(ToolResultData {
-            content: vec![json!({"type":"text","text":model_text})],
-            structured_content: Some(data),
-            model_text: Some(model_text),
-            is_error: false,
-        })
+        project_result(server, data)
     }
 
     async fn resource_result(
@@ -230,13 +241,15 @@ fn hide_binary(value: &mut Value) {
         Value::Array(items) => items.iter_mut().for_each(hide_binary),
         Value::Object(fields) => {
             for (key, value) in fields {
-                if key == "blob" {
-                    if let Some(blob) = value.as_str() {
-                        *value = json!(format!(
-                            "[binary resource: {} base64 characters; available to programmatic callers]",
-                            blob.len()
-                        ));
-                    }
+                if key == "blob"
+                    && let Some(blob) = value.as_str()
+                {
+                    // Match the reference JSON replacer's JavaScript string length,
+                    // including arbitrary Unicode metadata named `blob`.
+                    *value = json!(format!(
+                        "[binary resource: {} base64 characters; available to programmatic callers]",
+                        blob.encode_utf16().count()
+                    ));
                 } else {
                     hide_binary(value);
                 }

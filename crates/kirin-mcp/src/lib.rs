@@ -8,6 +8,7 @@ mod lifecycle;
 mod reconnect;
 mod reloading;
 mod resources;
+mod scoped_resources;
 mod timeout;
 mod transport;
 use async_trait::async_trait;
@@ -16,6 +17,10 @@ use kirin_core::*;
 pub use reconnect::ReconnectPolicy;
 pub use reloading::{McpConfiguration, ReloadableMcpTools};
 use rmcp::{RoleClient, model::CallToolRequestParams, service::RunningService};
+pub use scoped_resources::{
+    McpResourceProvider, McpResourceRegistration, McpResourceRequest, McpResourceScope,
+    ScopedMcpResourceView, ScopedMcpResources,
+};
 use std::{collections::BTreeMap, sync::Arc};
 pub use timeout::McpRequestTimeout;
 use tokio_util::sync::CancellationToken;
