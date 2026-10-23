@@ -363,3 +363,75 @@ async fn executable_json_ctrl_c_writes_final_and_exits_nonzero_after_saving() {
     );
     assert!(fixture.checkpoint().await.is_some());
 }
+
+#[tokio::test]
+async fn executable_json_reports_output_limit_with_saved_partial_text_and_failure_exit() {
+    let reply = json!({"type":"message","role":"assistant","content":[{"type":"text","text":"partial🌸"},{"type":"tool_use","id":"discard","name":"read","input":"{"}],"stop_reason":"max_tokens","usage":{"input_tokens":5,"output_tokens":9}});
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = requests.clone();
+    let app = axum::Router::new().route(
+        "/",
+        axum::routing::post(move || {
+            let reply = reply.clone();
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move { axum::Json(reply) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("config.json");
+    let state = temp.path().join("state");
+    std::fs::write(&config,serde_json::to_vec(&json!({"host":{"principal":"test","tenant":"local","system":"Help"},"model":{"protocol":"messages","endpoint":format!("http://{address}/"),"model":"test"},"state_dir":state,"include_default_skill_roots":false})).unwrap()).unwrap();
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"))
+        .args(["run", "--json", "--config"])
+        .arg(config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    input(&mut child, json!({"session":"limit","prompt":"hello"})).await;
+    let output = deadline(child.wait_with_output()).await.unwrap();
+    server.abort();
+    assert!(
+        !output.status.success(),
+        "partial output must not claim completion"
+    );
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let records: Vec<Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        records.last().unwrap(),
+        &json!({"type":"final","text":"partial🌸"})
+    );
+    assert_eq!(records.iter().filter(|r| r["type"] == "final").count(), 1);
+    assert!(records.iter().any(|r| r["type"] == "status"
+        && r["phase"] == "turn_end"
+        && r["reason"] == "model_output_limit"));
+    assert!(
+        !records
+            .iter()
+            .any(|r| r["type"] == "tool_call" || r["type"] == "tool_result")
+    );
+    let store = FileStore::try_new(state).unwrap();
+    let key = Scope::try_new(ScopeData {
+        principal: "test".into(),
+        tenant: "local".into(),
+        session: "limit".into(),
+    })
+    .unwrap()
+    .key()
+    .unwrap();
+    let cp = store.load(&key).await.unwrap().unwrap();
+    assert_eq!(cp.messages.len(), 2);
+    assert!(
+        matches!(&cp.messages[1],Message::Assistant{text,calls,..} if text=="partial🌸" && calls.is_empty())
+    );
+    assert!(cp.pending.is_empty());
+}

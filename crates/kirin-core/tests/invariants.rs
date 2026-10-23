@@ -139,3 +139,23 @@ fn invocation_policy_and_checkpoint_origins_are_validated_at_deserialization() {
             .is_empty()
     );
 }
+
+#[test]
+fn truncated_response_cannot_construct_or_deserialize_executable_calls() {
+    let call = ToolCall::try_call("discard", "read", json!({})).unwrap();
+    let raw = json!({"text":"partial","calls":[call],"input_tokens":1,"output_tokens":2,"finish":"max_tokens"});
+    assert!(serde_json::from_value::<ModelResponse>(raw).is_err());
+    assert!(
+        ModelResponse::try_new(ModelResponseData {
+            finish: ModelFinish::MaxTokens,
+            calls: vec![ToolCall::try_call("discard", "read", json!({})).unwrap()],
+            ..Default::default()
+        })
+        .is_err()
+    );
+    let old: ModelResponse =
+        serde_json::from_value(json!({"text":"old","calls":[],"input_tokens":1,"output_tokens":2}))
+            .unwrap();
+    assert_eq!(old.finish, ModelFinish::Complete);
+    assert!(serde_json::to_value(old).unwrap().get("finish").is_none());
+}

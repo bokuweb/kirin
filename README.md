@@ -334,7 +334,11 @@ tool results concatenate canonical text blocks. Attempt previews never enter thi
 projection. Each normal settlement ends with one `{"type":"final","text":...}`.
 Only `final_response` exits zero; cancelled, suspended and other unfinished tasks
 exit nonzero even when they have a final record. Check `status.phase: "turn_end"`
-and its `reason` to distinguish those outcomes.
+and its `reason` to distinguish those outcomes. Messages `max_tokens` produces
+`model_output_limit`: the final record contains the retained partial text, while
+signed reasoning remains in the checkpoint. Every tool call is discarded, and a
+later invocation can continue from that saved history. No automatic retry or
+finalizer request runs for this outcome.
 
 Nonterminal strings and keys are capped at 8 KiB of UTF-8, container depth at 64,
 and each complete line including its newline at 32 KiB. Truncation adds

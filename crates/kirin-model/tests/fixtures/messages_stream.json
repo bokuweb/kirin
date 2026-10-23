@@ -870,5 +870,716 @@
       }
     ],
     "error": "MALFORMED_RESPONSE"
+  },
+  {
+    "name": "usage_reports_overwrite_each_present_bucket",
+    "events": [
+      {
+        "type": "message_start",
+        "message": {
+          "type": "message",
+          "role": "assistant",
+          "content": [],
+          "stop_reason": null,
+          "usage": {
+            "input_tokens": 5,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 2
+          }
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "text",
+          "text": "日"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "本🌸"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "delta": {},
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 17,
+          "cache_read_input_tokens": 1,
+          "cache_creation_input_tokens": 8
+        }
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "end_turn"
+        },
+        "usage": {
+          "output_tokens": 9,
+          "cache_creation_input_tokens": 3
+        }
+      },
+      {
+        "type": "message_delta",
+        "delta": {},
+        "usage": {
+          "output_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "expected": {
+      "blocks": [
+        {
+          "type": "text",
+          "text": "日本🌸"
+        }
+      ],
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 1,
+        "cache_write_tokens": 0
+      }
+    }
+  },
+  {
+    "name": "unsafe_integer_usage_is_rejected",
+    "events": [
+      {
+        "type": "message_start",
+        "message": {
+          "type": "message",
+          "role": "assistant",
+          "content": [],
+          "stop_reason": null,
+          "usage": {
+            "input_tokens": 5,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 2
+          }
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "text",
+          "text": "日"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "本🌸"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "end_turn"
+        },
+        "usage": {
+          "output_tokens": 9007199254740992,
+          "cache_creation_input_tokens": 3
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "error": "MALFORMED_RESPONSE"
+  },
+  {
+    "name": "max_tokens_prunes_malformed_tool_and_replay",
+    "events": [
+      {
+        "type": "message_start",
+        "message": {
+          "type": "message",
+          "role": "assistant",
+          "content": [],
+          "stop_reason": null,
+          "usage": {
+            "input_tokens": 5,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 2
+          }
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "text",
+          "text": "日"
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 7,
+        "content_block": {
+          "type": "thinking",
+          "thinking": "reason",
+          "signature": "sig"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 7
+      },
+      {
+        "type": "content_block_start",
+        "index": 8,
+        "content_block": {
+          "type": "tool_use",
+          "id": "discard",
+          "name": "read",
+          "input": {}
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 8,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{\"path\":"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 8
+      },
+      {
+        "type": "content_block_start",
+        "index": 9,
+        "content_block": {
+          "type": "text",
+          "text": "tail"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 9
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "本🌸"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "max_tokens"
+        },
+        "usage": {
+          "output_tokens": 9,
+          "cache_creation_input_tokens": 3
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "expected": {
+      "blocks": [
+        {
+          "type": "text",
+          "text": "日本🌸"
+        },
+        {
+          "type": "reasoning",
+          "text": "reason",
+          "signature": "sig"
+        },
+        {
+          "type": "text",
+          "text": "tail"
+        }
+      ],
+      "usage": {
+        "input_tokens": 5,
+        "output_tokens": 9,
+        "cache_read_tokens": 2,
+        "cache_write_tokens": 3
+      }
+    },
+    "finish": "max_tokens"
+  },
+  {
+    "name": "max_tokens_prunes_non_object_tool_and_replay",
+    "events": [
+      {
+        "type": "message_start",
+        "message": {
+          "type": "message",
+          "role": "assistant",
+          "content": [],
+          "stop_reason": null,
+          "usage": {
+            "input_tokens": 5,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 2
+          }
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "text",
+          "text": "日"
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 7,
+        "content_block": {
+          "type": "thinking",
+          "thinking": "reason",
+          "signature": "sig"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 7
+      },
+      {
+        "type": "content_block_start",
+        "index": 8,
+        "content_block": {
+          "type": "tool_use",
+          "id": "discard",
+          "name": "read",
+          "input": {}
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 8,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "[]"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 8
+      },
+      {
+        "type": "content_block_start",
+        "index": 9,
+        "content_block": {
+          "type": "text",
+          "text": "tail"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 9
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "本🌸"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "max_tokens"
+        },
+        "usage": {
+          "output_tokens": 9,
+          "cache_creation_input_tokens": 3
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "expected": {
+      "blocks": [
+        {
+          "type": "text",
+          "text": "日本🌸"
+        },
+        {
+          "type": "reasoning",
+          "text": "reason",
+          "signature": "sig"
+        },
+        {
+          "type": "text",
+          "text": "tail"
+        }
+      ],
+      "usage": {
+        "input_tokens": 5,
+        "output_tokens": 9,
+        "cache_read_tokens": 2,
+        "cache_write_tokens": 3
+      }
+    },
+    "finish": "max_tokens"
+  },
+  {
+    "name": "max_tokens_prunes_valid_tool_and_replay",
+    "events": [
+      {
+        "type": "message_start",
+        "message": {
+          "type": "message",
+          "role": "assistant",
+          "content": [],
+          "stop_reason": null,
+          "usage": {
+            "input_tokens": 5,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 2
+          }
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "text",
+          "text": "日"
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 7,
+        "content_block": {
+          "type": "thinking",
+          "thinking": "reason",
+          "signature": "sig"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 7
+      },
+      {
+        "type": "content_block_start",
+        "index": 8,
+        "content_block": {
+          "type": "tool_use",
+          "id": "discard",
+          "name": "read",
+          "input": {}
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 8,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{\"path\":\"a\"}"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 8
+      },
+      {
+        "type": "content_block_start",
+        "index": 9,
+        "content_block": {
+          "type": "text",
+          "text": "tail"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 9
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "本🌸"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "max_tokens"
+        },
+        "usage": {
+          "output_tokens": 9,
+          "cache_creation_input_tokens": 3
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "expected": {
+      "blocks": [
+        {
+          "type": "text",
+          "text": "日本🌸"
+        },
+        {
+          "type": "reasoning",
+          "text": "reason",
+          "signature": "sig"
+        },
+        {
+          "type": "text",
+          "text": "tail"
+        }
+      ],
+      "usage": {
+        "input_tokens": 5,
+        "output_tokens": 9,
+        "cache_read_tokens": 2,
+        "cache_write_tokens": 3
+      }
+    },
+    "finish": "max_tokens"
+  },
+  {
+    "name": "max_tokens_without_content_is_explicit_limit",
+    "events": [
+      {
+        "type": "message_start",
+        "message": {
+          "type": "message",
+          "role": "assistant",
+          "content": [],
+          "stop_reason": null,
+          "usage": {
+            "input_tokens": 5,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 2
+          }
+        }
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "max_tokens"
+        },
+        "usage": {
+          "output_tokens": 9,
+          "cache_creation_input_tokens": 3
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "expected": {
+      "blocks": [],
+      "usage": {
+        "input_tokens": 5,
+        "output_tokens": 9,
+        "cache_read_tokens": 2,
+        "cache_write_tokens": 3
+      }
+    },
+    "finish": "max_tokens"
+  },
+  {
+    "name": "max_tokens_still_requires_message_stop",
+    "events": [
+      {
+        "type": "message_start",
+        "message": {
+          "type": "message",
+          "role": "assistant",
+          "content": [],
+          "stop_reason": null,
+          "usage": {
+            "input_tokens": 5,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 2
+          }
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "text",
+          "text": "日"
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 7,
+        "content_block": {
+          "type": "thinking",
+          "thinking": "reason",
+          "signature": "sig"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 7
+      },
+      {
+        "type": "content_block_start",
+        "index": 8,
+        "content_block": {
+          "type": "tool_use",
+          "id": "discard",
+          "name": "read",
+          "input": {}
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 8,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{\"path\":"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 8
+      },
+      {
+        "type": "content_block_start",
+        "index": 9,
+        "content_block": {
+          "type": "text",
+          "text": "tail"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 9
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "本🌸"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "max_tokens"
+        },
+        "usage": {
+          "output_tokens": 9,
+          "cache_creation_input_tokens": 3
+        }
+      }
+    ],
+    "error": "STREAM_CLOSED"
+  },
+  {
+    "name": "max_tokens_drops_tool_only_output",
+    "events": [
+      {
+        "type": "message_start",
+        "message": {
+          "type": "message",
+          "role": "assistant",
+          "content": [],
+          "stop_reason": null,
+          "usage": {
+            "input_tokens": 5,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 2
+          }
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "tool_use",
+          "id": "c1",
+          "name": "read",
+          "input": {
+            "old": true
+          }
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "input_json_delta",
+          "partial_json": "{\"n\":1}"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "max_tokens"
+        },
+        "usage": {
+          "output_tokens": 9,
+          "cache_creation_input_tokens": 3
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "expected": {
+      "blocks": [],
+      "usage": {
+        "input_tokens": 5,
+        "output_tokens": 9,
+        "cache_read_tokens": 2,
+        "cache_write_tokens": 3
+      }
+    },
+    "finish": "max_tokens"
   }
 ]

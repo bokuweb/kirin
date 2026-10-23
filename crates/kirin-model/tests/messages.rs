@@ -134,7 +134,6 @@ fn semantic_reasoning_and_foreign_replay_remain_portable() {
 #[test]
 fn malformed_or_incomplete_native_response_is_rejected() {
     for patch in [
-        json!({"stop_reason":"max_tokens"}),
         json!({"stop_reason":"refusal"}),
         json!({"content":[{"type":"image","source":{}}]}),
         json!({"content":[{"type":"text","text":"answer","citations":[{"type":"web_search_result_location","url":"https://example.com"}]}],"stop_reason":"end_turn"}),
@@ -197,5 +196,38 @@ fn protocol_selection_is_strict_and_legacy_configuration_remains_valid() {
             .map_err(|e| e.to_string())
             .and_then(|c| ConfiguredModel::try_new(c).map_err(|e| e.to_string()));
         assert!(result.is_err(), "{patch}");
+    }
+}
+
+#[test]
+fn max_tokens_preserves_signed_text_and_discards_every_tool_call() {
+    for input in [
+        json!({"path":"a"}),
+        json!([]),
+        json!("{\"path\":"),
+        Value::Null,
+    ] {
+        let mut value = native();
+        value["stop_reason"] = json!("max_tokens");
+        value["content"][2]["input"] = input;
+        let response = decode_messages_response("test", value).unwrap();
+        assert_eq!(response.text, "beforeafter");
+        assert_eq!(response.reasoning.as_ref().unwrap().text, "調査する");
+        assert!(response.calls.is_empty());
+        let replay = response.replay.as_ref().unwrap();
+        assert_eq!(replay.blocks.len(), 4);
+        assert!(
+            matches!(&replay.blocks[0], ReplayBlockData::Reasoning { signature:Some(s), .. } if s == "opaque-sig")
+        );
+        assert!(
+            replay
+                .blocks
+                .iter()
+                .all(|block| !matches!(block, ReplayBlockData::ToolCall { .. }))
+        );
+        assert_eq!(
+            serde_json::to_value(&response).unwrap()["finish"],
+            "max_tokens"
+        );
     }
 }

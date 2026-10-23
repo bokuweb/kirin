@@ -238,7 +238,14 @@ pub fn decode_messages_response(model: &str, value: Value) -> Result<ModelRespon
     let mut text = String::new();
     let mut reasoning = String::new();
     let mut calls = vec![];
+    let truncated = value["stop_reason"] == "max_tokens";
     for block in content {
+        if truncated && block["type"] == "tool_use" {
+            // Validate identity, but never construct an executable call from truncated input.
+            ToolCall::try_call(&string(block, "id")?, &string(block, "name")?, json!({}))
+                .map_err(|_| invalid())?;
+            continue;
+        }
         blocks.push(match block["type"].as_str() {
             Some("text") => {
                 // Citation metadata cannot be represented by the replay format yet.
@@ -282,16 +289,21 @@ pub fn decode_messages_response(model: &str, value: Value) -> Result<ModelRespon
     }
     if !matches!(
         (value["stop_reason"].as_str(), calls.is_empty()),
-        (Some("end_turn" | "stop_sequence"), true) | (Some("tool_use"), false)
+        (Some("end_turn" | "stop_sequence" | "max_tokens"), true) | (Some("tool_use"), false)
     ) {
         return Err(Error::Adapter("Messages response did not complete".into()));
     }
     let usage = usage(&value["usage"])?;
-    if text.is_empty() && calls.is_empty() {
+    if !truncated && text.is_empty() && calls.is_empty() {
         return Err(Error::Transient);
     }
     ModelResponse::try_new(ModelResponseData {
         text,
+        finish: if truncated {
+            ModelFinish::MaxTokens
+        } else {
+            ModelFinish::Complete
+        },
         reasoning: if reasoning.is_empty() {
             None
         } else {
@@ -299,11 +311,15 @@ pub fn decode_messages_response(model: &str, value: Value) -> Result<ModelRespon
                 text: reasoning,
             })?)
         },
-        replay: Some(AssistantReplay::try_new(AssistantReplayData {
-            format: "messages-v1".into(),
-            model: model.into(),
-            blocks,
-        })?),
+        replay: if blocks.is_empty() {
+            None
+        } else {
+            Some(AssistantReplay::try_new(AssistantReplayData {
+                format: "messages-v1".into(),
+                model: model.into(),
+                blocks,
+            })?)
+        },
         calls,
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
@@ -317,7 +333,11 @@ fn string(value: &Value, field: &str) -> Result<String> {
 fn usage(raw: &Value) -> Result<ModelUsage> {
     let count = |field: &str| {
         raw.get(field)
-            .map(|v| v.as_u64().ok_or_else(invalid))
+            .map(|v| {
+                v.as_u64()
+                    .filter(|n| *n <= 9_007_199_254_740_991)
+                    .ok_or_else(invalid)
+            })
             .transpose()
     };
     ModelUsage::try_new(ModelUsageData {

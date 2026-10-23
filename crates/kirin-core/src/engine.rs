@@ -474,6 +474,17 @@ impl Engine<'_> {
             };
             let response = response.into_data();
             s.cp.last_input_tokens = response.input_tokens;
+            if response.finish == ModelFinish::MaxTokens {
+                s.cp.messages.push(Message::Assistant {
+                    replay: response.replay,
+                    reasoning: response.reasoning,
+                    text: response.text,
+                    calls: vec![],
+                });
+                return self
+                    .finish(s, Termination::ModelOutputLimit, None, false, &cancel)
+                    .await;
+            }
             if response.calls.is_empty() {
                 if response.text.trim().is_empty() {
                     s.no_progress += 1;
@@ -1400,7 +1411,10 @@ impl Engine<'_> {
         finalize: bool,
         cancel: &CancellationToken,
     ) -> Result<RunResult> {
-        let mut output = if termination == Termination::FinalResponse {
+        let mut output = if matches!(
+            termination,
+            Termination::FinalResponse | Termination::ModelOutputLimit
+        ) {
             s.cp.messages
                 .iter()
                 .rev()
@@ -1487,6 +1501,9 @@ impl Engine<'_> {
                 Termination::Cancelled => {
                     "Execution cancelled. Any dispatched mutation remains subject to verification."
                 }
+                Termination::ModelOutputLimit => {
+                    "Model output limit reached. Resume from the saved checkpoint."
+                }
                 Termination::FatalError => {
                     "Execution stopped after an adapter failure. Resume from the saved checkpoint."
                 }
@@ -1497,6 +1514,7 @@ impl Engine<'_> {
         if !matches!(
             termination,
             Termination::FinalResponse
+                | Termination::ModelOutputLimit
                 | Termination::ApprovalPending
                 | Termination::LocalToolPending
         ) && s.cp.pending.is_empty()

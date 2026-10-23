@@ -493,7 +493,13 @@ async fn shared_stream_fixtures_cross_real_http_adapter() {
         } else {
             let response = result.unwrap_or_else(|error| panic!("{label}: {error}"));
             assert_eq!(
-                serde_json::to_value(&response.replay.as_ref().unwrap().blocks).unwrap(),
+                response.finish == ModelFinish::MaxTokens,
+                case["finish"] == "max_tokens",
+                "{label}"
+            );
+            assert_eq!(
+                serde_json::to_value(response.replay.as_ref().map_or(&[][..], |r| &r.blocks))
+                    .unwrap(),
                 case["expected"]["blocks"],
                 "{label}"
             );
@@ -504,6 +510,191 @@ async fn shared_stream_fixtures_cross_real_http_adapter() {
                 case["expected"]["usage"],
                 "{label}"
             );
+        }
+    }
+}
+
+#[tokio::test]
+async fn output_limit_saves_safe_blocks_without_dispatch_and_replays_after_reopen() {
+    let fixtures: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/messages_stream.json")).unwrap();
+    for streaming in [false, true] {
+        for empty in [false, true] {
+            let fixture = fixtures
+                .iter()
+                .find(|case| {
+                    case["name"]
+                        == if empty {
+                            "max_tokens_without_content_is_explicit_limit"
+                        } else {
+                            "max_tokens_prunes_malformed_tool_and_replay"
+                        }
+                })
+                .unwrap();
+            let retained = if empty {
+                json!([])
+            } else {
+                json!([
+                    {"type":"text","text":"日本🌸"},
+                    {"type":"thinking","thinking":"reason","signature":"sig"},
+                    {"type":"text","text":"tail"}
+                ])
+            };
+            let mut content = retained.clone();
+            if !empty {
+                content.as_array_mut().unwrap().insert(
+                    2,
+                    json!({"type":"tool_use","id":"discard","name":"read","input":"{\"path\":"}),
+                );
+            }
+            let first = if streaming {
+                fixture["events"].clone()
+            } else {
+                response(content, "max_tokens")
+            };
+            let replies = Arc::new(Mutex::new(VecDeque::from([
+                first,
+                response(signed("resumed"), "end_turn"),
+            ])));
+            let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+            let seen = requests.clone();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+            let app = Router::new().route(
+                "/",
+                post(move |Json(request): Json<Value>| {
+                    seen.lock().unwrap().push(request);
+                    let reply = replies
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .expect("no finalizer or retry expected");
+                    async move {
+                        if !streaming {
+                            return Json(reply).into_response();
+                        }
+                        let body = if let Some(events) = reply.as_array() {
+                            events.iter().cloned().map(sse).collect::<String>()
+                        } else {
+                            wire(&reply)
+                        };
+                        let bytes = body
+                            .into_bytes()
+                            .into_iter()
+                            .map(|byte| Ok::<_, Infallible>(vec![byte]));
+                        (
+                            [("content-type", "text/event-stream")],
+                            Body::from_stream(futures::stream::iter(bytes)),
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let model = MessagesModel::try_new(
+                serde_json::from_value(
+                    json!({"endpoint":endpoint,"model":"test","stream":streaming}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let scope = Scope::try_new(ScopeData {
+                principal: "u".into(),
+                tenant: "t".into(),
+                session: "output-limit".into(),
+            })
+            .unwrap();
+            let key = scope.key().unwrap();
+            {
+                let store = FileStore::try_new(root.path()).unwrap();
+                let engine = Engine::try_new(EngineOptions {
+                    model: &model,
+                    tools: &Local,
+                    store: &store,
+                    skills: None,
+                    events: &NoEvents,
+                    system: "system".into(),
+                    budget: Budget::default(),
+                })
+                .unwrap();
+                let result = engine
+                    .run(
+                        RunInput::try_prompt(scope.clone(), "start").unwrap(),
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(result.termination, Termination::ModelOutputLimit);
+                assert_eq!(result.progress.model_turns, 1);
+                assert_eq!(result.progress.tool_calls, 0);
+                assert_eq!(
+                    result.output,
+                    if empty {
+                        "Model output limit reached. Resume from the saved checkpoint."
+                    } else {
+                        "日本🌸tail"
+                    }
+                );
+                assert!(result.pending.is_empty());
+                assert_eq!(requests.lock().unwrap().len(), 1);
+                let cp = store.load(&key).await.unwrap().unwrap();
+                assert_eq!(
+                    cp.messages.len(),
+                    2,
+                    "save one assistant without a fabricated fallback"
+                );
+                assert!(cp.pending.is_empty());
+                let Message::Assistant {
+                    text,
+                    calls,
+                    replay,
+                    reasoning,
+                } = &cp.messages[1]
+                else {
+                    panic!("missing saved assistant")
+                };
+                assert_eq!(text, if empty { "" } else { "日本🌸tail" });
+                assert!(calls.is_empty());
+                assert_eq!(
+                    reasoning.as_ref().map(|r| r.text.as_str()),
+                    if empty { None } else { Some("reason") }
+                );
+                assert!(
+                    replay
+                        .as_ref()
+                        .map_or(&[][..], |r| &r.blocks)
+                        .iter()
+                        .all(|b| !matches!(b, ReplayBlockData::ToolCall { .. }))
+                );
+            }
+            let store = FileStore::try_new(root.path()).unwrap();
+            let engine = Engine::try_new(EngineOptions {
+                model: &model,
+                tools: &Local,
+                store: &store,
+                skills: None,
+                events: &NoEvents,
+                system: "system".into(),
+                budget: Budget::default(),
+            })
+            .unwrap();
+            let result = engine
+                .run(
+                    RunInput::try_prompt(scope, "continue").unwrap(),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert_eq!(result.output, "resumed");
+            let seen = requests.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            if !empty {
+                assert_eq!(seen[1]["messages"][1]["content"], retained);
+            }
+            assert!(!seen[1].to_string().contains("discard"));
+            server.abort();
         }
     }
 }

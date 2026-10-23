@@ -151,6 +151,18 @@ impl MessagesStream {
                 return Err(invalid());
             }
             let mut message = self.message.take().ok_or_else(invalid)?;
+            // The terminal reason determines whether tentative tool JSON can be used.
+            if message["stop_reason"] != "max_tokens" {
+                for block in &mut self.blocks {
+                    if block.partial {
+                        block.value["input"] =
+                            serde_json::from_str(&block.json).map_err(|_| invalid())?;
+                        if !block.value["input"].is_object() {
+                            return Err(invalid());
+                        }
+                    }
+                }
+            }
             message["content"] = json!(self.blocks.iter().map(|b| &b.value).collect::<Vec<_>>());
             self.response = Some(decode_messages_response(&self.model, message)?);
             return Ok(());
@@ -163,7 +175,10 @@ impl MessagesStream {
                 .map(|v| v.as_str().ok_or_else(invalid))
                 .transpose()?;
             if let Some(reason) = reason
-                && !matches!(reason, "end_turn" | "stop_sequence" | "tool_use")
+                && !matches!(
+                    reason,
+                    "end_turn" | "stop_sequence" | "tool_use" | "max_tokens"
+                )
             {
                 return Err(Error::Adapter("Messages response did not complete".into()));
             }
@@ -177,13 +192,10 @@ impl MessagesStream {
                     "cache_creation_input_tokens",
                 ] {
                     if let Some(value) = incoming.get(name) {
-                        let count = value.as_u64().ok_or_else(invalid)?;
-                        if message["usage"][name]
+                        let count = value
                             .as_u64()
-                            .is_some_and(|prior| prior > count)
-                        {
-                            return Err(invalid());
-                        }
+                            .filter(|n| *n <= 9_007_199_254_740_991)
+                            .ok_or_else(invalid)?;
                         message["usage"][name] = json!(count);
                     }
                 }
@@ -264,21 +276,15 @@ impl MessagesStream {
             .filter(|b| !b.closed)
             .ok_or_else(invalid)?;
         if event == "content_block_stop" {
-            if let Some(ordinal) = block.call_index {
-                if block.partial {
-                    block.value["input"] =
-                        serde_json::from_str(&block.json).map_err(|_| invalid())?;
-                    if !block.value["input"].is_object() {
-                        return Err(invalid());
-                    }
-                } else {
-                    observer.emit(ModelDelta::try_new(ModelDeltaData::ToolCall {
-                        index: ordinal,
-                        id: None,
-                        name: None,
-                        arguments: block.value["input"].to_string(),
-                    })?);
-                }
+            if let Some(ordinal) = block.call_index
+                && !block.partial
+            {
+                observer.emit(ModelDelta::try_new(ModelDeltaData::ToolCall {
+                    index: ordinal,
+                    id: None,
+                    name: None,
+                    arguments: block.value["input"].to_string(),
+                })?);
             }
             block.closed = true;
             return Ok(());
@@ -413,7 +419,13 @@ mod tests {
                 }
                 let response = result.unwrap_or_else(|error| panic!("{label}: {error}"));
                 assert_eq!(
-                    serde_json::to_value(&response.replay.as_ref().unwrap().blocks).unwrap(),
+                    response.finish == ModelFinish::MaxTokens,
+                    case["finish"] == "max_tokens",
+                    "{label}"
+                );
+                assert_eq!(
+                    serde_json::to_value(response.replay.as_ref().map_or(&[][..], |r| &r.blocks))
+                        .unwrap(),
                     case["expected"]["blocks"],
                     "{label}"
                 );
@@ -435,8 +447,75 @@ mod tests {
             }
         }
     }
+    #[derive(Clone, Debug)]
+    enum UsageCommand {
+        Notice,
+        Report([Option<u64>; 4]),
+    }
+    fn usage_command() -> impl Strategy<Value = UsageCommand> {
+        prop_oneof![
+            1 => Just(UsageCommand::Notice),
+            4 => prop::array::uniform4(prop::option::of(prop_oneof![
+                Just(0u64), Just(9_007_199_254_740_991u64), 1u64..100
+            ])).prop_map(UsageCommand::Report)
+        ]
+    }
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(128))]
+        #[test]
+        fn usage_report_histories_replace_present_buckets_only(
+            reports in prop::collection::vec(usage_command(), 1..33),
+            early_stop in any::<bool>()
+        ) {
+            #[derive(Default)]
+            struct UsageCapture(std::sync::Mutex<Vec<[Option<u64>;4]>>);
+            impl ModelObserver for UsageCapture {
+                fn emit(&self, delta: ModelDelta) {
+                    if let Some(usage) = delta.usage() {
+                        self.0.lock().unwrap().push([Some(usage.input_tokens),Some(usage.output_tokens),usage.cache_read_tokens,usage.cache_write_tokens]);
+                    }
+                }
+            }
+            let capture = UsageCapture::default();
+            let mut stream = MessagesStream::try_new("test".into()).unwrap();
+            let mut expected = [Some(5),Some(0),Some(2),None];
+            stream.feed(event(events()[0].clone()).as_bytes(), &capture).unwrap();
+            for value in [
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":"settled"}}),
+                json!({"type":"content_block_stop","index":0})
+            ] { stream.feed(event(value).as_bytes(), &capture).unwrap(); }
+            if early_stop {
+                stream.feed(event(json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}})).as_bytes(), &capture).unwrap();
+            }
+            let mut count = 1;
+            for (step, command) in reports.into_iter().enumerate() {
+                let value = if let UsageCommand::Report(report) = &command {
+                    let mut fields = serde_json::Map::new();
+                    for (index, name) in ["input_tokens","output_tokens","cache_read_input_tokens","cache_creation_input_tokens"].into_iter().enumerate() {
+                        if let Some(value) = report[index] {
+                            expected[index] = Some(value);
+                            fields.insert(name.into(),json!(value));
+                        }
+                    }
+                    count += 1;
+                    json!({"type":"message_delta","delta":{},"usage":fields})
+                } else {
+                    json!({"type":"optional_notice"})
+                };
+                prop_assert!(stream.feed(event(value).as_bytes(), &capture).is_ok(), "step {step}: {command:?}");
+                let observed = capture.0.lock().unwrap();
+                prop_assert_eq!(observed.len(), count, "step {}", step);
+                prop_assert_eq!(observed.last(), Some(&expected), "step {}", step);
+                prop_assert!(!stream.is_done(), "usage cannot settle a response at step {step}");
+            }
+            if !early_stop {
+                stream.feed(event(json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}})).as_bytes(), &capture).unwrap();
+            }
+            stream.feed(event(json!({"type":"message_stop"})).as_bytes(), &capture).unwrap();
+            let response = stream.finish().unwrap();
+            let usage = response.usage.as_ref().unwrap();
+            prop_assert_eq!([Some(usage.input_tokens),Some(usage.output_tokens),usage.cache_read_tokens,usage.cache_write_tokens],expected);
+        }
         #[test]
         fn arbitrary_transport_partitions_preserve_signed_response(
             sizes in prop::collection::vec(1usize..64,1..24),
@@ -566,10 +645,6 @@ mod tests {
             (
                 7,
                 json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"[]"}}),
-            ),
-            (
-                9,
-                json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":9}}),
             ),
         ] {
             let mut bad = valid.clone();

@@ -553,6 +553,7 @@ validated_type!(Progress, ProgressData);
 #[serde(rename_all = "snake_case")]
 pub enum Termination {
     FinalResponse,
+    ModelOutputLimit,
     NoProgress,
     ApprovalPending,
     LocalToolPending,
@@ -619,9 +620,23 @@ impl Validate for ModelUsageData {
         Ok(())
     }
 }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelFinish {
+    #[default]
+    Complete,
+    MaxTokens,
+}
+impl ModelFinish {
+    fn is_complete(&self) -> bool {
+        *self == Self::Complete
+    }
+}
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelResponseData {
     pub text: String,
+    #[serde(default, skip_serializing_if = "ModelFinish::is_complete")]
+    pub finish: ModelFinish,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay: Option<AssistantReplay>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1384,6 +1399,10 @@ impl Validate for ModelRequestData {
 }
 impl Validate for ModelResponseData {
     fn check(&self) -> Result<()> {
+        invalid_if(
+            self.finish == ModelFinish::MaxTokens && !self.calls.is_empty(),
+            "truncated tool calls",
+        )?;
         if let Some(replay) = &self.replay {
             replay.validate_projection(&self.text, self.reasoning.as_ref(), &self.calls)?;
         }

@@ -176,6 +176,7 @@ pub fn decode_response(value: Value) -> Result<ModelResponse> {
     let usage = decode_usage(&value)?;
     ModelResponse::try_new(ModelResponseData {
         text,
+        finish: ModelFinish::Complete,
         replay: None,
         reasoning,
         calls,
