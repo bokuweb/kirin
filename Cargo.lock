@@ -1255,6 +1255,7 @@ name = "kirin-runtime"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "futures",
  "kirin-core",
  "kirin-mcp",
  "kirin-skills",

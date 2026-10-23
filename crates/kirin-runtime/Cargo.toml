@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+futures.workspace = true
 kirin-core = { path = "../kirin-core" }
 kirin-mcp = { path = "../kirin-mcp" }
 kirin-skills = { path = "../kirin-skills" }

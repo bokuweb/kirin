@@ -212,4 +212,6 @@ for (const test of cases) {
     assert.throws(() => createScope(child.ctx, {}), /inactive context/);
   } finally { release(); await ctx.fiber.dispose(); clearTimeout(deadline); }
 }
-console.log(`${cases.length} shared joint skills/resource histories and actual Cordis flat/nested disposal-join probes passed against ${Object.keys(manifest.sha256).length} actual hash-pinned TS modules and real Node builtins`);
+const { checkScopeEffects } = await import('./scope_effect_cases.mjs');
+const effectCases = await checkScopeEffects(Context, createScope);
+console.log(`${cases.length} shared joint skills/resource histories, ${effectCases} async effect histories and actual Cordis flat/nested disposal-join probes passed against ${Object.keys(manifest.sha256).length} actual hash-pinned TS modules and real Node builtins`);

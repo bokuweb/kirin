@@ -1,4 +1,6 @@
 //! Host-owned composition of scoped MCP resources and skills.
+mod effects;
+pub use effects::{EffectSetup, ScopeEffect};
 use kirin_core::{Error, Result, ScopeTopology};
 use kirin_mcp::{
     McpResourceProvider, McpResourceRegistration, McpResourceScope, ScopedMcpResourceView,
@@ -97,6 +99,7 @@ enum Entry {
     Skill(SkillRegistration),
     Resource(McpResourceRegistration),
     Child(Arc<Owner>),
+    Effect(Arc<effects::Effect>),
 }
 impl Entry {
     fn dispose(&self) -> Result<bool> {
@@ -104,6 +107,7 @@ impl Entry {
             Self::Skill(r) => r.dispose(),
             Self::Resource(r) => r.dispose(),
             Self::Child(child) => child.start_dispose().map(|()| true),
+            Self::Effect(effect) => effect.close(None).map(|()| true),
         }
     }
 }
@@ -124,8 +128,8 @@ struct ParentLink {
 
 /// A context's registration owner. Clones share ownership; the last drop removes
 /// its registrations. Returned capabilities do not keep the owner alive.
-/// A child is retained by its owner until closing finishes. This does not own
-/// arbitrary async effects or session history.
+/// Children and effects are retained until closing finishes. Session history
+/// remains a host responsibility.
 #[derive(Clone)]
 pub struct RuntimeScope(Arc<Owner>);
 impl RuntimeScope {
@@ -203,7 +207,7 @@ impl RuntimeScope {
     /// Concurrent callers join the same completion, including accepted admissions
     /// and individual/descendant disposal already in progress. Cancellation of a
     /// waiting caller cannot strand cleanup: joins are owned by the closing tree,
-    /// and all adapter removal is synchronous.
+    /// and effect cleanup runs independently on its admitted Tokio executor.
     ///
     /// Skill reads are cancelled by their registration lifetimes. Already
     /// accepted MCP requests retain their exact provider and may finish later;
@@ -330,6 +334,14 @@ impl Drop for Ticket {
     }
 }
 impl Owner {
+    fn close_effect(self: &Arc<Self>, effect: &Arc<effects::Effect>) -> Result<()> {
+        self.state.lock().map_err(|_| Error::Integrity)?.pending += 1;
+        effect.close(Some(Ticket {
+            owner: self.clone(),
+            id: 0,
+            failed: false,
+        }))
+    }
     fn detach_parent(&self) {
         let Some(link) = &self.parent else {
             return;
@@ -414,6 +426,7 @@ impl Owner {
         for (_, entry) in records.into_iter().rev() {
             ticket.failed |= match &entry {
                 Entry::Child(child) => self.close_child(child).is_err(),
+                Entry::Effect(effect) => self.close_effect(effect).is_err(),
                 _ => entry.dispose().is_err(),
             };
         }

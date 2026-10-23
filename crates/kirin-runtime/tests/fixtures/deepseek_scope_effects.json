@@ -1,0 +1,46 @@
+[
+  {
+    "name": "late setup collection joins claimed effect through ancestor",
+    "gates": ["setup", "cleanup"],
+    "commands": [
+      {"op":"effect","scope":1,"id":"job","labels":["older","newer"],"setup_gate":"setup","cleanup_gate":"cleanup"},
+      {"op":"settle"},
+      {"op":"claim_effect","id":"job","call":"individual"},
+      {"op":"claim_scope","scope":0,"call":"ancestor1"},
+      {"op":"claim_scope","scope":0,"call":"ancestor2"},
+      {"op":"pending","call":"individual"},
+      {"op":"pending","call":"ancestor1"},
+      {"op":"pending","call":"ancestor2"},
+      {"op":"events","id":"job","expected":["job:setup-wait"]},
+      {"op":"release","gate":"setup"},
+      {"op":"settle"},
+      {"op":"events","id":"job","expected":["job:setup-wait","job:setup-ready","job:newer:start"]},
+      {"op":"pending","call":"ancestor2"},
+      {"op":"release","gate":"cleanup"},
+      {"op":"wait","call":"individual"},
+      {"op":"wait","call":"ancestor1"},
+      {"op":"wait","call":"ancestor2"},
+      {"op":"events","id":"job","expected":["job:setup-wait","job:setup-ready","job:newer:start","job:newer:end","job:older:start","job:older:end"]}
+    ]
+  },
+  {
+    "name": "forgotten effects remain owned and child closure leaves peer intact",
+    "gates": [],
+    "commands": [
+      {"op":"effect","scope":1,"id":"child","labels":["older","newer"]},
+      {"op":"ready","id":"child"},
+      {"op":"effect","scope":2,"id":"peer","labels":["only"]},
+      {"op":"ready","id":"peer"},
+      {"op":"forget","id":"child"},
+      {"op":"claim_scope","scope":0,"call":"ancestor"},
+      {"op":"wait","call":"ancestor"},
+      {"op":"events","id":"child","expected":["child:newer:start","child:newer:end","child:older:start","child:older:end"]},
+      {"op":"events","id":"peer","expected":[]},
+      {"op":"claim_effect","id":"peer","call":"peer"},
+      {"op":"wait","call":"peer"},
+      {"op":"events","id":"peer","expected":["peer:only:start","peer:only:end"]},
+      {"op":"claim_scope","scope":2,"call":"peer_scope"},
+      {"op":"wait","call":"peer_scope"}
+    ]
+  }
+]

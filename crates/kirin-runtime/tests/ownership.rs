@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+#[path = "support/effects.rs"]
+mod effects;
 #[path = "support/nested.rs"]
 mod nested;
 #[path = "support/nested_state_machine.rs"]

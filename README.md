@@ -1279,12 +1279,38 @@ Cancelling a caller waiting on closure leaves that cleanup running. Explicit chi
 closure releases its exact parent slot. Ownership may nest up to 64 levels and is
 independent of routing identity or ancestry.
 
+`RuntimeScope::try_effect` admits asynchronous setup and owns its collected cleanup
+callbacks. It requires a current Tokio executor and spends one owner slot until
+cleanup finishes. The checked `EffectSetup` capability permits up to 256
+`defer` callbacks during setup; late or excess registration is rejected.
+
+```rust
+let effect = scope.try_effect(|setup| async move {
+    setup.defer(|| async {
+        // Release a host resource, or await a background worker's shutdown.
+        Ok(())
+    })?;
+    Ok(())
+})?;
+effect.ready().await?;
+scope.dispose().await?;
+```
+
+Individual `effect.dispose().await`, owner closure and ancestor closure join the
+same work, including pending setup. Dropping the effect handle leaves it owned;
+cancelling a waiter leaves accepted work running. Cleanup runs sequentially in
+reverse collection order within each effect. Ready effects begin cleanup in reverse
+registration order and may finish concurrently. Setup failure rolls back collected
+callbacks. Callback errors and panics record `Error::Integrity` while allowing the
+remaining callbacks to run. Keep the admitted executor alive until explicit
+disposal finishes: executor shutdown interrupts pending work and records failure.
+
 Changing routing parents does not move ownership. Scope closure aborts stale skill
 loads, while accepted MCP requests retain their provider and can finish. It leaves
 other owners and ancestor visibility intact. The registry accessors are privileged
 host APIs: registrations made directly through them are outside scope ownership.
-Arbitrary asynchronous cleanup effects and automatic CLI session integration remain
-separate work. See the [comparison ledger](docs/parity.md).
+Automatic CLI session ownership and general plugin composition remain separate
+work. See the [comparison ledger](docs/parity.md).
 
 ## Validation
 

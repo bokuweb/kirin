@@ -50,7 +50,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
-| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins; checked lifetime-owned child scopes with recursive closure, descendant joins and independent 64-history tree PBT | Automatic session ownership, arbitrary async plugin effects, layered profiles, general scoped registries, configuration reload and credentials integration |
+| Extension composition | Model/tool/store/skills/events are Rust adapters in separate crates; shared skills/resource topology; bounded host registration owners with exact disposal, drop cleanup and concurrent joins; checked lifetime-owned child scopes with recursive closure, descendant joins and independent 64-history tree PBT; owned async effect setup and reverse sequential cleanup, ancestor joins, rollback, failure aggregation, two shared actual Cordis histories and independent 64-history effect PBT | Automatic session ownership, a general plugin framework, layered profiles, general scoped registries, configuration reload and credentials integration |
 | Platform tool adapters | MCP exposes integration boundary | Filesystem, shell, sandbox, terminal, browser/computer, web, SSH and LSP behavior not yet audited; document-specific adapters must stay outside the core |
 | Memory and observability | Checkpoint state and event sink | Memory providers, telemetry, observer hooks and debugging/export surfaces not yet audited |
 
@@ -619,9 +619,9 @@ executor. They check both adapters' visibility and execution after forgotten
 disposers, reparenting, repeated owner disposal and rejected late registration.
 An additional actual Cordis probe claims a raw disposer first, then confirms that
 two `Scope.dispose()` calls join its suspended teardown. Cordis invokes effect
-disposers in reverse order and joins their asynchronous work; the Rust owner here
-only owns synchronous registration cleanup. It does not implement general Cordis
-async effects. Its [controlled tests](../crates/kirin-runtime/tests/ownership.rs)
+disposers in reverse order and joins their asynchronous work. Native Rust
+registrations have synchronous cleanup; asynchronous host effects are covered
+separately below. The [controlled tests](../crates/kirin-runtime/tests/ownership.rs)
 verify reverse registration removal, reentrant provider destructors, concurrent
 close joins, a previously claimed individual removal, cancelled waiters, and
 separate skill-read versus accepted-resource-request lifetime behavior. The Rust
@@ -669,10 +669,59 @@ register both adapter kinds, reject invalid/duplicate/over-budget input, dispose
 invalidate or forget capabilities, close or drop owners, and replace the tree.
 Every step checks exact error variants, lifetime cascade, epochs, skill catalogs
 and bodies, resource visibility and selected-provider execution. This uses public
-in-memory adapters; it does not model general asynchronous plugin effects or
-transport teardown. Arbitrary async effects, automatic CLI/session ownership,
-broader agent/session recomposition, programmatic-tool modes and
-transport/disconnect interleavings remain acceptance work.
+in-memory adapters; transport teardown is outside this model.
+
+`RuntimeScope::try_effect` now admits async host setup before executing user code
+and owns up to 256 collected cleanup callbacks through its private-field
+`EffectSetup` capability. Each admitted effect consumes one owner slot through
+cleanup. It requires a current Tokio executor before invoking setup; late and
+over-budget cleanup registration is rejected. Setup and ready cleanup start
+outside owner/effect locks, allowing reentrant owner closure. Pending setup is
+joined before collected callbacks run sequentially in reverse order. Different
+effects may finish concurrently; ready cleanup begins in reverse registration
+order. An effect remains structurally owned through an individually claimed
+cleanup, so subsequent owner/ancestor closure joins that same work. Dropping its
+handle does not dispose it, and cancelling disposal waiters cannot cancel its
+worker. Final owner drop uses the executor captured at admission even outside an
+entered Tokio context. Effects do not change routing epochs.
+
+Two [shared async effect histories](../crates/kirin-runtime/tests/fixtures/deepseek_scope_effects.json)
+run in Rust and against actual pinned Cordis via
+[the joint executor](../scripts/scope_effect_cases.mjs). They compare late cleanup
+collection after close begins, suspended setup and cleanup, two ancestor waiters
+joining individually claimed work, forgotten effect handles, exact reverse cleanup
+and independent peer lifetime. Together with the seven shared routing/ownership
+histories and two raw disposal-join probes, the command below executes real
+hash-pinned source rather than a copied lifecycle implementation.
+
+[Controlled Rust tests](../crates/kirin-runtime/tests/support/effects.rs) also
+cover rollback after failed setup, setup/cleanup factory and future panics,
+continued older cleanup after an error, exact budget release, retained setup
+capability rejection, reentrant closure, cancelled waiters across ancestors, and
+64 additional admission/ancestor-close races. Detached workers carry completion
+guards before they are spawned: executor shutdown releases waiters with
+`Error::Integrity`, including tasks that never receive a poll. Hosts must keep
+that executor alive until explicit disposal completes to execute all callbacks.
+Rust deliberately aggregates callback errors/panics, continues older callbacks
+and preserves failure for subsequent effect/owner waiters. Cordis can log or
+swallow structural teardown errors and stop a failed intra-effect chain, so error
+handling is stronger here rather than claimed equivalent. Rust collects explicit
+callbacks; it does not interpret Cordis's full heterogeneous JavaScript setup
+return types or provide its plugin framework.
+
+An [independent effect model](../crates/kirin-runtime/tests/support/effects_state_machine.rs)
+checks 64 shrinkable histories of 1–80 commands over a root, child and independent
+peer. Mixed public commands admit ready or suspended cleanup, dispose or forget
+effect handles, close owners, release gates and replace the ownership tree while
+stale capabilities remain. Every step checks exact admission errors, retained
+budgets, per-effect reverse start/end events, descendant cascade and unchanged
+routing epochs. Pending public waiters are deliberately dropped; the model still
+requires accepted work to finish after gate release. Setup failure/panic and true
+concurrency use the separate controlled tests above.
+
+Automatic CLI/session ownership, a general plugin framework, broader agent/session
+recomposition, programmatic-tool modes and transport/disconnect interleavings
+remain acceptance work.
 
 ```sh
 node --experimental-vm-modules scripts/check_joint_scopes_reference.mjs \
