@@ -14,6 +14,8 @@ use std::{
 use tokio_util::sync::CancellationToken;
 #[path = "shared_recovery/http.rs"]
 mod http;
+#[path = "shared_recovery/http_negotiation.rs"]
+mod http_negotiation;
 #[path = "shared_recovery/negotiation.rs"]
 mod negotiation;
 
@@ -443,8 +445,30 @@ async fn check(scenario: &Scenario) {
 }
 fn main() {
     let args: Vec<_> = std::env::args().collect();
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == "--http-negotiation-only")
+    {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(http_negotiation::check_all());
+        return;
+    }
     if args.get(1).is_some_and(|arg| arg == "--negotiation-server") {
         negotiation::serve(&args[2], Path::new(&args[3]), &args[4]);
+        return;
+    }
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == "--http-negotiation-server")
+    {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(http_negotiation::serve(&args[2..]));
         return;
     }
     let scenarios = scenarios();
@@ -469,13 +493,17 @@ fn main() {
         .build()
         .unwrap()
         .block_on(async {
-            let count = scenarios.len() + http::count() + negotiation::cases().len();
+            let count = scenarios.len()
+                + http::count()
+                + negotiation::cases().len()
+                + http_negotiation::count();
             println!("running {count} tests");
             for scenario in &scenarios {
                 check(scenario).await;
             }
             http::check_all().await;
             negotiation::check_all().await;
+            http_negotiation::check_all().await;
             println!(
                 "test result: ok. {} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
                 count

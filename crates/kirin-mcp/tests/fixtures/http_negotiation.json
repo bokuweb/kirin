@@ -1,0 +1,17 @@
+[
+  {"name":"modern","success":true,"modern":true,"discoveries":1},
+  {"name":"legacy_error","success":true,"modern":false,"discoveries":1},
+  {"name":"malformed","success":true,"modern":false,"discoveries":1},
+  {"name":"no_overlap","success":true,"modern":false,"discoveries":1},
+  {"name":"unsupported_legacy","success":true,"modern":false,"discoveries":1},
+  {"name":"reject_modern","success":false,"modern":false,"discoveries":1},
+  {"name":"corrective","success":true,"modern":true,"discoveries":2},
+  {"name":"repeated_corrective","success":false,"modern":false,"discoveries":2},
+  {"name":"capability_error","success":true,"modern":false,"discoveries":1},
+  {"name":"header_mismatch","success":true,"modern":false,"discoveries":1},
+  {"name":"http_400","success":true,"modern":false,"discoveries":1},
+  {"name":"http_401","success":false,"modern":false,"discoveries":1},
+  {"name":"http_403","success":false,"modern":false,"discoveries":1},
+  {"name":"http_503","success":false,"modern":false,"discoveries":1},
+  {"name":"invalid_json","success":false,"modern":false,"discoveries":1}
+]

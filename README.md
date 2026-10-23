@@ -193,12 +193,18 @@ a discovery result without a mutually supported modern version selects legacy
 initialization on the new process. An explicit unsupported-version error offering
 only incompatible modern revisions fails; a mutual revision permits one
 corrective discovery. `modern` never falls back to legacy. Cancellation or
-unconfirmed sibling cleanup never permits a session to start. Each stdio discovery
-request (including a corrective request) has a 60-second bound. Session
-initialization has its own 60-second bound, with separate cleanup bounds.
-HTTP `auto` keeps the Rust SDK's same-transport fallback after a legacy RPC error
-or a 10-second discovery timeout; malformed discovery and transport failures fail
-the 60-second handshake. Unknown namespaces and unsupported mode names reject admission.
+unconfirmed sibling cleanup never permits a session to start. Each discovery
+request, over either stdio or HTTP, has a 60-second bound; a corrective request gets
+a fresh deadline. Legacy initialization has its own 60-second bound, with separate
+cleanup bounds.
+HTTP `auto` keeps the same transport after a legacy RPC error, a malformed discovery
+result or a result without a mutually supported modern version. Unsupported-version
+errors follow the same corrective/rejection rules as stdio. HTTP discovery timeouts,
+connection failures, invalid JSON, authentication failures and HTTP 5xx errors fail
+without attempting legacy initialization. Other HTTP 4xx responses permit fallback;
+structured RPC errors in their bodies retain their negotiation meaning. `modern`
+never falls back. Probe request IDs cannot overlap subsequent session request IDs.
+Unknown namespaces and unsupported mode names reject admission.
 Library callers apply `McpConfiguration::try_with_protocols` to an admitted
 configuration. `--watch-mcp` reconnects only entries whose admitted mode changed;
 explicit `auto` and the omitted default are equivalent. Changing an existing
@@ -1826,8 +1832,18 @@ failed negotiation never starts a session. A socket lease detects overlapping
 children and proves both children have exited after disposal. Native controlled
 tests cover timeout, cancellation and cleanup that cannot be confirmed.
 
+Thirty shared HTTP negotiation cases run the same raw server against both clients,
+with JSON and SSE replies. They check modern discovery, conservative legacy fallback,
+malformed discovery results, unsupported-version correction/rejection, capability
+and header errors, HTTP 400/401/403/503 and invalid JSON. Exact requests, unique IDs,
+retained guidance, subsequent calls and quiet disposal are asserted. Paused-clock
+native tests separately check slow modern replies, fresh corrective and legacy
+initialization deadlines, cancellation during correction, and HTTP timeout failure
+without fallback.
+
 ```sh
 cargo test --locked -p kirin-mcp --test shared_recovery
+cargo test --locked -p kirin-mcp --test shared_recovery -- --http-negotiation-only
 node --experimental-vm-modules scripts/check_mcp_recovery_reference.mjs /path/to/upstream /path/to/typescript/lib/typescript.js /path/to/sdk-project /path/to/shared_recovery-binary
 ```
 
@@ -1844,8 +1860,9 @@ the nine shared stdio negotiation cases use an omitted mode. A native HTTP
 matrix covers omitted and explicit modes against modern and legacy servers.
 Paused-clock regressions verify the full 60-second stdio probe and initialization
 deadlines, including a fresh corrective-request deadline, matching the SDK default.
-HTTP auto retains the Rust SDK's shorter 10-second discovery fallback within a
-60-second overall handshake bound.
+HTTP uses the same discovery deadline and gives legacy initialization a fresh
+deadline. HTTP timeouts fail without fallback, while stdio retains its disposable
+probe fallback.
 Established HTTP request rejection now has shared coverage. Session expiry remains
 an intentional difference: Kirin recovers from HTTP 404 without replaying the call,
 while the pinned supervisor does not reconnect on a POST error alone. Further

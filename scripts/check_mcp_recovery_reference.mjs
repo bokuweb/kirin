@@ -85,10 +85,10 @@ async function events(directory) {
   try { return (await readFile(join(directory, 'wire.jsonl'), 'utf8')).split('\n').slice(0, -1).map(line => JSON.parse(line)); }
   catch (error) { if (error.code === 'ENOENT') return []; throw error; }
 }
-async function waitFor(predicate) {
+async function waitFor(predicate, describe) {
   const deadline = Date.now() + 8000;
   while (!await predicate()) {
-    assert.ok(Date.now() < deadline, 'recovery observation exceeded outer bound');
+    if (Date.now() >= deadline) throw new Error(`recovery observation exceeded outer bound${describe ? `: ${await describe()}` : ''}`);
     await delay(5);
   }
 }
@@ -246,7 +246,11 @@ for (const scenario of httpScenarios) {
           failOnStartupError: true, toolCallTimeoutMs: 3000,
         }, resolveReconnectPolicy({ enabled: scenario.enabled, initialDelayMs: 10, maxDelayMs: 30000, maxAttempts: 2 }, 'test'));
         for (let generation = 1; generation <= scenario.expected_initializations; generation++) {
-          await waitFor(async () => (await events(directory)).some(event => event.event === 'catalog-held' && event.generation === generation));
+          await waitFor(async () => {
+            assert.equal(child.exitCode, null, stderr);
+            return (await events(directory)).some(event => event.event === 'catalog-held' && event.generation === generation);
+          }, async () => JSON.stringify({ scenario: scenario.name, modern, sse, generation, stderr,
+            logs: logs.slice(-6), events: (await events(directory)).slice(-8) }));
           assert.equal(registered.size, 0, 'failed/incomplete startup catalog must not publish');
           assert.equal(handle.instructions(), '');
           if (scenario.outcome === 'disposed' && generation > 1) break;
@@ -446,3 +450,74 @@ for (const mode of negotiationCases) {
   console.log(`Pinned DeepSeek supervisor/SDK stdio negotiation: ${mode} passed`);
 }
 console.log(`Pinned DeepSeek supervisor/SDK stdio negotiation: ${negotiationCases.length} shared cases passed`);
+
+const httpNegotiationCases = JSON.parse(await readFile(new URL('../crates/kirin-mcp/tests/fixtures/http_negotiation.json', import.meta.url), 'utf8'));
+for (const scenario of httpNegotiationCases) {
+  for (const sse of [false, true]) {
+    const directory = await mkdtemp(join(tmpdir(), 'kirin-reference-http-negotiation-'));
+    const child = spawn(fixture, ['--http-negotiation-server', scenario.name, directory, sse ? 'sse' : 'json'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8192); });
+    const exited = new Promise(done => child.once('exit', done));
+    const registered = new Map();
+    let handle;
+    try {
+      let url;
+      await waitFor(async () => {
+        assert.equal(child.exitCode, null, stderr);
+        try { url = await readFile(join(directory, 'url'), 'utf8'); return true; }
+        catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+      });
+      handle = startConnection({
+        tools: { register(tool) {
+          assert.ok(!registered.has(tool.name));
+          registered.set(tool.name, tool);
+          return () => { assert.equal(registered.get(tool.name), tool); registered.delete(tool.name); };
+        } },
+        logger: Object.fromEntries(['info', 'warn', 'error'].map(level => [level, () => {}])),
+      }, {
+        serverName: 'server', transport: 'http', url,
+        failOnStartupError: true, toolCallTimeoutMs: 3000,
+      }, resolveReconnectPolicy({ enabled: false, initialDelayMs: 10, maxDelayMs: 30000, maxAttempts: 2 }, 'test'));
+      let timeout;
+      let ready;
+      try {
+        ready = await Promise.race([handle.ready, new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error(`HTTP negotiation stalled: ${scenario.name}`)), 8000);
+        })]);
+      } finally { clearTimeout(timeout); }
+      assert.equal(!ready.error, scenario.success, `${scenario.name} sse=${sse}`);
+      if (scenario.success) {
+        assert.equal(registered.size, 1);
+        assert.ok(handle.instructions().includes('negotiated guidance'));
+        assert.deepEqual(await registered.get('mcp__server__read').execute({}, { signal: new AbortController().signal }), {
+          content: [], structuredContent: { negotiated: true },
+        });
+      } else {
+        assert.equal(registered.size, 0);
+        assert.equal(handle.instructions(), '');
+      }
+      await handle.dispose();
+      assert.equal(registered.size, 0);
+      assert.equal(handle.instructions(), '');
+      const before = await events(directory);
+      const requests = before.filter(event => event.request?.id !== undefined).map(event => event.request);
+      assert.deepEqual(requests.map(request => request.method), [
+        ...Array(scenario.discoveries).fill('server/discover'),
+        ...(scenario.success ? [...(scenario.modern ? [] : ['initialize']), 'tools/list', 'tools/call'] : []),
+      ]);
+      assert.equal(new Set(requests.map(request => JSON.stringify(request.id))).size, requests.length);
+      await delay(100);
+      assert.deepEqual(await events(directory), before, 'disposed HTTP negotiation must remain quiescent');
+    } finally {
+      try { if (handle) await handle.dispose(); }
+      finally {
+        child.kill();
+        await exited;
+        await rm(directory, { recursive: true, force: true });
+      }
+    }
+    console.log(`Pinned DeepSeek supervisor/SDK HTTP negotiation: ${scenario.name} ${sse ? 'sse' : 'json'} passed`);
+  }
+}
+console.log(`Pinned DeepSeek supervisor/SDK HTTP negotiation: ${httpNegotiationCases.length * 2} shared cases passed`);

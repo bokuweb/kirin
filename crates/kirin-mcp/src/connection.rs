@@ -4,7 +4,6 @@ use super::{
 use kirin_core::{Error, Result, ToolPolicy};
 use rmcp::{
     RoleClient,
-    model::ProtocolVersion,
     service::{ClientLifecycleMode, ClientServiceExt, RunningService},
     transport::{
         TokioChildProcess,
@@ -18,6 +17,7 @@ use std::{
 };
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
+mod negotiation;
 mod stdio;
 
 pub(super) struct Opened {
@@ -56,24 +56,48 @@ async fn initialize<T: rmcp::transport::Transport<RoleClient> + 'static>(
     tracking: Option<&super::quiescence::Quiescence>,
     protocol: McpProtocol,
 ) -> std::result::Result<Opened, OpenFailure> {
-    let (transport, mut closed) = super::transport::Tracked::try_tracked(transport, tracking)?;
-    let lifecycle = match protocol {
-        McpProtocol::Legacy => ClientLifecycleMode::Initialize,
-        McpProtocol::Modern => ClientLifecycleMode::Discover {
-            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-        },
-        McpProtocol::Auto => ClientLifecycleMode::Auto {
-            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-            legacy_version: Some(ProtocolVersion::V_2025_11_25),
-        },
-    };
-    let error = tokio::select! { biased;
-        _ = stop.cancelled()=>Error::Cancelled,
-        value = tokio::time::timeout(Duration::from_secs(60),handler.serve_with_lifecycle(transport, lifecycle))=>match value {
-            Ok(Ok(service))=>return Ok(Opened { service, changes, closed }),
-            Ok(Err(_))=>Error::Adapter("MCP initialize failed".into()),
-            Err(_)=>Error::Transient,
+    let (mut transport, mut closed) = super::transport::Tracked::try_tracked(transport, tracking)?;
+    let startup = async move {
+        if protocol != McpProtocol::Legacy {
+            match negotiation::exchange(&mut transport, negotiation::ProbeKind::Http).await? {
+                negotiation::Verdict::Modern(info) => {
+                    return Ok(rmcp::service::serve_directly(
+                        handler,
+                        transport,
+                        Some(*info),
+                    ));
+                }
+                negotiation::Verdict::Legacy if protocol == McpProtocol::Modern => {
+                    return Err(Error::Adapter("MCP modern negotiation failed".into()));
+                }
+                negotiation::Verdict::Legacy => {}
+            }
         }
+        // A legacy fallback starts its own request deadline after discovery.
+        match tokio::time::timeout(
+            Duration::from_secs(60),
+            handler.serve_with_lifecycle(transport, ClientLifecycleMode::Initialize),
+        )
+        .await
+        {
+            Ok(Ok(service)) => Ok(service),
+            Ok(Err(_)) => Err(Error::Adapter("MCP initialize failed".into())),
+            Err(_) => Err(Error::Transient),
+        }
+    };
+    let result = tokio::select! { biased;
+        _ = stop.cancelled() => Err(Error::Cancelled),
+        result = startup => result,
+    };
+    let error = match result {
+        Ok(service) => {
+            return Ok(Opened {
+                service,
+                changes,
+                closed,
+            });
+        }
+        Err(error) => error,
     };
     let quiesced = matches!(
         tokio::time::timeout(Duration::from_secs(5), &mut closed).await,
@@ -239,7 +263,7 @@ impl ConnectionSpec {
                 let transport = TokioChildProcess::new(cmd)
                     .map_err(|_| Error::Adapter("MCP process launch failed".into()))?;
                 match verdict {
-                    Some(stdio::Verdict::Modern(info)) => {
+                    Some(negotiation::Verdict::Modern(info)) => {
                         let (transport, closed) =
                             super::transport::Tracked::try_tracked(transport, tracking)?;
                         let service =
@@ -292,6 +316,212 @@ impl ConnectionSpec {
 mod tests {
     use super::*;
     use crate::transport::tests::Controlled;
+    use rmcp::model::*;
+    use serde_json::{Value, json};
+    use std::{
+        collections::VecDeque,
+        sync::{Arc, Mutex},
+    };
+
+    struct NegotiationTransport {
+        sent: Arc<Mutex<Vec<ClientJsonRpcMessage>>>,
+        replies: VecDeque<(u64, Value)>,
+    }
+    impl rmcp::transport::Transport<RoleClient> for NegotiationTransport {
+        type Error = std::io::Error;
+        fn send(
+            &mut self,
+            message: ClientJsonRpcMessage,
+        ) -> impl Future<Output = std::io::Result<()>> + Send + 'static {
+            self.sent.lock().unwrap().push(message);
+            std::future::ready(Ok(()))
+        }
+        async fn receive(&mut self) -> Option<ServerJsonRpcMessage> {
+            let Some((delay, mut reply)) = self.replies.pop_front() else {
+                return std::future::pending().await;
+            };
+            let id = {
+                let sent = self.sent.lock().unwrap();
+                let ClientJsonRpcMessage::Request(request) = sent.last().unwrap() else {
+                    panic!("reply without request")
+                };
+                request.id.clone()
+            };
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+            }
+            reply["id"] = serde_json::to_value(id).unwrap();
+            Some(serde_json::from_value(reply).unwrap())
+        }
+        async fn close(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    fn modern_reply() -> Value {
+        json!({"jsonrpc":"2.0","id":null,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{},"ttlMs":0,"cacheScope":"private"}})
+    }
+    fn rpc_reply(code: i64) -> Value {
+        json!({"jsonrpc":"2.0","id":null,"error":{"code":code,"message":"negotiation","data":{"supported":["2026-07-28"]}}})
+    }
+    fn legacy_reply() -> Value {
+        json!({"jsonrpc":"2.0","id":null,"result":{"protocolVersion":"2025-11-25","serverInfo":{"name":"fixture","version":"1"},"capabilities":{}}})
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn http_negotiation_deadlines_and_verdicts_match_the_reference_sdk() {
+        for (name, protocol, replies, elapsed, succeeds, expected_methods) in [
+            (
+                "auto timeout never initializes",
+                McpProtocol::Auto,
+                vec![],
+                60,
+                false,
+                vec!["server/discover"],
+            ),
+            (
+                "auto accepts a slow modern reply",
+                McpProtocol::Auto,
+                vec![(30, modern_reply())],
+                30,
+                true,
+                vec!["server/discover"],
+            ),
+            (
+                "corrective gets a fresh deadline",
+                McpProtocol::Auto,
+                vec![(30, rpc_reply(-32022)), (45, modern_reply())],
+                75,
+                true,
+                vec!["server/discover", "server/discover"],
+            ),
+            (
+                "corrective timeout never initializes",
+                McpProtocol::Auto,
+                vec![(30, rpc_reply(-32022))],
+                90,
+                false,
+                vec!["server/discover", "server/discover"],
+            ),
+            (
+                "legacy handshake gets a fresh deadline",
+                McpProtocol::Auto,
+                vec![(30, rpc_reply(-32601)), (45, legacy_reply())],
+                75,
+                true,
+                vec!["server/discover", "initialize", "notifications/initialized"],
+            ),
+            (
+                "legacy fallback timeout gets a fresh deadline",
+                McpProtocol::Auto,
+                vec![(30, rpc_reply(-32601))],
+                90,
+                false,
+                vec!["server/discover", "initialize"],
+            ),
+            (
+                "modern cannot fall back",
+                McpProtocol::Modern,
+                vec![(30, rpc_reply(-32601))],
+                30,
+                false,
+                vec!["server/discover"],
+            ),
+            (
+                "capability rejection offers no modern evidence",
+                McpProtocol::Auto,
+                vec![(0, rpc_reply(-32021)), (0, legacy_reply())],
+                0,
+                true,
+                vec!["server/discover", "initialize", "notifications/initialized"],
+            ),
+        ] {
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let transport = NegotiationTransport {
+                sent: sent.clone(),
+                replies: replies.into(),
+            };
+            let (handler, changes) = CatalogClient::new();
+            let started = tokio::time::Instant::now();
+            let result = initialize(
+                handler,
+                transport,
+                changes,
+                CancellationToken::new(),
+                None,
+                protocol,
+            )
+            .await;
+            assert_eq!(started.elapsed(), Duration::from_secs(elapsed), "{name}");
+            assert_eq!(result.is_ok(), succeeds, "{name}");
+            match result {
+                Ok(opened) => assert!(opened.close().await, "{name}"),
+                Err(failure) => assert!(failure.quiesced, "{name}"),
+            }
+            let messages: Vec<Value> = sent
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|message| serde_json::to_value(message).unwrap())
+                .collect();
+            let methods: Vec<_> = messages
+                .iter()
+                .map(|message| message["method"].as_str().unwrap())
+                .collect();
+            assert_eq!(methods, expected_methods, "{name}");
+            let ids: Vec<_> = messages
+                .iter()
+                .filter_map(|message| message.get("id"))
+                .collect();
+            let unique: BTreeSet<_> = ids.iter().map(|id| id.to_string()).collect();
+            assert_eq!(
+                ids.len(),
+                unique.len(),
+                "negotiation IDs must not overlap session IDs: {name}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_during_corrective_http_discovery_never_initializes() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let transport = NegotiationTransport {
+            sent: sent.clone(),
+            replies: vec![(30, rpc_reply(-32022))].into(),
+        };
+        let stop = CancellationToken::new();
+        let (handler, changes) = CatalogClient::new();
+        let started = tokio::time::Instant::now();
+        let (result, ()) = tokio::join!(
+            initialize(
+                handler,
+                transport,
+                changes,
+                stop.clone(),
+                None,
+                McpProtocol::Auto
+            ),
+            async {
+                tokio::time::sleep(Duration::from_secs(45)).await;
+                stop.cancel();
+            }
+        );
+        assert_eq!(started.elapsed(), Duration::from_secs(45));
+        let Err(failure) = result else {
+            panic!("cancelled discovery succeeded")
+        };
+        assert!(matches!(failure.error, Error::Cancelled));
+        assert!(failure.quiesced);
+        let methods: Vec<_> = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|message| serde_json::to_value(message).unwrap()["method"].clone())
+            .collect();
+        assert_eq!(
+            methods,
+            vec![json!("server/discover"), json!("server/discover")]
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn initialize_uses_a_full_sixty_second_deadline_and_confirms_cleanup() {
