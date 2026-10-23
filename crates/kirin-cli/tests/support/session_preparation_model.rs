@@ -1,5 +1,7 @@
 use super::*;
-use kirin_cli::SessionPreparation;
+use kirin_cli::{
+    SessionLifecycle, SessionLifecycleEvent, SessionLifecycleKind as Kind, SessionPreparation,
+};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
@@ -18,7 +20,7 @@ enum Command {
 }
 fn command() -> impl Strategy<Value = Command> {
     prop_oneof![
-        6 => (0usize..3, 0u8..5, 0usize..3).prop_map(|(s, mode, p)| Command::Start(s, mode, p)),
+        6 => (0usize..3, 0u8..9, 0usize..3).prop_map(|(s, mode, p)| Command::Start(s, mode, p)),
         5 => (0usize..3).prop_map(Command::Complete),
         3 => (0usize..3).prop_map(Command::Dispose),
         3 => (0usize..3).prop_map(Command::CloseScope),
@@ -34,7 +36,7 @@ fn command() -> impl Strategy<Value = Command> {
 struct Binding {
     id: usize,
     published: bool,
-    fail: bool,
+    mode: u8,
     parent: usize,
 }
 #[derive(Debug)]
@@ -44,11 +46,35 @@ struct ModelState {
     live: [Option<Binding>; 3],
     receipts: BTreeMap<usize, usize>,
     parents: [bool; 2],
+    events: BTreeMap<usize, Vec<Kind>>,
 }
 impl ModelState {
     // Logical command identities and visibility only; no production keys,
     // constructors, adapters, synchronization or persistence implementation.
     fn apply(&mut self, command: &Command, step: usize) -> &'static str {
+        let before = self.live;
+        let result = self.transition(command, step);
+        for (session, old) in before.into_iter().enumerate() {
+            if let Some(old) = old.filter(|old| old.published)
+                && self.live[session].is_none_or(|now| now.id != old.id)
+            {
+                self.events
+                    .entry(old.id)
+                    .or_default()
+                    .extend([Kind::AgentDisposed, Kind::SessionDisposed]);
+            }
+            if let Some(now) = self.live[session].filter(|now| now.published)
+                && old.is_none_or(|old| !old.published)
+            {
+                self.events
+                    .entry(now.id)
+                    .or_default()
+                    .extend([Kind::SessionCreated, Kind::AgentCreated]);
+            }
+        }
+        result
+    }
+    fn transition(&mut self, command: &Command, step: usize) -> &'static str {
         match *command {
             Command::Start(session, mode, parent) => {
                 if self.closed {
@@ -73,7 +99,7 @@ impl ModelState {
                     self.live[session] = Some(Binding {
                         id: step,
                         published: false,
-                        fail: matches!(mode, 1..=3),
+                        mode,
                         parent,
                     });
                     self.receipts.insert(step, session);
@@ -83,7 +109,20 @@ impl ModelState {
             Command::Complete(session) => match self.live[session] {
                 None => "noop",
                 Some(binding) if binding.published => "ready",
-                Some(binding) if binding.fail => {
+                Some(binding) if matches!(binding.mode, 1..=3 | 5..=8) => {
+                    if matches!(binding.mode, 5..=8) {
+                        let events = if matches!(binding.mode, 5 | 7) {
+                            vec![Kind::SessionCreated, Kind::SessionDisposed]
+                        } else {
+                            vec![
+                                Kind::SessionCreated,
+                                Kind::AgentCreated,
+                                Kind::AgentDisposed,
+                                Kind::SessionDisposed,
+                            ]
+                        };
+                        self.events.insert(binding.id, events);
+                    }
                     self.live[session] = None;
                     "failed"
                 }
@@ -137,6 +176,29 @@ struct Receipt {
     parent: usize,
 }
 struct Tagged(usize);
+struct HistoryObserver {
+    id: usize,
+    mode: u8,
+    events: Arc<Mutex<BTreeMap<usize, Vec<Kind>>>>,
+}
+#[async_trait]
+impl SessionLifecycle for HistoryObserver {
+    async fn on_event(&self, event: SessionLifecycleEvent, _: CancellationToken) -> Result<()> {
+        self.events
+            .lock()
+            .unwrap()
+            .entry(self.id)
+            .or_default()
+            .push(event.kind());
+        if (matches!(self.mode, 5 | 7) && event.kind() == Kind::SessionCreated)
+            || (matches!(self.mode, 6 | 8) && event.kind() == Kind::AgentCreated)
+        {
+            assert!(self.mode < 7, "announcement panic");
+            return Err(Error::Adapter("announcement failure".into()));
+        }
+        Ok(())
+    }
+}
 #[async_trait]
 impl kirin_core::Model for Tagged {
     async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
@@ -165,7 +227,8 @@ proptest! {
             let host = Runtime::try_new_scoped(HostData {
                 principal: "alice".into(), tenant: "team".into(), system: "Help".into(), budget: Budget::default(),
             }, store.clone(), capacity).unwrap();
-            let mut model = ModelState { closed: false, capacity, live: [None; 3], receipts: BTreeMap::new(), parents: [true; 2] };
+            let mut model = ModelState { closed: false, capacity, live: [None; 3], receipts: BTreeMap::new(), parents: [true; 2], events: BTreeMap::new() };
+            let events = Arc::new(Mutex::new(BTreeMap::new()));
             let new_parent = || kirin_runtime::ScopedRuntime::try_new(4, 0).unwrap().try_scope(Default::default(), 2).unwrap();
             let mut parents = [new_parent(), new_parent()];
             let mut receipts = BTreeMap::<usize, Receipt>::new();
@@ -179,6 +242,7 @@ proptest! {
                         let (send, receive) = tokio::sync::oneshot::channel();
                         let setup = {
                             let release = release.clone();
+                            let events = events.clone();
                             move |setup: kirin_cli::SessionSetup| async move {
                                 assert!(send.send(setup.scope().clone()).is_ok());
                                 tokio::select! {
@@ -187,7 +251,8 @@ proptest! {
                                     _ = release.notified() => {},
                                 }
                                 if mode == 1 { return Err(Error::Adapter("rejected setup".into())); }
-                                let prepared = setup.try_adapters(Arc::new(Tagged(step)), Arc::new(McpTools::default()), None)?;
+                                let prepared = setup.try_adapters(Arc::new(Tagged(step)), Arc::new(McpTools::default()), None)?
+                                    .try_with_lifecycle(Arc::new(HistoryObserver { id: step, mode, events }))?;
                                 if mode == 0 { return Ok(prepared); }
                                 prepared.try_with_commit(move || match mode {
                                     2 => Err(Error::Adapter("rejected commit".into())),
@@ -264,6 +329,7 @@ proptest! {
                     Command::Shutdown => { host.shutdown().await.unwrap(); current.fill(None); "shutdown" },
                 };
                 prop_assert_eq!(actual, expected, "step {} {:?}, model {:?}", step, command, model);
+                prop_assert_eq!(&*events.lock().unwrap(), &model.events, "step {} {:?}: announcements", step, command);
                 for (session, committed) in committed.iter_mut().enumerate() {
                     let visible = model.live[session].filter(|binding| binding.published);
                     let result = host.invoke(input(&format!("s{session}")), CancellationToken::new()).await;
@@ -286,9 +352,11 @@ proptest! {
                     }
                 }
             }
+            model.apply(&Command::Shutdown, commands.len());
             host.shutdown().await.unwrap();
             for receipt in receipts.values() { receipt.handle.dispose().await.unwrap(); }
             for parent in parents { parent.dispose().await.unwrap(); }
+            prop_assert_eq!(&*events.lock().unwrap(), &model.events, "final shutdown announcements");
             Ok(())
         })?;
     }

@@ -1,6 +1,7 @@
 //! Unpublished, cancellation-safe session composition with owned async rollback.
 use crate::{
     Inner, Runtime,
+    lifecycle::{Announcements, SessionLifecycle, SessionStartSource},
     sessions::{Adapters, Composition, occupied},
 };
 use futures::FutureExt;
@@ -23,6 +24,9 @@ pub(super) struct Slot {
 impl Slot {
     pub(super) fn is_closing(&self) -> bool {
         self.closing || self.cancel.is_cancelled()
+    }
+    pub(super) fn is_setting_up(&self) -> bool {
+        self.setting_up
     }
 }
 
@@ -133,6 +137,7 @@ impl SessionSetup {
             identity: Arc::downgrade(&self.identity),
             adapters,
             commit: None,
+            lifecycle: None,
         })
     }
 }
@@ -141,8 +146,20 @@ pub struct PreparedSessionAdapters {
     identity: Weak<()>,
     adapters: Arc<Adapters>,
     commit: Option<Box<dyn FnOnce() -> Result<()> + Send>>,
+    lifecycle: Option<Arc<dyn SessionLifecycle>>,
 }
 impl PreparedSessionAdapters {
+    /// Attach one host lifecycle adapter. Creation announcements run serially
+    /// after commit and durable creation, before `ready` or invocation admission.
+    /// Every announcement begun is paired during rollback/disposal, after runs,
+    /// scope cleanup and durable lease release. Duplicate attachment is invalid.
+    pub fn try_with_lifecycle(mut self, lifecycle: Arc<dyn SessionLifecycle>) -> Result<Self> {
+        if self.lifecycle.is_some() {
+            return Err(Error::Invalid("duplicate session lifecycle adapter".into()));
+        }
+        self.lifecycle = Some(lifecycle);
+        Ok(self)
+    }
     /// Attach one synchronous final validation/wiring callback. It runs once,
     /// after awaited setup and initial revalidation, while still unpublished and
     /// outside host locks. Duplicate attachment is rejected without executing it.
@@ -348,7 +365,8 @@ impl Runtime {
         F: FnOnce(SessionSetup) -> Fut + Send + 'static,
         Fut: Future<Output = Result<PreparedSessionAdapters>> + Send + 'static,
     {
-        let key = self.scope(session)?.key()?;
+        let scope = self.scope(session)?;
+        let key = scope.key()?;
         let Composition::Sessions { capacity } = self.inner.composition else {
             return Err(Error::Invalid("runtime uses shared adapters".into()));
         };
@@ -404,6 +422,7 @@ impl Runtime {
         let mut guard = Completion {
             inner: self.inner.clone(),
             key,
+            scope,
             slot_identity: identity,
             changes,
             completed: false,
@@ -455,6 +474,7 @@ impl Runtime {
 struct Completion {
     inner: Arc<Inner>,
     key: String,
+    scope: Scope,
     slot_identity: Arc<()>,
     changes: watch::Sender<State>,
     completed: bool,
@@ -527,6 +547,7 @@ async fn run<F, Fut>(
         identity: guard.slot_identity.clone(),
     };
     let mut durable = None;
+    let mut announcements = None;
     // Catch both factory and future panics, retaining ownership of rollback.
     let prepared = AssertUnwindSafe(async {
         if let Some(ownership) = ownership {
@@ -609,6 +630,19 @@ async fn run<F, Fut>(
             let checkpoint = checkpoint.as_ref().ok_or(Error::Integrity)?;
             claim.save(&guard.key, 0, checkpoint).await?;
         }
+        if let Some(sink) = prepared.lifecycle.take() {
+            let source = match admission.as_ref().map(|admission| admission.mode) {
+                None => SessionStartSource::Prepared,
+                Some(SessionMode::Create) => SessionStartSource::Created,
+                Some(SessionMode::Adopt) => SessionStartSource::Resumed,
+            };
+            announcements = Some(Announcements::try_new(
+                sink,
+                guard.scope.clone(),
+                source,
+                cancel.clone(),
+            )?);
+        }
         {
             let mut active = guard.inner.active.lock().map_err(|_| Error::Integrity)?;
             if active.closed
@@ -623,6 +657,26 @@ async fn run<F, Fut>(
             active
                 .sessions
                 .insert(guard.key.clone(), prepared.adapters.clone());
+        }
+        if let Some(announcements) = &mut announcements {
+            announcements.create().await?;
+        }
+        {
+            let mut active = guard.inner.active.lock().map_err(|_| Error::Integrity)?;
+            if active.closed
+                || cancel.is_cancelled()
+                || active
+                    .preparations
+                    .get(&guard.key)
+                    .is_none_or(Slot::is_closing)
+            {
+                return Err(Error::Cancelled);
+            }
+            active
+                .preparations
+                .get_mut(&guard.key)
+                .ok_or(Error::Integrity)?
+                .setting_up = false;
             guard
                 .changes
                 .send_modify(|state| state.setup = SetupResult::Ready);
@@ -681,12 +735,17 @@ async fn run<F, Fut>(
         }
     }))
     .is_err();
-    guard.finish(
-        if cleanup_failed || release_failed || removed_failed || claim_failed {
-            SetupResult::Failed
-        } else {
-            outcome
-        },
-        release_failed || removed_failed || cleanup_failed || claim_failed,
-    );
+    let announcement_failed = if let Some(announcements) = &announcements {
+        announcements.dispose().await.is_err()
+    } else {
+        false
+    };
+    let sink_failed = catch_unwind(AssertUnwindSafe(|| drop(announcements))).is_err();
+    let failed = release_failed
+        || removed_failed
+        || cleanup_failed
+        || claim_failed
+        || announcement_failed
+        || sink_failed;
+    guard.finish(if failed { SetupResult::Failed } else { outcome }, failed);
 }

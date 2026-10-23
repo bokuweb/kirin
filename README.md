@@ -1438,8 +1438,27 @@ lease release. Explicit preparation disposal also releases that parent slot.
 Cleanup failures remain visible to both preparation and parent disposal. The
 session still uses isolated Skills/MCP registries; lifetime ownership does not
 change routing ancestry. Inside setup/commit, request parent closure and return
-instead of awaiting the parent disposal that joins that work. Paired session
-lifecycle events remain unimplemented.
+instead of awaiting the parent disposal that joins that work.
+
+Attach an optional host `SessionLifecycle` adapter using
+`prepared.try_with_lifecycle(observer)?`. After setup, commit and any initial
+durable save, the host inserts the session and awaits `SessionCreated` then
+`AgentCreated`. `ready` and invocation admission stay pending until both finish;
+an invocation during announcements returns `Error::Conflict`. Callbacks run
+outside host locks and receive checked scope metadata, the `Prepared`, `Created`
+or `Resumed` source, and cooperative cancellation. They may request closure and
+return; they must not await disposal/shutdown that joins the callback itself.
+
+Every creation announcement begun receives its paired disposal, even if it
+fails or panics: `AgentDisposed` then `SessionDisposed`, after accepted runs,
+scope cleanup and physical durable lease release. A session-only announcement
+gets only `SessionDisposed`. Setup/commit failure before announcements emits
+neither. Disposal callbacks are awaited, and one failure cannot skip the next;
+their errors/panics remain sticky for preparation, parent and host shutdown.
+Dropping a disposal waiter or the final preparation handle cannot abandon accepted
+callbacks. Keep Tokio running and let callbacks finish cooperatively. These are
+process-local host notifications, not a persisted event log or replay protocol;
+the synchronous `register_session` API does not dispatch them.
 
 For persisted sessions, use
 `runtime.try_prepare_durable_session(session, admission, setup)?` with a checked

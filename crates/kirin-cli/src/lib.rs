@@ -1,5 +1,6 @@
 //! Host-bound invocation API. Configuration and request DTOs are untrusted until validated.
 mod durable;
+mod lifecycle;
 mod preparation;
 mod sessions;
 mod task;
@@ -12,6 +13,9 @@ use axum::{
     routing::{get, post},
 };
 use kirin_core::*;
+pub use lifecycle::{
+    SessionLifecycle, SessionLifecycleEvent, SessionLifecycleKind, SessionStartSource,
+};
 pub use preparation::{PreparedSessionAdapters, SessionPreparation, SessionSetup};
 use serde::{Deserialize, Serialize};
 pub use sessions::SessionRegistration;
@@ -239,6 +243,15 @@ impl Runtime {
                     .cloned()
                     .ok_or_else(|| Error::Invalid("session adapters not registered".into()))?,
             };
+            // Published entries may still be announcing creation. User work
+            // starts only after every accepted callback has finished.
+            if active
+                .preparations
+                .get(&key)
+                .is_some_and(preparation::Slot::is_setting_up)
+            {
+                return Err(Error::Conflict);
+            }
             active.runs.insert(key.clone(), cancel.clone());
             adapters
         };
