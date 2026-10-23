@@ -885,14 +885,44 @@ is stored separately in version-2 package metadata and included in its SHA-256
 approval digest. Version-1 offline bundles remain readable without changing their
 digests. Identical files at different commits require fresh approval and create a
 new installed version. `inspect` reports the source revision; the exact package
-metadata is retained in the immutable store object. Fetch a new commit from the
-same repository/path to update through the ordinary revision CAS workflow.
+metadata is retained in the immutable store object.
+
+Check installed GitHub packages against their recorded repository's default branch:
+
+```sh
+kirin skills check-updates --store ./managed-skills > updates.json
+kirin skills check-updates --store ./managed-skills --name research
+jq -c '.updates[] | select(.name == "research" and .status == "update_available") | .bundle' \
+  updates.json > research-update.json
+kirin skills inspect --bundle research-update.json
+kirin skills scan --bundle research-update.json
+kirin skills install --store ./managed-skills --bundle research-update.json \
+  --approve-digest <digest-from-inspect> --expected-revision <store_revision-from-updates>
+```
+
+A check returns `up_to_date`, `update_available` or `unavailable` per selected
+package and captures one `store_revision`. It never installs or executes content.
+An available update includes the complete candidate bundle for ordinary review,
+scan, digest approval and installation. Concurrent writes can invalidate the
+captured revision; list and review again after a conflict. The store lock is
+released before network work.
+
+Each repository's default-branch commit is resolved once per check. An exact
+recorded commit skips file downloads; otherwise all files are fetched from that
+immutable commit and compared by path and bytes. Equal content at another commit
+is `up_to_date`, even though its approval digest differs. Only canonical recorded
+GitHub origins are queried. Unsupported origins, malformed probes and acquisition
+failures yield `unavailable` without trying other providers. Corrupt installed
+state, cancellation, the total 120-second deadline or report-limit exhaustion
+reject the entire check without a partial report. Reports are limited to 64 rows
+and 8 MB of raw candidate bytes; request and acquisition bounds also apply.
+`--name` filters a package; an unknown valid name yields an empty report.
 
 Git object checks bind downloaded bytes to API metadata. They do not authenticate
 a publisher or make a malware verdict, and no source name automatically grants
-trust. Signed provenance, remote catalog search, branch
-resolution, automatic update checks, other registries and automatic retries remain
-open. Acquired packages require the same host review as local packages.
+trust. Signed provenance, remote catalog search, scheduled update installation,
+other registries and automatic retries remain open. Acquired packages require the
+same host review as local packages.
 
 ### Activation and refresh
 

@@ -39,6 +39,59 @@ fn write(path: &Path, version: u8) -> SkillPackage {
 }
 
 #[test]
+fn executable_update_checks_are_read_only_and_do_not_create_stores() {
+    let root = tempfile::tempdir().unwrap();
+    let store_path = root.path().join("managed");
+    let s = store_path.to_str().unwrap();
+    let missing = invoke(&["skills", "check-updates", "--store", s]);
+    assert!(!missing.status.success());
+    assert!(!store_path.exists());
+    let store = kirin_skill_store::SkillStore::try_new(&store_path).unwrap();
+    let package = document(0);
+    store
+        .install(
+            &kirin_skill_store::ReviewedPackage::try_new(package.clone(), &package.digest())
+                .unwrap(),
+            0,
+        )
+        .unwrap();
+    let before = fs::read(store_path.join("manifest.json")).unwrap();
+    for (name, count) in [(None, 1), (Some("research"), 1), (Some("unknown"), 0)] {
+        let mut args = vec!["skills", "check-updates", "--store", s];
+        if let Some(name) = name {
+            args.extend(["--name", name]);
+        }
+        let output = invoke(&args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["store_revision"], 1);
+        assert_eq!(report["updates"].as_array().unwrap().len(), count);
+        if count == 1 {
+            assert_eq!(report["updates"][0]["status"], "unavailable");
+            assert!(report["updates"][0].get("bundle").is_none());
+        }
+    }
+    assert!(
+        !invoke(&[
+            "skills",
+            "check-updates",
+            "--store",
+            s,
+            "--name",
+            "../research"
+        ])
+        .status
+        .success()
+    );
+    assert_eq!(fs::read(store_path.join("manifest.json")).unwrap(), before);
+    assert_eq!(fs::read_dir(store_path.join("objects")).unwrap().count(), 1);
+}
+
+#[test]
 fn executable_scan_and_admission_never_trust_self_declared_publishers() {
     let root = tempfile::tempdir().unwrap();
     let bundle = root.path().join("package.json");

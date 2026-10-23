@@ -43,7 +43,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests; explicit user commands through CLI, HTTP and MCP with rejection atomicity and independent 48-history filesystem-backed PBT | Shared cross-implementation conformance; interactive terminal integration; scoped provider ownership has validation and deterministic interleaving coverage |
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT; ranked default discovery in library/CLI, independent 96-history six-source PBT and real executable precedence/isolation tests; automatic cwd-aware local filesystem provider with bounded project LRU, registration-owned observation, independent 96-history remount PBT and controlled cancellation/concurrency tests | Shared upstream watcher fixtures and non-macOS execution; richer provider diagnostics; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
-| Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition with blob checks, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission and independent persisted history PBT | Additional remote registries/catalogs, publisher authentication, automatic update checks/retries, version garbage collection and shared upstream installation conformance |
+| Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition with blob checks, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries/catalogs, publisher authentication, scheduled update installation/retries, version garbage collection and shared upstream installation conformance |
 | Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; twenty-five shared stream fixtures against the pinned translator/replay/assembler plus real HTTP adapter; explicit max-token partial output without tool dispatch; reasoning-only completion with empty answer text; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Broader Chat/Messages streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export, independent stateful property tests and concurrent readers/writers | Session listing/filtering/ranked search, live-preferred query projections, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
@@ -1029,9 +1029,44 @@ A temporary negative control disabled the scan admission gate. The model shrank
 the failure to one correctly approved dangerous install without force; the seed is
 retained and replayed with the gate restored.
 
-Other remote providers/catalogs, source authentication,
-automatic update checks/retries, audit timelines, garbage collection and shared
-upstream lifecycle execution remain open. This is not complete Hermes distribution
+Explicit read-only GitHub update checks capture verified installed packages and
+one store revision, release the lock, and query only canonical recorded origins.
+A cached default-branch probe pins all candidate tree/blob reads. Exact revisions
+skip acquisition; otherwise exact file paths/bytes determine update availability,
+including equal content at another commit. Candidate name/source mismatches and
+per-origin errors cannot reassign provenance. Available bundles still require the
+normal scan, exact approval and revision CAS. Reports bound rows/candidate bytes;
+cancellation/deadline/invalid installed state return no partial report.
+
+Twelve shared decision fixtures execute four hash-pinned Hermes installer
+functions in `scripts/check_skill_updates_reference.py` and Kirin's real local HTTP
+and filesystem adapters. They cover exact revision, changed/unchanged bytes,
+unrecorded installs, acquisition failures and unsupported providers. The oracle
+compares decisions and acquisition work, not the different digest formats.
+Kirin deliberately also probes unrecorded installs to pin their candidate; failed
+probes become unavailable rather than falling back to an unpinned fetch. Corrupt
+managed stores fail before any network request, rather than returning Hermes's
+per-row orphaned/invalid-install states. This is scoped update-decision evidence,
+not full upstream lifecycle execution.
+
+An independent 64-case model generates 1–20 install, stale/source-changing install,
+remove, remote mutation/failure, filtered update-check and reopen operations. Each
+step reopens the real filesystem store, compares revision/origin/commit/exact bytes,
+and requires rejected/no-op/read-only steps to preserve manifest bytes and object
+count. A temporary negative control compared names instead of file bytes and
+incorrectly classified changed content as current; the model shrank this to a
+valid version-1 install followed by one check against remote version 0. The seed
+is retained and replayed after restoring byte comparison. Local HTTP fixtures
+exercise cancellation/deadline, mutable heads, shared repository probes,
+per-candidate failure isolation and name mismatches. A controlled probe interleaving
+checks that the filesystem lock is free, permits another install, retains the
+original observation revision, and rejects subsequent installation with that stale
+CAS. Constructor regressions cover exact aggregate byte/count bounds and duplicate
+names; CLI process tests cover filters, missing stores and read-only behavior.
+
+Other remote providers/catalogs, broader source authentication,
+scheduled update checks/installation, automatic retries, audit timelines, garbage
+collection and broader shared upstream lifecycle execution remain open. This is not complete Hermes distribution
 parity.
 
 - [Agent loop](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/agent-loop/src/agent.ts): step/turn exception boundaries and cancellation reasons.

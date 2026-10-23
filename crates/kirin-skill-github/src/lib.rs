@@ -1,4 +1,5 @@
 //! Bounded GitHub acquisition. No installation, code execution or trust verdict.
+mod updates;
 use kirin_core::{Error, Result};
 use kirin_skill_store::{PackageSource, SkillPackage};
 use reqwest::{Client, Url, header};
@@ -9,6 +10,7 @@ use std::{
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
+pub use updates::{SkillUpdate, UpdateReport, UpdateStatus};
 
 /// Exact public/private repository directory at an immutable commit, not a branch.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,34 +36,12 @@ impl GitHubSkill {
         let repository = repository.into();
         let path = path.into();
         let commit = commit.into();
-        let parts: Vec<_> = repository.split('/').collect();
-        if parts.len() != 2
-            || parts.iter().any(|part| {
-                part.is_empty()
-                    || part.len() > 100
-                    || matches!(*part, "." | "..")
-                    || part.ends_with('.')
-                    || !part
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-            })
-            || parts[0].len() > 39
-            || parts[0].starts_with('-')
-            || parts[0].ends_with('-')
-            || !parts[0]
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            || !sha(&commit)
-        {
-            return Err(Error::Invalid(
-                "GitHub repository or immutable commit".into(),
-            ));
-        }
-        if !path.is_empty() {
-            SkillPackage::check_path(&path)?;
+        let repository = checked_location(repository, &path)?;
+        if !sha(&commit) {
+            return Err(Error::Invalid("GitHub immutable commit".into()));
         }
         Ok(Self {
-            repository: repository.to_ascii_lowercase(),
+            repository,
             path,
             commit,
         })
@@ -85,6 +65,34 @@ impl GitHubSkill {
             },
         )
     }
+}
+fn checked_location(repository: String, path: &str) -> Result<String> {
+    let parts: Vec<_> = repository.split('/').collect();
+    if parts.len() != 2
+        || parts.iter().any(|part| {
+            part.is_empty()
+                || part.len() > 100
+                || matches!(*part, "." | "..")
+                || part.ends_with('.')
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        })
+        || parts[0].len() > 39
+        || parts[0].starts_with('-')
+        || parts[0].ends_with('-')
+        || !parts[0]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(Error::Invalid(
+            "GitHub repository or immutable commit".into(),
+        ));
+    }
+    if !path.is_empty() {
+        SkillPackage::check_path(path)?;
+    }
+    Ok(repository.to_ascii_lowercase())
 }
 impl TryFrom<AddressData> for GitHubSkill {
     type Error = Error;
@@ -172,7 +180,7 @@ impl GitHubSource {
                 .get(
                     &address.repository,
                     &["git", "trees", &address.commit],
-                    true,
+                    &[("recursive", "1")],
                     "application/vnd.github+json",
                     8_000_000,
                 )
@@ -230,7 +238,7 @@ impl GitHubSource {
                 .get(
                     &address.repository,
                     &["git", "blobs", &hash],
-                    false,
+                    &[],
                     "application/vnd.github.raw+json",
                     size as usize,
                 )
@@ -249,7 +257,7 @@ impl GitHubSource {
         &self,
         repository: &str,
         route: &[&str],
-        recursive: bool,
+        query: &[(&str, &str)],
         accept: &str,
         limit: usize,
     ) -> Result<Vec<u8>> {
@@ -259,8 +267,8 @@ impl GitHubSource {
             .extend(["repos"])
             .extend(repository.split('/'))
             .extend(route);
-        if recursive {
-            url.query_pairs_mut().append_pair("recursive", "1");
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query.iter().copied());
         }
         let mut response = self
             .client

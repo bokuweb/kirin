@@ -62,6 +62,13 @@ pub(super) enum SkillsCommand {
         #[arg(long)]
         store: PathBuf,
     },
+    /// Check recorded GitHub origins without installing or executing updates.
+    CheckUpdates {
+        #[arg(long)]
+        store: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// Unpublish a managed package; retain immutable versions on disk.
     Remove {
         #[arg(long)]
@@ -76,7 +83,10 @@ impl SkillsCommand {
     pub(super) async fn execute(self) -> Result<()> {
         // Pretty-printed byte arrays can exceed the bounded bundle reader even
         // when the raw package is valid. Keep the distributable encoding compact.
-        let compact = matches!(&self, Self::Pack { .. } | Self::Fetch { .. });
+        let compact = matches!(
+            &self,
+            Self::Pack { .. } | Self::Fetch { .. } | Self::CheckUpdates { .. }
+        );
         let value = match self {
             Self::Fetch {
                 repository,
@@ -84,14 +94,7 @@ impl SkillsCommand {
                 commit,
             } => {
                 let address = GitHubSkill::try_new(repository, path, commit)?;
-                let token = match std::env::var("KIRIN_GITHUB_TOKEN") {
-                    Ok(token) => Some(token),
-                    Err(std::env::VarError::NotPresent) => None,
-                    Err(_) => {
-                        return Err(kirin_core::Error::Invalid("GitHub token encoding".into()));
-                    }
-                };
-                let source = GitHubSource::try_new(token.as_deref())?;
+                let source = github_source()?;
                 let package = tokio::select! {
                     biased;
                     signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
@@ -140,6 +143,16 @@ impl SkillsCommand {
                 json!({"revision":revision})
             }
             Self::List { store } => serde_json::to_value(SkillStore::try_open(store)?.snapshot()?)?,
+            Self::CheckUpdates { store, name } => {
+                let store = SkillStore::try_open(store)?;
+                let source = github_source()?;
+                let report = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.check_updates(&store, name.as_deref(), CancellationToken::new()) => result?,
+                };
+                serde_json::to_value(report)?
+            }
             Self::Remove {
                 store,
                 name,
@@ -160,4 +173,13 @@ impl SkillsCommand {
         stdout.flush().await?;
         Ok(())
     }
+}
+
+fn github_source() -> Result<GitHubSource> {
+    let token = match std::env::var("KIRIN_GITHUB_TOKEN") {
+        Ok(token) => Some(token),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => return Err(kirin_core::Error::Invalid("GitHub token encoding".into())),
+    };
+    GitHubSource::try_new(token.as_deref())
 }

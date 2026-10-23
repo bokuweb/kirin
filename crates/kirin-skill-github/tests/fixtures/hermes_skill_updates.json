@@ -1,0 +1,134 @@
+[
+  {
+    "id": "case-1",
+    "current": 0,
+    "latest": 0,
+    "recorded_revision": true,
+    "provider": "github",
+    "fetch_failure": false,
+    "status": "up_to_date",
+    "probes": 1,
+    "fetches": 0
+  },
+  {
+    "id": "case-2",
+    "current": 0,
+    "latest": 2,
+    "recorded_revision": true,
+    "provider": "github",
+    "fetch_failure": false,
+    "status": "up_to_date",
+    "probes": 1,
+    "fetches": 1
+  },
+  {
+    "id": "case-3",
+    "current": 0,
+    "latest": 1,
+    "recorded_revision": true,
+    "provider": "github",
+    "fetch_failure": false,
+    "status": "update_available",
+    "probes": 1,
+    "fetches": 1
+  },
+  {
+    "id": "case-4",
+    "current": 1,
+    "latest": 0,
+    "recorded_revision": true,
+    "provider": "github",
+    "fetch_failure": false,
+    "status": "update_available",
+    "probes": 1,
+    "fetches": 1
+  },
+  {
+    "id": "case-5",
+    "current": 2,
+    "latest": 0,
+    "recorded_revision": true,
+    "provider": "github",
+    "fetch_failure": false,
+    "status": "up_to_date",
+    "probes": 1,
+    "fetches": 1
+  },
+  {
+    "id": "case-6",
+    "current": 0,
+    "latest": 0,
+    "recorded_revision": false,
+    "provider": "github",
+    "fetch_failure": false,
+    "status": "up_to_date",
+    "probes": 0,
+    "fetches": 1
+  },
+  {
+    "id": "case-7",
+    "current": 0,
+    "latest": 1,
+    "recorded_revision": false,
+    "provider": "github",
+    "fetch_failure": false,
+    "status": "update_available",
+    "probes": 0,
+    "fetches": 1
+  },
+  {
+    "id": "case-8",
+    "current": 0,
+    "latest": 2,
+    "recorded_revision": false,
+    "provider": "github",
+    "fetch_failure": false,
+    "status": "up_to_date",
+    "probes": 0,
+    "fetches": 1
+  },
+  {
+    "id": "case-9",
+    "current": 1,
+    "latest": 1,
+    "recorded_revision": true,
+    "provider": "github",
+    "fetch_failure": true,
+    "status": "up_to_date",
+    "probes": 1,
+    "fetches": 0
+  },
+  {
+    "id": "case-10",
+    "current": 0,
+    "latest": 1,
+    "recorded_revision": true,
+    "provider": "github",
+    "fetch_failure": true,
+    "status": "unavailable",
+    "probes": 1,
+    "fetches": 1
+  },
+  {
+    "id": "case-11",
+    "current": 0,
+    "latest": 1,
+    "recorded_revision": false,
+    "provider": "github",
+    "fetch_failure": true,
+    "status": "unavailable",
+    "probes": 0,
+    "fetches": 1
+  },
+  {
+    "id": "case-12",
+    "current": 0,
+    "latest": 1,
+    "recorded_revision": true,
+    "provider": "local",
+    "fetch_failure": false,
+    "status": "unavailable",
+    "probes": 0,
+    "fetches": 0
+  }
+]

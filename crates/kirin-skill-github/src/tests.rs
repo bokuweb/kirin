@@ -55,6 +55,10 @@ struct Data {
     delay: bool,
     streamed: bool,
     quota_exhausted: bool,
+    head: Option<Value>,
+    head_status: Option<u16>,
+    advance_head: bool,
+    head_gate: Option<Arc<tokio::sync::Notify>>,
 }
 struct Fixture {
     source: GitHubSource,
@@ -107,6 +111,11 @@ impl Fixture {
     }
 }
 async fn handler(State(data): State<Arc<Mutex<Data>>>, request: Request<Body>) -> Response<Body> {
+    let gate = if request.uri().path() == "/repos/owner/repo/commits" {
+        data.lock().unwrap().head_gate.clone()
+    } else {
+        None
+    };
     let (status, bytes, delayed, streamed) = {
         let mut data = data.lock().unwrap();
         let path = request.uri().path();
@@ -131,6 +140,20 @@ async fn handler(State(data): State<Arc<Mutex<Data>>>, request: Request<Body>) -
             (
                 status,
                 b"secret error body".to_vec(),
+                data.delay,
+                data.streamed,
+            )
+        } else if path == "/repos/owner/repo/commits" {
+            let head = data
+                .head
+                .clone()
+                .unwrap_or_else(|| json!([{"sha":address(0).commit()}]));
+            if data.advance_head {
+                data.head = Some(json!([{"sha":address(2).commit()}]));
+            }
+            (
+                data.head_status.unwrap_or(200),
+                serde_json::to_vec(&head).unwrap(),
                 data.delay,
                 data.streamed,
             )
@@ -166,6 +189,9 @@ async fn handler(State(data): State<Arc<Mutex<Data>>>, request: Request<Body>) -
             (404, vec![], false, false)
         }
     };
+    if let Some(gate) = gate {
+        gate.notified().await;
+    }
     if delayed {
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
@@ -187,6 +213,9 @@ async fn handler(State(data): State<Arc<Mutex<Data>>>, request: Request<Body>) -
         .body(body)
         .unwrap()
 }
+
+#[path = "updates_tests.rs"]
+mod updates;
 
 #[test]
 fn checked_addresses_and_tokens_reject_unpinned_or_ambiguous_inputs() {

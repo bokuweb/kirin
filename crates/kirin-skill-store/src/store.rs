@@ -245,6 +245,9 @@ impl SkillStore {
         Ok(())
     }
     fn verify_object(&self, entry: &InstalledPackage) -> Result<()> {
+        self.read_object(entry).map(|_| ())
+    }
+    fn read_object(&self, entry: &InstalledPackage) -> Result<SkillPackage> {
         let object = self.object(entry);
         checked_directory(&object)?;
         let package: SkillPackage =
@@ -266,13 +269,26 @@ impl SkillStore {
             return Err(Error::Integrity);
         }
         verify_tree(&object.join(&entry.name), "", &package)?;
-        Ok(())
+        Ok(package)
     }
     pub fn snapshot(&self) -> Result<StoreSnapshot> {
         let _guard = self.lock()?;
         let snapshot = self.read_manifest()?;
         self.verify(&snapshot)?;
         Ok(snapshot)
+    }
+    /// Capture complete, verified packages at one manifest revision. No lock is
+    /// retained by the caller, including while checking remote updates.
+    pub fn packages(&self) -> Result<(u64, Vec<SkillPackage>)> {
+        let _guard = self.lock()?;
+        let snapshot = self.read_manifest()?;
+        checked_directory(&self.root.join("objects"))?;
+        let packages = snapshot
+            .packages
+            .values()
+            .map(|entry| self.read_object(entry))
+            .collect::<Result<Vec<_>>>()?;
+        Ok((snapshot.revision, packages))
     }
     pub fn install(&self, reviewed: &ReviewedPackage, expected_revision: u64) -> Result<u64> {
         let _guard = self.lock()?;
