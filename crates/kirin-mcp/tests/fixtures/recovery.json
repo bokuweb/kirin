@@ -1,0 +1,7 @@
+[
+  {"name":"accepted_call_recovers", "enabled":true, "rejected_generations":[], "outcome":"recovered", "expected_initializations":2},
+  {"name":"failed_catalog_preserves_snapshot", "enabled":true, "rejected_generations":[2], "outcome":"recovered", "expected_initializations":3},
+  {"name":"retry_exhaustion_withdraws_snapshot", "enabled":true, "rejected_generations":[2,3], "outcome":"withdrawn", "expected_initializations":3},
+  {"name":"disabled_recovery_retains_failed_snapshot", "enabled":false, "rejected_generations":[], "outcome":"retained", "expected_initializations":1},
+  {"name":"dispose_during_catalog_discovery", "enabled":true, "rejected_generations":[], "outcome":"disposed", "expected_initializations":2}
+]

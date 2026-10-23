@@ -38,3 +38,7 @@ harness = false
 [[test]]
 name = "shared_resource_pages"
 harness = false
+
+[[test]]
+name = "shared_recovery"
+harness = false

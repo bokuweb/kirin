@@ -1,0 +1,205 @@
+/**
+ * Run the hash-pinned DeepSeek connection supervisor and syncTools, with actual
+ * SDK 2.2.0 stdio transports, against the same raw wire fixture as Kirin.
+ *
+ * node --experimental-vm-modules scripts/check_mcp_recovery_reference.mjs \
+ *   UPSTREAM_ROOT TYPESCRIPT_COMPILER SDK_PROJECT RUST_SHARED_RECOVERY_BINARY
+ *
+ * Source commit: 687f282e8625c6b8d11ff58211a90524be2e4317. Download the five
+ * paths/hashes below into UPSTREAM_ROOT. This exercises startConnection, not
+ * Cordis/plugin/config admission or the credential-scrubbing transport factory.
+ * The transport factory seam constructs real SDK transports without modifying
+ * any SDK methods. The registry/logger are observation fixtures. Unused schema
+ * rendering and attachment admission fail closed. No simulated supervisor.
+ */
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import vm from 'node:vm';
+
+assert.equal(process.argv.length, 6, 'Pass upstream root, TypeScript compiler, SDK project and fixture binary');
+const [root, compiler, sdkRoot, fixture] = process.argv.slice(2).map(path => resolve(path));
+const { default: ts } = await import(pathToFileURL(compiler));
+assert.equal(ts.version, '6.0.3', 'use the pinned upstream compiler family');
+const requireSdk = createRequire(pathToFileURL(join(sdkRoot, 'package.json')));
+const sdk = await import(pathToFileURL(requireSdk.resolve('@modelcontextprotocol/client')));
+const { StdioClientTransport } = await import(pathToFileURL(requireSdk.resolve('@modelcontextprotocol/client/stdio')));
+assert.equal(JSON.parse(await readFile(join(sdkRoot, 'node_modules/@modelcontextprotocol/client/package.json'), 'utf8')).version, '2.2.0');
+const hashes = {
+  'packages/mcp/mcp-client/src/connection.ts': '06dc1b3a1297b8b23f6ac5c44f3ba6740716c76db71c28cfb8f14d6c0340030e',
+  'packages/mcp/mcp-client/src/tools.ts': '59203150bda479a990afcdaf60483a35a836887926892e1074e02d0294c01af9',
+  'packages/util/timeout/src/index.ts': 'cadc1aea5b85854f59ca68cee8b7d08c4ebdd378d1c8e081e0031423c262e6b1',
+  'packages/util/values/src/index.ts': 'b550a5db58f714197e49c3a5bfb4c241f33b859c95f772957a50d89c3b917fd8',
+  'packages/util/values/src/partial-json.ts': 'd06228f26e0c670dc18615082b5be283f72a1562220c977c3c5d54edc0b5971e',
+};
+const unavailable = () => { throw new Error('reference left the text-only supervisor boundary'); };
+const externals = {
+  '@modelcontextprotocol/client': sdk,
+  '@deepseek-ai/dsh-attachment': { isImageAdmissionError: unavailable },
+  '@deepseek-ai/dsh-tools': { assertSupportedJsonSchema: unavailable },
+  'transport-fixture': { createTransport(config) {
+    assert.equal(config.transport, 'stdio');
+    return new StdioClientTransport({ command: config.command, args: config.args, env: config.env });
+  } },
+};
+const aliases = {
+  '@deepseek-ai/dsh-timeout': 'packages/util/timeout/src/index.ts',
+  '@deepseek-ai/dsh-util-values': 'packages/util/values/src/index.ts',
+};
+const modules = new Map();
+for (const [file, hash] of Object.entries(hashes)) {
+  const source = await readFile(join(root, file), 'utf8');
+  assert.equal(createHash('sha256').update(source).digest('hex'), hash, `source hash: ${file}`);
+  modules.set(file, new vm.SourceTextModule(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText, { identifier: file }));
+}
+function dependency(specifier, parent) {
+  if (specifier === './transport.ts' && parent.endsWith('/connection.ts')) return 'transport-fixture';
+  if (specifier.startsWith('.')) return join(dirname(parent), specifier);
+  return aliases[specifier] ?? specifier;
+}
+for (const module of [...modules.values()]) {
+  for (const specifier of module.dependencySpecifiers) {
+    const key = dependency(specifier, module.identifier);
+    if (modules.has(key)) continue;
+    const exports = key === 'node:crypto' || key === 'node:util' ? await import(key) : externals[key];
+    assert.ok(exports, `unexpected reference dependency: ${key}`);
+    modules.set(key, new vm.SyntheticModule(Object.keys(exports), function () {
+      for (const [name, value] of Object.entries(exports)) this.setExport(name, value);
+    }, { identifier: key }));
+  }
+}
+const reference = modules.get('packages/mcp/mcp-client/src/connection.ts');
+await reference.link((specifier, parent) => modules.get(dependency(specifier, parent.identifier)));
+await reference.evaluate();
+const { startConnection, resolveReconnectPolicy } = reference.namespace;
+const scenarios = JSON.parse(await readFile(new URL('../crates/kirin-mcp/tests/fixtures/recovery.json', import.meta.url), 'utf8'));
+async function events(directory) {
+  try { return (await readFile(join(directory, 'wire.jsonl'), 'utf8')).split('\n').slice(0, -1).map(line => JSON.parse(line)); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+}
+async function waitFor(predicate) {
+  const deadline = Date.now() + 8000;
+  while (!await predicate()) {
+    assert.ok(Date.now() < deadline, 'recovery observation exceeded outer bound');
+    await delay(5);
+  }
+}
+async function address() {
+  const socket = createServer();
+  await new Promise(done => socket.listen(0, '127.0.0.1', done));
+  const address = `127.0.0.1:${socket.address().port}`;
+  await new Promise((done, reject) => socket.close(error => error ? reject(error) : done()));
+  return address;
+}
+async function released(address) {
+  const socket = createServer();
+  try {
+    const [host, port] = address.split(':');
+    await new Promise((done, reject) => {
+      socket.once('error', reject);
+      socket.listen(Number(port), host, done);
+    });
+  } finally {
+    if (socket.listening) await new Promise(done => socket.close(done));
+  }
+}
+function snapshot(registered, handle, generation) {
+  assert.deepEqual([...registered.values()].map(tool => [tool.name, tool.description]).sort(), [
+    ['mcp__server__read', `generation-${generation}`], ['mcp__server__write', `generation-${generation}`],
+  ]);
+  assert.equal(handle.instructions(), `### MCP server: server\n\nguidance-${generation}`);
+}
+for (const scenario of scenarios) {
+  const directory = await mkdtemp(join(tmpdir(), 'kirin-reference-recovery-'));
+  const socket = await address();
+  const registered = new Map();
+  const logs = [];
+  let handle;
+  try {
+    handle = startConnection({
+      tools: { register(tool) {
+        assert.ok(!registered.has(tool.name), 'duplicate registration');
+        registered.set(tool.name, tool);
+        return () => { assert.equal(registered.get(tool.name), tool); registered.delete(tool.name); };
+      } },
+      logger: Object.fromEntries(['info', 'warn', 'error'].map(level => [level, message => logs.push({ level, message })])),
+    }, {
+      serverName: 'server', transport: 'stdio', command: fixture,
+      args: ['--wire-server', scenario.name, directory, socket], env: {},
+      failOnStartupError: true, toolCallTimeoutMs: 3000,
+    }, resolveReconnectPolicy({ enabled: scenario.enabled, initialDelayMs: 10, maxDelayMs: 30000, maxAttempts: 2 }, 'test'));
+    assert.deepEqual(await handle.ready, {});
+    snapshot(registered, handle, 1);
+    const execution = () => ({ signal: new AbortController().signal });
+    await assert.rejects(registered.get('mcp__server__write').execute({}, execution()), 'accepted call without a reply must fail');
+    if (scenario.enabled) {
+      for (let generation = 2; generation <= scenario.expected_initializations; generation++) {
+        await waitFor(async () => (await events(directory)).some(event => event.event === 'catalog-held' && event.generation === generation));
+        snapshot(registered, handle, 1);
+        if (scenario.outcome === 'disposed') break;
+        await writeFile(join(directory, `release-${generation}`), '');
+      }
+    }
+    switch (scenario.outcome) {
+      case 'recovered': {
+        const generation = scenario.expected_initializations;
+        await waitFor(() => handle.instructions().includes(`guidance-${generation}`));
+        snapshot(registered, handle, generation);
+        assert.deepEqual(await registered.get('mcp__server__read').execute({}, execution()), {
+          content: [], structuredContent: { generation },
+        });
+        break;
+      }
+      case 'withdrawn':
+        await waitFor(() => registered.size === 0);
+        await delay(100);
+        assert.equal(registered.size, 0);
+        assert.equal(handle.instructions(), '');
+        assert.ok(logs.some(log => log.level === 'error' && log.message.includes('giving up after 2')));
+        break;
+      case 'retained':
+        await delay(100);
+        snapshot(registered, handle, 1);
+        await assert.rejects(registered.get('mcp__server__read').execute({}, execution()));
+        break;
+      case 'disposed': break;
+      default: throw new Error(`unknown outcome: ${scenario.outcome}`);
+    }
+    await handle.dispose();
+    assert.equal(registered.size, 0);
+    assert.equal(handle.instructions(), '');
+    const before = await events(directory);
+    await delay(100);
+    assert.deepEqual(await events(directory), before, 'closed supervisor must remain quiescent');
+    await released(socket);
+    assert.ok(!before.some(event => event.event === 'overlap'));
+    const requests = before.filter(event => event.request).map(event => event.request);
+    assert.equal(requests.filter(r => r.method === 'server/discover').length, scenario.expected_initializations, 'each automatic SDK negotiation probes the legacy server');
+    assert.equal(requests.filter(r => r.method === 'initialize').length, scenario.expected_initializations);
+    assert.equal(requests.filter(r => r.method === 'tools/list').length, scenario.expected_initializations);
+    assert.deepEqual(requests.filter(r => r.method === 'tools/call').map(r => r.params.name),
+      scenario.outcome === 'recovered' ? ['write', 'read'] : ['write']);
+    for (let generation = 1; generation <= scenario.expected_initializations; generation++) {
+      const generationRequests = before.filter(event => event.generation === generation && event.request?.id !== undefined).map(event => event.request);
+      const hasCall = generation === 1 || (scenario.outcome === 'recovered' && generation === scenario.expected_initializations);
+      assert.deepEqual(generationRequests.map(request => request.method), hasCall
+        ? ['initialize', 'tools/list', 'tools/call'] : ['initialize', 'tools/list']);
+      assert.equal(new Set(generationRequests.map(request => JSON.stringify(request.id))).size, generationRequests.length);
+    }
+    const expectedTrace = [[1, 'write', {}]];
+    if (scenario.outcome === 'recovered') expectedTrace.push([scenario.expected_initializations, 'read', {}]);
+    assert.deepEqual(before.filter(event => event.request?.method === 'tools/call').map(event => [event.generation, event.request.params.name, event.request.params.arguments]), expectedTrace);
+
+  } finally {
+    if (handle) await handle.dispose();
+    await rm(directory, { recursive: true, force: true });
+  }
+  console.log(`Pinned DeepSeek supervisor/SDK recovery: ${scenario.name} passed`);
+}
+console.log(`Pinned DeepSeek supervisor/SDK recovery: ${scenarios.length} shared histories passed`);

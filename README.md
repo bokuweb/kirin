@@ -1717,6 +1717,33 @@ fixtures exercise legacy negotiation and the SDK directly. Cycle/size limits,
 whole-operation deadlines and transport recovery have separate Kirin tests;
 these pagination fixtures do not establish upstream equivalence for those policies.
 
+Five shared stdio recovery histories also run the actual pinned DeepSeek
+`startConnection` supervisor and `syncTools` with SDK 2.2.0. They check an accepted
+mutation losing its reply, failed replacement discovery followed by recovery,
+retry exhaustion, disabled recovery and disposal during replacement discovery.
+File barriers hold each replacement catalog so both implementations check that
+the old complete tools/guidance remain published until a successful replacement.
+They compare per-generation request order, unique request IDs, exact tool names
+and arguments, subsequent generation values, withdrawal/retention and quiescence
+after disposal. One socket held for each child's lifetime detects overlapping
+children, including the SDK's automatic legacy negotiation probes.
+
+```sh
+cargo test --locked -p kirin-mcp --test shared_recovery
+node --experimental-vm-modules scripts/check_mcp_recovery_reference.mjs /path/to/upstream /path/to/typescript/lib/typescript.js /path/to/sdk-project /path/to/shared_recovery-binary
+```
+
+Use the executable printed by Cargo, TypeScript 6.0.3 and the SDK installation
+above. Download the five source paths listed in the script from the pinned
+DeepSeek commit into `/path/to/upstream`, preserving directories; the script
+checks every source hash before execution. Its registry/logger and transport
+factory are fixture boundaries; the factory creates real SDK stdio transports
+without replacing any SDK methods. Cordis/plugin/config admission, credential
+scrubbing and attachments are outside these cases. SDK-owned `_meta`, public
+name spelling, guidance attribution and canonical result wrapping retain their
+existing adapter differences. Successful modern negotiation and HTTP recovery
+still need shared comparison.
+
 MCP configuration PBT generates 96 histories per update mode (full and
 differential), each with 1–31 replacements, failed preparations, cancellations,
 invalid configurations, closure and observation

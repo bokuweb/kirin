@@ -1,0 +1,394 @@
+//! Raw stdio recovery histories shared with the actual upstream supervisor/SDK.
+//! File barriers hold replacement discovery so publication is observed explicitly.
+use kirin_core::{ToolCall, ToolPolicy, Toolbox, Verification, VerificationData};
+use kirin_mcp::{Connection, McpTools, ReconnectPolicy};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    net::TcpListener,
+    path::Path,
+    time::Duration,
+};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Deserialize)]
+struct Scenario {
+    name: String,
+    enabled: bool,
+    rejected_generations: Vec<usize>,
+    outcome: String,
+    expected_initializations: usize,
+}
+fn scenarios() -> Vec<Scenario> {
+    serde_json::from_str(include_str!("fixtures/recovery.json")).unwrap()
+}
+fn events(directory: &Path) -> Vec<Value> {
+    std::fs::read_to_string(directory.join("wire.jsonl"))
+        .unwrap_or_default()
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+fn record(directory: &Path, value: Value) {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(directory.join("wire.jsonl"))
+        .unwrap();
+    writeln!(file, "{value}").unwrap();
+}
+fn serve(scenario: &Scenario, directory: &Path, address: &str) {
+    // This socket is held for the complete process lifetime, including SDK
+    // negotiation probes. A replacement cannot hide an overlapping old child.
+    let _lease = TcpListener::bind(address).unwrap_or_else(|error| {
+        record(directory, json!({"event":"overlap"}));
+        panic!("overlapping fixture children: {error}");
+    });
+    record(directory, json!({"event":"spawn"}));
+    let mut generation = 0;
+    let mut output = std::io::stdout().lock();
+    for line in std::io::stdin().lines() {
+        let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        if message["method"] == "initialize" {
+            generation = events(directory)
+                .iter()
+                .filter(|event| event["request"]["method"] == "initialize")
+                .count()
+                + 1;
+        }
+        record(
+            directory,
+            json!({"generation":generation,"request":message}),
+        );
+        let Some(id) = message.get("id") else {
+            continue;
+        };
+        let result = match message["method"].as_str().unwrap() {
+            "server/discover" => {
+                writeln!(
+                    output,
+                    "{}",
+                    json!({"jsonrpc":"2.0","id":id,"error":{
+                        "code":-32601,"message":"legacy fixture"
+                    }})
+                )
+                .unwrap();
+                output.flush().unwrap();
+                continue;
+            }
+            "initialize" => json!({
+                "protocolVersion":message["params"]["protocolVersion"],
+                "serverInfo":{"name":"recovery-fixture","version":"1"},
+                "capabilities":{"tools":{}},
+                "instructions":format!("guidance-{generation}")
+            }),
+            "tools/list" => {
+                if generation > 1 {
+                    record(
+                        directory,
+                        json!({"event":"catalog-held","generation":generation}),
+                    );
+                    while !directory.join(format!("release-{generation}")).exists() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                if scenario.rejected_generations.contains(&generation) {
+                    writeln!(
+                        output,
+                        "{}",
+                        json!({"jsonrpc":"2.0","id":id,"error":{
+                            "code":-32603,"message":"catalog unavailable"
+                        }})
+                    )
+                    .unwrap();
+                    output.flush().unwrap();
+                    continue;
+                }
+                json!({"tools":(["read","write"].map(|name|json!({
+                    "name":name,"description":format!("generation-{generation}"),
+                    "inputSchema":{"type":"object"}
+                })))})
+            }
+            "tools/call" => match message["params"]["name"].as_str().unwrap() {
+                "write" => {
+                    // Accepted mutation with a lost response. Replay would be
+                    // visible as an additional tools/call in this journal.
+                    std::process::exit(23);
+                }
+                "read" => json!({"content":[],"structuredContent":{"generation":generation}}),
+                name => panic!("unexpected tool: {name}"),
+            },
+            method => panic!("unexpected request: {method}"),
+        };
+        writeln!(
+            output,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"result":result})
+        )
+        .unwrap();
+        output.flush().unwrap();
+    }
+}
+async fn wait_for(mut predicate: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !predicate() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("recovery observation exceeded outer bound");
+}
+async fn snapshot(hub: &McpTools, generation: usize) {
+    let catalog = hub.catalog().await.unwrap();
+    assert_eq!(
+        catalog.len(),
+        5,
+        "two remote tools and three resource bridge tools"
+    );
+    let actual: BTreeMap<_, _> = catalog
+        .iter()
+        .filter(|tool| tool.name.starts_with("server__"))
+        .map(|tool| (tool.name.as_str(), tool.description.as_str()))
+        .collect();
+    let description = format!("generation-{generation}");
+    assert_eq!(
+        actual,
+        BTreeMap::from([
+            ("server__read", description.as_str()),
+            ("server__write", description.as_str())
+        ])
+    );
+    assert_eq!(
+        hub.instructions().unwrap().trim(),
+        format!(
+            "MCP resource servers: [\"server\"]. Use list_mcp_resources, list_mcp_resource_templates or read_mcp_resource with an explicit server argument.\nMCP server server:\nguidance-{generation}"
+        )
+    );
+}
+async fn check(scenario: &Scenario) {
+    let directory = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    drop(listener);
+    let hub = McpTools::connect_with_policy(
+        vec![Connection::Stdio {
+            name: "server".into(),
+            command: std::env::current_exe().unwrap().to_str().unwrap().into(),
+            args: vec![
+                "--wire-server".into(),
+                scenario.name.clone(),
+                directory.path().to_str().unwrap().into(),
+                address.clone(),
+            ],
+            env: BTreeMap::new(),
+            tools: BTreeMap::from([
+                ("read".into(), ToolPolicy::ReadOnly { poll: false }),
+                (
+                    "write".into(),
+                    ToolPolicy::Mutation {
+                        approval: true,
+                        verification: Verification::try_new(VerificationData {
+                            tool: "server__read".into(),
+                            arguments: json!({}),
+                            expected: BTreeMap::from([("/generation".into(), json!(1))]),
+                        })
+                        .unwrap(),
+                    },
+                ),
+            ]),
+        }],
+        ReconnectPolicy::try_new(scenario.enabled, 10, 30_000, 2).unwrap(),
+    )
+    .await
+    .unwrap();
+    snapshot(&hub, 1).await;
+    let failed = hub
+        .execute(
+            &ToolCall::try_call("uncertain", "server__write", json!({})).unwrap(),
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(failed.is_err(), "accepted call without a reply must fail");
+    if scenario.enabled {
+        for generation in 2..=scenario.expected_initializations {
+            wait_for(|| {
+                events(directory.path()).iter().any(|event| {
+                    event["event"] == "catalog-held" && event["generation"] == generation
+                })
+            })
+            .await;
+            snapshot(&hub, 1).await;
+            if scenario.outcome == "disposed" {
+                break;
+            }
+            std::fs::write(directory.path().join(format!("release-{generation}")), b"").unwrap();
+        }
+    }
+    match scenario.outcome.as_str() {
+        "recovered" => {
+            let generation = scenario.expected_initializations;
+            wait_for(|| {
+                hub.instructions()
+                    .unwrap()
+                    .contains(&format!("guidance-{generation}"))
+            })
+            .await;
+            snapshot(&hub, generation).await;
+            let result = hub
+                .execute(
+                    &ToolCall::try_call("fresh", "server__read", json!({})).unwrap(),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.data(), json!({"generation":generation}));
+        }
+        "withdrawn" => {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                while !hub.catalog().await.unwrap().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(hub.catalog().await.unwrap().is_empty());
+            assert_eq!(hub.instructions().unwrap(), "");
+        }
+        "retained" => {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            snapshot(&hub, 1).await;
+            assert!(
+                hub.execute(
+                    &ToolCall::try_call("stale", "server__read", json!({})).unwrap(),
+                    CancellationToken::new()
+                )
+                .await
+                .is_err()
+            );
+        }
+        "disposed" => {}
+        outcome => panic!("unknown outcome: {outcome}"),
+    }
+    tokio::time::timeout(Duration::from_secs(8), hub.close())
+        .await
+        .unwrap();
+    let before = events(directory.path());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        events(directory.path()),
+        before,
+        "closed supervisor must remain quiescent"
+    );
+    let _released = TcpListener::bind(&address).expect("child still alive after close");
+    assert!(!before.iter().any(|event| event["event"] == "overlap"));
+    let requests: Vec<_> = before
+        .iter()
+        .filter_map(|event| event.get("request"))
+        .collect();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r["method"] == "initialize")
+            .count(),
+        scenario.expected_initializations
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r["method"] == "tools/list")
+            .count(),
+        scenario.expected_initializations
+    );
+    let calls: Vec<_> = requests
+        .iter()
+        .filter(|r| r["method"] == "tools/call")
+        .map(|r| r["params"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        calls,
+        if scenario.outcome == "recovered" {
+            vec!["write", "read"]
+        } else {
+            vec!["write"]
+        }
+    );
+    for generation in 1..=scenario.expected_initializations {
+        let generation_requests: Vec<_> = before
+            .iter()
+            .filter(|event| {
+                event["generation"] == generation && event["request"].get("id").is_some()
+            })
+            .map(|event| &event["request"])
+            .collect();
+        let methods: Vec<_> = generation_requests
+            .iter()
+            .map(|request| request["method"].as_str().unwrap())
+            .collect();
+        let has_call = generation == 1
+            || (scenario.outcome == "recovered" && generation == scenario.expected_initializations);
+        assert_eq!(
+            methods,
+            if has_call {
+                vec!["initialize", "tools/list", "tools/call"]
+            } else {
+                vec!["initialize", "tools/list"]
+            }
+        );
+        let ids: BTreeSet<_> = generation_requests
+            .iter()
+            .map(|request| request["id"].to_string())
+            .collect();
+        assert_eq!(
+            ids.len(),
+            generation_requests.len(),
+            "request IDs must be unique within a generation"
+        );
+    }
+    let call_trace: Vec<_> = before
+        .iter()
+        .filter(|event| event["request"]["method"] == "tools/call")
+        .map(|event| {
+            json!([
+                event["generation"],
+                event["request"]["params"]["name"],
+                event["request"]["params"]["arguments"]
+            ])
+        })
+        .collect();
+    let mut expected_trace = vec![json!([1, "write", {}])];
+    if scenario.outcome == "recovered" {
+        expected_trace.push(json!([scenario.expected_initializations, "read", {}]));
+    }
+    assert_eq!(call_trace, expected_trace);
+    println!("test shared_recovery::{} ... ok", scenario.name);
+}
+fn main() {
+    let args: Vec<_> = std::env::args().collect();
+    let scenarios = scenarios();
+    if args.get(1).is_some_and(|arg| arg == "--wire-server") {
+        let scenario = scenarios
+            .iter()
+            .find(|scenario| scenario.name == args[2])
+            .unwrap();
+        serve(scenario, Path::new(&args[3]), &args[4]);
+        return;
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            println!("running {} tests", scenarios.len());
+            for scenario in &scenarios {
+                check(scenario).await;
+            }
+            println!(
+                "test result: ok. {} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
+                scenarios.len()
+            );
+        });
+}
