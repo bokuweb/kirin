@@ -1,6 +1,25 @@
 use super::{Record, SkillLayer};
 use kirin_core::{Error, Result, valid_skill_name};
 
+/// Host-owned reporting for partial and failed provider discovery attempts.
+/// Called synchronously, in registration order within each attempt, without
+/// registry/view/topology locks. Concurrent observations may call concurrently.
+/// Implementations must return promptly and must not panic. Reentrant mutations
+/// are allowed, but observing recursively can recurse without bound.
+///
+/// Reports describe attempts, including retries and attempts later cancelled or
+/// superseded. Successful provider polls and cache hits emit nothing. This trusted host
+/// hook receives registration metadata for the observing view; it is not a
+/// subscriber API for untrusted tenants. Adapter error strings are never passed.
+pub trait SkillDiagnosticSink: Send + Sync {
+    fn report(&self, diagnostic: &SkillProviderDiagnostic);
+}
+
+pub(super) struct NoSkillDiagnostics;
+impl SkillDiagnosticSink for NoSkillDiagnostics {
+    fn report(&self, _: &SkillProviderDiagnostic) {}
+}
+
 /// A provider failure category without adapter messages, paths or credentials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillProviderFailure {

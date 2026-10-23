@@ -2,6 +2,87 @@ use kirin_core::{RunResult, Termination};
 use std::process::Command;
 
 #[tokio::test]
+async fn executable_reports_skill_refresh_failure_to_stderr_without_corrupting_json() {
+    use serde_json::{Value, json};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let skills = temp.path().join("skills");
+    std::fs::create_dir(&skills).unwrap();
+    let file = skills.join("research.md");
+    std::fs::write(
+        &file,
+        "---\nname: research\ndescription: Research\n---\nbody",
+    )
+    .unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let app = axum::Router::new().route("/chat", axum::routing::post({
+        let requests = requests.clone();
+        move || {
+            requests.fetch_add(1, Ordering::SeqCst);
+            // Corrupt the provider after host construction and initial refresh.
+            std::fs::write(&file, "private adapter payload: secret-token").unwrap();
+            async { axum::Json(json!({"choices":[{"message":{
+                "content":null,"tool_calls":[{"id":"step","type":"function","function":{
+                    "name":"update_task_state","arguments":"{\"goal\":\"test\",\"steps\":[]}"
+                }}]
+            }}]})) }
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let config = temp.path().join("config.json");
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&json!({
+            "host":{"principal":"test","tenant":"local","system":"Help"},
+            "model":{"endpoint":format!("http://{address}/chat"),"model":"test"},
+            "state_dir":temp.path().join("state"),"skill_roots":[skills],
+            "include_default_skill_roots":false
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .args(["task", "--config"])
+            .arg(config)
+            .args(["--json", "report skills"])
+            .current_dir(temp.path())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    server.abort();
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert!(!output.status.success());
+    let records: Vec<Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("stdout must remain JSON lines"))
+        .collect();
+    assert!(
+        records.iter().any(|record| record["type"] == "error"),
+        "{records:?}"
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "kirin: skill provider \"filesystem\" layer=[] registration=1 Failed(Invalid)"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("secret-token"));
+    assert!(!stderr.contains(temp.path().to_str().unwrap()));
+}
+
+#[tokio::test]
 async fn executable_discovers_ranked_defaults_from_a_nested_worktree_cwd() {
     use serde_json::{Value, json};
     use std::fs;

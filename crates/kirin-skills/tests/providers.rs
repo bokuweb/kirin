@@ -231,6 +231,14 @@ mod collection_history {
     use super::*;
     use proptest::prelude::*;
 
+    #[derive(Default)]
+    struct Reports(std::sync::Mutex<Vec<SkillProviderDiagnostic>>);
+    impl SkillDiagnosticSink for Reports {
+        fn report(&self, diagnostic: &SkillProviderDiagnostic) {
+            self.0.lock().unwrap().push(diagnostic.clone());
+        }
+    }
+
     #[derive(Debug, Clone)]
     enum Command {
         Change(u8),
@@ -264,7 +272,8 @@ mod collection_history {
         fn cache_observations_and_discovery_counts_match_histories(
             commands in histories(), capacity in 0usize..5,
         ) {
-            let registry = SkillLayers::try_new(capacity).unwrap();
+            let reports = Arc::new(Reports::default());
+            let registry = SkillLayers::try_with_diagnostics(capacity, reports.clone()).unwrap();
             let provider = Provider::new("alpha", vec![(1.0, definition("body 0", true))]);
             let mut registration: Option<SkillRegistration> = None;
             let mut retired = Vec::new();
@@ -331,6 +340,10 @@ mod collection_history {
                 };
                 let path = if *scope == 0 { layer(&[]) } else { layer(&[&format!("scope-{scope}")]) };
                 let observation = registry.view(path).observe().unwrap();
+                // Observe the host boundary after every command. The independent
+                // cache model predicts no notification on hits or healthy polls.
+                let reported = std::mem::take(&mut *reports.0.lock().unwrap());
+                prop_assert_eq!(reported.as_slice(), observation.diagnostics(), "step {}: {:?}", step, command);
                 prop_assert_eq!(observation.revision(), revision, "step {}: {:?}", step, command);
                 prop_assert_eq!(observation.is_complete(), complete, "step {}: {:?}", step, command);
                 let expected_issues = if complete { vec![] } else {

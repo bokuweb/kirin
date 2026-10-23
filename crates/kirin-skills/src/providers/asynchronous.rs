@@ -224,7 +224,7 @@ impl SkillView {
                 if matches!(observation, Err(Error::Cancelled)) {
                     return Err(Error::Cancelled);
                 }
-                collection.add(record, depth, observation)?;
+                collection.add(record, depth, observation, self.inner.diagnostics.as_ref())?;
             }
             check_cancel(&cancel)?;
             if let Some(snapshot) = self.finish_collection(revision, collection, attempt)? {

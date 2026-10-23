@@ -39,7 +39,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; independent resource/template pagination graph PBT; independent 96-history tool graph/publication PBT with exact request and execution traces; inclusive page/item/UTF-8 cursor/aggregate byte boundaries; malformed pages and dropped second-page refreshes never publish a partial generation; failed recovery discovery preserves the last complete snapshot; eight shared tool-generation scenarios executed against pinned DeepSeek `syncTools`; 36 shared resource/template pagination scenarios over stdio/JSON HTTP/SSE HTTP against the actual SDK, including first-page metadata and repeated failures; 48 shared tool-pagination histories through actual `syncTools` and SDK over all three transports with legacy/modern negotiation, repeated refresh, cache bypass and last-complete catalog/call retention | Shared pagination timing and notification/disconnect interleavings |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh; whole-configuration replacement publishes new guidance and removes retired guidance | Shared upstream multi-scope instruction visibility conformance |
 | MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery; reload cancellation/drop cannot publish late, queued replacements serialize, accepted tool/resource requests retain their original hub after replacement/close; 32 shared legacy stdio/Streamable HTTP deadline/cancellation cases check exact requests, cancellation IDs, subsequent results and connection/session reuse; ten actual upstream supervisor/SDK stdio recovery histories, 24 HTTP startup recovery histories, sixteen established HTTP failure histories, 92 SSE response histories and eight standalone notification histories check discovery barriers, outage bounds, exact resume cursors, response correlation and disposal; stdio also checks process exclusion | Interactive protocol outcomes and broader shared conformance; no blanket claim of support for every MCP extension |
-| Skills discovery/loading | Local `SKILL.md` bundles and direct `.md` files, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; bounded structured provider diagnostics with exact registration identity and failure categories; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration; exclusive parent rebinding with independent 96-history graph PBT and seven shared histories against actual hash-pinned Cordis/SkillRegistry; common MCP/skills ancestry and publication epochs, three joint actual runtime histories and controlled in-flight reparenting | Broader shared conformance, shipped remote providers and automatic host diagnostic reporting |
+| Skills discovery/loading | Local `SKILL.md` bundles and direct `.md` files, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; bounded structured provider diagnostics with exact registration identity and failure categories, host sink and CLI stderr reporting; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration; exclusive parent rebinding with independent 96-history graph PBT and seven shared histories against actual hash-pinned Cordis/SkillRegistry; common MCP/skills ancestry and publication epochs, three joint actual runtime histories and controlled in-flight reparenting | Broader shared conformance and shipped remote providers |
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests; explicit user commands through CLI, HTTP and MCP with rejection atomicity and independent 48-history filesystem-backed PBT | Shared cross-implementation conformance; interactive terminal integration; scoped provider ownership has validation and deterministic interleaving coverage |
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT; ranked default discovery in library/CLI, independent 96-history six-source PBT and real executable precedence/isolation tests; automatic cwd-aware local filesystem provider with bounded project LRU, registration-owned observation, independent 96-history remount PBT and controlled cancellation/concurrency tests | Shared upstream watcher fixtures and non-macOS execution; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
@@ -1562,8 +1562,8 @@ failure and CLI file updates. A real stdio child fails its first handshake and
 recovers on its second process, with no overlapping socket ownership or mutation.
 Shared upstream execution remains unverified.
 
-Remaining implementation areas include shipped remote skill providers and automatic
-host diagnostic reporting. Broader subsystem comparison remains open.
+Remaining implementation areas include shipped remote skill providers. Broader
+subsystem comparison remains open.
 
 Provider observations expose bounded, read-only `SkillProviderDiagnostic` values.
 Checked construction uses the registration's validated name, layer and nonzero
@@ -1575,18 +1575,34 @@ cache hits have no provider issues; incomplete snapshots never enter the cache.
 Retained observations keep their original issues after recovery or replacement.
 Revision churn can produce an incomplete observation without provider issues;
 async operation cancellation remains a terminal error with no published snapshot.
-This typed host API extends upstream warning text; it does not install automatic
-CLI logging or establish provider error-message compatibility.
+Hosts can install `SkillDiagnosticSink` through checked
+`SkillLayers::try_with_diagnostics` or `try_with_topology_and_diagnostics` constructors.
+The synchronous callback receives each partial/failed discovery attempt, including
+engine-driven refreshes, without registry/view/topology locks. Retries can report
+issues absent from the eventual snapshot; already reported issues remain observable
+if the operation is subsequently cancelled. Successful provider polls and complete
+cache hits emit nothing. Concurrent observations can report concurrently. Trusted
+sinks must return promptly and not panic; reentrant registry mutation is permitted,
+while recursive observation can recurse without bound. Default library constructors
+use a no-op sink. The CLI installs a stderr reporter for all its skill providers;
+it writes only validated registration metadata and fixed categories, preserves
+JSON/MCP stdout, and ignores stderr write failures. This extends upstream warnings
+with partial-discovery reports and typed categories; adapter error-message
+compatibility is not claimed.
 
-The existing independent cache model now verifies diagnostic names/categories after
-every operation in 128 histories of 1–95 changes, registrations, disposals, drops,
-invalidations, retired-handle invalidations and observations. Cache capacities range
+The existing independent cache model verifies diagnostic names/categories and host
+report delivery after every operation in 128 histories of 1–95 changes, registrations,
+disposals, drops, invalidations, retired-handle invalidations and observations. Cache capacities range
 from 0–4 across four caller scopes; the model includes complete cache hits hiding
 unannounced provider changes. Focused tests cover sync/async failure categories,
 partial candidates, same-name registrations in distinct scopes, replacement IDs,
 last-good publication, retained snapshots and the 1,024-registration boundary.
-No generated counterexample was found. The shared actual-runtime histories below
-compare failure/partial/recovery behavior using the same commands and expected views.
+No generated counterexample was found. Callback tests cover reentrant disposal,
+shared-topology epochs, cancellation after an earlier report and last-good refresh
+retention. An actual CLI child corrupts a skill after startup and verifies safe
+stderr reporting while stdout remains JSON lines. The shared actual-runtime
+histories below compare failure/partial/recovery behavior using the same commands
+and expected views; the Rust runner also checks per-observation host reports.
 
 Async skill lookups use an explicit validated lexical cwd; no process-global cwd is
 read or changed. Cache identity includes cwd, scope and registry revision. Async

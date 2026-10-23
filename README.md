@@ -1185,6 +1185,21 @@ observation; retained snapshots still identify the old registration after replac
 Incomplete snapshots are never cached. Async cancellation returns an error instead
 of publishing diagnostics, and revision races can be incomplete without provider issues.
 
+Embedding hosts can implement `SkillDiagnosticSink` and construct layers with
+`SkillLayers::try_with_diagnostics(cache_capacity, sink)` or
+`try_with_topology_and_diagnostics(cache_capacity, topology, sink)`. The sink receives
+partial/failed provider attempts during `observe` and engine-driven refreshes,
+including retries, outside registry/view/topology locks. Reports already delivered
+remain observable when an operation is later cancelled or retried successfully.
+Successful polls and cache hits emit nothing. Calls are synchronous and concurrent
+observations may report concurrently; sinks must return promptly and not panic.
+Registry mutations are safe inside callbacks; avoid recursively observing the same
+registry. Default library constructors use a no-op sink.
+
+The CLI automatically reports these problems to stderr, using only the validated
+provider name, layer, registration ID and failure category. JSON and MCP stdout
+remain available for protocol output. Diagnostic destination write failures are ignored.
+
 For remote or other asynchronous sources, implement `AsyncSkillProvider` and use
 `register_async_provider(layer, name, provider)`. Bind a validated absolute cwd with
 `layers.view_in(layer, SkillLookup::try_new(cwd)?)`. The context is normalized

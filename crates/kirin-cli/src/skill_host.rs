@@ -1,10 +1,27 @@
 //! CLI-owned filesystem skills and optional native observation.
 use kirin_core::{Result, SkillSource};
 use kirin_skills::{
-    SkillDiscovery, SkillDiscoveryData, SkillFilesystem, SkillFilesystemRegistration, SkillLayer,
-    SkillLayers, SkillLookup, SkillRegistration, SkillWatchOptions,
+    SkillDiagnosticSink, SkillDiscovery, SkillDiscoveryData, SkillFilesystem,
+    SkillFilesystemRegistration, SkillLayer, SkillLayers, SkillLookup, SkillProviderDiagnostic,
+    SkillRegistration, SkillWatchOptions,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{io::Write, path::PathBuf, sync::Arc};
+
+struct StderrSkillDiagnostics;
+impl SkillDiagnosticSink for StderrSkillDiagnostics {
+    fn report(&self, diagnostic: &SkillProviderDiagnostic) {
+        // Only validated registration metadata and fixed categories reach stderr.
+        // A broken diagnostic destination must not change the discovery outcome.
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "kirin: skill provider {:?} layer={:?} registration={} {:?}",
+            diagnostic.provider(),
+            diagnostic.layer().path(),
+            diagnostic.registration_id(),
+            diagnostic.kind()
+        );
+    }
+}
 
 pub(super) struct SkillHost {
     source: Arc<dyn SkillSource>,
@@ -61,7 +78,7 @@ impl SkillHost {
     fn try_new(discovery: SkillDiscovery, watch: bool) -> Result<Self> {
         // Keep collection caching disabled: every engine refresh validates the
         // filesystem, even before a native event arrives or after one is lost.
-        let layers = SkillLayers::try_new(0)?;
+        let layers = SkillLayers::try_with_diagnostics(0, Arc::new(StderrSkillDiagnostics))?;
         let layer = SkillLayer::default();
         let context = SkillLookup::try_new(discovery.cwd().into())?;
         let filesystem = SkillFilesystem::try_from_discovery(

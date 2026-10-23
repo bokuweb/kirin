@@ -68,11 +68,23 @@ impl SkillProvider for Provider {
 
 #[test]
 fn shared_upstream_skill_parent_and_provider_histories() {
+    #[derive(Default)]
+    struct Reports(Mutex<Vec<SkillProviderDiagnostic>>);
+    impl SkillDiagnosticSink for Reports {
+        fn report(&self, diagnostic: &SkillProviderDiagnostic) {
+            self.0.lock().unwrap().push(diagnostic.clone());
+        }
+    }
     let cases: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/deepseek_skill_parents.json")).unwrap();
     assert_eq!(cases.len(), 7);
     for case in cases {
-        let registry = SkillLayers::try_new(case["capacity"].as_u64().unwrap() as usize).unwrap();
+        let reports = Arc::new(Reports::default());
+        let registry = SkillLayers::try_with_diagnostics(
+            case["capacity"].as_u64().unwrap() as usize,
+            reports.clone(),
+        )
+        .unwrap();
         let views: Vec<_> = (0..5).map(|node| registry.view(layer(node))).collect();
         let mut bindings = BTreeMap::<usize, SkillParentBinding>::new();
         let mut registrations =
@@ -141,7 +153,13 @@ fn shared_upstream_skill_parent_and_provider_histories() {
                         command["selected"].as_array().unwrap().iter().enumerate()
                     {
                         let view = &views[node];
+                        reports.0.lock().unwrap().clear();
                         let snapshot = view.observe().unwrap();
+                        assert_eq!(
+                            reports.0.lock().unwrap().as_slice(),
+                            snapshot.diagnostics(),
+                            "{context}, view {node}: host reports"
+                        );
                         let complete = command["complete"][node].as_bool().unwrap_or(true);
                         assert_eq!(snapshot.is_complete(), complete, "{context}, view {node}");
                         if let Some(issues) = command["issues"][node].as_array() {

@@ -12,7 +12,9 @@ mod asynchronous;
 mod diagnostics;
 use asynchronous::ProviderDispatch;
 pub use asynchronous::{AsyncSkillProvider, SkillLookup};
-pub use diagnostics::{SkillProviderDiagnostic, SkillProviderDiagnosticKind, SkillProviderFailure};
+pub use diagnostics::{
+    SkillDiagnosticSink, SkillProviderDiagnostic, SkillProviderDiagnosticKind, SkillProviderFailure,
+};
 
 #[derive(Clone, PartialEq, Eq)]
 struct LookupKey {
@@ -121,6 +123,7 @@ struct Registry {
 struct Inner {
     state: RwLock<Registry>,
     topology: ScopeTopology,
+    diagnostics: Arc<dyn SkillDiagnosticSink>,
 }
 impl Inner {
     fn change(&self, id: u64, remove: bool) -> Result<bool> {
@@ -220,6 +223,30 @@ impl SkillLayers {
     }
     /// Share ancestry and publication epochs with other host adapters.
     pub fn try_with_topology(cache_max_entries: usize, topology: ScopeTopology) -> Result<Self> {
+        Self::try_with_topology_and_diagnostics(
+            cache_max_entries,
+            topology,
+            Arc::new(diagnostics::NoSkillDiagnostics),
+        )
+    }
+    /// Report discovery problems directly to a trusted host, including refreshes
+    /// performed through `SkillSource`. The default constructors report nothing.
+    pub fn try_with_diagnostics(
+        cache_max_entries: usize,
+        diagnostics: Arc<dyn SkillDiagnosticSink>,
+    ) -> Result<Self> {
+        Self::try_with_topology_and_diagnostics(
+            cache_max_entries,
+            ScopeTopology::try_new(256)?,
+            diagnostics,
+        )
+    }
+    /// Share ancestry/epochs and install host reporting at construction time.
+    pub fn try_with_topology_and_diagnostics(
+        cache_max_entries: usize,
+        topology: ScopeTopology,
+        diagnostics: Arc<dyn SkillDiagnosticSink>,
+    ) -> Result<Self> {
         if cache_max_entries > 1024 {
             return Err(Error::Invalid("skill collection cache limit".into()));
         }
@@ -230,6 +257,7 @@ impl SkillLayers {
                     ..Registry::default()
                 }),
                 topology,
+                diagnostics,
             }),
         })
     }
@@ -465,23 +493,26 @@ impl Collection {
         record: Record,
         depth: usize,
         observation: Result<SkillObservation>,
+        sink: &dyn SkillDiagnosticSink,
     ) -> Result<()> {
         let observation = match observation {
             Ok(value) => value,
             Err(error) => {
-                self.diagnostics.push(SkillProviderDiagnostic::try_new(
+                let diagnostic = SkillProviderDiagnostic::try_new(
                     &record,
                     SkillProviderDiagnosticKind::Failed(SkillProviderFailure::from_error(&error)),
-                )?);
+                )?;
+                sink.report(&diagnostic);
+                self.diagnostics.push(diagnostic);
                 self.incomplete_providers.push(record.name);
                 return Ok(());
             }
         };
         if !observation.complete {
-            self.diagnostics.push(SkillProviderDiagnostic::try_new(
-                &record,
-                SkillProviderDiagnosticKind::Incomplete,
-            )?);
+            let diagnostic =
+                SkillProviderDiagnostic::try_new(&record, SkillProviderDiagnosticKind::Incomplete)?;
+            sink.report(&diagnostic);
+            self.diagnostics.push(diagnostic);
             self.incomplete_providers.push(record.name.clone());
         }
         self.candidate_count += observation.candidates.len();
@@ -543,7 +574,7 @@ impl SkillView {
             let mut collection = Collection::default();
             for (record, depth) in records {
                 let observation = record.provider.list();
-                collection.add(record, depth, observation)?;
+                collection.add(record, depth, observation, self.inner.diagnostics.as_ref())?;
             }
             if let Some(snapshot) = self.finish_collection(revision, collection, attempt)? {
                 return Ok(snapshot);
