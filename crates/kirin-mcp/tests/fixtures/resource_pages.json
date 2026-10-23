@@ -1,0 +1,528 @@
+[
+  {
+    "name": "first-page-metadata-resources",
+    "method": "resources/list",
+    "tool": "list_mcp_resources",
+    "start": null,
+    "pages": [
+      {
+        "cursor": null,
+        "result": {
+          "resources": [
+            {
+              "name": "a",
+              "uri": "note://a"
+            }
+          ],
+          "_meta": {
+            "origin": "first"
+          },
+          "nextCursor": "tail"
+        }
+      },
+      {
+        "cursor": "tail",
+        "result": {
+          "resources": [
+            {
+              "name": "b",
+              "uri": "note://b"
+            }
+          ],
+          "_meta": {
+            "origin": "last"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "resources": [
+        {
+          "name": "a",
+          "uri": "note://a"
+        },
+        {
+          "name": "b",
+          "uri": "note://b"
+        }
+      ],
+      "_meta": {
+        "origin": "first"
+      }
+    },
+    "trace": [
+      null,
+      "tail"
+    ]
+  },
+  {
+    "name": "last-page-metadata-is-not-promoted-resources",
+    "method": "resources/list",
+    "tool": "list_mcp_resources",
+    "start": null,
+    "pages": [
+      {
+        "cursor": null,
+        "result": {
+          "resources": [
+            {
+              "name": "a",
+              "uri": "note://a"
+            }
+          ],
+          "nextCursor": "tail"
+        }
+      },
+      {
+        "cursor": "tail",
+        "result": {
+          "resources": [
+            {
+              "name": "b",
+              "uri": "note://b"
+            }
+          ],
+          "_meta": {
+            "origin": "last"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "resources": [
+        {
+          "name": "a",
+          "uri": "note://a"
+        },
+        {
+          "name": "b",
+          "uri": "note://b"
+        }
+      ]
+    },
+    "trace": [
+      null,
+      "tail"
+    ]
+  },
+  {
+    "name": "empty-pages-and-opaque-cursors-resources",
+    "method": "resources/list",
+    "tool": "list_mcp_resources",
+    "start": null,
+    "pages": [
+      {
+        "cursor": null,
+        "result": {
+          "resources": [],
+          "_meta": {
+            "origin": "empty"
+          },
+          "nextCursor": ""
+        }
+      },
+      {
+        "cursor": "",
+        "result": {
+          "resources": [
+            {
+              "name": "a",
+              "uri": "note://a"
+            }
+          ],
+          "nextCursor": "雪 /? next=1"
+        }
+      },
+      {
+        "cursor": "雪 /? next=1",
+        "result": {
+          "resources": []
+        }
+      }
+    ],
+    "expected": {
+      "resources": [
+        {
+          "name": "a",
+          "uri": "note://a"
+        }
+      ],
+      "_meta": {
+        "origin": "empty"
+      }
+    },
+    "trace": [
+      null,
+      "",
+      "雪 /? next=1"
+    ]
+  },
+  {
+    "name": "explicit-empty-cursor-resources",
+    "method": "resources/list",
+    "tool": "list_mcp_resources",
+    "start": "",
+    "pages": [
+      {
+        "cursor": "",
+        "result": {
+          "resources": [
+            {
+              "name": "a",
+              "uri": "note://a"
+            }
+          ],
+          "_meta": {
+            "origin": "single"
+          },
+          "nextCursor": "unvisited"
+        }
+      }
+    ],
+    "expected": {
+      "resources": [
+        {
+          "name": "a",
+          "uri": "note://a"
+        }
+      ],
+      "_meta": {
+        "origin": "single"
+      },
+      "nextCursor": "unvisited"
+    },
+    "trace": [
+      ""
+    ]
+  },
+  {
+    "name": "explicit-opaque-cursor-resources",
+    "method": "resources/list",
+    "tool": "list_mcp_resources",
+    "start": "雪 /? next=1",
+    "pages": [
+      {
+        "cursor": "雪 /? next=1",
+        "result": {
+          "resources": [
+            {
+              "name": "b",
+              "uri": "note://b"
+            }
+          ],
+          "nextCursor": "unvisited"
+        }
+      }
+    ],
+    "expected": {
+      "resources": [
+        {
+          "name": "b",
+          "uri": "note://b"
+        }
+      ],
+      "nextCursor": "unvisited"
+    },
+    "trace": [
+      "雪 /? next=1"
+    ]
+  },
+  {
+    "name": "second-page-error-resources",
+    "method": "resources/list",
+    "tool": "list_mcp_resources",
+    "start": null,
+    "pages": [
+      {
+        "cursor": null,
+        "result": {
+          "resources": [
+            {
+              "name": "a",
+              "uri": "note://a"
+            }
+          ],
+          "_meta": {
+            "origin": "partial"
+          },
+          "nextCursor": "broken"
+        }
+      },
+      {
+        "cursor": "broken",
+        "error": {
+          "code": -32603,
+          "message": "page unavailable"
+        }
+      }
+    ],
+    "expected": null,
+    "trace": [
+      null,
+      "broken"
+    ]
+  },
+  {
+    "name": "first-page-metadata-resourceTemplates",
+    "method": "resources/templates/list",
+    "tool": "list_mcp_resource_templates",
+    "start": null,
+    "pages": [
+      {
+        "cursor": null,
+        "result": {
+          "resourceTemplates": [
+            {
+              "name": "a",
+              "uriTemplate": "note://{id}/a"
+            }
+          ],
+          "_meta": {
+            "origin": "first"
+          },
+          "nextCursor": "tail"
+        }
+      },
+      {
+        "cursor": "tail",
+        "result": {
+          "resourceTemplates": [
+            {
+              "name": "b",
+              "uriTemplate": "note://{id}/b"
+            }
+          ],
+          "_meta": {
+            "origin": "last"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "resourceTemplates": [
+        {
+          "name": "a",
+          "uriTemplate": "note://{id}/a"
+        },
+        {
+          "name": "b",
+          "uriTemplate": "note://{id}/b"
+        }
+      ],
+      "_meta": {
+        "origin": "first"
+      }
+    },
+    "trace": [
+      null,
+      "tail"
+    ]
+  },
+  {
+    "name": "last-page-metadata-is-not-promoted-resourceTemplates",
+    "method": "resources/templates/list",
+    "tool": "list_mcp_resource_templates",
+    "start": null,
+    "pages": [
+      {
+        "cursor": null,
+        "result": {
+          "resourceTemplates": [
+            {
+              "name": "a",
+              "uriTemplate": "note://{id}/a"
+            }
+          ],
+          "nextCursor": "tail"
+        }
+      },
+      {
+        "cursor": "tail",
+        "result": {
+          "resourceTemplates": [
+            {
+              "name": "b",
+              "uriTemplate": "note://{id}/b"
+            }
+          ],
+          "_meta": {
+            "origin": "last"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "resourceTemplates": [
+        {
+          "name": "a",
+          "uriTemplate": "note://{id}/a"
+        },
+        {
+          "name": "b",
+          "uriTemplate": "note://{id}/b"
+        }
+      ]
+    },
+    "trace": [
+      null,
+      "tail"
+    ]
+  },
+  {
+    "name": "empty-pages-and-opaque-cursors-resourceTemplates",
+    "method": "resources/templates/list",
+    "tool": "list_mcp_resource_templates",
+    "start": null,
+    "pages": [
+      {
+        "cursor": null,
+        "result": {
+          "resourceTemplates": [],
+          "_meta": {
+            "origin": "empty"
+          },
+          "nextCursor": ""
+        }
+      },
+      {
+        "cursor": "",
+        "result": {
+          "resourceTemplates": [
+            {
+              "name": "a",
+              "uriTemplate": "note://{id}/a"
+            }
+          ],
+          "nextCursor": "雪 /? next=1"
+        }
+      },
+      {
+        "cursor": "雪 /? next=1",
+        "result": {
+          "resourceTemplates": []
+        }
+      }
+    ],
+    "expected": {
+      "resourceTemplates": [
+        {
+          "name": "a",
+          "uriTemplate": "note://{id}/a"
+        }
+      ],
+      "_meta": {
+        "origin": "empty"
+      }
+    },
+    "trace": [
+      null,
+      "",
+      "雪 /? next=1"
+    ]
+  },
+  {
+    "name": "explicit-empty-cursor-resourceTemplates",
+    "method": "resources/templates/list",
+    "tool": "list_mcp_resource_templates",
+    "start": "",
+    "pages": [
+      {
+        "cursor": "",
+        "result": {
+          "resourceTemplates": [
+            {
+              "name": "a",
+              "uriTemplate": "note://{id}/a"
+            }
+          ],
+          "_meta": {
+            "origin": "single"
+          },
+          "nextCursor": "unvisited"
+        }
+      }
+    ],
+    "expected": {
+      "resourceTemplates": [
+        {
+          "name": "a",
+          "uriTemplate": "note://{id}/a"
+        }
+      ],
+      "_meta": {
+        "origin": "single"
+      },
+      "nextCursor": "unvisited"
+    },
+    "trace": [
+      ""
+    ]
+  },
+  {
+    "name": "explicit-opaque-cursor-resourceTemplates",
+    "method": "resources/templates/list",
+    "tool": "list_mcp_resource_templates",
+    "start": "雪 /? next=1",
+    "pages": [
+      {
+        "cursor": "雪 /? next=1",
+        "result": {
+          "resourceTemplates": [
+            {
+              "name": "b",
+              "uriTemplate": "note://{id}/b"
+            }
+          ],
+          "nextCursor": "unvisited"
+        }
+      }
+    ],
+    "expected": {
+      "resourceTemplates": [
+        {
+          "name": "b",
+          "uriTemplate": "note://{id}/b"
+        }
+      ],
+      "nextCursor": "unvisited"
+    },
+    "trace": [
+      "雪 /? next=1"
+    ]
+  },
+  {
+    "name": "second-page-error-resourceTemplates",
+    "method": "resources/templates/list",
+    "tool": "list_mcp_resource_templates",
+    "start": null,
+    "pages": [
+      {
+        "cursor": null,
+        "result": {
+          "resourceTemplates": [
+            {
+              "name": "a",
+              "uriTemplate": "note://{id}/a"
+            }
+          ],
+          "_meta": {
+            "origin": "partial"
+          },
+          "nextCursor": "broken"
+        }
+      },
+      {
+        "cursor": "broken",
+        "error": {
+          "code": -32603,
+          "message": "page unavailable"
+        }
+      }
+    ],
+    "expected": null,
+    "trace": [
+      null,
+      "broken"
+    ]
+  }
+]

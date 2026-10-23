@@ -1699,6 +1699,24 @@ directly. Modern negotiation, recovery and the scoped resource service are outsi
 these shared transport cases. SDK 2.2.0 represents explicit abort as `REQUEST_TIMEOUT`;
 Kirin preserves its distinct `Cancelled` error.
 
+Resource pagination has another 36-case comparison against the actual SDK 2.2.0,
+over stdio, JSON HTTP and SSE HTTP. It checks complete canonical results and exact
+cursor traces for resources and templates: first-page metadata, empty pages,
+empty/Unicode opaque cursors, explicit single-page reads and second-page errors.
+Every case runs twice on one connection, checking fresh reads and preventing a
+failed traversal from becoming a cached partial success. The aggregate preserves
+the first page's metadata; later pages contribute items only. Build and run with:
+
+```sh
+cargo test --locked -p kirin-mcp --test shared_resource_pages
+node scripts/check_mcp_pages_reference.mjs /path/to/sdk-project /path/to/shared_resource_pages-binary
+```
+
+Use the SDK installation above and the executable path printed by Cargo. These
+fixtures exercise legacy negotiation and the SDK directly. Cycle/size limits,
+whole-operation deadlines and transport recovery have separate Kirin tests;
+these pagination fixtures do not establish upstream equivalence for those policies.
+
 MCP configuration PBT generates 96 histories per update mode (full and
 differential), each with 1–31 replacements, failed preparations, cancellations,
 invalid configurations, closure and observation

@@ -34,3 +34,7 @@ harness = false
 [[test]]
 name = "shared_request_deadlines"
 harness = false
+
+[[test]]
+name = "shared_resource_pages"
+harness = false

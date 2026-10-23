@@ -117,6 +117,7 @@ impl McpTools {
         let single_page = cursor.is_some();
         let mut seen = BTreeSet::new();
         let mut collected = Vec::new();
+        let mut aggregate = None;
         let key = if call.name == LIST {
             "resources"
         } else {
@@ -149,7 +150,7 @@ impl McpTools {
             // Bypass SDK response caches: an upstream failure must remain a failure,
             // and successive verification reads must observe fresh server state.
             let result = fresh_request(endpoint, request).await?;
-            let mut data = match result {
+            let data = match result {
                 ServerResult::ReadResourceResult(value) if call.name == READ => {
                     serde_json::to_value(value)?
                 }
@@ -181,15 +182,23 @@ impl McpTools {
                 .get("nextCursor")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
+            // The aggregate belongs to the first page, including its metadata.
+            // Later pages contribute items and a cursor, never replacement metadata.
+            let data = aggregate.get_or_insert(data);
             data[key] = json!(collected);
+            match &cursor {
+                Some(cursor) => data["nextCursor"] = json!(cursor),
+                None => {
+                    data.as_object_mut()
+                        .ok_or(Error::Integrity)?
+                        .remove("nextCursor");
+                }
+            }
             if serde_json::to_vec(&data)?.len() > RESULT_LIMIT {
                 return Err(Error::Adapter("MCP resource result too large".into()));
             }
             if cursor.is_none() {
-                data.as_object_mut()
-                    .ok_or(Error::Integrity)?
-                    .remove("nextCursor");
-                return Ok(data);
+                return aggregate.ok_or(Error::Integrity);
             }
         }
         Err(Error::Adapter("MCP resource page limit".into()))

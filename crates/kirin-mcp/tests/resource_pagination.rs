@@ -15,6 +15,7 @@ struct Page {
     next: Option<usize>,
     items: usize,
     broken: bool,
+    metadata: Option<String>,
 }
 fn cursor(node: usize) -> String {
     format!("opaque 雪 /? page={node}")
@@ -62,6 +63,9 @@ impl Graph {
         let mut result = json!({key:items});
         if let Some(next) = page.next {
             result["nextCursor"] = json!(cursor(next));
+        }
+        if let Some(revision) = &page.metadata {
+            result["_meta"] = json!({"revision": revision});
         }
         Ok(result)
     }
@@ -128,6 +132,10 @@ fn expected(pages: &[Page], start: Option<usize>) -> Expected {
 
 async fn check(pages: Vec<Page>, start: Option<usize>) {
     let (expected_trace, expected_result) = expected(&pages, start);
+    let expected_metadata = pages
+        .get(start.unwrap_or(0))
+        .and_then(|page| page.metadata.as_ref())
+        .map(|revision| json!({"revision": revision}));
     let graph = Graph {
         pages: Arc::new(pages),
         trace: Arc::default(),
@@ -170,6 +178,11 @@ async fn check(pages: Vec<Page>, start: Option<usize>) {
             ),
             Some((names, next)) => {
                 let data = result.unwrap().data();
+                assert_eq!(
+                    data.get("_meta"),
+                    expected_metadata.as_ref(),
+                    "{tool}: wrong page metadata"
+                );
                 let actual: Vec<_> = data[key]
                     .as_array()
                     .unwrap()
@@ -200,6 +213,7 @@ async fn resources_and_templates_enforce_exact_page_and_aggregate_item_boundarie
                     next: (index + 1 < length).then_some(index + 1),
                     items: 1,
                     broken: false,
+                    metadata: None,
                 })
                 .collect(),
             None,
@@ -213,11 +227,13 @@ async fn resources_and_templates_enforce_exact_page_and_aggregate_item_boundarie
                     next: Some(1),
                     items: 1024,
                     broken: false,
+                    metadata: None,
                 },
                 Page {
                     next: None,
                     items: second,
                     broken: false,
+                    metadata: None,
                 },
             ],
             None,
@@ -230,6 +246,7 @@ async fn resources_and_templates_enforce_exact_page_and_aggregate_item_boundarie
             next: Some(0),
             items: 1,
             broken: false,
+            metadata: None,
         }],
         None,
     )
@@ -239,8 +256,38 @@ async fn resources_and_templates_enforce_exact_page_and_aggregate_item_boundarie
             next: Some(99),
             items: 1,
             broken: false,
+            metadata: None,
         }],
         Some(0),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn completed_projection_byte_limit_excludes_the_consumed_cursor() {
+    let empty = json!({"resourceTemplates":[{
+        "uriTemplate":"note://{id}/1/0", "name":"1-0"
+    }], "_meta":{"revision":""}});
+    let attribution = "MCP server: graph\n".len();
+    let padding = 2_000_000 - attribution - serde_json::to_vec(&empty).unwrap().len();
+    // The template projection, including server attribution, is exactly 2 MB.
+    // Its canonical aggregate and both initial pages also fit the byte budget.
+    check(
+        vec![
+            Page {
+                next: Some(1),
+                items: 0,
+                broken: false,
+                metadata: Some("x".repeat(padding)),
+            },
+            Page {
+                next: None,
+                items: 1,
+                broken: false,
+                metadata: None,
+            },
+        ],
+        None,
     )
     .await;
 }
@@ -253,15 +300,17 @@ proptest! {
             prop_oneof![1 => Just(None), 5 => (0usize..80).prop_map(Some)],
             0usize..40,
             0u8..16,
+            proptest::option::of(any::<u8>()),
         ), 1..71),
         start in proptest::option::of(0usize..80),
         chain in any::<bool>(),
     ) {
         let length = raw.len();
-        let pages = raw.into_iter().enumerate().map(|(index, (next, items, failure))| Page {
+        let pages = raw.into_iter().enumerate().map(|(index, (next, items, failure, metadata))| Page {
             next: if chain && index + 1 < length { Some(index + 1) } else { next },
             items,
             broken: !chain && failure == 0,
+            metadata: metadata.map(|value| value.to_string()),
         }).collect();
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
             .block_on(check(pages, start));
