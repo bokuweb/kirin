@@ -94,6 +94,9 @@ pub enum Error {
     /// The adapter guarantees no request was dispatched under the stale definition.
     #[error("tool definition changed before dispatch")]
     ToolDefinitionChanged,
+    /// Policy rejected the call before dispatch; no external effect occurred.
+    #[error("tool denied: {0}")]
+    ToolDenied(ToolDenial),
 }
 pub type Result<T> = std::result::Result<T, Error>;
 pub fn digest(bytes: impl AsRef<[u8]>) -> String {
@@ -101,6 +104,40 @@ pub fn digest(bytes: impl AsRef<[u8]>) -> String {
 }
 pub fn fingerprint(name: &str, args: &Value) -> String {
     digest(serde_json::to_vec(&(name, args)).expect("JSON values serialize"))
+}
+
+/// A bounded, single-line policy reason, validated on construction and decoding.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct ToolDenial(String);
+impl ToolDenial {
+    pub fn try_new(reason: impl Into<String>) -> Result<Self> {
+        let reason = reason.into();
+        if reason.trim().is_empty()
+            || reason.len() > 1024
+            || reason
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return Err(Error::Invalid("tool denial reason".into()));
+        }
+        Ok(Self(reason))
+    }
+    pub fn reason(&self) -> &str {
+        &self.0
+    }
+}
+impl std::fmt::Display for ToolDenial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl<'de> Deserialize<'de> for ToolDenial {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        Self::try_new(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1167,6 +1204,15 @@ impl HarnessControl {
 }
 #[async_trait]
 pub trait Toolbox: Send + Sync {
+    /// Side-effect-free, synchronous policy admission for this immutable call.
+    /// Runs before controls, local dispatch and cached-result admission, and
+    /// again at adapter dispatch. `ToolDenied` guarantees no dispatch occurred.
+    /// A successful admission may finish after a later policy change. Dynamic
+    /// adapters must also enforce this in overridden `execute_checked` methods.
+    fn check_call(&self, _call: &ToolCall) -> Result<()> {
+        Ok(())
+    }
+
     /// Host-owned visibility in this adapter's context, rechecked before dispatch.
     /// It affects model controls, not explicit user skill selection. Existing
     /// adapters expose all applicable controls. Request data cannot override it.
@@ -1206,11 +1252,18 @@ pub trait Toolbox: Send + Sync {
         call: &ToolCall,
         cancel: CancellationToken,
     ) -> Result<ToolResult> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         if expected.name != call.name {
             return Err(Error::ToolDefinitionChanged);
         }
         crate::validate_arguments(expected, &call.arguments)?;
         self.check_definition(expected).await?;
+        self.check_call(call)?;
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         self.execute(call, cancel).await
     }
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult>;

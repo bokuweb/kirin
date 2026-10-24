@@ -17,7 +17,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 use tokio::sync::watch;
-pub use tools::{ScopedToolRegistry, ScopedToolbox, ToolRestriction};
+pub use tools::{ScopedToolRegistry, ScopedToolbox, ToolGuard, ToolRestriction};
 pub use values::{
     ScopedAnonymousCursor, ScopedAnonymousRegistry, ScopedAnonymousSnapshot, ScopedAnonymousView,
     ScopedRegistry, ScopedValueCursor, ScopedValueSnapshot, ScopedValueView,

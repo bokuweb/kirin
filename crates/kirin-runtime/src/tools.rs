@@ -1,9 +1,9 @@
-//! Owned tool routes and intersecting inherited capability restrictions.
+//! Owned tool routes, intersecting capability restrictions and monotonic guards.
 use super::{Entry, RuntimeScope, ScopeRegistration, ScopedRuntime, values::ValueRemoval};
 use async_trait::async_trait;
 use kirin_core::{
-    Error, HarnessControl, Result, ScopePath, ScopeTopology, ToolCall, ToolResult, ToolSpec,
-    Toolbox, canonical_tool_definition, valid_tool_name, validate_arguments,
+    Error, HarnessControl, Result, ScopePath, ScopeTopology, ToolCall, ToolDenial, ToolResult,
+    ToolSpec, Toolbox, canonical_tool_definition, valid_tool_name, validate_arguments,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -71,6 +71,22 @@ impl<'de> Deserialize<'de> for ToolRestriction {
     }
 }
 
+/// Monotonic policy: a reason rejects the call, `None` leaves it allowed.
+/// Implementations must be synchronous and side-effect-free: cache admission
+/// and dispatch can evaluate them separately. Call identity and arguments are
+/// immutable. Panics fail closed. No guard can override an earlier rejection.
+pub trait ToolGuard: Send + Sync {
+    fn denial(&self, call: &ToolCall) -> Option<ToolDenial>;
+}
+impl<F> ToolGuard for F
+where
+    F: Fn(&ToolCall) -> Option<ToolDenial> + Send + Sync,
+{
+    fn denial(&self, call: &ToolCall) -> Option<ToolDenial> {
+        self(call)
+    }
+}
+
 struct RegisteredTool {
     definition: ToolSpec,
     backend: Arc<dyn Toolbox>,
@@ -78,6 +94,7 @@ struct RegisteredTool {
 enum Contribution {
     Tool(Arc<RegisteredTool>),
     Restriction(ToolRestriction),
+    Guard(Arc<dyn ToolGuard>),
 }
 struct Stored {
     id: u64,
@@ -91,9 +108,9 @@ struct Registry {
     entries: RwLock<Vec<Stored>>,
 }
 
-/// A bounded registry of tool routes and restrictions, sharing the runtime's
+/// A bounded registry of tool routes, restrictions and guards, sharing the runtime's
 /// topology, epochs and exact registration ownership. Capacity includes hidden
-/// routes and every independent restriction across all layers.
+/// routes and every independent restriction or guard across all layers.
 #[derive(Clone)]
 pub struct ScopedToolRegistry {
     inner: Arc<Registry>,
@@ -114,6 +131,18 @@ impl ScopedRuntime {
     }
 }
 impl RuntimeScope {
+    /// Own a guard in this layer. Global and inherited guards run farthest
+    /// first, then own guards, in registration order. Exact receipt disposal
+    /// and scope closure remove only the corresponding contributions.
+    pub fn guard_tools(
+        &self,
+        registry: &ScopedToolRegistry,
+        guard: Arc<dyn ToolGuard>,
+    ) -> Result<ScopeRegistration> {
+        let ticket = self.0.reserve()?;
+        let receipt = registry.insert(self, Contribution::Guard(guard))?;
+        ticket.publish(Entry::Value(receipt))
+    }
     /// Register one validated definition with its executing adapter. Definitions
     /// stay fixed until removed/replaced; the backend's current full definition
     /// is checked again before execution or cached-result admission.
@@ -173,6 +202,7 @@ impl ScopedToolRegistry {
         let mut topology = self.inner.topology.write()?;
         let mut entries = self.inner.entries.write().map_err(|_| Error::Integrity)?;
         match &value {
+            Contribution::Guard(_) => {}
             Contribution::Tool(tool) => {
                 if entries.iter().any(|e| e.path == path && matches!(&e.value, Contribution::Tool(t) if t.definition.name == tool.definition.name)) {
                     return Err(Error::Invalid("duplicate scoped tool name".into()));
@@ -233,6 +263,7 @@ struct Snapshot {
     revision: u64,
     routes: Vec<Route>,
     controls: [bool; 4],
+    guards: Vec<Arc<dyn ToolGuard>>,
 }
 #[derive(Default)]
 struct Epoch {
@@ -241,8 +272,9 @@ struct Epoch {
 }
 /// Native tool presentation/dispatch adapter. Inherited routes are filtered by
 /// every restriction in the ancestry; exact-layer routes are overlaid last and
-/// exempt. Only visible adapters contribute guidance and cache epochs. PTC mode,
-/// middleware and call guards are separate host concerns.
+/// exempt. Only visible adapters contribute guidance and cache epochs. All
+/// inherited and own guards apply even to exact-layer tools. PTC mode and
+/// general middleware remain separate host concerns.
 #[derive(Clone)]
 pub struct ScopedToolbox {
     registry: ScopedToolRegistry,
@@ -277,7 +309,18 @@ impl ScopedToolbox {
         for entry in entries.iter().filter(|e| e.path == self.path) {
             overlay(&mut routes, entry);
         }
+        let guards = chain
+            .iter()
+            .rev()
+            .flat_map(|scope| {
+                entries.iter().filter_map(move |entry| match &entry.value {
+                    Contribution::Guard(guard) if &entry.path == scope => Some(guard.clone()),
+                    _ => None,
+                })
+            })
+            .collect();
         Ok(Snapshot {
+            guards,
             revision: topology.revision(),
             routes,
             controls: CONTROLS.map(|c| admits(c.name())),
@@ -312,6 +355,19 @@ fn overlay(routes: &mut Vec<Route>, entry: &Stored) {
 }
 #[async_trait]
 impl Toolbox for ScopedToolbox {
+    fn check_call(&self, call: &ToolCall) -> Result<()> {
+        let snapshot = self.snapshot()?;
+        check_guards(&snapshot.guards, call)?;
+        if let Some(route) = snapshot
+            .routes
+            .iter()
+            .find(|r| r.tool.definition.name == call.name)
+        {
+            route.tool.backend.check_call(call)?;
+        }
+        Ok(())
+    }
+
     fn control_visible(&self, control: HarnessControl) -> bool {
         self.snapshot().ok().is_some_and(|s| {
             CONTROLS
@@ -378,21 +434,14 @@ impl Toolbox for ScopedToolbox {
             return Err(Error::ToolDefinitionChanged);
         }
         validate_arguments(expected, &call.arguments)?;
-        let route = self.admit(expected)?;
-        route
-            .backend
-            .execute_checked(&route.definition, call, cancel)
-            .await
-    }
-    async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
-        let route = self
-            .snapshot()?
-            .routes
+        let expected = canonical_tool_definition(expected.clone())?;
+        let Snapshot { routes, guards, .. } = self.snapshot()?;
+        let route = routes
             .into_iter()
-            .find(|r| r.tool.definition.name == call.name)
+            .find(|r| r.tool.definition == expected)
             .ok_or(Error::ToolDefinitionChanged)?;
-        // Retain this exact route; never perform a second registry lookup after
-        // an await, which could silently select a replacement adapter.
+        check_guards(&guards, call)?;
+        drop(guards);
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -402,4 +451,39 @@ impl Toolbox for ScopedToolbox {
             .execute_checked(&route.tool.definition, call, cancel)
             .await
     }
+    async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+        let Snapshot { routes, guards, .. } = self.snapshot()?;
+        let route = routes
+            .into_iter()
+            .find(|r| r.tool.definition.name == call.name)
+            .ok_or(Error::ToolDefinitionChanged)?;
+        validate_arguments(&route.tool.definition, &call.arguments)?;
+        // Retain this exact route; never perform a second registry lookup after
+        // an await, which could silently select a replacement adapter.
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        check_guards(&guards, call)?;
+        drop(guards);
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        route
+            .tool
+            .backend
+            .execute_checked(&route.tool.definition, call, cancel)
+            .await
+    }
+}
+
+fn check_guards(guards: &[Arc<dyn ToolGuard>], call: &ToolCall) -> Result<()> {
+    for guard in guards {
+        let denial = catch_unwind(AssertUnwindSafe(|| guard.denial(call))).unwrap_or_else(|_| {
+            Some(ToolDenial::try_new("tool guard failed").expect("static valid reason"))
+        });
+        if let Some(reason) = denial {
+            return Err(Error::ToolDenied(reason));
+        }
+    }
+    Ok(())
 }

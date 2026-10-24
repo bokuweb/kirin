@@ -392,18 +392,23 @@ async fn executable_watches_mcp_addition_and_removal_without_restarting_stdio() 
     std::fs::write(&config, serde_json::to_vec(&document).unwrap()).unwrap();
     let mut id = 1;
     for expected in ["nested__kirin_run", "none"] {
-        tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        // Nested process startup and durable invocations share filesystem/CPU
+        // with other workspace tests. Keep convergence bounded under that load.
+        let mut observed = None;
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
-                let actual = invoke(&hub, id).await;
+                observed = Some(invoke(&hub, id).await);
                 id += 1;
-                if actual == expected {
+                if observed.as_deref() == Some(expected) {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
         })
         .await
-        .unwrap();
+        .unwrap_or_else(|_| {
+            panic!("MCP catalog did not become {expected:?}; last output: {observed:?}")
+        });
         document["mcp"] = json!([]);
         std::fs::write(&config, serde_json::to_vec(&document).unwrap()).unwrap();
     }

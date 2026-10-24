@@ -1,0 +1,260 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "histories": [
+    {
+      "name": "first-denial-and-own-tools",
+      "actions": [
+        {
+          "op": "tool",
+          "scope": 0,
+          "name": "read",
+          "label": "global"
+        },
+        {
+          "op": "tool",
+          "scope": 3,
+          "name": "read",
+          "label": "own"
+        },
+        {
+          "op": "guard",
+          "scope": 0,
+          "id": "g",
+          "reason": null
+        },
+        {
+          "op": "guard",
+          "scope": 1,
+          "id": "a",
+          "reason": "parent denied"
+        },
+        {
+          "op": "guard",
+          "scope": 3,
+          "id": "c",
+          "reason": "child denied"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "denial": "parent denied",
+          "trace": [
+            "g",
+            "a"
+          ]
+        },
+        {
+          "op": "call",
+          "scope": 2,
+          "denial": null,
+          "trace": [
+            "g"
+          ],
+          "value": "global"
+        },
+        {
+          "op": "remove",
+          "id": "a"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "denial": "child denied",
+          "trace": [
+            "g",
+            "c"
+          ]
+        },
+        {
+          "op": "remove",
+          "id": "c"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "denial": null,
+          "trace": [
+            "g"
+          ],
+          "value": "own"
+        },
+        {
+          "op": "guard",
+          "scope": 0,
+          "id": "g2",
+          "reason": "global denied"
+        },
+        {
+          "op": "guard",
+          "scope": 3,
+          "id": "c2",
+          "reason": null
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "denial": "global denied",
+          "trace": [
+            "g",
+            "g2"
+          ]
+        },
+        {
+          "op": "remove",
+          "id": "g2"
+        },
+        {
+          "op": "remove",
+          "id": "g2"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "denial": null,
+          "trace": [
+            "g",
+            "c2"
+          ],
+          "value": "own"
+        }
+      ]
+    },
+    {
+      "name": "live-ancestry-arguments-and-owner-close",
+      "actions": [
+        {
+          "op": "tool",
+          "scope": 0,
+          "name": "read",
+          "label": "global"
+        },
+        {
+          "op": "tool",
+          "scope": 0,
+          "name": "write",
+          "label": "global-write"
+        },
+        {
+          "op": "guard",
+          "scope": 0,
+          "id": "g",
+          "reason": "write denied",
+          "name": "write"
+        },
+        {
+          "op": "guard",
+          "scope": 1,
+          "id": "a",
+          "reason": "flag denied",
+          "when_flag": true
+        },
+        {
+          "op": "guard",
+          "scope": 2,
+          "id": "b",
+          "reason": "read denied",
+          "name": "read"
+        },
+        {
+          "op": "guard",
+          "scope": 3,
+          "id": "c",
+          "reason": null
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "denial": null,
+          "trace": [
+            "g",
+            "a",
+            "c"
+          ],
+          "value": "global"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "denial": "flag denied",
+          "trace": [
+            "g",
+            "a"
+          ],
+          "arguments": {
+            "block": true
+          }
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "denial": "write denied",
+          "trace": [
+            "g"
+          ],
+          "name": "write"
+        },
+        {
+          "op": "rebind",
+          "parent": 2
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "denial": "read denied",
+          "trace": [
+            "g",
+            "b"
+          ]
+        },
+        {
+          "op": "remove",
+          "id": "b"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "denial": null,
+          "trace": [
+            "g",
+            "c"
+          ],
+          "value": "global"
+        },
+        {
+          "op": "rebind",
+          "parent": 1
+        },
+        {
+          "op": "close",
+          "scope": 1
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "denial": null,
+          "trace": [
+            "g",
+            "c"
+          ],
+          "arguments": {
+            "block": true
+          },
+          "value": "global"
+        },
+        {
+          "op": "close",
+          "scope": 3
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "denial": null,
+          "trace": [
+            "g"
+          ],
+          "value": "global"
+        }
+      ]
+    }
+  ]
+}

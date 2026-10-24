@@ -1428,16 +1428,41 @@ names are implicit global capabilities that filters can hide but adapters cannot
 shadow. JSON deserialization uses the same validation as `try_new`.
 
 Registrations belong to their runtime owner and support exact, idempotent disposal;
-dropping the receipt does not unregister a contribution. Closing the owner or dropping its last clone removes its tools and filters. Views share the runtime's skills/resource
+dropping the receipt does not unregister a contribution. Closing the owner or
+dropping its last clone removes its tools, filters and guards. Views share the
+runtime's skills/resource
 ancestry and follow parent rebinding; the host must start a fresh session after a
 parent change to avoid retaining old-parent context. Registry capacity counts all
-tools and filters, including hidden entries. Visible backend guidance is included
-once per adapter. Route changes and backend cache epochs invalidate read results;
+tools, filters and guards, including hidden entries. Visible backend guidance is
+included once per adapter. Route changes and backend cache epochs invalidate read results;
 full current backend definitions are checked before dispatch and cache admission.
 An admitted call pins its selected adapter and can finish after removal or closure;
 owner teardown does not join tool calls. General middleware, PTC and result spill
 remain separate host concerns. These are library APIs, not model arguments or
 CLI configuration.
+
+Hosts can add monotonic execution policy with
+`scope.guard_tools(&registry, Arc<dyn ToolGuard>)`. A guard receives an immutable
+`ToolCall` and returns `Option<ToolDenial>`; closures with the same signature also
+implement the trait. `ToolDenial::try_new(reason)` accepts a nonblank single-line
+reason of at most 1,024 UTF-8 bytes, and deserialization validates the same bounds.
+Global guards run first, then ancestors farthest first, then the current layer,
+in registration order. The first denial wins; later guards cannot allow it again.
+Unlike presentation filters, guards also apply to the current layer's own tools.
+A guard's registration receipt and owner have the same exact disposal semantics
+as tool registrations. Guards leave the model-visible catalog unchanged.
+
+`Toolbox::check_call` is the synchronous policy-admission hook. Engine calls it
+before approvals, harness controls, local tool handoff and cached-result admission.
+The default checked dispatch and scoped adapter recheck it before external
+execution; custom adapters overriding `execute_checked` must enforce their own
+policy there as well. Guards must be prompt and side-effect-free because one call
+can be checked more than once. Scoped guards run without topology/registry locks;
+a guard panic becomes a generic denial without exposing panic text. A rejection
+before external dispatch is recorded as `TOOL_DENIED`, without a phantom mutation
+or verification obligation. Admitted calls may finish after later policy changes,
+and an admission snapshot retains its guard set despite concurrent removal.
+These guards do not implement the general pre/around/post middleware pipeline.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`

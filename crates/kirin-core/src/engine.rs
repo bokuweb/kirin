@@ -996,6 +996,20 @@ impl Engine<'_> {
                 self.commit(s).await?;
                 continue;
             }
+            match self.tools.check_call(&call) {
+                Ok(()) => {}
+                Err(Error::ToolDenied(reason)) => {
+                    self.settle(
+                        s,
+                        &id,
+                        self.bound_result(ToolResult::error(format!("TOOL_DENIED: {reason}"))),
+                        spec.policy.read_only(),
+                    );
+                    self.commit(s).await?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
             let controlled = match self.control(s, &call, catalog, cancel).await {
                 Ok(result) => result,
                 Err(Error::Cancelled) => {
@@ -1140,7 +1154,9 @@ impl Engine<'_> {
             self.commit(s).await?; // No dispatch is allowed if this fails.
             self.emit(s, "tool_started", Some(&call.name));
             let result = self.execute(s, spec, &call, cancel).await;
-            let operational_failure = result.is_err();
+            let operational_failure = result.as_ref().is_err_and(|error| {
+                !matches!(error, Error::ToolDenied(_) | Error::ToolDefinitionChanged)
+            });
             let result = match result {
                 Ok(r) => r,
                 Err(Error::ToolDefinitionChanged) => {
@@ -1154,6 +1170,14 @@ impl Engine<'_> {
                     ToolResult::error(
                         "TOOL_DEFINITION_CHANGED: request a new call using the current definition",
                     )
+                }
+                Err(Error::ToolDenied(reason)) => {
+                    s.cp.verifications
+                        .retain(|verification| verification.mutation_id != id);
+                    if !spec.policy.read_only() {
+                        s.progress.mutations -= 1;
+                    }
+                    ToolResult::error(format!("TOOL_DENIED: {reason}"))
                 }
                 Err(Error::Cancelled) => ToolResult::error("CANCELLED"),
                 Err(_) => ToolResult::error(if spec.policy.read_only() {

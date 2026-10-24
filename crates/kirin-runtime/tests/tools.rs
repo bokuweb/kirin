@@ -570,3 +570,293 @@ async fn adapter_callbacks_can_mutate_shared_topology_without_registry_locks() {
         "done"
     );
 }
+
+#[tokio::test]
+async fn monotonic_guards_follow_ancestry_and_cannot_be_bypassed_by_own_tools() {
+    use kirin_core::ToolDenial;
+    use std::sync::Mutex;
+    let runtime = ScopedRuntime::try_new(1, 0).unwrap();
+    let registry = runtime.try_tool_registry(16).unwrap();
+    let global = runtime.try_scope(layer(""), 8).unwrap();
+    let a = runtime.try_scope(layer("a"), 8).unwrap();
+    let b = runtime.try_scope(layer("b"), 8).unwrap();
+    let child = runtime.try_scope(layer("child"), 8).unwrap();
+    let binding = runtime
+        .topology()
+        .bind_parent(path("child"), path("a"))
+        .unwrap();
+    let body = backend("read", "own");
+    child
+        .register_tool(&registry, body.definition.clone(), body.clone())
+        .unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut receipts = Vec::new();
+    for (owner, label, deny) in [
+        (&global, "global", false),
+        (&a, "a", true),
+        (&b, "b", false),
+        (&child, "child", false),
+    ] {
+        let calls = calls.clone();
+        receipts.push(
+            owner
+                .guard_tools(
+                    &registry,
+                    Arc::new(move |_: &ToolCall| {
+                        calls.lock().unwrap().push(label);
+                        deny.then(|| ToolDenial::try_new(label).unwrap())
+                    }),
+                )
+                .unwrap(),
+        );
+    }
+    let view = registry.view(&child).unwrap();
+    let call = ToolCall::try_call("guarded", "read", json!({})).unwrap();
+    assert!(
+        matches!(view.execute(&call, CancellationToken::new()).await, Err(Error::ToolDenied(d)) if d.reason() == "a")
+    );
+    assert_eq!(*calls.lock().unwrap(), ["global", "a"]);
+    assert_eq!(body.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(names(&view).await, ["read"]); // guard does not alter presentation
+    calls.lock().unwrap().clear();
+    binding.rebind(path("b")).unwrap();
+    view.execute_checked(&body.definition, &call, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(*calls.lock().unwrap(), ["global", "b", "child"]);
+    calls.lock().unwrap().clear();
+    assert!(receipts[2].dispose().unwrap());
+    assert!(!receipts[2].dispose().unwrap());
+    b.guard_tools(
+        &registry,
+        Arc::new(|_: &ToolCall| Some(ToolDenial::try_new("later").unwrap())),
+    )
+    .unwrap();
+    assert!(matches!(view.check_call(&call), Err(Error::ToolDenied(d)) if d.reason() == "later"));
+    b.dispose().await.unwrap();
+    calls.lock().unwrap().clear();
+    view.check_call(&call).unwrap();
+    assert_eq!(*calls.lock().unwrap(), ["global", "child"]);
+    assert_eq!(body.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn guards_fail_closed_and_recheck_cancellation_without_holding_registry_locks() {
+    let runtime = ScopedRuntime::try_new(1, 0).unwrap();
+    let registry = runtime.try_tool_registry(8).unwrap();
+    let owner = runtime.try_scope(layer(""), 8).unwrap();
+    let body = backend("read", "body");
+    owner
+        .register_tool(&registry, body.definition.clone(), body.clone())
+        .unwrap();
+    let view = registry.view(&owner).unwrap();
+    let call = ToolCall::try_call("guarded", "read", json!({})).unwrap();
+    let panic = owner
+        .guard_tools(
+            &registry,
+            Arc::new(|_: &ToolCall| -> Option<kirin_core::ToolDenial> {
+                panic!("private panic details")
+            }),
+        )
+        .unwrap();
+    assert!(
+        matches!(view.execute(&call, CancellationToken::new()).await, Err(Error::ToolDenied(d)) if d.reason() == "tool guard failed")
+    );
+    panic.dispose().unwrap();
+    let token = CancellationToken::new();
+    let cancel = token.clone();
+    let topology = runtime.topology().clone();
+    owner
+        .guard_tools(
+            &registry,
+            Arc::new(move |_: &ToolCall| {
+                // Reentrant topology mutation must not deadlock.
+                let binding = topology
+                    .bind_parent(path("nested"), path("parent"))
+                    .unwrap();
+                binding.rebind(path("")).unwrap();
+                cancel.cancel();
+                None
+            }),
+        )
+        .unwrap();
+    assert!(matches!(
+        view.execute_checked(&body.definition, &call, token).await,
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(body.calls.load(Ordering::SeqCst), 0);
+    let foreign = ScopedRuntime::try_new(1, 0)
+        .unwrap()
+        .try_scope(layer(""), 1)
+        .unwrap();
+    assert!(matches!(
+        foreign.guard_tools(&registry, Arc::new(|_: &ToolCall| None)),
+        Err(Error::Invalid(_))
+    ));
+    let full = runtime.try_tool_registry(1).unwrap();
+    owner
+        .guard_tools(&full, Arc::new(|_: &ToolCall| None))
+        .unwrap();
+    let before = runtime.topology().revision().unwrap();
+    assert!(matches!(
+        owner.guard_tools(&full, Arc::new(|_: &ToolCall| None)),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(runtime.topology().revision().unwrap(), before);
+}
+
+#[tokio::test]
+async fn shared_actual_tool_runtime_guard_histories() {
+    use std::{collections::BTreeMap, sync::Mutex};
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/deepseek_tool_guards.json")).unwrap();
+    for history in fixture["histories"].as_array().unwrap() {
+        let runtime = ScopedRuntime::try_new(1, 0).unwrap();
+        let registry = runtime.try_tool_registry(32).unwrap();
+        let owners =
+            ["", "a", "b", "child"].map(|name| runtime.try_scope(layer(name), 32).unwrap());
+        let views = owners.each_ref().map(|owner| registry.view(owner).unwrap());
+        let binding = runtime
+            .topology()
+            .bind_parent(path("child"), path("a"))
+            .unwrap();
+        let trace = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut receipts = BTreeMap::<String, kirin_runtime::ScopeRegistration>::new();
+        let mut bodies = Vec::new();
+        for (step, action) in history["actions"].as_array().unwrap().iter().enumerate() {
+            let label = format!("{} action {step}", history["name"]);
+            let index = action["scope"].as_u64().unwrap_or(0) as usize;
+            match action["op"].as_str().unwrap() {
+                "tool" => {
+                    let body = backend(
+                        action["name"].as_str().unwrap(),
+                        action["label"].as_str().unwrap(),
+                    );
+                    owners[index]
+                        .register_tool(&registry, body.definition.clone(), body.clone())
+                        .unwrap();
+                    bodies.push(body);
+                }
+                "guard" => {
+                    let id = action["id"].as_str().unwrap().to_owned();
+                    let recorded = id.clone();
+                    let reason = action["reason"].as_str().map(str::to_owned);
+                    let name = action["name"].as_str().map(str::to_owned);
+                    let flag = action["when_flag"].as_bool().unwrap_or(false);
+                    let trace = trace.clone();
+                    let receipt = owners[index]
+                        .guard_tools(
+                            &registry,
+                            Arc::new(move |call: &ToolCall| {
+                                trace.lock().unwrap().push(recorded.clone());
+                                if name.as_ref().is_none_or(|n| n == &call.name)
+                                    && (!flag || call.arguments["block"] == json!(true))
+                                {
+                                    reason.as_ref().map(|reason| {
+                                        kirin_core::ToolDenial::try_new(reason.clone()).unwrap()
+                                    })
+                                } else {
+                                    None
+                                }
+                            }),
+                        )
+                        .unwrap();
+                    receipts.insert(id, receipt);
+                }
+                "remove" => {
+                    receipts[action["id"].as_str().unwrap()].dispose().unwrap();
+                }
+                "close" => {
+                    owners[index].dispose().await.unwrap();
+                }
+                "rebind" => {
+                    binding
+                        .rebind(path(if action["parent"] == json!(1) {
+                            "a"
+                        } else {
+                            "b"
+                        }))
+                        .unwrap();
+                }
+                "call" => {
+                    trace.lock().unwrap().clear();
+                    let before: usize = bodies.iter().map(|b| b.calls.load(Ordering::SeqCst)).sum();
+                    let call = ToolCall::try_call(
+                        "fixture",
+                        action["name"].as_str().unwrap_or("read"),
+                        action.get("arguments").cloned().unwrap_or(json!({})),
+                    )
+                    .unwrap();
+                    let result = views[index].execute(&call, CancellationToken::new()).await;
+                    let denial = action["denial"].as_str();
+                    match denial {
+                        Some(reason) => assert!(
+                            matches!(result,Err(Error::ToolDenied(d)) if d.reason() == reason),
+                            "{label}"
+                        ),
+                        None => {
+                            let result = result.unwrap();
+                            assert!(!result.is_error, "{label}");
+                            assert_eq!(
+                                result.text_content(),
+                                action["value"].as_str().unwrap(),
+                                "{label}"
+                            );
+                        }
+                    }
+                    let after: usize = bodies.iter().map(|b| b.calls.load(Ordering::SeqCst)).sum();
+                    assert_eq!(after, before + usize::from(denial.is_none()), "{label}");
+                    assert_eq!(
+                        serde_json::to_value(&*trace.lock().unwrap()).unwrap(),
+                        action["trace"],
+                        "{label}"
+                    );
+                }
+                _ => panic!("unknown fixture action"),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn exact_guard_snapshot_survives_reentrant_removal_until_next_admission() {
+    use std::sync::Mutex;
+    let runtime = ScopedRuntime::try_new(1, 0).unwrap();
+    let registry = runtime.try_tool_registry(8).unwrap();
+    let owner = runtime.try_scope(layer(""), 8).unwrap();
+    let body = backend("read", "body");
+    owner
+        .register_tool(&registry, body.definition.clone(), body.clone())
+        .unwrap();
+    let removal = Arc::new(Mutex::new(None::<kirin_runtime::ScopeRegistration>));
+    let receipt = removal.clone();
+    owner
+        .guard_tools(
+            &registry,
+            Arc::new(move |_: &ToolCall| {
+                if let Some(receipt) = receipt.lock().unwrap().take() {
+                    receipt.dispose().unwrap();
+                }
+                None
+            }),
+        )
+        .unwrap();
+    *removal.lock().unwrap() = Some(
+        owner
+            .guard_tools(
+                &registry,
+                Arc::new(|_: &ToolCall| {
+                    Some(kirin_core::ToolDenial::try_new("retained guard").unwrap())
+                }),
+            )
+            .unwrap(),
+    );
+    let view = registry.view(&owner).unwrap();
+    let call = ToolCall::try_call("retained", "read", json!({})).unwrap();
+    assert!(
+        matches!(view.execute(&call,CancellationToken::new()).await,Err(Error::ToolDenied(d)) if d.reason() == "retained guard")
+    );
+    assert_eq!(body.calls.load(Ordering::SeqCst), 0);
+    view.execute(&call, CancellationToken::new()).await.unwrap();
+    assert_eq!(body.calls.load(Ordering::SeqCst), 1);
+}

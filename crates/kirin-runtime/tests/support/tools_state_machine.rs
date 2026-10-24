@@ -4,6 +4,7 @@ use proptest::prelude::*;
 #[derive(Clone, Debug)]
 enum Op {
     Register(usize, usize),
+    Guard(usize, u8),
     Restrict(usize, Option<u8>, Option<u8>),
     Remove(usize),
     Rebind(bool),
@@ -12,6 +13,7 @@ enum Op {
 #[derive(Clone, Debug)]
 enum Value {
     Tool(usize, String),
+    Guard(u8, String),
     Filter(Option<u8>, Option<u8>),
 }
 #[derive(Clone, Debug)]
@@ -77,6 +79,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
     #[test]
     fn histories_match_independent_capability_model(ops in prop::collection::vec(prop_oneof![
+        4 => (0usize..4, 0u8..16).prop_map(|(s,m)| Op::Guard(s,m)),
         4 => (0usize..4, 0usize..3).prop_map(|(s,n)| Op::Register(s,n)),
         4 => (0usize..4, prop::option::of(0u8..16), prop::option::of(0u8..16)).prop_map(|(s,a,d)| Op::Restrict(s,a,d)),
         3 => (0usize..24).prop_map(Op::Remove),
@@ -109,6 +112,20 @@ proptest! {
                             records.push(Record { scope, live: true, value: Value::Tool(name, format!("body-{step}")) });
                         }
                         if closed[scope] || duplicate { assert_eq!(runtime.topology().revision().unwrap(), before, "{label}"); }
+                    }
+                    Op::Guard(scope, mask) => {
+                        let reason = format!("guard-{step}");
+                        let returned = reason.clone();
+                        let result = owners[scope].guard_tools(&registry, Arc::new(move |call: &ToolCall| {
+                            (0..4).any(|n| mask & (1 << n) != 0 && call.name == format!("tool{n}")).then(|| kirin_core::ToolDenial::try_new(returned.clone()).unwrap())
+                        }));
+                        if closed[scope] {
+                            assert!(matches!(result, Err(Error::Cancelled)), "{label}");
+                            assert_eq!(runtime.topology().revision().unwrap(), before, "{label}");
+                        } else {
+                            receipts.push(result.unwrap());
+                            records.push(Record {scope, live:true, value:Value::Guard(mask, reason)});
+                        }
                     }
                     Op::Restrict(scope, allow, deny) => {
                         let ancestry = chain(scope, parent);
@@ -151,7 +168,15 @@ proptest! {
                     assert_eq!(view.control_visible(HarnessControl::ActivateSkill), controls, "{label}");
                     for tool in &catalog {
                         let call = ToolCall::try_call("model", &tool.name, json!({})).unwrap();
-                        assert_eq!(view.execute_checked(tool, &call, CancellationToken::new()).await.unwrap().text_content(), tool.description, "{label}");
+                        let denial = chain(scope,parent).iter().find_map(|layer| records.iter().find_map(|r| {
+                            match &r.value {
+                                Value::Guard(mask,reason) if r.live && r.scope == *layer && (0..4).any(|n| mask & (1 << n) != 0 && tool.name == format!("tool{n}")) => Some(reason.clone()),
+                                _ => None,
+                            }
+                        }));
+                        let result = view.execute_checked(tool, &call, CancellationToken::new()).await;
+                        if let Some(expected) = denial { assert!(matches!(result, Err(Error::ToolDenied(d)) if d.reason() == expected), "{label}"); }
+                        else { assert_eq!(result.unwrap().text_content(), tool.description, "{label}"); }
                     }
                 }
             }

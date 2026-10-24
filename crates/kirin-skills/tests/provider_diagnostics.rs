@@ -181,6 +181,7 @@ impl Provider {
             8 => Some(Error::Transient),
             9 => Some(Error::Cancelled),
             10 => Some(Error::ToolDefinitionChanged),
+            11 => Some(Error::ToolDenied(kirin_core::ToolDenial::try_new(PRIVATE)?)),
             _ => None,
         };
         if let Some(error) = error {
@@ -254,6 +255,7 @@ async fn failed_and_partial_providers_have_bounded_diagnostics_without_private_p
         Failed(Transient),
         Failed(Cancelled),
         Failed(ToolDefinitionChanged),
+        Failed(ToolDenied),
     ];
     for asynchronous in [false, true] {
         let reports = Arc::new(Reports::default());

@@ -32,6 +32,7 @@ pub enum SkillProviderFailure {
     Transient,
     Cancelled,
     ToolDefinitionChanged,
+    ToolDenied,
 }
 impl SkillProviderFailure {
     pub(super) fn from_error(error: &Error) -> Self {
@@ -45,6 +46,7 @@ impl SkillProviderFailure {
             Error::Transient => Self::Transient,
             Error::Cancelled => Self::Cancelled,
             Error::ToolDefinitionChanged => Self::ToolDefinitionChanged,
+            Error::ToolDenied(_) => Self::ToolDenied,
         }
     }
 }
