@@ -642,7 +642,7 @@ the [MCP cancellation recommendation](https://modelcontextprotocol.io/specificat
 it is not shared upstream query-service conformance. Broader live-preferred observations
 and complete semantic event logs remain separate gaps.
 
-Active-run point observations now follow the inspected pinned DeepSeek
+Live-preferred point observations now follow the inspected pinned DeepSeek
 [`SessionObservationReader.read`](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query/src/observation.ts)
 in preferring a known live source without touching persistence and rechecking live
 attachment after a cold read, including cold absence or failure. The portable
@@ -651,9 +651,11 @@ serde input. A live initial cut may have revision zero; durable observations ret
 the existing positive-revision `SessionSnapshot` contract.
 
 `Engine::try_new_observed` publishes the validated initial cut, successful recovery
-commits and successful regular commits. Runtime retains one cut per admitted run,
-releases it with that run, and provides `observe_session` without taking a writer
-lease. Reads admitted before initialization wait for publication or completion;
+commits and successful regular commits. Runtime retains one cut per admitted run
+and initialized registered generation and provides `observe_session` without taking
+a writer lease. Shared-adapter runs release their cut on completion; registered
+generations retain it until exact detachment. Reads admitted before initialization
+wait for publication or completion unless an attached cut already exists;
 dropping a read does not cancel the run. `kirin_session_observe` exposes the same
 host-scoped operation through MCP, with structured and matching text output. The
 five committed query tools preserve their existing contracts.
@@ -671,10 +673,36 @@ fragments, preserve running invocation completion and cancel the added query;
 executable tests also cover cold fallback and rejected scope/revision arguments.
 
 This narrows the live-preferred point-read gap; it does not provide upstream's full
-live corpus. Idle attached sessions, arbitrary uncommitted event cuts, live catalog
+live corpus. Arbitrary uncommitted event cuts, live catalog
 and search projections, lazy event-log materialization, cold preparation caches,
 and cross-source immutable-header conflict checks remain open. The current
 checkpoint API does not claim semantic event-log or upstream service conformance.
+
+The same pinned observation reader selects an attached session independently of
+whether an invocation is running. Kirin now preserves initialized cuts for idle
+registered sessions as well. Durable create/adopt publishes a validated, bound
+checkpoint with its saved revision atomically with the exact session generation,
+before creation announcements. Adopted legacy history remains unchanged: scope
+binding applies to its detached live view, after any existing recovery commit. Cuts
+survive accepted runs and joined scope cleanup
+and detach before disposal announcements. Ordinary adapter registration is lazy:
+it uses cold storage until its first run initializes session state. Detached
+accepted runs keep their original owner; they cannot publish into or serve as a
+newly registered generation with the same session name. Checkpoint bodies are
+cloned and released outside the host admission lock.
+
+Five focused regressions exercise idle storage-failure bypass, running generation
+replacement, initial durable create/adopt under corrupt real FileStore heads,
+lifecycle announcement/cleanup boundaries and legacy adoption without history
+rewrites. Existing recovery regressions also require byte-equivalent checkpoint
+content apart from the intended interrupted-call repair. A second independent 32-history PBT
+checks generation ownership, attached/live/cold source selection, turn/message
+counts and exact adapter calls after register, dispose, start, finish, storage
+failure and invalid requests. Its retained minimum `[register, start, finish]`
+exposes the former idle fallback. A real MCP wire test reads after invocation
+completion without entering storage, then detaches and cancels a cold read while
+keeping the connection usable. These are local checkpoint contracts; full semantic
+event-log cuts, live catalog/search and cold preparation caches remain gaps.
 
 Resource scoping follows the inspected pinned DeepSeek
 [`mcp-resources` service](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-resources/src/index.ts)

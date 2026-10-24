@@ -904,7 +904,7 @@ Results use `structuredContent` and the matching JSON text content.
 
 | Tool | Arguments and result |
 | --- | --- |
-| `kirin_session_observe` | Required `session`. Returns a detached checkpoint with `source: live` during an active run, otherwise `source: durable`. Live reads bypass storage; cold reads recheck active runs before returning. |
+| `kirin_session_observe` | Required `session`. Returns a detached checkpoint with `source: live` for initialized attached sessions or active runs, otherwise `source: durable`. Live reads bypass storage; cold reads recheck attachment before returning. |
 | `kirin_session_get` | Required `session`; optional positive `revision`. Returns one checkpoint snapshot; omitted revision reads the durable head. |
 | `kirin_session_list` | Optional `filters`, `order`, `after`, `after_created_at_ms`, `limit`. Returns session summaries; default order is `created_newest`, or choose `session_id`. Copy both `next_after` and `next_after_created_at_ms` into the corresponding continuation arguments. |
 | `kirin_session_search` | Required `text`; optional `filters`, `kinds`, `limit`, `snippet_chars`, `cursor`. Returns the strongest literal-phrase message match per current session. |
@@ -923,13 +923,21 @@ pre-compaction content, rather than a complete semantic event log. These tools
 query committed storage, except `kirin_session_observe`.
 
 `kirin_session_observe` reads the validated initial checkpoint or the latest
-successful commit retained by an active run. It excludes tentative model text
-and uncommitted transitions. A cut can have revision zero before the first save;
-this does not weaken `SessionSnapshot`'s committed-only invariant. While a run is
-initializing, observation waits for its first validated cut or completion. Dropping
-the query leaves that run running. At completion the live cut is released, and
-future reads use storage. Idle registered agents, live catalog/search projections,
-and complete semantic event logs are separate capabilities.
+successful commit retained by a session or active run. It excludes tentative model
+text and uncommitted transitions. A cut can have revision zero before the first
+save; this does not weaken `SessionSnapshot`'s committed-only invariant.
+Initialized registered generations retain their cut across idle periods until
+exact detachment. Durable create/adopt publishes its validated checkpoint before
+creation announcements and retains it through joined cleanup. Binding an adopted
+legacy checkpoint for live reads does not rewrite its durable history. Ordinary adapter
+registrations use storage until their first run initializes a cut. A detached
+older run cannot supply or update a replacement registration's live state.
+
+During initialization, observation returns an already attached cut or waits for
+the run's first validated cut or completion. Dropping the query leaves that run
+running. Shared-adapter hosts retain live state only for the duration of each run.
+Live catalog/search projections and complete semantic event logs remain separate
+capabilities.
 
 Rust hosts use `Runtime::observe_session(session, reader)` with an explicit
 `SessionReader` adapter and receive checked `SessionObservation` values. Core

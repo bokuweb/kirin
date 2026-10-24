@@ -1,6 +1,6 @@
 //! Non-owning, exact-generation references to published session agents.
 use crate::{Inner, Runtime};
-use kirin_core::{Error, Result, Scope};
+use kirin_core::{Checkpoint, Error, Result, Scope};
 use std::{
     fmt,
     sync::{Arc, Weak},
@@ -53,6 +53,7 @@ struct Entry {
     reference: SessionRef,
     parent: Option<SessionRef>,
     prepared: bool,
+    checkpoint: Option<Arc<Checkpoint>>,
 }
 #[derive(Default)]
 pub(super) struct Registry {
@@ -60,18 +61,54 @@ pub(super) struct Registry {
 }
 impl Registry {
     // Caller holds host admission and has already checked uniqueness/capacity.
-    pub fn publish(&mut self, reference: SessionRef, parent: Option<SessionRef>, prepared: bool) {
+    pub fn publish(
+        &mut self,
+        reference: SessionRef,
+        parent: Option<SessionRef>,
+        prepared: bool,
+        checkpoint: Option<Arc<Checkpoint>>,
+    ) {
         self.entries.push(Entry {
             reference,
             parent,
             prepared,
+            checkpoint,
         });
     }
-    pub fn detach(&mut self, reference: &SessionRef) {
-        self.entries.retain(|entry| entry.reference != *reference);
+    pub fn observation(&self, key: &str) -> Option<(SessionRef, Option<Arc<Checkpoint>>)> {
+        self.entries
+            .iter()
+            .find(|entry| entry.reference.key == key)
+            .map(|entry| (entry.reference.clone(), entry.checkpoint.clone()))
     }
-    pub fn detach_registrations(&mut self) {
-        self.entries.retain(|entry| entry.prepared);
+    pub fn observe(
+        &mut self,
+        reference: &SessionRef,
+        checkpoint: Arc<Checkpoint>,
+    ) -> Option<Arc<Checkpoint>> {
+        self.entries
+            .iter_mut()
+            .find(|entry| entry.reference == *reference)
+            .and_then(|entry| entry.checkpoint.replace(checkpoint))
+    }
+    // Release checkpoint bodies outside the host lock, including bulk shutdown.
+    pub fn detach(&mut self, reference: &SessionRef) -> Option<Arc<Checkpoint>> {
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| entry.reference == *reference)?;
+        self.entries.remove(index).checkpoint
+    }
+    pub fn detach_registrations(&mut self) -> Vec<Arc<Checkpoint>> {
+        let mut removed = Vec::new();
+        self.entries.retain_mut(|entry| {
+            if entry.prepared {
+                return true;
+            }
+            removed.extend(entry.checkpoint.take());
+            false
+        });
+        removed
     }
 }
 impl Runtime {

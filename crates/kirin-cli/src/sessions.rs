@@ -134,8 +134,9 @@ impl Runtime {
                 return Err(Error::Invalid("session adapter capacity exceeded".into()));
             }
             active.sessions.insert(key, adapters);
-            active.registry.publish(reference, None, false);
+            active.registry.publish(reference, None, false, None);
         }
+        self.inner.changes.send_replace(());
         Ok(registration)
     }
 }
@@ -159,19 +160,21 @@ impl SessionRegistration {
         let Some(inner) = self.inner.upgrade() else {
             return Ok(false);
         };
-        let removed = {
+        let (removed, observation) = {
             let mut active = inner.active.lock().map_err(|_| Error::Integrity)?;
             if active
                 .sessions
                 .get(&self.key)
                 .is_some_and(|current| Weak::ptr_eq(&self.adapters, &Arc::downgrade(current)))
             {
-                active.registry.detach(&self.reference);
-                active.sessions.remove(&self.key)
+                let observation = active.registry.detach(&self.reference);
+                (active.sessions.remove(&self.key), observation)
             } else {
-                None
+                (None, None)
             }
         };
+        drop(observation);
+        inner.changes.send_replace(());
         Ok(removed.is_some())
     }
 }

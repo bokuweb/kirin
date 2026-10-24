@@ -510,3 +510,440 @@ async fn real_file_store_live_observation_ignores_corrupt_head_without_repair() 
     assert!(cold.checkpoint.revision > cut.checkpoint.revision);
     runtime.shutdown().await.unwrap();
 }
+
+fn scoped(reader: &Reader) -> Runtime {
+    Runtime::try_new_scoped(
+        HostData {
+            principal: "alice".into(),
+            tenant: "team".into(),
+            system: "help".into(),
+            budget: Budget::default(),
+        },
+        reader.store.clone(),
+        2,
+    )
+    .unwrap()
+}
+fn register(runtime: &Runtime, model: &Arc<GateModel>) -> Result<kirin_cli::SessionRegistration> {
+    runtime.register_session(
+        "s".into(),
+        model.clone(),
+        Arc::new(McpTools::default()),
+        None,
+    )
+}
+
+#[tokio::test]
+async fn idle_registration_retains_last_cut_until_exact_detachment() {
+    let (_, model, reader) = setup();
+    let runtime = scoped(&reader);
+    let registration = register(&runtime, &model).unwrap();
+    // Adapter registration has not loaded a session yet.
+    assert!(
+        runtime
+            .observe_session("s", reader.as_ref())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let task = start(&runtime, &model, "attached".into()).await;
+    finish(task, &model).await;
+    let saved = reader
+        .store
+        .load(&runtime_scope().key().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    reader.fail.store(true, Ordering::SeqCst);
+    let calls = reader.calls.load(Ordering::SeqCst);
+    let cut = runtime
+        .observe_session("s", reader.as_ref())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cut.source, SessionObservationSource::Live);
+    assert_eq!(cut.checkpoint, saved);
+    assert_eq!(reader.calls.load(Ordering::SeqCst), calls);
+    assert!(registration.dispose().unwrap());
+    assert!(matches!(
+        runtime.observe_session("s", reader.as_ref()).await,
+        Err(Error::Adapter(_))
+    ));
+    assert_eq!(cut.checkpoint, saved);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn detached_running_generation_cannot_publish_into_its_replacement() {
+    let (_, model, reader) = setup();
+    let runtime = scoped(&reader);
+    let old = register(&runtime, &model).unwrap();
+    let task = start(&runtime, &model, "old".into()).await;
+    old.dispose().unwrap();
+    let replacement = register(&runtime, &model).unwrap();
+    reader.fail.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        runtime.observe_session("s", reader.as_ref()).await,
+        Err(Error::Adapter(_))
+    ));
+    finish(task, &model).await;
+    assert!(matches!(
+        runtime.observe_session("s", reader.as_ref()).await,
+        Err(Error::Adapter(_))
+    ));
+    let task = start(&runtime, &model, "new".into()).await;
+    finish(task, &model).await;
+    let cut = runtime
+        .observe_session("s", reader.as_ref())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cut.source, SessionObservationSource::Live);
+    assert_eq!(cut.checkpoint.turn, 2);
+    assert!(!old.dispose().unwrap());
+    assert_eq!(
+        runtime.observe_session("s", reader.as_ref()).await.unwrap(),
+        Some(cut)
+    );
+    drop(replacement);
+    runtime.shutdown().await.unwrap();
+    assert!(matches!(
+        runtime.observe_session("s", reader.as_ref()).await,
+        Err(Error::Adapter(_))
+    ));
+}
+
+#[tokio::test]
+async fn durable_idle_create_and_adopt_publish_before_any_run_without_storage_reads() {
+    use kirin_store::{FileStore, FileStoreReader};
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(FileStore::try_new(directory.path()).unwrap());
+    let reader = FileStoreReader::try_new(directory.path()).unwrap();
+    let runtime = Runtime::try_new_scoped(
+        HostData {
+            principal: "alice".into(),
+            tenant: "team".into(),
+            system: "help".into(),
+            budget: Budget::default(),
+        },
+        store.clone(),
+        2,
+    )
+    .unwrap();
+    let key = runtime_scope().key().unwrap();
+    let mut original = None;
+    for mode in [SessionMode::Create, SessionMode::Adopt] {
+        let prepared = runtime
+            .try_prepare_durable_session(
+                "s".into(),
+                SessionAdmission::try_new(SessionAdmissionData {
+                    mode,
+                    binding: SessionBinding::try_new(SessionBindingData {
+                        cwd: "/work".into(),
+                        profile: digest("profile"),
+                    })
+                    .unwrap(),
+                })
+                .unwrap(),
+                |setup| async move {
+                    setup.try_adapters(
+                        Arc::new(GateModel::default()),
+                        Arc::new(McpTools::default()),
+                        None,
+                    )
+                },
+            )
+            .unwrap();
+        prepared.ready().await.unwrap();
+        let saved = store.load(&key).await.unwrap().unwrap();
+        assert!(saved.revision > 0);
+        if let Some(original) = &original {
+            assert_eq!(&saved, original);
+        } else {
+            original = Some(saved.clone());
+        }
+        assert!(matches!(store.acquire(&key).await, Err(Error::Conflict)));
+        let head = store
+            .revision_path(&key, saved.revision)
+            .parent()
+            .unwrap()
+            .join("head.json");
+        let bytes = std::fs::read(&head).unwrap();
+        std::fs::write(&head, b"corrupt idle head").unwrap();
+        let cut = runtime
+            .observe_session("s", &reader)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cut.source, SessionObservationSource::Live);
+        assert_eq!(cut.checkpoint, saved);
+        assert_eq!(std::fs::read(&head).unwrap(), b"corrupt idle head");
+        prepared.dispose().await.unwrap();
+        assert!(runtime.observe_session("s", &reader).await.is_err());
+        assert_eq!(cut.checkpoint, saved);
+        std::fs::write(&head, bytes).unwrap();
+        let cold = runtime
+            .observe_session("s", &reader)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cold.source, SessionObservationSource::Durable);
+        assert_eq!(cold.checkpoint, saved);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+    #[test]
+    fn attached_cuts_follow_generation_and_run_histories(commands in prop::collection::vec(0u8..7, 1..29)) {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let (_, model, reader) = setup();
+            let runtime = scoped(&reader);
+            let mut registration = None;
+            let mut generation = 0u64;
+            let mut cached_turn = None;
+            let mut running = None;
+            let mut completed = 0u64;
+            let mut unavailable = false;
+            for (step, command) in commands.into_iter().enumerate() {
+                match command {
+                    0 => match register(&runtime, &model) {
+                        Ok(handle) => { assert!(registration.is_none()); registration = Some(handle); generation += 1; cached_turn = None; },
+                        Err(Error::Conflict) => assert!(registration.is_some()),
+                        _ => panic!("unexpected registration at {step}"),
+                    },
+                    1 => { drop(registration.take()); cached_turn = None; },
+                    2 if running.is_none() && registration.is_some() => {
+                        running = Some((generation, start(&runtime, &model, format!("turn {}", completed + 1)).await));
+                        cached_turn = Some(completed + 1);
+                    },
+                    2 => {
+                        let result = runtime.invoke(InvocationData { session: "s".into(), prompt: Some("rejected".into()), ..Default::default() }, CancellationToken::new()).await;
+                        if running.is_some() { assert!(matches!(result, Err(Error::Conflict))); }
+                        else { assert!(matches!(result, Err(Error::Invalid(_)))); }
+                    },
+                    3 => if let Some((owner, task)) = running.take() {
+                        finish(task, &model).await; completed += 1;
+                        if registration.is_some() && generation == owner { cached_turn = Some(completed); }
+                    },
+                    4 => { unavailable = !unavailable; reader.fail.store(unavailable, Ordering::SeqCst); },
+                    5 => {
+                        let calls = reader.calls.load(Ordering::SeqCst);
+                        assert!(matches!(runtime.observe_session("", reader.as_ref()).await, Err(Error::Invalid(_))));
+                        assert_eq!(reader.calls.load(Ordering::SeqCst), calls);
+                    },
+                    _ => {},
+                }
+                let live_turn = cached_turn.or_else(|| running.as_ref().and_then(|(owner, _)| {
+                    (registration.is_none() || generation == *owner).then_some(completed + 1)
+                }));
+                let calls = reader.calls.load(Ordering::SeqCst);
+                let result = runtime.observe_session("s", reader.as_ref()).await;
+                if live_turn.is_none() && unavailable {
+                    assert!(matches!(result, Err(Error::Adapter(_))), "step {step}, command {command}");
+                } else if live_turn.is_none() && completed == 0 && running.is_none() {
+                    assert!(result.unwrap().is_none());
+                } else {
+                    let cut = result.unwrap().unwrap();
+                    assert_eq!(cut.scope, runtime_scope());
+                    assert_eq!(cut.source, if live_turn.is_some() { SessionObservationSource::Live } else { SessionObservationSource::Durable });
+                    assert_eq!(cut.checkpoint.turn, live_turn.unwrap_or(completed + u64::from(running.is_some())), "step {step}, command {command}");
+                    assert_eq!(cut.checkpoint.messages.iter().filter(|m| matches!(m, Message::User { .. })).count() as u64, cut.checkpoint.turn);
+                }
+                assert_eq!(reader.calls.load(Ordering::SeqCst) - calls, usize::from(live_turn.is_none()), "step {step}, command {command}");
+            }
+            if let Some((_, task)) = running { finish(task, &model).await; }
+            runtime.shutdown().await.unwrap();
+            assert!(runtime.get_session("s").unwrap().is_none());
+        });
+    }
+}
+
+struct ObserveLifecycle {
+    runtime: Runtime,
+    reader: Arc<Reader>,
+    calls: AtomicUsize,
+}
+#[async_trait]
+impl kirin_cli::SessionLifecycle for ObserveLifecycle {
+    async fn on_event(
+        &self,
+        event: kirin_cli::SessionLifecycleEvent,
+        _: CancellationToken,
+    ) -> Result<()> {
+        use kirin_cli::SessionLifecycleKind::*;
+        let created = matches!(event.kind(), SessionCreated | AgentCreated);
+        let cut = self
+            .runtime
+            .observe_session("s", self.reader.as_ref())
+            .await?
+            .unwrap();
+        assert_eq!(
+            cut.source,
+            if created {
+                SessionObservationSource::Live
+            } else {
+                SessionObservationSource::Durable
+            }
+        );
+        assert_eq!(cut.checkpoint.revision, 1);
+        assert_eq!(self.runtime.get_session("s")?.is_some(), created);
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn attached_cut_brackets_announcements_and_joined_scope_cleanup() {
+    let (_, _, reader) = setup();
+    let runtime = scoped(&reader);
+    let observer = Arc::new(ObserveLifecycle {
+        runtime: runtime.clone(),
+        reader: reader.clone(),
+        calls: AtomicUsize::new(0),
+    });
+    let cleaning = Arc::new(tokio::sync::Notify::new());
+    let cleaned = Arc::new(tokio::sync::Notify::new());
+    let prepared = runtime
+        .try_prepare_durable_session(
+            "s".into(),
+            SessionAdmission::try_new(SessionAdmissionData {
+                mode: SessionMode::Create,
+                binding: SessionBinding::try_new(SessionBindingData {
+                    cwd: "/work".into(),
+                    profile: digest("profile"),
+                })
+                .unwrap(),
+            })
+            .unwrap(),
+            {
+                let observer = observer.clone();
+                let cleaning = cleaning.clone();
+                let cleaned = cleaned.clone();
+                move |setup| async move {
+                    setup
+                        .scope()
+                        .try_effect(move |effect| async move {
+                            effect.defer(move || async move {
+                                cleaning.notify_one();
+                                cleaned.notified().await;
+                                Ok(())
+                            })?;
+                            Ok(())
+                        })?
+                        .ready()
+                        .await?;
+                    setup
+                        .try_adapters(
+                            Arc::new(GateModel::default()),
+                            Arc::new(McpTools::default()),
+                            None,
+                        )?
+                        .try_with_lifecycle(observer)
+                }
+            },
+        )
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), prepared.ready())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(observer.calls.load(Ordering::SeqCst), 2);
+    let closing = tokio::spawn(async move { prepared.dispose().await });
+    tokio::time::timeout(std::time::Duration::from_secs(3), cleaning.notified())
+        .await
+        .unwrap();
+    reader.fail.store(true, Ordering::SeqCst);
+    let cut = runtime
+        .observe_session("s", reader.as_ref())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cut.source, SessionObservationSource::Live);
+    assert!(!closing.is_finished());
+    assert_eq!(reader.calls.load(Ordering::SeqCst), 0);
+    reader.fail.store(false, Ordering::SeqCst);
+    cleaned.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(3), closing)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(observer.calls.load(Ordering::SeqCst), 4);
+    assert_eq!(reader.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        runtime
+            .observe_session("s", reader.as_ref())
+            .await
+            .unwrap()
+            .unwrap()
+            .source,
+        SessionObservationSource::Durable
+    );
+    assert_eq!(cut.source, SessionObservationSource::Live);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn legacy_adoption_binds_only_the_live_view_without_rewriting_history() {
+    let (_, _, reader) = setup();
+    let runtime = scoped(&reader);
+    let binding = SessionBinding::try_new(SessionBindingData {
+        cwd: "/work".into(),
+        profile: digest("profile"),
+    })
+    .unwrap();
+    let initial = Checkpoint::try_new(CheckpointData {
+        session_binding: Some(binding.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let key = runtime_scope().key().unwrap();
+    reader.store.save(&key, 0, &initial).await.unwrap();
+    let saved = reader.store.load(&key).await.unwrap().unwrap();
+    assert!(saved.session_scope.is_none());
+    let prepared = runtime
+        .try_prepare_durable_session(
+            "s".into(),
+            SessionAdmission::try_new(SessionAdmissionData {
+                mode: SessionMode::Adopt,
+                binding,
+            })
+            .unwrap(),
+            {
+                let saved = saved.clone();
+                move |setup| async move {
+                    assert_eq!(setup.checkpoint(), Some(&saved));
+                    setup.try_adapters(
+                        Arc::new(GateModel::default()),
+                        Arc::new(McpTools::default()),
+                        None,
+                    )
+                }
+            },
+        )
+        .unwrap();
+    prepared.ready().await.unwrap();
+    let cut = runtime
+        .observe_session("s", reader.as_ref())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cut.source, SessionObservationSource::Live);
+    assert_eq!(
+        cut.checkpoint,
+        saved.try_bind_session(&runtime_scope()).unwrap()
+    );
+    assert_eq!(reader.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(reader.store.load(&key).await.unwrap(), Some(saved.clone()));
+    prepared.dispose().await.unwrap();
+    let cold = runtime
+        .observe_session("s", reader.as_ref())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cold.source, SessionObservationSource::Durable);
+    assert_eq!(cold.checkpoint, saved);
+    runtime.shutdown().await.unwrap();
+}

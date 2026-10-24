@@ -92,7 +92,7 @@ struct Active {
     closed: bool,
     failed: bool,
     runs: BTreeMap<String, CancellationToken>,
-    observations: BTreeMap<String, Option<Arc<Checkpoint>>>,
+    observations: BTreeMap<String, session_observation::RunObservation>,
     sessions: BTreeMap<String, Arc<Adapters>>,
     registry: session_registry::Registry,
     releasing_sessions: bool,
@@ -271,7 +271,17 @@ impl Runtime {
                 return Err(Error::Conflict);
             }
             active.runs.insert(key.clone(), cancel.clone());
-            active.observations.insert(key.clone(), None);
+            let owner = active
+                .registry
+                .observation(&key)
+                .map(|(reference, _)| reference);
+            active.observations.insert(
+                key.clone(),
+                session_observation::RunObservation {
+                    owner,
+                    checkpoint: None,
+                },
+            );
             adapters
         };
         let registration = Registration {
@@ -319,10 +329,10 @@ impl Runtime {
     /// permanently return Integrity. Clones join the same adapter release.
     pub async fn shutdown(&self) -> Result<()> {
         let mut changes = self.inner.changes.subscribe();
-        let (tokens, sessions) = {
+        let (tokens, sessions, observations) = {
             let mut active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
             active.closed = true;
-            active.registry.detach_registrations();
+            let observations = active.registry.detach_registrations();
             active.releasing_sessions |= !active.sessions.is_empty();
             (
                 active
@@ -332,8 +342,10 @@ impl Runtime {
                     .cloned()
                     .collect::<Vec<_>>(),
                 std::mem::take(&mut active.sessions),
+                observations,
             )
         };
+        drop(observations);
         for token in tokens {
             token.cancel();
         }

@@ -523,12 +523,14 @@ struct Completion {
 }
 impl Completion {
     fn finish(&mut self, setup: SetupResult, failed: bool) {
-        {
+        let observation = {
             let mut active = self.inner.active.lock().unwrap_or_else(|e| e.into_inner());
             active.preparations.remove(&self.key);
-            active.registry.detach(&self.reference);
+            let observation = active.registry.detach(&self.reference);
             active.failed |= failed;
-        }
+            observation
+        };
+        drop(observation);
         self.changes.send_modify(|state| {
             if matches!(state.setup, SetupResult::Pending) {
                 state.setup = setup;
@@ -599,7 +601,7 @@ async fn run<F, Fut>(
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let checkpoint = if let Some(admission) = admission.as_ref() {
+        let mut checkpoint = if let Some(admission) = admission.as_ref() {
             let claim = crate::durable::ClaimedStore::try_new(
                 guard.inner.store.clone(),
                 guard.key.clone(),
@@ -610,6 +612,13 @@ async fn run<F, Fut>(
             // a rejected admission reports lease-release failures during cleanup.
             durable = Some(claim.clone());
             let mut checkpoint = admission.try_checkpoint(claim.load(&guard.key).await?)?;
+            if checkpoint
+                .session_scope
+                .as_ref()
+                .is_some_and(|scope| scope != guard.reference.scope())
+            {
+                return Err(Error::Integrity);
+            }
             if admission.mode == SessionMode::Create {
                 checkpoint = checkpoint.try_bind_session(guard.reference.scope())?;
             }
@@ -673,8 +682,11 @@ async fn run<F, Fut>(
             .is_some_and(|admission| admission.mode == SessionMode::Create)
         {
             let claim = durable.as_ref().ok_or(Error::Integrity)?;
-            let checkpoint = checkpoint.as_ref().ok_or(Error::Integrity)?;
-            claim.save(&guard.key, 0, checkpoint).await?;
+            let initial = checkpoint.take().ok_or(Error::Integrity)?;
+            let revision = claim.save(&guard.key, 0, &initial).await?;
+            let mut data = initial.into_data();
+            data.revision = revision;
+            checkpoint = Some(Checkpoint::try_new(data)?);
         }
         if let Some(sink) = prepared.lifecycle.take() {
             let source = match admission.as_ref().map(|admission| admission.mode) {
@@ -689,6 +701,12 @@ async fn run<F, Fut>(
                 cancel.clone(),
             )?);
         }
+        // A live cut is host-bound even when an adopted legacy checkpoint is not.
+        // Binding this detached view must not rewrite durable recovery history.
+        let checkpoint = checkpoint
+            .map(|checkpoint| checkpoint.try_bind_session(guard.reference.scope()))
+            .transpose()?
+            .map(Arc::new);
         {
             let mut active = guard.inner.active.lock().map_err(|_| Error::Integrity)?;
             if active.closed
@@ -703,10 +721,14 @@ async fn run<F, Fut>(
             active
                 .sessions
                 .insert(guard.key.clone(), prepared.adapters.clone());
-            active
-                .registry
-                .publish(guard.reference.clone(), prepared.parent.take(), true);
+            active.registry.publish(
+                guard.reference.clone(),
+                prepared.parent.take(),
+                true,
+                checkpoint,
+            );
         }
+        guard.inner.changes.send_replace(());
         if let Some(announcements) = &mut announcements {
             announcements.create().await?;
         }
@@ -784,10 +806,11 @@ async fn run<F, Fut>(
         }
     }))
     .is_err();
-    {
+    let observation = {
         let mut active = guard.inner.active.lock().unwrap_or_else(|e| e.into_inner());
-        active.registry.detach(&guard.reference);
-    }
+        active.registry.detach(&guard.reference)
+    };
+    drop(observation);
     let announcement_failed = if let Some(announcements) = &announcements {
         announcements.dispose().await.is_err()
     } else {

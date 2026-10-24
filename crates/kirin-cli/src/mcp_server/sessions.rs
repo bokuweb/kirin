@@ -286,7 +286,7 @@ pub(super) fn tools() -> Vec<Tool> {
     vec![
         tool(
             "kirin_session_observe",
-            "Read a detached live-preferred checkpoint in this host's principal/tenant. Active runs bypass storage; otherwise read the durable head and recheck live attachment. Excludes tentative text and does not repair unfinished calls.",
+            "Read a detached live-preferred checkpoint in this host's principal/tenant. Initialized attached sessions and active runs bypass storage; otherwise read the durable head and recheck live attachment. Excludes tentative text and does not repair unfinished calls.",
             json!({"session":session}),
             json!(["session"]),
         ),

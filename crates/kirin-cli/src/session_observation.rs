@@ -1,4 +1,4 @@
-use crate::{Inner, Runtime};
+use crate::{Inner, Runtime, SessionRef};
 use kirin_core::*;
 use std::sync::Arc;
 
@@ -6,16 +6,26 @@ pub(super) struct RunObserver<'a> {
     pub inner: &'a Inner,
     pub key: &'a str,
 }
+pub(super) struct RunObservation {
+    pub owner: Option<SessionRef>,
+    pub checkpoint: Option<Arc<Checkpoint>>,
+}
 impl CheckpointObserver for RunObserver<'_> {
     fn observe(&self, checkpoint: &Checkpoint) {
         // Clone and release checkpoint bodies outside the host admission lock.
         let checkpoint = Arc::new(checkpoint.clone());
         let previous = {
             let mut active = self.inner.active.lock().unwrap_or_else(|e| e.into_inner());
-            active
-                .observations
-                .get_mut(self.key)
-                .and_then(|slot| slot.replace(checkpoint))
+            let (owner, previous) = match active.observations.get_mut(self.key) {
+                Some(slot) => (
+                    slot.owner.clone(),
+                    slot.checkpoint.replace(checkpoint.clone()),
+                ),
+                None => (None, None),
+            };
+            let attached =
+                owner.and_then(|owner| active.registry.observe(&owner, checkpoint.clone()));
+            (previous, attached)
         };
         drop(previous);
         self.inner.changes.send_replace(());
@@ -25,9 +35,10 @@ impl Runtime {
     /// Read a detached live-preferred checkpoint cut within this host's scope.
     /// Active runs publish the validated initial checkpoint and successful commits;
     /// tentative model fragments and uncommitted transitions are excluded. Before
-    /// initialization, reads wait for the run to publish or leave. Completed runs
-    /// fall back to the explicitly supplied read-only adapter. Dropping a read
-    /// neither cancels the run nor retains its adapters or durable lease.
+    /// initialization, reads wait for the run to publish or leave unless the
+    /// registered generation already holds a cut. Registered sessions retain their
+    /// cut until detachment; uninitialized registrations use the supplied adapter.
+    /// Dropping a read neither cancels the run nor retains its adapters or lease.
     pub async fn observe_session(
         &self,
         session: &str,
@@ -43,14 +54,22 @@ impl Runtime {
         let mut changes = self.inner.changes.subscribe();
         let mut cold: Option<Result<Option<SessionSnapshot>>> = None;
         loop {
-            let live = self
-                .inner
-                .active
-                .lock()
-                .map_err(|_| Error::Integrity)?
-                .observations
-                .get(&key)
-                .cloned();
+            let live = {
+                let active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
+                let attached = active.registry.observation(&key);
+                match attached {
+                    Some((_, Some(checkpoint))) => Some(Some(checkpoint)),
+                    attached => active
+                        .observations
+                        .get(&key)
+                        .filter(|run| {
+                            attached
+                                .as_ref()
+                                .is_none_or(|(owner, _)| run.owner.as_ref() == Some(owner))
+                        })
+                        .map(|run| run.checkpoint.clone()),
+                }
+            };
             match live {
                 Some(Some(checkpoint)) => {
                     return SessionObservation::try_new(SessionObservationData {

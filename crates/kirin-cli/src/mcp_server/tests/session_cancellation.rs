@@ -269,3 +269,47 @@ async fn wire_observation_reads_live_without_storage_or_tentative_fragments() {
     assert_eq!(final_result["id"], 1);
     runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn wire_idle_registration_observation_bypasses_storage_until_detachment() {
+    let (_, model, store) = setup();
+    let runtime = Runtime::try_new_scoped(
+        crate::HostData {
+            principal: "alice".into(),
+            tenant: "team".into(),
+            system: "Help".into(),
+            budget: Budget::default(),
+        },
+        store,
+        2,
+    )
+    .unwrap();
+    let registration = runtime
+        .register_session(
+            "a".into(),
+            model.clone(),
+            Arc::new(McpTools::default()),
+            None,
+        )
+        .unwrap();
+    let (probe, mut entered, mut dropped) = probe();
+    let mut wire = Wire::with_sessions(runtime.clone(), Some(probe)).await;
+    wire.call(1, "a", None).await;
+    model.entered.acquire().await.unwrap().forget();
+    model.release.add_permits(1);
+    assert_eq!(wire.recv().await["id"], 1);
+    query(&mut wire, 2, "observe").await;
+    let response = wire.recv().await;
+    assert_eq!(response["id"], 2);
+    let cut = &response["result"]["structuredContent"];
+    assert_eq!(cut["source"], "live");
+    assert_eq!(cut["checkpoint"]["turn"], 1);
+    assert!(entered.try_recv().is_err());
+    registration.dispose().unwrap();
+    query(&mut wire, 3, "observe").await;
+    assert_eq!(event(&mut entered).await, "get");
+    cancel_query(&mut wire, 3).await;
+    assert_eq!(event(&mut dropped).await, "get");
+    ping(&mut wire, 4).await;
+    runtime.shutdown().await.unwrap();
+}
