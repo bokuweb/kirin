@@ -136,6 +136,11 @@ pub struct ScopeTopologyWrite<'a> {
     inner: &'a Arc<Inner>,
 }
 impl ScopeTopologyWrite<'_> {
+    /// Inspect ancestry in the same transaction that validates and publishes an
+    /// adapter contribution. Ordering is identical to the read guard's chain.
+    pub fn chain(&self, scope: &ScopePath) -> Vec<ScopePath> {
+        self.state.chain(scope)
+    }
     pub fn advance(&mut self) -> Result<u64> {
         let next = self.state.revision.checked_add(1).ok_or(Error::Integrity)?;
         self.state.revision = next;

@@ -9,14 +9,15 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
 futures.workspace = true
 kirin-core = { path = "../kirin-core" }
 kirin-mcp = { path = "../kirin-mcp" }
 kirin-skills = { path = "../kirin-skills" }
+serde.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 
 [dev-dependencies]
-async-trait.workspace = true
-proptest.workspace = true
 serde_json.workspace = true
-tokio-util.workspace = true
+proptest.workspace = true

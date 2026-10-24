@@ -1410,8 +1410,34 @@ The harness's task-tool guidance is included only when that tool is offered.
 Explicit user skill selection remains independent;
 retained active instructions still undergo refresh and policy checks. These are
 host adapter decisions, unavailable as invocation data. Adapter catalogs cannot
-register reserved harness names. General inherited tool restriction composition
-is outside this API.
+register reserved harness names.
+
+Rust hosts can compose native tools with `ScopedRuntime::try_tool_registry(capacity)`
+for 1–256 entries.
+`RuntimeScope::register_tool` publishes a checked, fixed `ToolSpec` and an executing
+`Arc<dyn Toolbox>`. `registry.view(&scope)` supplies the caller's `ScopedToolbox`.
+Inherited tools use nearest-layer shadows; exact-layer tools are overlaid last.
+`ToolRestriction::try_new(allow, deny)` creates a validated name filter, and
+`scope.restrict_tools(&registry, restriction)` intersects it with all filters in
+the current ancestry. Deny wins. Filters apply to inherited tools; a scope's own
+tools are exempt. A parent's own tool is inherited, and therefore filtered, in a
+child. Empty allow hides all inherited tools, while empty deny changes nothing.
+Omitting both lists, unknown inherited names, own-only names and global filters
+are rejected before publication. `run_code` is reserved; the four harness control
+names are implicit global capabilities that filters can hide but adapters cannot
+shadow. JSON deserialization uses the same validation as `try_new`.
+
+Registrations belong to their runtime owner and support exact, idempotent disposal;
+dropping the receipt does not unregister a contribution. Closing the owner or dropping its last clone removes its tools and filters. Views share the runtime's skills/resource
+ancestry and follow parent rebinding; the host must start a fresh session after a
+parent change to avoid retaining old-parent context. Registry capacity counts all
+tools and filters, including hidden entries. Visible backend guidance is included
+once per adapter. Route changes and backend cache epochs invalidate read results;
+full current backend definitions are checked before dispatch and cache admission.
+An admitted call pins its selected adapter and can finish after removal or closure;
+owner teardown does not join tool calls. General middleware, PTC and result spill
+remain separate host concerns. These are library APIs, not model arguments or
+CLI configuration.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`

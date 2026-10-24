@@ -1,6 +1,7 @@
-//! Host-owned composition of scoped MCP resources, skills and typed values.
+//! Host-owned composition of scoped tools, MCP resources, skills and typed values.
 mod closing;
 mod effects;
+mod tools;
 mod values;
 pub use effects::{EffectSetup, ScopeEffect};
 use kirin_core::{Error, Result, ScopeTopology};
@@ -16,6 +17,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 use tokio::sync::watch;
+pub use tools::{ScopedToolRegistry, ScopedToolbox, ToolRestriction};
 pub use values::{
     ScopedAnonymousCursor, ScopedAnonymousRegistry, ScopedAnonymousSnapshot, ScopedAnonymousView,
     ScopedRegistry, ScopedValueCursor, ScopedValueSnapshot, ScopedValueView,

@@ -1,0 +1,405 @@
+//! Owned tool routes and intersecting inherited capability restrictions.
+use super::{Entry, RuntimeScope, ScopeRegistration, ScopedRuntime, values::ValueRemoval};
+use async_trait::async_trait;
+use kirin_core::{
+    Error, HarnessControl, Result, ScopePath, ScopeTopology, ToolCall, ToolResult, ToolSpec,
+    Toolbox, canonical_tool_definition, valid_tool_name, validate_arguments,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeSet,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, Mutex, RwLock, Weak},
+};
+use tokio_util::sync::CancellationToken;
+
+const CONTROLS: [HarnessControl; 4] = [
+    HarnessControl::UpdateTaskState,
+    HarnessControl::PresentUi,
+    HarnessControl::ActivateSkill,
+    HarnessControl::LoadSkillReference,
+];
+
+/// Validated name filter. `Some([])` permits an explicitly empty allow/deny
+/// list; omitting both lists is invalid. Deny wins over allow. Duplicate names
+/// are canonicalized. Each input list is bounded to 256 valid tool names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ToolRestriction {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allow: Option<BTreeSet<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deny: Option<BTreeSet<String>>,
+}
+impl ToolRestriction {
+    pub fn try_new(allow: Option<Vec<String>>, deny: Option<Vec<String>>) -> Result<Self> {
+        if allow.is_none() && deny.is_none()
+            || [&allow, &deny].into_iter().flatten().any(|names| {
+                names.len() > 256 || names.iter().any(|n| !valid_tool_name(n) || n == "run_code")
+            })
+        {
+            return Err(Error::Invalid("tool restriction".into()));
+        }
+        Ok(Self {
+            allow: allow.map(|names| names.into_iter().collect()),
+            deny: deny.map(|names| names.into_iter().collect()),
+        })
+    }
+    fn admits(&self, name: &str) -> bool {
+        self.allow.as_ref().is_none_or(|set| set.contains(name))
+            && self.deny.as_ref().is_none_or(|set| !set.contains(name))
+    }
+    fn names(&self) -> impl Iterator<Item = &str> {
+        self.allow
+            .iter()
+            .chain(self.deny.iter())
+            .flatten()
+            .map(String::as_str)
+    }
+}
+impl<'de> Deserialize<'de> for ToolRestriction {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Input {
+            allow: Option<Vec<String>>,
+            deny: Option<Vec<String>>,
+        }
+        let input = Input::deserialize(deserializer)?;
+        Self::try_new(input.allow, input.deny).map_err(serde::de::Error::custom)
+    }
+}
+
+struct RegisteredTool {
+    definition: ToolSpec,
+    backend: Arc<dyn Toolbox>,
+}
+enum Contribution {
+    Tool(Arc<RegisteredTool>),
+    Restriction(ToolRestriction),
+}
+struct Stored {
+    id: u64,
+    path: ScopePath,
+    value: Contribution,
+}
+struct Registry {
+    identity: Arc<()>,
+    topology: ScopeTopology,
+    capacity: usize,
+    entries: RwLock<Vec<Stored>>,
+}
+
+/// A bounded registry of tool routes and restrictions, sharing the runtime's
+/// topology, epochs and exact registration ownership. Capacity includes hidden
+/// routes and every independent restriction across all layers.
+#[derive(Clone)]
+pub struct ScopedToolRegistry {
+    inner: Arc<Registry>,
+}
+impl ScopedRuntime {
+    pub fn try_tool_registry(&self, capacity: usize) -> Result<ScopedToolRegistry> {
+        if !(1..=256).contains(&capacity) {
+            return Err(Error::Invalid("scoped tool registry capacity".into()));
+        }
+        Ok(ScopedToolRegistry {
+            inner: Arc::new(Registry {
+                identity: self.identity.clone(),
+                topology: self.topology.clone(),
+                capacity,
+                entries: RwLock::new(Vec::new()),
+            }),
+        })
+    }
+}
+impl RuntimeScope {
+    /// Register one validated definition with its executing adapter. Definitions
+    /// stay fixed until removed/replaced; the backend's current full definition
+    /// is checked again before execution or cached-result admission.
+    pub fn register_tool(
+        &self,
+        registry: &ScopedToolRegistry,
+        definition: ToolSpec,
+        backend: Arc<dyn Toolbox>,
+    ) -> Result<ScopeRegistration> {
+        let ticket = self.0.reserve()?;
+        if definition.name == "run_code" || CONTROLS.iter().any(|c| c.name() == definition.name) {
+            return Err(Error::Invalid("reserved scoped tool name".into()));
+        }
+        let definition = canonical_tool_definition(definition)?;
+        let receipt = registry.insert(
+            self,
+            Contribution::Tool(Arc::new(RegisteredTool {
+                definition,
+                backend,
+            })),
+        )?;
+        ticket.publish(Entry::Value(receipt))
+    }
+    /// Intersect an inherited-tool filter with all other filters in the current
+    /// ancestry. Global scopes, unknown names and names present only in this
+    /// exact layer are rejected atomically. Harness controls are implicit global
+    /// capabilities and may be restricted by their names.
+    pub fn restrict_tools(
+        &self,
+        registry: &ScopedToolRegistry,
+        restriction: ToolRestriction,
+    ) -> Result<ScopeRegistration> {
+        let ticket = self.0.reserve()?;
+        let receipt = registry.insert(self, Contribution::Restriction(restriction))?;
+        ticket.publish(Entry::Value(receipt))
+    }
+}
+impl ScopedToolRegistry {
+    fn check_owner(&self, owner: &RuntimeScope) -> Result<ScopePath> {
+        if !Arc::ptr_eq(&self.inner.identity, &owner.0.runtime.identity) {
+            return Err(Error::Invalid("foreign scoped tool registry".into()));
+        }
+        ScopePath::try_new(owner.layer().path().to_vec())
+    }
+    /// Views do not retain the owner. After closure they can still observe live
+    /// ancestors. An admitted call retains its exact adapter and may finish after
+    /// later removal, restriction or closure; teardown does not join tool calls.
+    pub fn view(&self, owner: &RuntimeScope) -> Result<ScopedToolbox> {
+        Ok(ScopedToolbox {
+            registry: self.clone(),
+            path: self.check_owner(owner)?,
+            cache: Arc::new(Mutex::new(Epoch::default())),
+        })
+    }
+    fn insert(&self, owner: &RuntimeScope, value: Contribution) -> Result<Box<dyn ValueRemoval>> {
+        let path = self.check_owner(owner)?;
+        let mut topology = self.inner.topology.write()?;
+        let mut entries = self.inner.entries.write().map_err(|_| Error::Integrity)?;
+        match &value {
+            Contribution::Tool(tool) => {
+                if entries.iter().any(|e| e.path == path && matches!(&e.value, Contribution::Tool(t) if t.definition.name == tool.definition.name)) {
+                    return Err(Error::Invalid("duplicate scoped tool name".into()));
+                }
+            }
+            Contribution::Restriction(filter) => {
+                if path.components().is_empty() { return Err(Error::Invalid("global tool restriction".into())); }
+                let chain = topology.chain(&path);
+                let mut known = CONTROLS.iter().map(|c| c.name()).collect::<BTreeSet<_>>();
+                for entry in entries.iter().filter(|e| e.path != path && chain.contains(&e.path)) {
+                    if let Contribution::Tool(t) = &entry.value { known.insert(&t.definition.name); }
+                }
+                if filter.names().any(|name| !known.contains(name)) { return Err(Error::Invalid("unknown inherited tool".into())); }
+            }
+        }
+        if entries.len() == self.inner.capacity {
+            return Err(Error::Invalid(
+                "scoped tool registry capacity exceeded".into(),
+            ));
+        }
+        let id = topology.advance()?;
+        entries.push(Stored { id, path, value });
+        Ok(Box::new(Removal {
+            registry: Arc::downgrade(&self.inner),
+            id,
+        }))
+    }
+}
+struct Removal {
+    registry: Weak<Registry>,
+    id: u64,
+}
+impl ValueRemoval for Removal {
+    fn dispose(&self) -> Result<bool> {
+        let Some(registry) = self.registry.upgrade() else {
+            return Ok(false);
+        };
+        let removed = {
+            let mut topology = registry.topology.write()?;
+            let mut entries = registry.entries.write().map_err(|_| Error::Integrity)?;
+            let Some(index) = entries.iter().position(|e| e.id == self.id) else {
+                return Ok(false);
+            };
+            topology.advance()?;
+            entries.remove(index)
+        };
+        catch_unwind(AssertUnwindSafe(|| drop(removed))).map_err(|_| Error::Integrity)?;
+        Ok(true)
+    }
+}
+
+#[derive(Clone)]
+struct Route {
+    id: u64,
+    tool: Arc<RegisteredTool>,
+}
+struct Snapshot {
+    revision: u64,
+    routes: Vec<Route>,
+    controls: [bool; 4],
+}
+#[derive(Default)]
+struct Epoch {
+    fingerprint: Option<(u64, Vec<(u64, u64)>)>,
+    value: u64,
+}
+/// Native tool presentation/dispatch adapter. Inherited routes are filtered by
+/// every restriction in the ancestry; exact-layer routes are overlaid last and
+/// exempt. Only visible adapters contribute guidance and cache epochs. PTC mode,
+/// middleware and call guards are separate host concerns.
+#[derive(Clone)]
+pub struct ScopedToolbox {
+    registry: ScopedToolRegistry,
+    path: ScopePath,
+    cache: Arc<Mutex<Epoch>>,
+}
+impl ScopedToolbox {
+    fn snapshot(&self) -> Result<Snapshot> {
+        let topology = self.registry.inner.topology.read()?;
+        let entries = self
+            .registry
+            .inner
+            .entries
+            .read()
+            .map_err(|_| Error::Integrity)?;
+        let chain = topology.chain(&self.path);
+        let filters = entries
+            .iter()
+            .filter_map(|e| match &e.value {
+                Contribution::Restriction(filter) if chain.contains(&e.path) => Some(filter),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let admits = |name: &str| filters.iter().all(|filter| filter.admits(name));
+        let mut routes = Vec::new();
+        for scope in chain.iter().rev().filter(|p| **p != self.path) {
+            for entry in entries.iter().filter(|e| &e.path == scope) {
+                overlay(&mut routes, entry);
+            }
+        }
+        routes.retain(|r| admits(&r.tool.definition.name));
+        for entry in entries.iter().filter(|e| e.path == self.path) {
+            overlay(&mut routes, entry);
+        }
+        Ok(Snapshot {
+            revision: topology.revision(),
+            routes,
+            controls: CONTROLS.map(|c| admits(c.name())),
+        })
+    }
+    fn admit(&self, expected: &ToolSpec) -> Result<Arc<RegisteredTool>> {
+        let expected = canonical_tool_definition(expected.clone())?;
+        self.snapshot()?
+            .routes
+            .into_iter()
+            .find(|r| r.tool.definition == expected)
+            .map(|r| r.tool)
+            .ok_or(Error::ToolDefinitionChanged)
+    }
+}
+fn overlay(routes: &mut Vec<Route>, entry: &Stored) {
+    let Contribution::Tool(tool) = &entry.value else {
+        return;
+    };
+    let route = Route {
+        id: entry.id,
+        tool: tool.clone(),
+    };
+    if let Some(current) = routes
+        .iter_mut()
+        .find(|r| r.tool.definition.name == tool.definition.name)
+    {
+        *current = route;
+    } else {
+        routes.push(route);
+    }
+}
+#[async_trait]
+impl Toolbox for ScopedToolbox {
+    fn control_visible(&self, control: HarnessControl) -> bool {
+        self.snapshot().ok().is_some_and(|s| {
+            CONTROLS
+                .iter()
+                .position(|c| *c == control)
+                .is_some_and(|i| s.controls[i])
+        })
+    }
+    fn cache_epoch(&self) -> Result<u64> {
+        let snapshot = self.snapshot()?;
+        // Adapter callbacks and destruction always happen outside registry and
+        // topology locks. View clones share a never-reused cache identity.
+        let epochs = snapshot
+            .routes
+            .iter()
+            .map(|r| Ok((r.id, r.tool.backend.cache_epoch()?)))
+            .collect::<Result<Vec<_>>>()?;
+        let fingerprint = (snapshot.revision, epochs);
+        let mut cache = self.cache.lock().map_err(|_| Error::Integrity)?;
+        if cache.fingerprint.as_ref() != Some(&fingerprint) {
+            cache.value = cache.value.checked_add(1).ok_or(Error::Integrity)?;
+            cache.fingerprint = Some(fingerprint);
+        }
+        Ok(cache.value)
+    }
+    fn instructions(&self) -> Result<String> {
+        let snapshot = self.snapshot()?;
+        let mut seen: Vec<Arc<dyn Toolbox>> = Vec::new();
+        let mut instructions = Vec::new();
+        for route in &snapshot.routes {
+            if !seen.iter().any(|b| Arc::ptr_eq(b, &route.tool.backend)) {
+                instructions.push(route.tool.backend.instructions()?);
+                seen.push(route.tool.backend.clone());
+            }
+        }
+        Ok(instructions
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"))
+    }
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        Ok(self
+            .snapshot()?
+            .routes
+            .into_iter()
+            .map(|r| r.tool.definition.clone())
+            .collect())
+    }
+    async fn check_definition(&self, expected: &ToolSpec) -> Result<()> {
+        let route = self.admit(expected)?;
+        route.backend.check_definition(&route.definition).await
+    }
+    async fn execute_checked(
+        &self,
+        expected: &ToolSpec,
+        call: &ToolCall,
+        cancel: CancellationToken,
+    ) -> Result<ToolResult> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if call.name != expected.name {
+            return Err(Error::ToolDefinitionChanged);
+        }
+        validate_arguments(expected, &call.arguments)?;
+        let route = self.admit(expected)?;
+        route
+            .backend
+            .execute_checked(&route.definition, call, cancel)
+            .await
+    }
+    async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+        let route = self
+            .snapshot()?
+            .routes
+            .into_iter()
+            .find(|r| r.tool.definition.name == call.name)
+            .ok_or(Error::ToolDefinitionChanged)?;
+        // Retain this exact route; never perform a second registry lookup after
+        // an await, which could silently select a replacement adapter.
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        route
+            .tool
+            .backend
+            .execute_checked(&route.tool.definition, call, cancel)
+            .await
+    }
+}

@@ -1,0 +1,358 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "histories": [
+    {
+      "name": "intersection-own-exemption",
+      "actions": [
+        {
+          "op": "register",
+          "scope": 0,
+          "name": "read",
+          "label": "global",
+          "id": "gr"
+        },
+        {
+          "op": "register",
+          "scope": 0,
+          "name": "write",
+          "label": "global-write",
+          "id": "gw"
+        },
+        {
+          "op": "restrict",
+          "scope": 1,
+          "deny": [
+            "read"
+          ],
+          "id": "pd"
+        },
+        {
+          "op": "register",
+          "scope": 1,
+          "name": "read",
+          "label": "parent",
+          "id": "pr"
+        },
+        {
+          "op": "snapshot",
+          "scope": 1,
+          "expected": [
+            "write:global-write",
+            "read:parent"
+          ]
+        },
+        {
+          "op": "snapshot",
+          "scope": 3,
+          "expected": [
+            "write:global-write"
+          ]
+        },
+        {
+          "op": "restrict",
+          "scope": 3,
+          "allow": [
+            "read"
+          ],
+          "id": "ca"
+        },
+        {
+          "op": "snapshot",
+          "scope": 3,
+          "expected": []
+        },
+        {
+          "op": "register",
+          "scope": 3,
+          "name": "read",
+          "label": "child",
+          "id": "cr"
+        },
+        {
+          "op": "snapshot",
+          "scope": 3,
+          "expected": [
+            "read:child"
+          ]
+        },
+        {
+          "op": "dispose",
+          "id": "cr"
+        },
+        {
+          "op": "snapshot",
+          "scope": 3,
+          "expected": []
+        },
+        {
+          "op": "dispose",
+          "id": "pd"
+        },
+        {
+          "op": "snapshot",
+          "scope": 3,
+          "expected": [
+            "read:parent"
+          ]
+        },
+        {
+          "op": "dispose",
+          "id": "ca"
+        },
+        {
+          "op": "snapshot",
+          "scope": 3,
+          "expected": [
+            "read:parent",
+            "write:global-write"
+          ]
+        },
+        {
+          "op": "dispose",
+          "id": "pr"
+        },
+        {
+          "op": "snapshot",
+          "scope": 3,
+          "expected": [
+            "read:global",
+            "write:global-write"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "validation-and-independent-disposers",
+      "actions": [
+        {
+          "op": "register",
+          "scope": 0,
+          "name": "read",
+          "label": "global",
+          "id": "gr"
+        },
+        {
+          "op": "register",
+          "scope": 1,
+          "name": "own",
+          "label": "local",
+          "id": "own"
+        },
+        {
+          "op": "restrict",
+          "scope": 0,
+          "deny": [
+            "read"
+          ],
+          "id": "badglobal",
+          "reject": true
+        },
+        {
+          "op": "restrict",
+          "scope": 1,
+          "id": "empty",
+          "reject": true
+        },
+        {
+          "op": "restrict",
+          "scope": 1,
+          "deny": [
+            "unknown"
+          ],
+          "id": "unknown",
+          "reject": true
+        },
+        {
+          "op": "restrict",
+          "scope": 1,
+          "deny": [
+            "own"
+          ],
+          "id": "ownfilter",
+          "reject": true
+        },
+        {
+          "op": "restrict",
+          "scope": 1,
+          "deny": [
+            "run_code"
+          ],
+          "id": "transport",
+          "reject": true
+        },
+        {
+          "op": "restrict",
+          "scope": 1,
+          "allow": [],
+          "id": "none"
+        },
+        {
+          "op": "restrict",
+          "scope": 1,
+          "deny": [],
+          "id": "noop"
+        },
+        {
+          "op": "snapshot",
+          "scope": 1,
+          "expected": [
+            "own:local"
+          ]
+        },
+        {
+          "op": "restrict",
+          "scope": 1,
+          "deny": [
+            "read",
+            "read"
+          ],
+          "id": "duplicate"
+        },
+        {
+          "op": "dispose",
+          "id": "none"
+        },
+        {
+          "op": "snapshot",
+          "scope": 1,
+          "expected": [
+            "own:local"
+          ]
+        },
+        {
+          "op": "dispose",
+          "id": "duplicate"
+        },
+        {
+          "op": "snapshot",
+          "scope": 1,
+          "expected": [
+            "read:global",
+            "own:local"
+          ]
+        },
+        {
+          "op": "dispose",
+          "id": "noop"
+        },
+        {
+          "op": "restrict",
+          "scope": 1,
+          "allow": [
+            "read"
+          ],
+          "deny": [
+            "read"
+          ],
+          "id": "both"
+        },
+        {
+          "op": "snapshot",
+          "scope": 1,
+          "expected": [
+            "own:local"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "live-ancestry-and-exact-disposal",
+      "actions": [
+        {
+          "op": "register",
+          "scope": 0,
+          "name": "read",
+          "label": "global",
+          "id": "gr"
+        },
+        {
+          "op": "register",
+          "scope": 1,
+          "name": "read",
+          "label": "a",
+          "id": "ar"
+        },
+        {
+          "op": "register",
+          "scope": 2,
+          "name": "read",
+          "label": "b",
+          "id": "br"
+        },
+        {
+          "op": "restrict",
+          "scope": 1,
+          "deny": [
+            "read"
+          ],
+          "id": "ad"
+        },
+        {
+          "op": "snapshot",
+          "scope": 1,
+          "expected": [
+            "read:a"
+          ]
+        },
+        {
+          "op": "snapshot",
+          "scope": 3,
+          "expected": []
+        },
+        {
+          "op": "rebind",
+          "parent": 2
+        },
+        {
+          "op": "snapshot",
+          "scope": 3,
+          "expected": [
+            "read:b"
+          ]
+        },
+        {
+          "op": "dispose",
+          "id": "br"
+        },
+        {
+          "op": "register",
+          "scope": 2,
+          "name": "read",
+          "label": "b-new",
+          "id": "new"
+        },
+        {
+          "op": "dispose",
+          "id": "br"
+        },
+        {
+          "op": "snapshot",
+          "scope": 3,
+          "expected": [
+            "read:b-new"
+          ]
+        },
+        {
+          "op": "rebind",
+          "parent": 1
+        },
+        {
+          "op": "snapshot",
+          "scope": 3,
+          "expected": []
+        },
+        {
+          "op": "dispose",
+          "id": "ad"
+        },
+        {
+          "op": "snapshot",
+          "scope": 3,
+          "expected": [
+            "read:a"
+          ]
+        }
+      ]
+    }
+  ]
+}
