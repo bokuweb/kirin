@@ -134,6 +134,10 @@ pub fn encode_messages_request(model: &str, request: ModelRequest) -> Result<Val
     let mut messages: Vec<Value> = vec![];
     for message in request.messages {
         let (role, content) = match message {
+            Message::ToolContext { context } => (
+                "user",
+                vec![json!({"type":"text","text":context.model_text()?})],
+            ),
             Message::SkillCatalog { catalog } => {
                 ("user", vec![json!({"type":"text","text":catalog.render()})])
             }

@@ -2,7 +2,7 @@
 use super::tools::RegisteredTool;
 use async_trait::async_trait;
 use futures::{FutureExt, future::BoxFuture};
-use kirin_core::{Error, Result, ToolCall, ToolResult, ToolResultData};
+use kirin_core::{Error, Result, ToolCall, ToolContext, ToolResult, ToolResultData};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -30,9 +30,23 @@ enum Decision {
             deserialize_with = "present_json"
         )]
         value: Option<Value>,
+        #[serde(
+            default,
+            rename = "additionalContexts",
+            alias = "additional_contexts",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        additional_contexts: Vec<ToolContext>,
     },
     Block {
         feedback: Vec<Value>,
+        #[serde(
+            default,
+            rename = "additionalContexts",
+            alias = "additional_contexts",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        additional_contexts: Vec<ToolContext>,
     },
 }
 fn present_content<'de, D: serde::Deserializer<'de>>(
@@ -71,9 +85,35 @@ impl ToolPostDecision {
     }
     pub fn feedback(&self) -> Option<&[Value]> {
         match &self.0 {
-            Decision::Block { feedback } => Some(feedback),
+            Decision::Block { feedback, .. } => Some(feedback),
             _ => None,
         }
+    }
+    pub fn additional_contexts(&self) -> &[ToolContext] {
+        match &self.0 {
+            Decision::Accept {
+                additional_contexts,
+                ..
+            }
+            | Decision::Block {
+                additional_contexts,
+                ..
+            } => additional_contexts,
+        }
+    }
+    pub fn try_with_contexts(mut self, contexts: Vec<ToolContext>) -> Result<Self> {
+        let checked = ToolResult::text("").try_with_contexts(contexts)?;
+        match &mut self.0 {
+            Decision::Accept {
+                additional_contexts,
+                ..
+            }
+            | Decision::Block {
+                additional_contexts,
+                ..
+            } => *additional_contexts = checked.into_data().additional_contexts,
+        }
+        Ok(self)
     }
     pub fn try_accept(content: Option<Vec<Value>>, value: Option<Value>) -> Result<Self> {
         if content.is_some() && value.is_some() {
@@ -83,11 +123,16 @@ impl ToolPostDecision {
         }
         let content = content.map(checked_content).transpose()?;
         let value = value.map(checked_json).transpose()?;
-        Ok(Self(Decision::Accept { content, value }))
+        Ok(Self(Decision::Accept {
+            content,
+            value,
+            additional_contexts: vec![],
+        }))
     }
     pub fn try_block(feedback: Vec<Value>) -> Result<Self> {
         Ok(Self(Decision::Block {
             feedback: checked_content(feedback)?,
+            additional_contexts: vec![],
         }))
     }
 }
@@ -116,8 +161,16 @@ fn checked_content(content: Vec<Value>) -> Result<Vec<Value>> {
 impl<'de> Deserialize<'de> for ToolPostDecision {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         match Decision::deserialize(d)? {
-            Decision::Accept { content, value } => Self::try_accept(content, value),
-            Decision::Block { feedback } => Self::try_block(feedback),
+            Decision::Accept {
+                content,
+                value,
+                additional_contexts,
+            } => Self::try_accept(content, value)
+                .and_then(|v| v.try_with_contexts(additional_contexts)),
+            Decision::Block {
+                feedback,
+                additional_contexts,
+            } => Self::try_block(feedback).and_then(|v| v.try_with_contexts(additional_contexts)),
         }
         .map_err(serde::de::Error::custom)
     }
@@ -186,7 +239,7 @@ pub(super) async fn finish(
     policies: &[Arc<dyn ToolPostPolicy>],
 ) -> Result<ToolResult> {
     if policies.is_empty() {
-        return Ok(result);
+        return super::tool_middleware::settle_cancellation(Ok(result), &cancel);
     }
     let state = PostDispatch {
         call,
@@ -196,9 +249,18 @@ pub(super) async fn finish(
         cursor: AtomicUsize::new(0),
     };
     let resolve = async {
-        match (ToolPostNext { state: &state }).run().await?.0 {
-            Decision::Block { feedback } => ToolResult::try_new(ToolResultData {
+        let decision = (ToolPostNext { state: &state }).run().await?;
+        let mut contexts = result.additional_contexts.clone();
+        if !decision.is_blocked() {
+            contexts.extend_from_slice(decision.additional_contexts());
+        }
+        match decision.0 {
+            Decision::Block {
+                feedback,
+                additional_contexts,
+            } => ToolResult::try_new(ToolResultData {
                 content: feedback,
+                additional_contexts,
                 ..ToolResult::error("").into_data()
             }),
             Decision::Accept {
@@ -211,7 +273,7 @@ pub(super) async fn finish(
                     .output
                     .as_ref()
                     .ok_or_else(|| Error::Invalid("tool has no native output contract".into()))?;
-                Ok(output.normalize(call, value))
+                output.normalize(call, value).try_with_contexts(contexts)
             }
             Decision::Accept {
                 content: Some(content),
@@ -219,17 +281,16 @@ pub(super) async fn finish(
             } => ToolResult::try_new(ToolResultData {
                 content,
                 model_text: None,
+                additional_contexts: contexts,
                 ..result.to_data()
             }),
-            Decision::Accept { .. } => Ok(result.clone()),
+            Decision::Accept { .. } if contexts == result.additional_contexts => Ok(result.clone()),
+            Decision::Accept { .. } => result.clone().try_with_contexts(contexts),
         }
     };
     let finalized = match AssertUnwindSafe(resolve).catch_unwind().await {
         Ok(Ok(result)) => result,
         _ => ToolResult::error("tool post-execute policy failed"),
     };
-    if cancel.is_cancelled() && !finalized.is_error {
-        return Err(Error::Cancelled);
-    }
-    Ok(finalized)
+    super::tool_middleware::settle_cancellation(Ok(finalized), &cancel)
 }

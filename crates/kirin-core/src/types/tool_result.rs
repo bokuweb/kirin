@@ -27,6 +27,9 @@ pub struct ToolResultData {
     /// Optional model-facing projection. Canonical content remains available to hosts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_text: Option<String>,
+    /// Separate producer-authored user messages, committed after the tool batch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_contexts: Vec<super::ToolContext>,
     #[serde(default)]
     pub is_error: bool,
 }
@@ -110,6 +113,7 @@ impl ToolResult {
             value: None,
             meta: None,
             model_text: None,
+            additional_contexts: vec![],
             is_error: false,
         })
         .expect("text is valid content")
@@ -131,8 +135,18 @@ impl ToolResult {
     pub fn model_content(&self) -> Result<String> {
         match &self.model_text {
             Some(text) => Ok(text.clone()),
-            None => Ok(serde_json::to_string(self)?),
+            None => {
+                let mut data = self.to_data();
+                data.additional_contexts.clear();
+                Ok(serde_json::to_string(&data)?)
+            }
         }
+    }
+    pub fn try_with_contexts(self, contexts: Vec<super::ToolContext>) -> Result<Self> {
+        Self::try_new(ToolResultData {
+            additional_contexts: contexts,
+            ..self.into_data()
+        })
     }
     pub fn data(&self) -> Value {
         self.value
@@ -145,7 +159,7 @@ impl ToolResult {
 
 // Bound native payloads before serialization/recursive schema evaluation. Depth
 // leaves space for the result and checkpoint envelopes under serde's limit.
-fn bounded_tool_json(value: &Value) -> bool {
+pub(super) fn bounded_tool_json(value: &Value) -> bool {
     let mut pending = vec![(value, 0usize)];
     let mut budget = 2_000_000usize;
     while let Some((value, depth)) = pending.pop() {
@@ -177,6 +191,9 @@ fn bounded_tool_json(value: &Value) -> bool {
         };
         budget = left;
     }
+    bounded_tool_encoded(value)
+}
+pub(super) fn bounded_tool_encoded(value: &(impl Serialize + ?Sized)) -> bool {
     struct Limit(usize);
     impl std::io::Write for Limit {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -194,6 +211,7 @@ fn bounded_tool_json(value: &Value) -> bool {
 }
 impl Validate for ToolResultData {
     fn check(&self) -> Result<()> {
+        super::tool_context::check_contexts(&self.additional_contexts)?;
         invalid_if(
             self.value.is_some() && (self.structured_content.is_some() || self.is_error)
                 || self

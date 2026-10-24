@@ -2,7 +2,7 @@
 use async_trait::async_trait;
 use futures::FutureExt;
 use kirin_core::{
-    Error, Result, ToolCall, ToolResult, ToolResultData, ToolSpec, Toolbox,
+    Error, Result, ToolCall, ToolContext, ToolResult, ToolResultData, ToolSpec, Toolbox,
     canonical_tool_definition, validate_arguments, validate_output,
 };
 use serde_json::Value;
@@ -29,6 +29,7 @@ pub struct ToolPresentation {
     content: Vec<Value>,
     meta: Option<Value>,
     model_text: Option<String>,
+    additional_contexts: Vec<ToolContext>,
 }
 impl ToolPresentation {
     pub fn try_new(
@@ -47,7 +48,13 @@ impl ToolPresentation {
             content: checked.content,
             meta: checked.meta,
             model_text: checked.model_text,
+            additional_contexts: vec![],
         })
+    }
+    pub fn try_with_contexts(mut self, contexts: Vec<ToolContext>) -> Result<Self> {
+        let checked = ToolResult::text("").try_with_contexts(contexts)?;
+        self.additional_contexts = checked.into_data().additional_contexts;
+        Ok(self)
     }
 }
 /// Immutable definition, body and output contract. Output schemas are required;
@@ -94,6 +101,7 @@ impl NativeTool {
                 content: presentation.content,
                 meta: presentation.meta,
                 model_text: presentation.model_text,
+                additional_contexts: presentation.additional_contexts,
                 ..checked.into_data()
             })
         }));

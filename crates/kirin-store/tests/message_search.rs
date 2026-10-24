@@ -401,3 +401,47 @@ fn query_identity_canonicalizes_filters_and_binds_every_search_condition() {
     value["unexpected"] = true.into();
     assert!(serde_json::from_value::<SessionMessageSearchQuery>(value).is_err());
 }
+
+#[tokio::test]
+async fn tool_context_search_indexes_only_visible_text_after_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let store = FileStore::try_new(root.path()).unwrap();
+    let context = ToolContext::try_new(ToolContextData {
+        id: "notification".into(),
+        content: vec![
+            serde_json::json!({"type":"text","text":"visible context"}),
+            serde_json::json!({"type":"reasoning","text":"hidden reasoning"}),
+            serde_json::json!({"type":"extension","text":"hidden extension"}),
+        ],
+        source: serde_json::json!({"kind":"producer","private":"hidden source"}),
+    })
+    .unwrap();
+    let cp = Checkpoint::try_new(CheckpointData {
+        session_scope: Some(scope("ctx")),
+        messages: vec![Message::ToolContext { context }],
+        ..Default::default()
+    })
+    .unwrap();
+    store
+        .save(&scope("ctx").key().unwrap(), 0, &cp)
+        .await
+        .unwrap();
+    drop(store);
+    let reader = FileStoreReader::try_new(root.path()).unwrap();
+    let found = reader
+        .search_messages(&query("ctx", "visible", 10))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.hits.len(), 1);
+    assert_eq!(found.hits[0].kind, SessionSearchKind::Context);
+    assert!(
+        reader
+            .search_messages(&query("ctx", "hidden", 10))
+            .await
+            .unwrap()
+            .unwrap()
+            .hits
+            .is_empty()
+    );
+}

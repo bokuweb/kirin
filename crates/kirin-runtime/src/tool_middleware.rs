@@ -128,11 +128,7 @@ impl ToolNext<'_> {
                 }
                 result
             };
-            if cancel.is_cancelled() && outcome.as_ref().is_ok_and(|r| !r.is_error) {
-                Err(Error::Cancelled)
-            } else {
-                outcome
-            }
+            settle_cancellation(outcome, &cancel)
         })
     }
 }
@@ -187,11 +183,32 @@ pub(super) async fn dispatch(
                 }
                 drop(canonical);
                 Ok(match &result.value {
-                    Some(value) => output.normalize(call, value.clone()),
+                    Some(value) => output
+                        .normalize(call, value.clone())
+                        .try_with_contexts(result.additional_contexts.clone())?,
                     None => ToolResult::error("native tool output failed"),
                 })
             }
             (result, _) => result,
         }
+    }
+}
+
+// An admitted body may have produced durable user context before cancellation.
+// Keep it on an error result, without exposing a successful native value.
+pub(super) fn settle_cancellation(
+    outcome: Result<ToolResult>,
+    cancel: &CancellationToken,
+) -> Result<ToolResult> {
+    match outcome {
+        Ok(result) if cancel.is_cancelled() && !result.is_error => {
+            if result.additional_contexts.is_empty() {
+                Err(Error::Cancelled)
+            } else {
+                ToolResult::error("tool execution cancelled")
+                    .try_with_contexts(result.into_data().additional_contexts)
+            }
+        }
+        outcome => outcome,
     }
 }

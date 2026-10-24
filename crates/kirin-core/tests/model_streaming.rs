@@ -358,6 +358,7 @@ fn projection(checkpoint: &Checkpoint) -> Vec<(String, String)> {
             Message::Tool { call_id, .. } => vec![("tool".into(), call_id.clone())],
             Message::Context { .. } => panic!("short histories must not be compacted"),
             Message::SkillCatalog { .. } => panic!("this fixture has no skill source"),
+            Message::ToolContext { .. } => panic!("this fixture has no additional tool contexts"),
         })
         .collect()
 }

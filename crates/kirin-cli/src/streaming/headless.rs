@@ -380,6 +380,7 @@ mod tests {
                     value:None,
                     meta:None,
                     model_text:Some("alternative".into()),
+                    additional_contexts:vec![],
                     is_error:error,
                 }).unwrap(),
             }, &mut bytes).await.unwrap();

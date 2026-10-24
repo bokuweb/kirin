@@ -58,6 +58,8 @@ macro_rules! validated_type {
 }
 mod tool_result;
 pub use tool_result::*;
+mod tool_context;
+pub use tool_context::*;
 mod session_projection;
 pub use session_projection::*;
 mod session_corpus;
@@ -187,6 +189,10 @@ impl ToolCall {
 pub enum Message {
     User {
         text: String,
+    },
+    /// Tool-produced user context with immutable identity, source and blocks.
+    ToolContext {
+        context: ToolContext,
     },
     /// Harness-authored availability, projected as a user message by model adapters.
     SkillCatalog {
@@ -425,6 +431,9 @@ pub struct CheckpointData {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub skill_catalog_published: bool,
     pub pending: BTreeMap<String, PendingCall>,
+    /// Await completion of the current tool batch before adding user messages.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub queued_tool_contexts: Vec<ToolContext>,
     pub verifications: Vec<PendingVerification>,
     pub task: Option<TaskState>,
     pub active_skills: BTreeMap<String, String>,
@@ -727,6 +736,7 @@ impl Checkpoint {
                 read_only: false,
             });
         }
+        data.flush_tool_contexts();
         *self = Self::try_new(data).expect("repair preserves checkpoint invariants");
         ids.len()
     }
@@ -1739,6 +1749,10 @@ impl Validate for CheckpointData {
         }
         self.validate_data()?;
         invalid_if(
+            self.pending.is_empty() && !self.queued_tool_contexts.is_empty(),
+            "unflushed tool contexts",
+        )?;
+        invalid_if(
             !self.skill_catalog_published
                 && self
                     .messages
@@ -1998,6 +2012,15 @@ impl TaskStateData {
 }
 
 impl CheckpointData {
+    pub(crate) fn flush_tool_contexts(&mut self) {
+        if self.pending.is_empty() {
+            self.messages.extend(
+                std::mem::take(&mut self.queued_tool_contexts)
+                    .into_iter()
+                    .map(|context| Message::ToolContext { context }),
+            );
+        }
+    }
     fn validate_data(&self) -> Result<()> {
         validate_messages(&self.messages, true)?;
         if let Some(task) = &self.task {

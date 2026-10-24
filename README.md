@@ -1476,12 +1476,13 @@ policy belongs in guards, which run before any wrapper can short-circuit.
 without detaching caller cancellation. Cancellation signals delegated work and
 waits for it to settle. Wrappers must observe cancellation, await their delegated
 work, and avoid dropping in-flight futures or detaching tasks. A successful
-wrapper result after caller cancellation becomes `Cancelled`; error feedback is
-preserved. Panics become generic adapter failures. Returning `ToolDenied`,
+wrapper result after caller cancellation becomes `Cancelled`; a result bearing
+additional contexts becomes a cancellation error retaining those contexts. Error
+feedback is preserved. Panics become generic adapter failures. Returning `ToolDenied`,
 `ToolDefinitionChanged` or `ToolCancelledBeforeDispatch` after invoking a body cannot erase its durable mutation
 verification obligation. Cached reads and harness controls do not run wrappers.
 This is the around-dispatch portion of the pipeline. Native definition-owned
-output contracts are described below; complete post-policy contexts remain acceptance work.
+output contracts and separate producer contexts are described below.
 
 
 `scope.before_tools(&registry, Arc<dyn ToolPrePolicy>)` adds asynchronous admission
@@ -1556,7 +1557,27 @@ callbacks must cooperate and settle their work. Outer Engine deadlines or caller
 that drop the future cannot guarantee callback settlement. Cache hits and harness
 controls do not enter this external pipeline; policy changes advance cache epochs.
 
-Additional result contexts, concludes-turn flags, full execution contexts,
+`ToolContext::try_new` checks immutable IDs, producer source metadata and content
+blocks. `ToolResult::try_with_contexts`, `ToolPresentation::try_with_contexts` and
+`ToolPostDecision::try_with_contexts` attach them without embedding notifications
+inside model-facing tool output. Accepted results combine body contexts followed
+by policy contexts; blocked results retain only the blocking decision's contexts.
+Cancellation after awaited settlement preserves generated contexts on an error
+result. Context-bearing reads bypass the result cache. Oversized tool output becomes an
+error while retaining its separate contexts.
+
+Engine queues contexts durably until every result in the current tool batch has
+settled, then appends separate `Message::ToolContext` user messages in FIFO order.
+FileStore reopen and interrupted-tool repair preserve this ordering. Checked
+contexts retain extensible producer metadata and blocks, bounded to 256 blocks,
+2,000,000 encoded bytes and 64 JSON nesting edges per block/source. Each attached
+context list is limited to 256 entries and 2,000,000 encoded bytes. Notice and
+snapshot forms have additional shape validation. Both bundled model protocols
+render text contexts as user content; unsupported rich blocks return an explicit
+adapter error. Host adapters can inspect their original checked representation.
+Session search indexes visible text blocks and excludes producer metadata.
+
+Rich context rendering, concludes-turn flags, full execution contexts,
 projection/finalization hooks, PTC/run_code and result spill remain comparison work.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.

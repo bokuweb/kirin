@@ -341,6 +341,17 @@ fn document(message: &Message) -> (SessionSearchKind, String) {
     match message {
         Message::User { text } => (SessionSearchKind::User, join(vec![text.clone()])),
         Message::Context { text } => (SessionSearchKind::Context, join(vec![text.clone()])),
+        Message::ToolContext { context } => (
+            SessionSearchKind::Context,
+            join(
+                context
+                    .content
+                    .iter()
+                    .filter(|v| v.get("type").and_then(|v| v.as_str()) == Some("text"))
+                    .filter_map(|v| v.get("text").and_then(|v| v.as_str()).map(str::to_owned))
+                    .collect(),
+            ),
+        ),
         Message::SkillCatalog { catalog } => (SessionSearchKind::SkillCatalog, catalog.render()),
         Message::Assistant { text, calls, .. } => {
             let mut parts = vec![text.clone()];

@@ -222,7 +222,7 @@ async fn semantic_fields_filters_and_tenant_isolation() {
             Message::Assistant {text:"visible assistant".into(),calls:vec![ToolCall::try_call("c","find",serde_json::json!({"q":"argumentneedle"})).unwrap()],replay:None,reasoning:Some(ModelReasoning::try_new(ModelReasoningData {text:"reasoningneedle".into()}).unwrap())},
             Message::Tool {call_id:"c".into(),read_only:true,result:ToolResult::try_new(ToolResultData {
                 content:vec![serde_json::json!({"type":"text","text":"visible tool"}),serde_json::json!({"type":"image","text":"binaryneedle","data":"binaryneedle"})],
-                structured_content:Some(serde_json::json!({"opaque":"opaqueneedle"})),value:None,meta:None,model_text:Some("modelneedle".into()),is_error:false,
+                structured_content:Some(serde_json::json!({"opaque":"opaqueneedle"})),value:None,meta:None,model_text:Some("modelneedle".into()),additional_contexts:vec![],is_error:false,
             }).unwrap()},Message::Context {text:"visible context".into()}, Message::SkillCatalog {
                 catalog:SkillCatalog::try_new(SkillCatalogData {entries:vec![SkillCatalogEntry::try_new(SkillCatalogEntryData {name:"sample".into(),description:"catalogneedle".into()}).unwrap()],update:false}).unwrap()
             }],

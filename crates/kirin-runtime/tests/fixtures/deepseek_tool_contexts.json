@@ -1,0 +1,167 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "cases": [
+    {
+      "name": "accept body=['body'] policy=['policy'] failed=False",
+      "mode": "accept",
+      "body": [
+        "body"
+      ],
+      "policy": [
+        "policy"
+      ],
+      "failed": false,
+      "expected": [
+        "body",
+        "policy"
+      ],
+      "error": false
+    },
+    {
+      "name": "content body=['body'] policy=['policy'] failed=False",
+      "mode": "content",
+      "body": [
+        "body"
+      ],
+      "policy": [
+        "policy"
+      ],
+      "failed": false,
+      "expected": [
+        "body",
+        "policy"
+      ],
+      "error": false
+    },
+    {
+      "name": "value body=['body'] policy=['policy'] failed=False",
+      "mode": "value",
+      "body": [
+        "body"
+      ],
+      "policy": [
+        "policy"
+      ],
+      "failed": false,
+      "expected": [
+        "body",
+        "policy"
+      ],
+      "error": false
+    },
+    {
+      "name": "block body=['body'] policy=['policy'] failed=False",
+      "mode": "block",
+      "body": [
+        "body"
+      ],
+      "policy": [
+        "policy"
+      ],
+      "failed": false,
+      "expected": [
+        "policy"
+      ],
+      "error": true
+    },
+    {
+      "name": "block body=['body'] policy=[] failed=False",
+      "mode": "block",
+      "body": [
+        "body"
+      ],
+      "policy": [],
+      "failed": false,
+      "expected": [],
+      "error": true
+    },
+    {
+      "name": "accept body=['body'] policy=[] failed=True",
+      "mode": "accept",
+      "body": [
+        "body"
+      ],
+      "policy": [],
+      "failed": true,
+      "expected": [
+        "body"
+      ],
+      "error": true
+    },
+    {
+      "name": "content body=['body'] policy=['policy'] failed=True",
+      "mode": "content",
+      "body": [
+        "body"
+      ],
+      "policy": [
+        "policy"
+      ],
+      "failed": true,
+      "expected": [
+        "body",
+        "policy"
+      ],
+      "error": true
+    },
+    {
+      "name": "value body=['body'] policy=['policy'] failed=True",
+      "mode": "value",
+      "body": [
+        "body"
+      ],
+      "policy": [
+        "policy"
+      ],
+      "failed": true,
+      "expected": [],
+      "error": true
+    },
+    {
+      "name": "throw body=['body'] policy=['policy'] failed=False",
+      "mode": "throw",
+      "body": [
+        "body"
+      ],
+      "policy": [
+        "policy"
+      ],
+      "failed": false,
+      "expected": [],
+      "error": true
+    },
+    {
+      "name": "accept body=['a', 'b'] policy=['c', 'd'] failed=False",
+      "mode": "accept",
+      "body": [
+        "a",
+        "b"
+      ],
+      "policy": [
+        "c",
+        "d"
+      ],
+      "failed": false,
+      "expected": [
+        "a",
+        "b",
+        "c",
+        "d"
+      ],
+      "error": false
+    },
+    {
+      "name": "accept body=[] policy=['policy'] failed=False",
+      "mode": "accept",
+      "body": [],
+      "policy": [
+        "policy"
+      ],
+      "failed": false,
+      "expected": [
+        "policy"
+      ],
+      "error": false
+    }
+  ]
+}

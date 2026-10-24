@@ -859,11 +859,14 @@ impl Engine<'_> {
     }
     fn settle(&self, s: &mut RunState, id: &str, result: ToolResult, read_only: bool) {
         s.cp.pending.remove(id);
+        s.cp.queued_tool_contexts
+            .extend(result.additional_contexts.iter().cloned());
         s.cp.messages.push(Message::Tool {
             call_id: id.into(),
             result,
             read_only,
         });
+        s.cp.flush_tool_contexts();
     }
     fn exhaustion(&self, s: &RunState) -> Option<String> {
         self.dispatch_exhaustion(s).or_else(|| {
@@ -1210,7 +1213,10 @@ impl Engine<'_> {
                 s.consecutive_errors = 0;
                 s.no_progress = 0;
                 s.operational_errors.remove(&call.name);
-                if spec.policy.read_only() && !spec.policy.poll() {
+                if spec.policy.read_only()
+                    && !spec.policy.poll()
+                    && result.additional_contexts.is_empty()
+                {
                     s.cache.insert(fp, (cache_epoch, result.clone()));
                 }
             }
@@ -1317,8 +1323,14 @@ impl Engine<'_> {
         })))
     }
     fn bound_result(&self, result: ToolResult) -> ToolResult {
-        if serde_json::to_vec(&result).map_or(true, |v| v.len() > self.budget.tool_result_chars) {
+        let mut presentation = result.to_data();
+        let contexts = std::mem::take(&mut presentation.additional_contexts);
+        if serde_json::to_vec(&presentation)
+            .map_or(true, |v| v.len() > self.budget.tool_result_chars)
+        {
             ToolResult::error("TOOL_OUTPUT_TOO_LARGE: request a smaller result")
+                .try_with_contexts(contexts)
+                .expect("contexts from an already checked result")
         } else {
             result
         }
@@ -1456,6 +1468,9 @@ impl Engine<'_> {
             }
             if record_messages {
                 self.settle(s, &id, result, true);
+            } else {
+                s.cp.queued_tool_contexts
+                    .extend(result.additional_contexts.iter().cloned());
             }
             self.commit(s).await?;
             self.emit(

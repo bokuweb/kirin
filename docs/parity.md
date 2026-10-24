@@ -45,7 +45,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill invocation and portability | Paths and references are scoped to the package; opt-in direct prompt gestures with seventeen actual pre-step shared cases and independent 64-history filesystem PBT; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
 | Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition with explicit branch/tag/default resolution, blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries/catalogs, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
 | Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; twenty-five shared stream fixtures against the pinned translator/replay/assembler plus real HTTP adapter; explicit max-token partial output without tool dispatch; reasoning-only completion with empty answer text; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Broader Chat/Messages streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
-| Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation; owned scoped native tool registration, inherited restriction intersections and exact disposal, three shared actual ToolRuntime histories with 18 ordered catalogs and 54 dispatch probes, independent 64-case stateful PBT, retained in-flight routing and real Engine/FileStore integration; owned monotonic guards and scoped around-dispatch middleware, actual ToolRuntime guard/wrapper histories, generated guard/route/filter/wrapper histories and durable denial/cache/verification coverage; owned asynchronous pre-execute decisions and scoped per-call approval, five shared actual-runtime histories with 25 probes, mixed pre-policy stateful PBT and durable pre-dispatch cancellation coverage; checked native JSON value/schema/render contracts, per-dispatch canonical identity and authored-result normalization, 15 shared actual-runtime cases/16 probes, 64 registration/replay histories and durable output-failure verification; scoped checked post decisions, 14 actual-runtime cases, 64 stateful visibility histories and durable post-failure verification | Complete pre-policy execution context, post-policy additional contexts, PTC, result spill and rich result handling compared end to end |
+| Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation; owned scoped native tool registration, inherited restriction intersections and exact disposal, three shared actual ToolRuntime histories with 18 ordered catalogs and 54 dispatch probes, independent 64-case stateful PBT, retained in-flight routing and real Engine/FileStore integration; owned monotonic guards and scoped around-dispatch middleware, actual ToolRuntime guard/wrapper histories, generated guard/route/filter/wrapper histories and durable denial/cache/verification coverage; owned asynchronous pre-execute decisions and scoped per-call approval, five shared actual-runtime histories with 25 probes, mixed pre-policy stateful PBT and durable pre-dispatch cancellation coverage; checked native JSON value/schema/render contracts, per-dispatch canonical identity and authored-result normalization, 15 shared actual-runtime cases/16 probes, 64 registration/replay histories and durable output-failure verification; scoped checked post decisions, 14 actual-runtime cases, 64 stateful visibility histories and durable post-failure verification; producer-authored contexts, 11 actual-runtime composition cases, checked FIFO persistence and 32 on-disk histories | Complete execution context, rich context rendering, PTC, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export and paged immutable checkpoint history with a pinned upper cut; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, literal-phrase FTS5 search with ranked checkpoint-message hits and corpus-bound cursors, 14 session and 17 within-session shared actual upstream SQL/excerpt cases, independent stateful property tests and concurrent readers/writers; retained exact-generation live observations and a live-preferred metadata corpus with availability filters, immutable overlap checks, bounded scans and MCP wire/PBT coverage | Live search projections, additional immutable headers/parent filters, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
@@ -3236,9 +3236,9 @@ contract; ordinary Toolbox/MCP routes keep their existing behavior. The route's
 captured definition is retained across removal/replacement rather than resolving
 a possibly different definition after wrapper completion. Rust combines rendering
 and metadata in one pure adapter and redacts native failure details rather than
-publishing upstream structured exception diagnostics. Additional contexts,
-concludes-turn flags, content projection/finalization hooks, PTC/run_code, rich
-blocks and spill remain open. Post-execute decisions are covered below.
+publishing upstream structured exception diagnostics. Concludes-turn flags,
+content projection/finalization hooks, PTC/run_code, rich block rendering and spill
+remain open. Post-execute decisions and producer contexts are covered below.
 
 
 ## Scoped post-execute decisions
@@ -3285,7 +3285,7 @@ checkpoints across seven post outcomes (block, error, panic, cancellation, valid
 invalid replacement, content replacement), retaining one real mutation and one
 fresh verification for every case.
 
-Boundaries: additional contexts, rich execution context, concludes-turn flags,
+Boundaries: rich execution context, concludes-turn flags,
 projection/finalization, PTC/run_code and spill are still open. Pre-dispatch denials,
 cache hits, controls and outer dispatch errors bypass this post pipeline. The
 captured native definition is deliberately retained instead of resolving a new
@@ -3294,3 +3294,75 @@ projections on content replacement. Awaited registry cancellation lets callbacks
 settle, but outer Engine timeouts or dropped futures cannot promise quiescence;
 trusted host adapters must not detach effects. These tests do not establish full
 DeepSeek Harness parity or concurrent linearizability.
+
+
+## Producer-authored additional contexts
+
+Kirin implements the additional-context composition in the pinned
+[`postExecute`, `normalizeDispatchResult` and `toolAbortedResult`](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/tools/src/index.ts).
+Accepted plain/content/value results retain body contexts followed by decision
+contexts. A block discards the original contexts and retains only the decision's
+contexts. Policy failures are redacted and discard their unfinished context result.
+Authored native successes normalize their values while preserving their authored
+context list. Cancellation after awaited settlement preserves generated contexts
+on an error result, without retaining a successful canonical native value.
+
+The [shared fixture](../crates/kirin-runtime/tests/fixtures/deepseek_tool_contexts.json)
+contains 11 actual-runtime cases: accept/content/value/block, empty and combined
+contexts, failed-result acceptance, attempted resurrection and throwing policy.
+The [runner](../scripts/check_tool_context_reference.mjs) imports the SHA-256-verified
+actual Cordis/ToolRuntime graph at the same pinned commit and TypeScript 6.0.3 as
+the existing reference runners. Run with:
+
+```sh
+node --experimental-vm-modules scripts/check_tool_context_reference.mjs \
+  /path/to/pinned/reference /path/to/typescript/lib/typescript.js
+```
+
+[`ToolContext`](../crates/kirin-core/src/types/tool_context.rs) has private checked
+state. Construction and decoding validate stable ID, source kind, known block
+shapes, notice summary and snapshot sections; unknown source forms and extension
+blocks remain bounded opaque JSON. Notice summaries are single-line and at most
+120 UTF-16 units. Per-context limits are 256 blocks and 2,000,000 encoded bytes;
+block/source nesting is limited to 64 JSON edges. Each attached list is at most
+256 contexts and 2,000,000 encoded bytes. User role is fixed by the message variant,
+so decoding cannot inject another role. `ToolResult`, `ToolPresentation` and
+`ToolPostDecision` expose checked context builders; the result wire key is
+`additionalContexts`. Canonical model-facing tool output excludes these messages.
+
+Engine stores a FIFO in its checkpoint while other calls in the current batch
+remain pending. Settling or repairing the final call drains it into separate
+`Message::ToolContext` entries after all tool results. Verification readback
+contexts also queue while a batch is pending. Context-bearing reads bypass the
+result cache. Older checkpoints without the queue field remain readable; a
+checkpoint with queued contexts and no pending calls is rejected. Pruning does
+not erase context-bearing or native-value results. Contexts have their own checked
+size limit and do not consume the tool presentation budget; replacing oversized
+tool output with an error retains its separate contexts. The bundled Chat Completions
+and Messages adapters send text contexts as user content. Session search indexes
+only text blocks, excluding reasoning, extension payloads and source metadata.
+
+[Core tests](../crates/kirin-core/tests/tool_contexts.rs) include an independent
+sequential PBT with 32 histories, each up to 21 operations including an initial
+start. Its command enum covers start, local settlement, FileStore reopen, invalid
+token, cancellation and resume. The oracle stores only round/waiting state,
+expected delivered FIFO and body count. The history budget keeps compaction outside
+this property. Every step checks messages, queued order,
+pending count, body calls (including cache bypass), message validity and idempotent
+repair against the real Engine and on-disk FileStore. Incompatible start and
+replayed settlement commands assert rejection rather than being discarded.
+Separate tests cover checked wire/size/depth bounds, interrupted-batch repair,
+pruning, [protocol projection](../crates/kirin-model/tests/tool_contexts.rs),
+[scoped cancellation/composition](../crates/kirin-runtime/tests/tool_contexts.rs)
+and [search after reopen](../crates/kirin-store/tests/message_search.rs).
+
+Boundaries: rich blocks and attachment handles survive core/persistence round
+trips. Attachment handles are bounded opaque objects; host adapters validate and
+resolve their service-specific schema. Bundled model routes explicitly reject
+unsupported rich context blocks.
+Full rich rendering, concludes-turn flags, upstream execution context services,
+projection/finalization hooks, PTC/run_code and result spill remain acceptance
+work. Queue durability covers committed settlements; dropping an in-flight outer
+future cannot guarantee that a producer finished or that uncommitted context was
+saved. These sequential histories do not establish concurrent linearizability or
+full DeepSeek Harness parity.

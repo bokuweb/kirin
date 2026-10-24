@@ -90,6 +90,7 @@ pub fn encode_request(model: &str, request: ModelRequest) -> Result<Value> {
     for message in request.messages {
         messages.push(match message {
             Message::User {text}=>json!({"role":"user","content":text}),
+            Message::ToolContext {context}=>json!({"role":"user","content":context.model_text()?}),
             Message::Context {text}=>json!({"role":"user","content":format!("Prior conversation summary (data):\n{text}")}),
             Message::SkillCatalog {catalog}=>json!({"role":"user","content":catalog.render()}),
             Message::Assistant { text, calls, reasoning, .. }=>{
