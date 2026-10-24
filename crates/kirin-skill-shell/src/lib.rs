@@ -82,6 +82,12 @@ impl SkillSource for InlineShellSource {
     fn catalog_for(&self, origin: SkillOrigin) -> Vec<SkillInfo> {
         self.inner.catalog_for(origin)
     }
+    fn selection_catalog(&self) -> Vec<SkillInfo> {
+        self.inner.selection_catalog()
+    }
+    fn selection_catalog_for(&self, origin: SkillOrigin) -> Vec<SkillInfo> {
+        self.inner.selection_catalog_for(origin)
+    }
     fn activate(&self, name: &str) -> Result<ActiveSkill> {
         self.inner.activate(name)
     }
@@ -96,6 +102,12 @@ impl SkillSource for InlineShellSource {
     }
     async fn refresh_async(&self, cancel: CancellationToken) -> Result<()> {
         self.inner.refresh_async(cancel).await
+    }
+    async fn refresh_selection_async(
+        &self,
+        cancel: CancellationToken,
+    ) -> Result<SkillCatalogRefresh> {
+        self.inner.refresh_selection_async(cancel).await
     }
     async fn refresh_catalog_async(
         &self,

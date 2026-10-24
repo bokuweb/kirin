@@ -184,7 +184,7 @@ impl SkillView {
         }
         for _ in 0..self.revalidation_attempts {
             let observed = self.observe_async(cancel.clone()).await?;
-            if !observed.complete {
+            if !observed.stable {
                 return Err(Error::Transient);
             }
             let current = observed
@@ -238,22 +238,25 @@ impl SkillView {
         check_cancel(&cancel)?;
         self.publish(observation)
     }
-    /// Refresh only a complete catalog. Incomplete discovery or a revision race
-    /// preserves the last complete selection without presenting it as fresh.
-    pub async fn refresh_catalog_async(
+    /// Refresh current candidates without publishing incomplete metadata.
+    /// An unstable observation cannot authorize body or reference reads.
+    pub async fn refresh_selection_async(
         &self,
         cancel: CancellationToken,
     ) -> Result<SkillCatalogRefresh> {
         let observation = self.observe_async(cancel.clone()).await?;
         check_cancel(&cancel)?;
-        if !observation.complete {
-            return Ok(SkillCatalogRefresh::Incomplete);
-        }
-        match self.publish(observation) {
-            Ok(()) => Ok(SkillCatalogRefresh::Complete),
-            // Publication validates the revision again while holding topology.
+        self.publish_selection(observation)
+    }
+    /// Refresh current candidates, retaining the last complete model catalog.
+    pub async fn refresh_catalog_async(
+        &self,
+        cancel: CancellationToken,
+    ) -> Result<SkillCatalogRefresh> {
+        match self.refresh_selection_async(cancel).await {
+            // Publication validates stability and revision while holding topology.
             Err(Error::Transient) => Ok(SkillCatalogRefresh::Incomplete),
-            Err(error) => Err(error),
+            result => result,
         }
     }
     pub async fn activate_for_async(

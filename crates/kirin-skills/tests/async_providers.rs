@@ -40,6 +40,7 @@ struct Provider {
     changed: AtomicBool,
     private: AtomicBool,
     fail: AtomicBool,
+    partial: AtomicBool,
     block_list: AtomicBool,
     block_load: AtomicBool,
     block_reference: AtomicBool,
@@ -59,6 +60,7 @@ impl Provider {
             changed: false.into(),
             private: false.into(),
             fail: false.into(),
+            partial: false.into(),
             block_list: false.into(),
             block_load: false.into(),
             block_reference: false.into(),
@@ -126,7 +128,7 @@ impl AsyncSkillProvider for Provider {
                 1.0,
                 Value::Null,
             )?],
-            true,
+            !self.partial.load(Ordering::SeqCst),
         )
     }
     async fn get(
@@ -951,5 +953,261 @@ async fn opt_in_revalidation_rejects_changed_rank_or_locator_even_with_identical
             Err(Error::Integrity)
         ));
         assert_eq!(view.catalog(), catalog);
+    }
+}
+
+#[tokio::test]
+async fn partial_selection_preserves_publication_and_checks_policy_before_body_access() {
+    let (layers, provider, handle) = registry();
+    let view = layers.view_in(SkillLayer::default(), lookup("kirin-partial-selection"));
+    view.refresh_async(CancellationToken::new()).await.unwrap();
+    let published = view.catalog();
+    provider.changed.store(true, Ordering::SeqCst);
+    provider.partial.store(true, Ordering::SeqCst);
+    provider.private.store(true, Ordering::SeqCst);
+    handle.invalidate().unwrap();
+    assert_eq!(
+        view.refresh_selection_async(CancellationToken::new())
+            .await
+            .unwrap(),
+        SkillCatalogRefresh::Incomplete
+    );
+    assert_eq!(view.catalog(), published);
+    assert_ne!(view.selection_catalog(), published);
+    assert!(view.selection_catalog_for(SkillOrigin::Model).is_empty());
+    assert!(matches!(
+        view.activate_for_async("research", SkillOrigin::Model, CancellationToken::new())
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(provider.loads.load(Ordering::SeqCst), 0);
+    let loaded = view
+        .activate_for_async("research", SkillOrigin::User, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(loaded.info, view.selection_catalog()[0]);
+    assert_eq!(view.catalog(), published);
+    assert!(matches!(
+        view.reference_at_async(
+            "research",
+            "references/a.md",
+            &published[0].digest,
+            CancellationToken::new()
+        )
+        .await,
+        Err(Error::Integrity)
+    ));
+    assert_eq!(provider.references.load(Ordering::SeqCst), 0);
+    assert!(
+        view.reference_at_async(
+            "research",
+            "references/a.md",
+            &loaded.info.digest,
+            CancellationToken::new()
+        )
+        .await
+        .unwrap()
+        .ends_with(":references/a.md")
+    );
+    // A strict refresh rejects partial data without replacing either snapshot.
+    assert!(matches!(
+        view.refresh_async(CancellationToken::new()).await,
+        Err(Error::Transient)
+    ));
+    assert_eq!(view.selection_catalog()[0], loaded.info);
+    provider.fail.store(true, Ordering::SeqCst);
+    handle.invalidate().unwrap();
+    assert_eq!(
+        view.refresh_selection_async(CancellationToken::new())
+            .await
+            .unwrap(),
+        SkillCatalogRefresh::Incomplete
+    );
+    assert!(view.selection_catalog().is_empty());
+    assert!(
+        view.activate_for_async("research", SkillOrigin::User, CancellationToken::new())
+            .await
+            .is_err()
+    );
+    assert_eq!(provider.loads.load(Ordering::SeqCst), 1);
+    assert_eq!(view.catalog(), published);
+}
+
+#[tokio::test]
+async fn partial_selection_revalidation_accepts_only_stable_identical_candidates() {
+    let (layers, provider, handle) = registry();
+    let view = layers
+        .view_in(SkillLayer::default(), lookup("kirin-partial-revalidation"))
+        .try_with_revalidation(2)
+        .unwrap();
+    provider.partial.store(true, Ordering::SeqCst);
+    view.refresh_selection_async(CancellationToken::new())
+        .await
+        .unwrap();
+    handle.invalidate().unwrap();
+    let loaded = view
+        .activate_for_async("research", SkillOrigin::User, CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(view.catalog().is_empty());
+    provider.block_load.store(true, Ordering::SeqCst);
+    let load = view.activate_for_async("research", SkillOrigin::User, CancellationToken::new());
+    tokio::pin!(load);
+    tokio::select! { result=&mut load=>panic!("unexpected completion: {result:?}"),_=provider.started.notified()=>{} }
+    provider.changed.store(true, Ordering::SeqCst);
+    handle.invalidate().unwrap();
+    provider.release.notify_one();
+    assert!(matches!(load.await, Err(Error::Integrity)));
+    assert_eq!(view.selection_catalog()[0], loaded.info);
+    assert!(view.catalog().is_empty());
+}
+
+#[tokio::test]
+async fn partial_selection_rejects_collection_churn_and_disposed_reads() {
+    let (layers, provider, handle) = registry();
+    let view = layers.view_in(SkillLayer::default(), lookup("kirin-partial-dispose"));
+    provider.partial.store(true, Ordering::SeqCst);
+    *provider.registration.lock().unwrap() = Some(handle.clone());
+    provider.churn.store(2, Ordering::SeqCst);
+    assert!(matches!(
+        view.refresh_selection_async(CancellationToken::new()).await,
+        Err(Error::Transient)
+    ));
+    assert!(view.selection_catalog().is_empty());
+    assert_eq!(provider.loads.load(Ordering::SeqCst), 0);
+    view.refresh_selection_async(CancellationToken::new())
+        .await
+        .unwrap();
+    provider.block_load.store(true, Ordering::SeqCst);
+    let load = view.activate_for_async("research", SkillOrigin::User, CancellationToken::new());
+    tokio::pin!(load);
+    tokio::select! { result=&mut load=>panic!("unexpected completion: {result:?}"),_=provider.started.notified()=>{} }
+    handle.dispose().unwrap();
+    assert!(matches!(load.await, Err(Error::Integrity)));
+    assert_eq!(provider.dropped.load(Ordering::SeqCst), 1);
+    assert!(view.catalog().is_empty());
+}
+
+#[tokio::test]
+async fn shared_partial_loading_histories_match_actual_pinned_model_tool() {
+    struct FixtureProvider {
+        state: Mutex<Value>,
+        bodies: AtomicUsize,
+    }
+    impl FixtureProvider {
+        fn definition(&self) -> ActiveSkill {
+            let state = self.state.lock().unwrap();
+            let body = state["description"].as_str().unwrap();
+            let mut data = skill(body, state["model"].as_bool().unwrap()).into_data();
+            let mut info = data.info.into_data();
+            info.description = body.into();
+            data.info = SkillInfo::try_new(info).unwrap();
+            ActiveSkill::try_new(data).unwrap()
+        }
+    }
+    #[async_trait]
+    impl AsyncSkillProvider for FixtureProvider {
+        async fn list(&self, _: &SkillLookup, _: CancellationToken) -> Result<SkillObservation> {
+            let mode = self.state.lock().unwrap()["mode"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            if mode == "failed" {
+                return Err(Error::Transient);
+            }
+            SkillObservation::try_new(
+                vec![SkillCandidate::try_new(
+                    self.definition().info.clone(),
+                    "fixture".into(),
+                    0.0,
+                    Value::Null,
+                )?],
+                mode == "complete",
+            )
+        }
+        async fn get(
+            &self,
+            _: &SkillCandidate,
+            _: &SkillLookup,
+            _: CancellationToken,
+        ) -> Result<ActiveSkill> {
+            self.bodies.fetch_add(1, Ordering::SeqCst);
+            Ok(self.definition())
+        }
+        async fn reference(
+            &self,
+            _: &SkillCandidate,
+            _: &str,
+            _: &SkillLookup,
+            _: CancellationToken,
+        ) -> Result<String> {
+            panic!("shared loading fixture never requests references")
+        }
+    }
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/deepseek_partial_skill_loading.json")).unwrap();
+    assert_eq!(
+        fixture["reference_commit"],
+        "687f282e8625c6b8d11ff58211a90524be2e4317"
+    );
+    let layers = SkillLayers::try_new(2).unwrap();
+    let provider = Arc::new(FixtureProvider {
+        state: Mutex::new(Value::Null),
+        bodies: 0.into(),
+    });
+    let handle = layers
+        .register_async_provider(SkillLayer::default(), "fixture", provider.clone())
+        .unwrap();
+    let view = layers.view_in(SkillLayer::default(), lookup("kirin-shared-partial"));
+    let mut published = Vec::new();
+    for (index, action) in fixture["actions"].as_array().unwrap().iter().enumerate() {
+        let label = format!("action {index}: {action}");
+        match action["op"].as_str().unwrap() {
+            "set" => {
+                *provider.state.lock().unwrap() = action.clone();
+                handle.invalidate().unwrap();
+            }
+            "snapshot" => {
+                let snapshot = view.observe_async(CancellationToken::new()).await.unwrap();
+                assert_eq!(
+                    snapshot.is_complete(),
+                    action["complete"].as_bool().unwrap(),
+                    "{label}"
+                );
+                let expected: Vec<_> = action["description"].as_str().into_iter().collect();
+                assert_eq!(
+                    snapshot
+                        .catalog()
+                        .iter()
+                        .map(|i| i.description.as_str())
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "{label}"
+                );
+            }
+            "load" => {
+                let status = view
+                    .refresh_selection_async(CancellationToken::new())
+                    .await
+                    .unwrap();
+                if status == SkillCatalogRefresh::Complete {
+                    published = view.selection_catalog();
+                }
+                let result = view
+                    .activate_for_async("research", SkillOrigin::Model, CancellationToken::new())
+                    .await;
+                match action["body"].as_str() {
+                    Some(body) => assert_eq!(result.unwrap().instructions, body, "{label}"),
+                    None => assert!(result.is_err(), "{label}"),
+                }
+                assert_eq!(
+                    provider.bodies.load(Ordering::SeqCst),
+                    action["bodies"].as_u64().unwrap() as usize,
+                    "{label}"
+                );
+                assert_eq!(view.catalog(), published, "{label}");
+            }
+            op => panic!("unknown shared operation {op}"),
+        }
     }
 }

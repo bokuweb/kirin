@@ -1399,11 +1399,21 @@ pub trait SkillSource: Send + Sync {
             .filter(|s| s.permits(origin))
             .collect()
     }
+    /// Candidates from the latest loading observation. Sources may expose
+    /// incomplete discovery here while retaining a complete published catalog.
+    fn selection_catalog(&self) -> Vec<SkillInfo> {
+        self.catalog()
+    }
+    /// Legacy sources retain custom origin projections. Sources exposing a
+    /// separate selection snapshot must override this projection as well.
+    fn selection_catalog_for(&self, origin: SkillOrigin) -> Vec<SkillInfo> {
+        self.catalog_for(origin)
+    }
     /// Trusted host access; model/user entry points must use `activate_for`.
     fn activate(&self, name: &str) -> Result<ActiveSkill>;
     fn activate_for(&self, name: &str, origin: SkillOrigin) -> Result<ActiveSkill> {
         let selected = self
-            .catalog_for(origin)
+            .selection_catalog_for(origin)
             .into_iter()
             .find(|s| s.name == name)
             .ok_or_else(|| Error::Invalid("skill unavailable for invocation origin".into()))?;
@@ -1418,12 +1428,12 @@ pub trait SkillSource: Send + Sync {
     /// providers must override this to bind lookup and reading to one snapshot.
     fn reference_at(&self, skill: &str, path: &str, expected_digest: &str) -> Result<String> {
         let selected = self
-            .catalog()
+            .selection_catalog()
             .into_iter()
             .find(|s| s.name == skill && s.digest == expected_digest)
             .ok_or(Error::Integrity)?;
         let content = self.reference(skill, path)?;
-        if !self.catalog().contains(&selected) {
+        if !self.selection_catalog().contains(&selected) {
             return Err(Error::Integrity);
         }
         Ok(content)
@@ -1440,11 +1450,20 @@ pub trait SkillSource: Send + Sync {
         }
         result
     }
+    /// Refresh candidates for explicit selection or retained skill validation.
+    /// An incomplete observation may supply candidates, but must never fall back
+    /// to stale candidates or publish a partial model-facing catalog.
+    /// Existing adapters retain their strict refresh behavior by default.
+    async fn refresh_selection_async(
+        &self,
+        cancel: CancellationToken,
+    ) -> Result<SkillCatalogRefresh> {
+        self.refresh_async(cancel).await?;
+        Ok(SkillCatalogRefresh::Complete)
+    }
     /// Metadata-only pre-step refresh. An incomplete observation allows the
     /// model step to proceed without publishing a catalog. Errors, cancellation
-    /// and deadlines still fail the operation. Explicit selection and retained
-    /// active skills use the stricter `refresh_async` boundary instead.
-    /// Existing adapters retain their strict refresh behavior by default.
+    /// and deadlines still fail the operation.
     async fn refresh_catalog_async(
         &self,
         cancel: CancellationToken,

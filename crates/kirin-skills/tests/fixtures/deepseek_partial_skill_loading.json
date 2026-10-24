@@ -1,0 +1,111 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "actions": [
+    {
+      "op": "set",
+      "description": "Initial",
+      "mode": "complete",
+      "model": true
+    },
+    {
+      "op": "snapshot",
+      "complete": true,
+      "description": "Initial"
+    },
+    {
+      "op": "load",
+      "body": "Initial",
+      "bodies": 1
+    },
+    {
+      "op": "set",
+      "description": "Partial",
+      "mode": "partial",
+      "model": true
+    },
+    {
+      "op": "snapshot",
+      "complete": false,
+      "description": "Partial"
+    },
+    {
+      "op": "load",
+      "body": "Partial",
+      "bodies": 2
+    },
+    {
+      "op": "load",
+      "body": "Partial",
+      "bodies": 3
+    },
+    {
+      "op": "set",
+      "description": "Denied",
+      "mode": "partial",
+      "model": false
+    },
+    {
+      "op": "load",
+      "body": null,
+      "bodies": 3
+    },
+    {
+      "op": "snapshot",
+      "complete": false,
+      "description": "Denied"
+    },
+    {
+      "op": "set",
+      "description": "Unavailable",
+      "mode": "failed",
+      "model": true
+    },
+    {
+      "op": "snapshot",
+      "complete": false,
+      "description": null
+    },
+    {
+      "op": "load",
+      "body": null,
+      "bodies": 3
+    },
+    {
+      "op": "set",
+      "description": "Recovered",
+      "mode": "partial",
+      "model": true
+    },
+    {
+      "op": "load",
+      "body": "Recovered",
+      "bodies": 4
+    },
+    {
+      "op": "snapshot",
+      "complete": false,
+      "description": "Recovered"
+    },
+    {
+      "op": "set",
+      "description": "Complete",
+      "mode": "complete",
+      "model": true
+    },
+    {
+      "op": "load",
+      "body": "Complete",
+      "bodies": 5
+    },
+    {
+      "op": "snapshot",
+      "complete": true,
+      "description": "Complete"
+    },
+    {
+      "op": "load",
+      "body": "Complete",
+      "bodies": 6
+    }
+  ]
+}

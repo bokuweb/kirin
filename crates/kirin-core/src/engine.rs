@@ -178,7 +178,10 @@ impl Engine<'_> {
                 || input.skill_command.is_some()
                 || input.invoke_skill_gestures
             {
-                Self::skill_io(work_deadline, &cancel, |token| skills.refresh_async(token)).await?;
+                Self::skill_io(work_deadline, &cancel, |token| {
+                    skills.refresh_selection_async(token)
+                })
+                .await?;
             } else {
                 Self::skill_io(work_deadline, &cancel, |token| {
                     skills.refresh_catalog_async(token)
@@ -193,7 +196,7 @@ impl Engine<'_> {
             && let (Some(prompt), Some(skills)) = (&data.prompt, self.skills)
         {
             let offered: BTreeSet<_> = skills
-                .catalog_for(SkillOrigin::User)
+                .selection_catalog_for(SkillOrigin::User)
                 .into_iter()
                 .map(|info| info.name.clone())
                 .collect();
@@ -207,8 +210,10 @@ impl Engine<'_> {
             let skills = self
                 .skills
                 .ok_or_else(|| Error::Invalid("no skill source".into()))?;
-            let selected = command
-                .resolve_reserved(&skills.catalog_for(SkillOrigin::User), &skills.catalog())?;
+            let selected = command.resolve_reserved(
+                &skills.selection_catalog_for(SkillOrigin::User),
+                &skills.selection_catalog(),
+            )?;
             for name in selected.names() {
                 if !data.skills.contains(name) {
                     data.skills.push(name.clone());
@@ -677,7 +682,9 @@ impl Engine<'_> {
             return Ok(SkillCatalogRefresh::Complete);
         };
         if !s.active.is_empty() {
-            Self::skill_io(until, cancel, |token| skills.refresh_async(token)).await?;
+            let refreshed =
+                Self::skill_io(until, cancel, |token| skills.refresh_selection_async(token))
+                    .await?;
             for (name, old) in &s.active {
                 let origin =
                     s.cp.skill_origins
@@ -694,7 +701,7 @@ impl Engine<'_> {
                     ));
                 }
             }
-            Ok(SkillCatalogRefresh::Complete)
+            Ok(refreshed)
         } else if self.tools.control_visible(HarnessControl::ActivateSkill) {
             Self::skill_io(until, cancel, |token| skills.refresh_catalog_async(token)).await
         } else {

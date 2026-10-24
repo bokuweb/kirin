@@ -291,7 +291,7 @@ impl SkillLayers {
                 layer,
                 lookup: None,
             },
-            last_complete: Arc::new(RwLock::new(None)),
+            published: Arc::new(RwLock::new(PublishedSkills::default())),
             revalidation_attempts: 0,
         }
     }
@@ -303,7 +303,7 @@ impl SkillLayers {
                 layer,
                 lookup: Some(lookup),
             },
-            last_complete: Arc::new(RwLock::new(None)),
+            published: Arc::new(RwLock::new(PublishedSkills::default())),
             revalidation_attempts: 0,
         }
     }
@@ -440,6 +440,7 @@ pub struct SkillSnapshot {
     winners: BTreeMap<String, Selected>,
     revision: u64,
     complete: bool,
+    stable: bool,
     incomplete_providers: Vec<String>,
     diagnostics: Vec<SkillProviderDiagnostic>,
 }
@@ -544,11 +545,16 @@ impl Collection {
     }
 }
 
+#[derive(Default)]
+struct PublishedSkills {
+    complete: Option<SkillSnapshot>,
+    selection: Option<SkillSnapshot>,
+}
 #[derive(Clone)]
 pub struct SkillView {
     inner: Arc<Inner>,
     key: LookupKey,
-    last_complete: Arc<RwLock<Option<SkillSnapshot>>>,
+    published: Arc<RwLock<PublishedSkills>>,
     revalidation_attempts: usize,
 }
 impl SkillView {
@@ -638,6 +644,7 @@ impl SkillView {
             winners: collection.winners,
             revision: current,
             complete: collection.incomplete_providers.is_empty() && current == revision,
+            stable: current == revision,
             incomplete_providers: collection.incomplete_providers,
             diagnostics: collection.diagnostics,
         };
@@ -664,18 +671,28 @@ impl SkillView {
         if !observation.complete {
             return Err(Error::Transient);
         }
+        self.publish_selection(observation).map(|_| ())
+    }
+    fn publish_selection(&self, observation: SkillSnapshot) -> Result<SkillCatalogRefresh> {
         let topology = self.inner.topology.read()?;
-        if topology.revision() != observation.revision {
+        if !observation.stable || topology.revision() != observation.revision {
             return Err(Error::Transient);
         }
-        let previous = self
-            .last_complete
-            .write()
-            .map_err(|_| Error::Integrity)?
-            .replace(observation);
+        let mut published = self.published.write().map_err(|_| Error::Integrity)?;
+        let status = if observation.complete {
+            SkillCatalogRefresh::Complete
+        } else {
+            SkillCatalogRefresh::Incomplete
+        };
+        let previous_complete = observation
+            .complete
+            .then(|| published.complete.replace(observation.clone()));
+        let previous_selection = published.selection.replace(observation);
+        // Snapshots own adapters, whose destructors may call back into the registry.
+        drop(published);
         drop(topology);
-        drop(previous);
-        Ok(())
+        drop((previous_complete, previous_selection));
+        Ok(status)
     }
     fn selected(&self, name: &str) -> Result<(u64, Selected)> {
         let (revision, selected) = self.pinned(name)?;
@@ -686,8 +703,9 @@ impl SkillView {
         // Release the view lock before reading the registry: publication takes
         // these locks in the opposite direction, and registry writers can wait.
         let (revision, selected) = {
-            let snapshot = self.last_complete.read().map_err(|_| Error::Integrity)?;
-            let snapshot = snapshot
+            let published = self.published.read().map_err(|_| Error::Integrity)?;
+            let snapshot = published
+                .selection
                 .as_ref()
                 .ok_or_else(|| Error::Invalid("refresh skill view before loading".into()))?;
             let selected = snapshot
@@ -713,6 +731,12 @@ impl SkillView {
 impl SkillSource for SkillView {
     async fn refresh_async(&self, cancel: tokio_util::sync::CancellationToken) -> Result<()> {
         SkillView::refresh_async(self, cancel).await
+    }
+    async fn refresh_selection_async(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<SkillCatalogRefresh> {
+        SkillView::refresh_selection_async(self, cancel).await
     }
     async fn refresh_catalog_async(
         &self,
@@ -741,11 +765,26 @@ impl SkillSource for SkillView {
         self.publish(self.observe()?)
     }
     fn catalog(&self) -> Vec<SkillInfo> {
-        self.last_complete
+        self.published
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .complete
             .as_ref()
             .map_or_else(Vec::new, SkillSnapshot::catalog)
+    }
+    fn selection_catalog(&self) -> Vec<SkillInfo> {
+        self.published
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .selection
+            .as_ref()
+            .map_or_else(Vec::new, SkillSnapshot::catalog)
+    }
+    fn selection_catalog_for(&self, origin: SkillOrigin) -> Vec<SkillInfo> {
+        self.selection_catalog()
+            .into_iter()
+            .filter(|s| s.permits(origin))
+            .collect()
     }
     fn activate(&self, name: &str) -> Result<ActiveSkill> {
         let (revision, selected) = self.selected(name)?;

@@ -89,13 +89,22 @@ impl Toolbox for Tools {
     }
 }
 #[derive(Default)]
-struct ModelLog(Mutex<Vec<ModelRequest>>);
+struct ModelLog(Mutex<Vec<ModelRequest>>, AtomicBool);
 #[async_trait]
 impl Model for ModelLog {
     async fn complete(&self, request: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
         self.0.lock().unwrap().push(request);
         ModelResponse::try_new(ModelResponseData {
             text: "done".into(),
+            calls: if self.1.swap(false, Ordering::SeqCst) {
+                vec![ToolCall::try_call(
+                    "activate-research",
+                    "activate_skill",
+                    json!({"name":"research"}),
+                )?]
+            } else {
+                vec![]
+            },
             ..Default::default()
         })
     }
@@ -167,12 +176,15 @@ impl Rig {
         selected: bool,
         source: &dyn SkillSource,
     ) -> Result<RunResult> {
-        let store = FileStore::try_new(self.root.path()).unwrap();
         let mut input =
             json!({"scope":scope(),"skills":if selected {vec!["research"]}else{vec![]}});
         if !resume {
             input["prompt"] = json!("hello");
         }
+        self.invoke_input(input, source).await
+    }
+    async fn invoke_input(&self, input: Value, source: &dyn SkillSource) -> Result<RunResult> {
+        let store = FileStore::try_new(self.root.path()).unwrap();
         Engine::try_new(EngineOptions {
             model: &self.model,
             tools: &self.tools,
@@ -188,7 +200,7 @@ impl Rig {
         })
         .unwrap()
         .run(
-            serde_json::from_value(input).unwrap(),
+            serde_json::from_value(input).map_err(|_| Error::Invalid("run input".into()))?,
             CancellationToken::new(),
         )
         .await
@@ -219,7 +231,7 @@ impl Rig {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn inline_shell_wrapper_preserves_incomplete_catalog_and_strict_selection_boundaries() {
+async fn inline_shell_wrapper_preserves_catalog_and_rejects_unavailable_candidates() {
     use kirin_skill_shell::{InlineShellOptions, InlineShellOptionsData, InlineShellSource};
     let rig = fixture();
     let source = InlineShellSource::try_new(
@@ -233,7 +245,7 @@ async fn inline_shell_wrapper_preserves_incomplete_catalog_and_strict_selection_
     .unwrap();
     rig.invoke_with_source(false, false, &source).await.unwrap();
     let original = catalogs(&rig.load().await.unwrap().messages);
-    for mode in [1, 2] {
+    for mode in [2] {
         rig.set("Changed", mode, true);
         rig.invoke_with_source(false, false, &source).await.unwrap();
         let before = rig.load().await.unwrap();
@@ -241,7 +253,7 @@ async fn inline_shell_wrapper_preserves_incomplete_catalog_and_strict_selection_
         let calls = rig.model.0.lock().unwrap().len();
         assert!(matches!(
             rig.invoke_with_source(false, true, &source).await,
-            Err(Error::Transient)
+            Err(Error::Invalid(_))
         ));
         assert_eq!(rig.load().await.unwrap(), before);
         assert_eq!(rig.model.0.lock().unwrap().len(), calls);
@@ -340,27 +352,137 @@ async fn shared_incomplete_catalog_histories_preserve_durable_publication() {
 
 #[tokio::test]
 async fn incomplete_catalog_does_not_relax_explicit_or_retained_skill_validation() {
-    for mode in [1, 2] {
-        let rig = fixture();
-        rig.set("Research", mode, true);
-        assert!(matches!(
-            rig.invoke(false, true).await,
-            Err(Error::Transient)
-        ));
-        assert!(rig.load().await.is_none());
-        assert!(rig.model.0.lock().unwrap().is_empty());
-        assert_eq!(rig.provider.bodies.load(Ordering::SeqCst), 0);
+    let rig = fixture();
+    rig.set("Research", 2, true);
+    assert!(matches!(
+        rig.invoke(false, true).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(rig.load().await.is_none());
+    assert!(rig.model.0.lock().unwrap().is_empty());
+    assert_eq!(rig.provider.bodies.load(Ordering::SeqCst), 0);
 
-        rig.set("Research", 0, true);
-        rig.invoke(false, true).await.unwrap();
-        let before = rig.load().await.unwrap();
-        assert!(before.active_skills.contains_key("research"));
-        let calls = rig.model.0.lock().unwrap().len();
-        let bodies = rig.provider.bodies.load(Ordering::SeqCst);
+    rig.set("Research", 0, true);
+    rig.invoke(false, true).await.unwrap();
+    let before = rig.load().await.unwrap();
+    let calls = rig.model.0.lock().unwrap().len();
+    for mode in [1, 2] {
         rig.set("Changed", mode, false);
         assert!(matches!(
             rig.invoke(false, false).await,
-            Err(Error::Transient)
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(rig.load().await.unwrap(), before);
+        assert_eq!(rig.model.0.lock().unwrap().len(), calls);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn inline_shell_wrapper_loads_partial_candidates_without_catalog_publication() {
+    use kirin_skill_shell::{InlineShellOptions, InlineShellOptionsData, InlineShellSource};
+    let rig = fixture();
+    let source = InlineShellSource::try_new(
+        Arc::new(rig.view.clone()),
+        InlineShellOptions::try_new(InlineShellOptionsData {
+            trusted_roots: vec![rig.root.path().to_owned()],
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    rig.set("Partial", 1, true);
+    rig.invoke_with_source(false, true, &source).await.unwrap();
+    rig.invoke_with_source(true, false, &source).await.unwrap();
+    let cp = rig.load().await.unwrap();
+    assert!(catalogs(&cp.messages).is_empty());
+    assert!(!cp.skill_catalog_published);
+    assert!(cp.active_skills.contains_key("research"));
+    assert!(
+        rig.model
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|r| r.system.contains("RESEARCH_BODY"))
+    );
+}
+
+#[tokio::test]
+async fn partial_candidates_can_activate_and_resume_without_publishing_a_partial_catalog() {
+    let rig = fixture();
+    rig.invoke(false, false).await.unwrap();
+    let published = catalogs(&rig.load().await.unwrap().messages);
+    rig.set("Partial research", 1, true);
+    rig.invoke(false, true).await.unwrap();
+    let cp = rig.load().await.unwrap();
+    assert_eq!(catalogs(&cp.messages), published);
+    assert!(cp.active_skills.contains_key("research"));
+    assert!(
+        rig.model
+            .0
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .system
+            .contains("RESEARCH_BODY")
+    );
+    rig.invoke(true, false).await.unwrap();
+    let before = rig.load().await.unwrap();
+    assert_eq!(catalogs(&before.messages), published);
+    let calls = rig.model.0.lock().unwrap().len();
+    let bodies = rig.provider.bodies.load(Ordering::SeqCst);
+    rig.set("Partial research", 2, true);
+    assert!(rig.invoke(false, false).await.is_err());
+    assert_eq!(rig.load().await.unwrap(), before);
+    assert_eq!(rig.model.0.lock().unwrap().len(), calls);
+    assert_eq!(rig.provider.bodies.load(Ordering::SeqCst), bodies);
+}
+
+#[tokio::test]
+async fn partial_model_activation_persists_origin_and_rechecks_revoked_policy_on_resume() {
+    for (mode, allowed) in [(1, true), (1, false), (2, true)] {
+        let rig = fixture();
+        rig.set("Partial model research", mode, allowed);
+        rig.model.1.store(true, Ordering::SeqCst);
+        rig.invoke(false, false).await.unwrap();
+        let cp = rig.load().await.unwrap();
+        assert!(catalogs(&cp.messages).is_empty());
+        assert!(!cp.skill_catalog_published);
+        let activated = mode == 1 && allowed;
+        assert_eq!(cp.active_skills.contains_key("research"), activated);
+        let result = cp
+            .messages
+            .iter()
+            .find_map(|message| match message {
+                Message::Tool {
+                    call_id, result, ..
+                } if call_id == "activate-research" => Some(result),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(result.is_error, !activated);
+        {
+            let requests = rig.model.0.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert!(!requests[0].system.contains("RESEARCH_BODY"));
+            assert_eq!(requests[1].system.contains("RESEARCH_BODY"), activated);
+        }
+        if !activated {
+            assert_eq!(rig.provider.bodies.load(Ordering::SeqCst), 0);
+            continue;
+        }
+        assert_eq!(cp.skill_origins.get("research"), Some(&SkillOrigin::Model));
+        rig.invoke(true, false).await.unwrap();
+        let before = rig.load().await.unwrap();
+        assert!(catalogs(&before.messages).is_empty());
+        let calls = rig.model.0.lock().unwrap().len();
+        let bodies = rig.provider.bodies.load(Ordering::SeqCst);
+        rig.set("Partial model research", 1, false);
+        assert!(matches!(
+            rig.invoke(true, false).await,
+            Err(Error::Invalid(_))
         ));
         assert_eq!(rig.load().await.unwrap(), before);
         assert_eq!(rig.model.0.lock().unwrap().len(), calls);
@@ -383,7 +505,13 @@ enum Operation {
     Stale,
 }
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        failure_persistence: Some(Box::new(proptest::test_runner::FileFailurePersistence::Direct(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/skill_catalog_completeness.proptest-regressions")
+        ))),
+        ..ProptestConfig::default()
+    })]
     #[test]
     fn incomplete_catalog_histories_match_independent_model(operations in prop::collection::vec(prop_oneof![
         4 => (0u8..3, 0u8..3, any::<bool>()).prop_map(|(mode,description,model)|Operation::Set{mode,description,model}),
@@ -450,5 +578,121 @@ proptest! {
             }
             Ok(())
         })?;
+    }
+}
+
+#[derive(Debug, Clone)]
+enum SelectionOperation {
+    Set {
+        mode: u8,
+        description: u8,
+        model: bool,
+    },
+    Run {
+        selected: bool,
+        deactivate: bool,
+        resume: bool,
+    },
+    Prune,
+    Stale,
+}
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        failure_persistence: Some(Box::new(proptest::test_runner::FileFailurePersistence::Direct(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/skill_catalog_completeness.proptest-regressions")
+        ))),
+        ..ProptestConfig::default()
+    })]
+    #[test]
+    fn partial_selection_histories_match_independent_model(operations in prop::collection::vec(prop_oneof![
+        5 => (0u8..3, 0u8..3, any::<bool>()).prop_map(|(mode,description,model)|SelectionOperation::Set{mode,description,model}),
+        8 => (any::<bool>(),any::<bool>(),any::<bool>()).prop_map(|(selected,deactivate,resume)|SelectionOperation::Run{selected,deactivate,resume}),
+        1 => Just(SelectionOperation::Prune), 1 => Just(SelectionOperation::Stale),
+    ],1..25)) {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let rig=fixture();
+            let (mut mode,mut description,mut model)=(0u8,"Research",true);
+            let mut active:Option<&str>=None;
+            let (mut turns,mut published)=(0u64,false);
+            let mut expected=Vec::<Value>::new();
+            for (index,op) in operations.iter().enumerate() {
+                let before=rig.load().await;
+                let calls=rig.model.0.lock().unwrap().len();
+                match *op {
+                    SelectionOperation::Set{mode:m,description:d,model:b}=>{
+                        mode=m;description=["Research","Changed","Other"][usize::from(d)];model=b;
+                        rig.set(description,mode,model);
+                    }
+                    SelectionOperation::Run{selected,deactivate,resume}=>{
+                        let mut input=json!({"scope":scope(),
+                            "skills":if selected {vec!["research"]}else{vec![]},
+                            "deactivate_skills":if deactivate {vec!["research"]}else{vec![]}});
+                        if !resume {input["prompt"]=json!("hello");}
+                        // The oracle stores only the active package's independent version label.
+                        let retained=if deactivate {None}else{active};
+                        let requires_candidate=selected||retained.is_some();
+                        let rejected=(resume&&turns==0)||(selected&&deactivate)||(requires_candidate&&mode==2)
+                            ||(!selected&&retained.is_some_and(|old|old!=description));
+                        let result=rig.invoke_input(input,&rig.view).await;
+                        if rejected {
+                            prop_assert!(matches!(result,Err(Error::Invalid(_))),"step {} {:?}: {:?}",index,op,result);
+                            prop_assert_eq!(rig.load().await,before.clone(),"step {} {:?}",index,op);
+                            prop_assert_eq!(rig.model.0.lock().unwrap().len(),calls);
+                        } else {
+                            prop_assert!(result.is_ok(),"step {} {:?}: {:?}",index,op,result);
+                            turns+=1;
+                            active=if selected {Some(description)}else{retained};
+                            if mode==0 {
+                                let entries=if model {json!([{"name":"research","description":description}])}else{json!([])};
+                                if (published||entries!=json!([])) && expected.last().is_none_or(|old|old["entries"]!=entries) {
+                                    expected.push(json!({"entries":entries,"update":published}));published=true;
+                                }
+                            }
+                            let requests=rig.model.0.lock().unwrap();
+                            prop_assert_eq!(requests.len(),calls+1);
+                            prop_assert_eq!(requests.last().unwrap().system.contains("RESEARCH_BODY"),active.is_some());
+                        }
+                    }
+                    SelectionOperation::Prune=>{rig.prune().await;expected.clear();}
+                    SelectionOperation::Stale=>if let Some(cp)=&before {
+                        let store=FileStore::try_new(rig.root.path()).unwrap();
+                        prop_assert!(matches!(store.save(&scope().key().unwrap(),cp.revision-1,cp).await,Err(Error::Conflict)));
+                    },
+                }
+                // Every operation reopens the real FileStore and decodes a validated checkpoint.
+                let cp=rig.load().await;
+                prop_assert_eq!(cp.is_some(),turns>0,"step {} {:?}",index,op);
+                if let Some(cp)=cp {
+                    prop_assert_eq!(cp.turn,turns,"step {} {:?}",index,op);
+                    prop_assert_eq!(cp.skill_catalog_published,published);
+                    prop_assert_eq!(catalogs(&cp.messages),expected.clone(),"step {} {:?}",index,op);
+                    prop_assert_eq!(cp.active_skills.len(),usize::from(active.is_some()));
+                    if let Some(version)=active {
+                        prop_assert_eq!(cp.active_skills.get("research"),Some(&digest(version)));
+                        prop_assert_eq!(cp.skill_origins.get("research"),Some(&SkillOrigin::User));
+                    }
+                }
+            }
+            Ok(())
+        })?;
+    }
+}
+
+#[tokio::test]
+async fn partial_user_gestures_and_commands_use_current_candidates() {
+    for command in [false, true] {
+        let rig = fixture();
+        rig.set("Partial command", 1, true);
+        let input = if command {
+            json!({"scope":scope(),"skill_command":"/research"})
+        } else {
+            json!({"scope":scope(),"prompt":"Use /research now", "invoke_skill_gestures":true})
+        };
+        rig.invoke_input(input, &rig.view).await.unwrap();
+        let cp = rig.load().await.unwrap();
+        assert!(cp.active_skills.contains_key("research"));
+        assert!(!cp.skill_catalog_published);
+        assert!(catalogs(&cp.messages).is_empty());
     }
 }

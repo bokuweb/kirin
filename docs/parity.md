@@ -2243,8 +2243,9 @@ instructions; its fixed 500-unit limit preserves Unicode scalars rather than
 splitting a surrogate pair as a JS slice can. Catalogs contain at most 1,024
 unique validated entries and malformed persisted catalogs fail validation rather
 than being ignored. Complete reference prompt wording, general inherited tool
-restriction composition, loading bodies from incomplete provider snapshots and whole-agent/session
-behavior remain outside this comparison. The broader parity goal remains open.
+restriction composition and whole-agent/session behavior remain outside this
+catalog comparison. Partial body loading is compared separately below. The
+broader parity goal remains open.
 
 Host control visibility now uses the typed `Toolbox::control_visible` callback.
 The model tool list and durable catalog use the same observation of the exact
@@ -2300,8 +2301,9 @@ parity goal remain open.
 Inactive skill catalog refresh now distinguishes complete observations from
 incomplete discovery. The latter lets the model step proceed without publishing
 either partial entries or last-good entries as fresh metadata. The view retains
-its last complete selection, while durable history retains any previously
-published catalog. Recovery publishes a changed complete catalog; pruning cannot
+its last complete catalog separately from current loading candidates, while
+durable history retains any previously published catalog. Recovery publishes a
+changed complete catalog; pruning cannot
 cause incomplete metadata to be republished. A hidden loader withdraws the catalog
 without observing providers, even during an outage. Cancellation and deadlines
 remain errors, and existing `SkillSource` adapters retain their strict default.
@@ -2324,18 +2326,61 @@ history and loader visibility, with no body reads. Initial red execution shrank
 the failure to `Set { mode: 1, description: 0, model: false }, Run { resume: false }`;
 the saved regression seed replays this partial-discovery failure. Separate tests
 cover cancellation, repeated revision churn, complete recovery and unchanged
-storage/model/body access on rejected explicit or retained-skill refresh.
+storage/model access on rejected explicit or retained-skill validation.
 An additional red regression exposed the inline-shell wrapper falling back to
-strict refresh; it now forwards the catalog status while preserving strict
-selection, unchanged durable history during discovery failure and complete recovery.
+strict refresh; it now forwards both catalog and selection status, preserving
+unchanged durable history during discovery failure and complete recovery.
 Executable JSON task and MCP stdio tests also check that malformed filesystem
 metadata permits inactive runs with sanitized stderr diagnostics, while explicit
 and retained selections still reject it, both with and without periodic watching.
 
 This establishes metadata publication behavior, not AgentService or backend
-event-log conformance. The reference can load candidates from incomplete snapshots;
-Kirin still requires complete refresh for explicit selection, gesture resolution
-and retained active skills. That body-loading difference remains open.
+event-log conformance.
+
+Partial skill discovery can now supply current loading candidates independently
+of the last complete published catalog. Explicit user selection, commands,
+gestures and model activation use those candidates; unchanged retained packages
+can resume. Failed providers supply no candidate and never fall back to stale
+catalog entries. Origin policy is checked before body access, loaded metadata
+must match exactly, references remain bound to the selected digest, and changed
+active package digests require explicit reactivation. Strict `refresh` and
+`refresh_async` retain their complete-only contract. Selection rejects unstable
+collection revisions; opt-in read revalidation accepts a stable partial snapshot
+only when registration, candidate, locator, rank and precedence are identical.
+This is stricter than the reference's name-only loaded-definition check.
+
+The [shared partial-loading fixture](../crates/kirin-skills/tests/fixtures/deepseek_partial_skill_loading.json)
+executes 20 actions, eight model loads and six body reads against the actual
+hash-checked reference registry, model skill tool, ToolRuntime and Cordis:
+
+```sh
+node --experimental-vm-modules scripts/check_partial_skill_loading_reference.mjs \
+  /path/to/pinned/source/root /path/to/typescript/lib/typescript.js
+```
+
+Kirin interprets the same fixture through async SkillView, checking candidate
+visibility, completeness, loaded content, policy rejection before reads and body
+read counts. This fixture covers registry/tool loading, not upstream AgentService
+admission or storage. Rust integration regressions additionally exercise explicit
+selection, gesture/command resolution, model tool activation and the inline-shell
+wrapper through Engine and real FileStore. Model-origin activations persist their
+origin, resume from partial candidates and reject revoked invocation policy before
+body reads or checkpoint changes. A 64-case independent property generates
+1–24 metadata/policy/availability changes, selection/deactivation conflicts,
+prompt/resume calls, pruning and stale writes. Every operation reopens FileStore,
+checks turn/publication/catalog/active digest/origin, and requires rejected calls
+to preserve the checkpoint and model-call count. The oracle was corrected for
+empty-session resumes and catalog deduplication; an input-adapter panic on a
+selection/deactivation conflict has a retained shrinking seed. Focused barriers
+cover disposal during a partial body read, revision churn, unchanged-candidate
+revalidation and changed-candidate rejection. Complete prompt wording, general
+tool restrictions and whole-agent/session conformance remain open.
+
+The default immutable-source reference adapter also binds reads to the current
+selection rather than the published catalog. A red regression verifies that
+partial candidates can supply references, stale digests reject before I/O, and
+candidate removal during a read rejects its result. Mutable providers still
+override this boundary to make candidate selection and reading atomic.
 
 Skill collection caching is opt-in through a validated 0–1,024-entry capacity.
 Unlike the reference's default of 128, Kirin defaults to zero to retain polling

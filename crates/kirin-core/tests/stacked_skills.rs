@@ -134,6 +134,57 @@ mod engine_boundary {
     };
     use tokio_util::sync::CancellationToken;
 
+    #[test]
+    fn default_reference_reads_bind_to_current_selection_instead_of_published_catalog() {
+        struct Partial {
+            current: Mutex<Vec<SkillInfo>>,
+            reads: std::sync::atomic::AtomicUsize,
+            change_on_read: AtomicBool,
+        }
+        #[async_trait]
+        impl SkillSource for Partial {
+            fn catalog(&self) -> Vec<SkillInfo> {
+                vec![]
+            }
+            fn selection_catalog(&self) -> Vec<SkillInfo> {
+                self.current.lock().unwrap().clone()
+            }
+            fn activate(&self, _: &str) -> Result<ActiveSkill> {
+                unreachable!()
+            }
+            fn reference(&self, _: &str, _: &str) -> Result<String> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                if self.change_on_read.load(Ordering::SeqCst) {
+                    self.current.lock().unwrap().clear();
+                }
+                Ok("reference body".into())
+            }
+        }
+        let source = Partial {
+            current: Mutex::new(vec![catalog().remove(0)]),
+            reads: Default::default(),
+            change_on_read: AtomicBool::new(false),
+        };
+        assert!(matches!(
+            source.reference_at("research", "guide.md", &digest("old")),
+            Err(Error::Integrity)
+        ));
+        assert_eq!(source.reads.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            source
+                .reference_at("research", "guide.md", &digest("research"))
+                .unwrap(),
+            "reference body"
+        );
+        source.change_on_read.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            source.reference_at("research", "guide.md", &digest("research")),
+            Err(Error::Integrity)
+        ));
+        assert_eq!(source.reads.load(Ordering::SeqCst), 2);
+        assert!(source.catalog().is_empty());
+    }
+
     struct Source {
         refreshed: AtomicBool,
         block: bool,

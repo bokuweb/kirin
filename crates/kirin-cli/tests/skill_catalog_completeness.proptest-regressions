@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 02497731c916a595995952033c4c56560531eec20566a585cb2a03e7a98cde7b # shrinks to operations = [Set { mode: 1, description: 0, model: false }, Run { resume: false }]
+cc 88a1a3d306a683911d261dc0222fc4cd6da5ff522343a643f8b48a76779e1ffb # shrinks to operations = [Run { selected: true, deactivate: true, resume: false }]
