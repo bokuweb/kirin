@@ -175,7 +175,7 @@ async fn configured_mcp_exposes_scoped_read_only_queries_and_pinned_history() {
     let before = tree(&state);
     let listed = wire.request(2, "tools/list", json!({})).await;
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 10);
     for name in [
         "kirin_session_observe",
         "kirin_session_get",
@@ -183,6 +183,8 @@ async fn configured_mcp_exposes_scoped_read_only_queries_and_pinned_history() {
         "kirin_session_list_live",
         "kirin_session_search",
         "kirin_session_search_messages",
+        "kirin_session_search_live",
+        "kirin_session_search_messages_live",
         "kirin_session_history",
     ] {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();

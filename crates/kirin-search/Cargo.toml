@@ -1,0 +1,13 @@
+[package]
+name = "kirin-search"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kirin-core = { path = "../kirin-core" }
+rusqlite.workspace = true

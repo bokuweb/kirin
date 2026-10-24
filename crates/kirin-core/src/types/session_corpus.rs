@@ -36,6 +36,23 @@ impl SessionRecord {
             persisted,
         })
     }
+    /// Exact-scope legacy snapshots may lack an embedded scope; their validated
+    /// read envelope supplies the identity without enabling catalog discovery.
+    pub fn try_snapshot(snapshot: &SessionSnapshot) -> Result<Self> {
+        Self::try_new(SessionRecordData {
+            scope: snapshot.scope.clone(),
+            revision: snapshot.checkpoint.revision,
+            turn: snapshot.checkpoint.turn,
+            cwd: snapshot
+                .checkpoint
+                .session_binding
+                .as_ref()
+                .map(|b| b.cwd.clone()),
+            created_at_ms: snapshot.checkpoint.created_at_ms,
+            live: false,
+            persisted: true,
+        })
+    }
     pub fn try_durable(summary: &SessionSummary) -> Result<Self> {
         Self::try_new(SessionRecordData {
             scope: summary.scope.clone(),

@@ -702,7 +702,7 @@ failure and invalid requests. Its retained minimum `[register, start, finish]`
 exposes the former idle fallback. A real MCP wire test reads after invocation
 completion without entering storage, then detaches and cancels a cold read while
 keeping the connection usable. These are local checkpoint contracts; full semantic
-event-log cuts, live search and cold preparation caches remain gaps.
+event-log cuts and cold preparation caches remain gaps.
 
 Live-preferred catalog resolution now follows the inspected pinned DeepSeek
 [`SessionCorpus.listSessions`](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query/src/corpus.ts)
@@ -736,8 +736,55 @@ exact disposal, invocation, durable presence/progress and metadata conflict comm
 then checks source preference, turn counts, flags, ordering, filters and continuation
 after every transition. MCP wire coverage checks active/idle/detached generations,
 read-only discovery, strict arguments, cold records and cancellation. Remaining gaps
-include live search, parent/seeded/delegation headers and filters, complete semantic
+include parent/seeded/delegation headers and filters, complete semantic
 event logs and cold preparation caches; this is not whole-service conformance.
+
+Live-preferred phrase search now follows the same logical-corpus source selection
+as the inspected pinned DeepSeek
+[`SessionQuery` search contract](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query/src/index.ts)
+and [`SQLite query service`](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query-sqlite/src/index.ts):
+corpus search chooses the strongest matching document per session, and exact-target
+search returns every ranked matching message from one cut. Kirin shares extraction,
+FTS5 Unicode tokenization, literal phrase matching, rank and snippet logic between
+the committed adapter and the new `kirin-search` crate. Checked live query/hit/page
+types allow revision zero only with live evidence and bind cursors to their own
+endpoint and normalized options. `kirin_session_search_live` and
+`kirin_session_search_messages_live` expose both operations through MCP.
+
+Corpus search scans durable metadata before capturing live cuts, validates every
+overlap, loads exact listed cold revisions, and rechecks attachment after suspended
+cold reads. It hashes each selected checkpoint and availability record, including
+excluded sessions, before validating continuation. Exact message search reuses the
+point-observation path: initialized live cuts bypass the adapter, cold reads recheck
+attachment, and unrelated sessions do not invalidate continuation. Exact live results
+report persisted=false because persistence was not consulted; durable fallbacks
+report persisted=true. Scope-less legacy durable snapshots remain accessible by
+exact key, without being added to discovery. Metadata disagreement or a missing
+listed revision fails the corpus query. No operation takes a writer lease.
+
+The shared index limits extracted text to 64,000,000 bytes and 250,000 messages.
+Live indexing runs on a separate four-permit blocking pool; cancellation signals
+SQLite progress handling and retains each running job's permit until it exits.
+The query observes detached cuts, not an atomic transaction across all sources.
+Unlike DeepSeek's serialized incremental SQLite cache and generation counters,
+Kirin reconstructs an ephemeral index and uses content/source digests. It searches
+checkpoint messages rather than the full semantic event log. Persistent prepared
+indexes, parent/seeded/delegation headers, bulk projections and shared execution of
+the entire upstream query service remain open.
+
+Live search regressions cover accent-insensitive phrase ranking shared with the
+committed adapter, detached results, target-only and endpoint-bound continuation,
+legacy exact reads under a held writer lease, whole-corpus failure, excluded
+unreadable revisions and live admission during a failing cold read. A real MCP
+wire test searches active and idle cuts, rejects a cursor from the
+other endpoint, and observes disposal. Cancellation tests cover queued futures,
+permits retained by aborted blocking jobs, SQLite progress interruption and
+transactional rollback of documents, metadata and byte budgets. An independent
+32-case PBT uses up to 19 register, dispose, invoke, durable replacement and reader
+reopen commands. After each command it compares real FileStore messages, exact
+ranked matches, source flags, availability filters and one-result corpus paging
+against a small text-only model. A regression also checks that searching without
+a Tokio runtime returns a validation error before spawning a blocking worker.
 
 Resource scoping follows the inspected pinned DeepSeek
 [`mcp-resources` service](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-resources/src/index.ts)

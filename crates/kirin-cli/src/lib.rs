@@ -6,6 +6,7 @@ mod preparation;
 mod session_corpus;
 mod session_observation;
 mod session_registry;
+mod session_search;
 mod sessions;
 mod task;
 use axum::{

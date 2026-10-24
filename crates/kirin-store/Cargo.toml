@@ -10,11 +10,11 @@ workspace = true
 
 [dependencies]
 kirin-core = { path = "../kirin-core" }
+kirin-search = { path = "../kirin-search" }
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 fs2.workspace = true
-rusqlite.workspace = true
 tokio.workspace = true
 tempfile.workspace = true
 

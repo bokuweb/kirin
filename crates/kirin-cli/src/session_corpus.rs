@@ -14,9 +14,15 @@ impl Runtime {
         query: &SessionCorpusQuery,
         catalog: Option<&dyn SessionCatalog>,
     ) -> Result<SessionCorpusPage> {
-        if query.sessions.principal != self.inner.host.principal
-            || query.sessions.tenant != self.inner.host.tenant
-        {
+        let cuts = self.session_corpus_cuts(&query.sessions, catalog).await?;
+        query.try_page(cuts.into_values().map(|(record, _)| record))
+    }
+    pub(super) async fn session_corpus_cuts(
+        &self,
+        query: &SessionListQuery,
+        catalog: Option<&dyn SessionCatalog>,
+    ) -> Result<BTreeMap<String, (SessionRecord, Option<std::sync::Arc<Checkpoint>>)>> {
+        if query.principal != self.inner.host.principal || query.tenant != self.inner.host.tenant {
             return Err(Error::Invalid("foreign session corpus query".into()));
         }
         let mut records = BTreeMap::new();
@@ -24,8 +30,8 @@ impl Runtime {
             // Filter only after merging: a live turn can match where its saved
             // counterpart does not, and excluded overlaps still need validation.
             let mut raw = SessionListQueryData {
-                principal: query.sessions.principal.clone(),
-                tenant: query.sessions.tenant.clone(),
+                principal: query.principal.clone(),
+                tenant: query.tenant.clone(),
                 session_ids: None,
                 cwds: None,
                 min_turn: None,
@@ -49,7 +55,7 @@ impl Runtime {
                     }
                     let record = SessionRecord::try_durable(summary)?;
                     if records
-                        .insert(summary.scope.session.clone(), record)
+                        .insert(summary.scope.session.clone(), (record, None))
                         .is_some()
                     {
                         return Err(Error::Integrity);
@@ -77,13 +83,13 @@ impl Runtime {
         };
         for checkpoint in cuts {
             let scope = checkpoint.session_scope.as_ref().ok_or(Error::Integrity)?;
-            let saved = records.get(&scope.session);
+            let saved = records.get(&scope.session).map(|(record, _)| record);
             let record = SessionRecord::try_live(&checkpoint, saved.is_some())?;
             if let Some(saved) = saved {
                 record.check_compatible(saved)?;
             }
-            records.insert(scope.session.clone(), record);
+            records.insert(scope.session.clone(), (record, Some(checkpoint)));
         }
-        query.try_page(records.into_values())
+        Ok(records)
     }
 }

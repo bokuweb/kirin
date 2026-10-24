@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 kirin-core = { path = "../kirin-core" }
+kirin-search = { path = "../kirin-search" }
 kirin-runtime = { path = "../kirin-runtime" }
 kirin-store = { path = "../kirin-store" }
 kirin-skill-shell = { path = "../kirin-skill-shell" }

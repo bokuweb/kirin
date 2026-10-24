@@ -7,11 +7,11 @@ use serde_json::Value;
 /// Explicit read-only capability for MCP queries and durable observation fallback.
 /// Implementations must follow each portable reader's scope/integrity contract.
 pub trait McpSessionQueries:
-    SessionReader + SessionCatalog + SessionSearch + SessionMessageSearch + SessionHistoryReader
+    SessionCorpusReader + SessionSearch + SessionMessageSearch + SessionHistoryReader
 {
 }
 impl<T> McpSessionQueries for T where
-    T: SessionReader + SessionCatalog + SessionSearch + SessionMessageSearch + SessionHistoryReader
+    T: SessionCorpusReader + SessionSearch + SessionMessageSearch + SessionHistoryReader
 {
 }
 
@@ -111,6 +111,21 @@ struct Search {
     #[serde(default = "snippet")]
     snippet_chars: usize,
     cursor: Option<SessionSearchCursor>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchLive {
+    #[serde(default)]
+    filters: Filters,
+    text: String,
+    kinds: Option<Vec<SessionSearchKind>>,
+    #[serde(default = "limit")]
+    limit: usize,
+    #[serde(default = "snippet")]
+    snippet_chars: usize,
+    cursor: Option<SessionSearchCursor>,
+    live: Option<bool>,
+    persisted: Option<bool>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -235,6 +250,55 @@ pub(super) async fn call(
                     .map(Some),
             )
         }
+        "kirin_session_search_live" => {
+            let args: SearchLive = arguments(args)?;
+            let query = SessionCorpusSearchQuery::try_new(SessionCorpusSearchQueryData {
+                search: SessionSearchQuery::try_new(SessionSearchQueryData {
+                    sessions: args
+                        .filters
+                        .query(runtime, args.limit, SessionOrder::SessionId, None, None)
+                        .map_err(invalid)?,
+                    text: args.text,
+                    kinds: args.kinds,
+                    snippet_chars: args.snippet_chars,
+                    cursor: None,
+                })
+                .map_err(invalid)?,
+                live: args.live,
+                persisted: args.persisted,
+                cursor: args.cursor,
+            })
+            .map_err(invalid)?;
+            result(
+                runtime
+                    .search_session_corpus(&query, Some(reader))
+                    .await
+                    .and_then(encode)
+                    .map(Some),
+            )
+        }
+        "kirin_session_search_messages_live" => {
+            let args: Messages = arguments(args)?;
+            let query = SessionLiveMessageSearchQuery::try_new(SessionLiveMessageSearchQueryData {
+                search: SessionMessageSearchQuery::try_new(SessionMessageSearchQueryData {
+                    scope: runtime.scope(args.session).map_err(invalid)?,
+                    text: args.text,
+                    kinds: args.kinds,
+                    limit: args.limit,
+                    snippet_chars: args.snippet_chars,
+                    cursor: None,
+                })
+                .map_err(invalid)?,
+                cursor: args.cursor,
+            })
+            .map_err(invalid)?;
+            result(
+                runtime
+                    .search_live_session_messages(&query, Some(reader))
+                    .await
+                    .and_then(|v| v.map(encode).transpose()),
+            )
+        }
         "kirin_session_search" => {
             let args: Search = arguments(args)?;
             let query = SessionSearchQuery::try_new(SessionSearchQueryData {
@@ -320,6 +384,9 @@ pub(super) fn tools() -> Vec<Tool> {
     });
     let mut all_search = search.clone();
     all_search["filters"] = filters.clone();
+    let mut live_search = all_search.clone();
+    live_search["live"] = json!({"type":["boolean","null"]});
+    live_search["persisted"] = json!({"type":["boolean","null"]});
     let mut messages = search;
     messages["session"] = session.clone();
     vec![
@@ -356,7 +423,19 @@ pub(super) fn tools() -> Vec<Tool> {
         tool(
             "kirin_session_search_messages",
             "Rank all literal-phrase message matches in one current committed checkpoint. Target changes invalidate continuation; unrelated changes do not.",
-            messages,
+            messages.clone(),
+            json!(["session", "text"]),
+        ),
+        tool(
+            "kirin_session_search_live",
+            "Rank literal-phrase matches across live-preferred checkpoint cuts. Merge and validate the corpus before filters; availability and cut changes invalidate continuation. At most 10000 durable sessions. Not a global snapshot.",
+            live_search,
+            json!(["text"]),
+        ),
+        tool(
+            "kirin_session_search_messages_live",
+            "Rank matching messages from one detached live-preferred checkpoint. An initialized live target bypasses storage; otherwise read the durable head and recheck attachment. Target cut or source changes invalidate continuation. Live persisted=false means persistence was not consulted.",
+            messages.clone(),
             json!(["session", "text"]),
         ),
         tool(

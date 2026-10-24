@@ -891,7 +891,7 @@ kirin mcp --config examples/config.json
 ```
 
 The configured server advertises `kirin_run`, five committed-session query tools,
-and `kirin_session_observe` / `kirin_session_list_live` for live-preferred reads.
+and four live-preferred query tools for observation, listing and search.
 `kirin_run` arguments use the invocation JSON above and return a structured
 `RunResult`. Stdout is reserved for MCP messages. Tools used by
 the nested agent may mutate state, so apply the appropriate policy in the outer host.
@@ -910,6 +910,8 @@ Results use `structuredContent` and the matching JSON text content.
 | `kirin_session_list_live` | The same list arguments, plus optional `live` and `persisted` booleans. Returns live-preferred records with both availability flags, resolving duplicate IDs before filtering and pagination. |
 | `kirin_session_search` | Required `text`; optional `filters`, `kinds`, `limit`, `snippet_chars`, `cursor`. Returns the strongest literal-phrase message match per current session. |
 | `kirin_session_search_messages` | Required `session` and `text`; optional `kinds`, `limit`, `snippet_chars`, `cursor`. Returns all ranked matching messages in one current checkpoint. |
+| `kirin_session_search_live` | The corpus search arguments, plus optional `live` and `persisted` booleans. Searches live-preferred cuts and returns one strongest message per logical session. |
+| `kirin_session_search_messages_live` | The message search arguments. Returns ranked matching messages from one detached live-preferred cut. |
 | `kirin_session_history` | Required `session`; optional `from_revision`, `through_revision`, `limit`, `cursor`. Returns saved checkpoints in ascending revision order with a pinned upper cut. |
 
 `filters` accepts only `session_ids`, `cwds`, `min_turn`, `max_turn`,
@@ -921,7 +923,7 @@ Copy a returned `next_cursor` unchanged into `cursor`, preserving all other quer
 options. Search continuation rejects changes to its observed corpus; history
 continuation excludes later commits. History reads saved revisions, including
 pre-compaction content, rather than a complete semantic event log. These tools
-query committed storage, except `kirin_session_observe` and `kirin_session_list_live`.
+query committed storage, except the four live-preferred tools.
 
 `kirin_session_list_live` scans the durable catalog before capturing current initialized
 live cuts. Duplicate IDs prefer the live turn/revision; scope, cwd and creation
@@ -931,7 +933,26 @@ Availability flags describe the observed sources; they do not promise permanent
 registration or storage. Uninitialized registrations without a cut are omitted.
 This operation scans at most 10,000 durable records in pages of 1,000 and fails
 on overflow. It takes no writer lease and makes no global snapshot promise across
-storage pages or continuation calls. Search remains committed-only.
+storage pages or continuation calls.
+
+The two live search tools use the same bounded `kirin-search` FTS5 engine as
+committed search, including message extraction, Unicode tokenization, literal
+phrases, ranking and snippets. Corpus search resolves the catalog's exact cold
+revisions, rechecks live attachment after each cold read, and applies filters to
+the selected cuts. Listing failures or incompatible metadata fail the whole query.
+Its cursor binds every observed cut and source flags, including excluded sessions;
+message search binds only its exact target. A change requires restarting the query.
+Cursors cannot cross endpoints or change query options. These are detached cuts,
+not one atomic snapshot over the whole corpus.
+
+Exact live message search bypasses storage for an initialized live cut. Its
+`persisted: false` means persistence was not consulted; a cold result has
+`live: false, persisted: true`. Missing targets return `session_not_found`;
+existing targets without matches return an empty page. Both live searches use a
+shared pool of four blocking index workers on Tokio, index at most 250,000
+messages and 64,000,000 extracted text bytes, and release cancelled reads without cancelling
+agent invocations or acquiring writer leases. Search covers current checkpoint
+messages; it does not reconstruct a complete semantic event history.
 
 The library provides checked `SessionCorpusQuery`, `SessionRecord` and
 `SessionCorpusPage` types and `Runtime::list_session_corpus`. Supplying no catalog

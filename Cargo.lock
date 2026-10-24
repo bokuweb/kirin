@@ -1204,6 +1204,7 @@ dependencies = [
  "kirin-mcp",
  "kirin-model",
  "kirin-runtime",
+ "kirin-search",
  "kirin-skill-github",
  "kirin-skill-guard",
  "kirin-skill-shell",
@@ -1289,6 +1290,14 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "kirin-search"
+version = "0.1.0"
+dependencies = [
+ "kirin-core",
+ "rusqlite",
 ]
 
 [[package]]
@@ -1380,8 +1389,8 @@ dependencies = [
  "async-trait",
  "fs2",
  "kirin-core",
+ "kirin-search",
  "proptest",
- "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

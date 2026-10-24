@@ -63,8 +63,8 @@ async fn query(wire: &mut Wire, id: u32, kind: &str) {
     let args = match kind {
         "get" | "observe" | "history" => json!({"session":"a"}),
         "list" | "list_live" => json!({}),
-        "search" => json!({"text":"word"}),
-        "search_messages" => json!({"session":"a", "text":"word"}),
+        "search" | "search_live" => json!({"text":"word"}),
+        "search_messages" | "search_messages_live" => json!({"session":"a", "text":"word"}),
         _ => unreachable!(),
     };
     wire.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":format!("kirin_session_{kind}"),"arguments":args}})).await;
@@ -112,6 +112,8 @@ async fn all_session_queries_release_cancelled_futures_and_keep_connection_usabl
         "list_live",
         "search",
         "search_messages",
+        "search_live",
+        "search_messages_live",
         "history",
     ]
     .into_iter()
@@ -121,7 +123,8 @@ async fn all_session_queries_release_cancelled_futures_and_keep_connection_usabl
         query(&mut wire, id, kind).await;
         let backend_kind = match kind {
             "observe" => "get",
-            "list_live" => "list",
+            "list_live" | "search_live" => "list",
+            "search_messages_live" => "get",
             _ => kind,
         };
         assert_eq!(event(&mut entered).await, backend_kind);
@@ -368,6 +371,72 @@ async fn wire_corpus_lists_active_and_idle_cuts_and_removes_disposed_generations
     query(&mut wire, 4, "list_live").await;
     assert_eq!(
         wire.recv().await["result"]["structuredContent"]["sessions"],
+        json!([])
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn wire_searches_active_and_idle_cuts_with_endpoint_bound_cursors() {
+    let (_, model, store) = setup();
+    let runtime = Runtime::try_new_scoped(
+        crate::HostData {
+            principal: "alice".into(),
+            tenant: "team".into(),
+            system: "Help".into(),
+            budget: Budget::default(),
+        },
+        store,
+        2,
+    )
+    .unwrap();
+    let registration = runtime
+        .register_session(
+            "a".into(),
+            model.clone(),
+            Arc::new(McpTools::default()),
+            None,
+        )
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let reader = Arc::new(kirin_store::FileStoreReader::try_new(root.path()).unwrap());
+    let mut wire = Wire::with_sessions(runtime.clone(), Some(reader)).await;
+    wire.call(1, "a", None).await;
+    model.entered.acquire().await.unwrap().forget();
+    let mut active_revision = None;
+    for (id, active) in [(2, true), (3, false)] {
+        if !active {
+            model.release.add_permits(1);
+            assert_eq!(wire.recv().await["id"], 1);
+        }
+        wire.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"kirin_session_search_live","arguments":{"text":"a"}}})).await;
+        let response = wire.recv().await;
+        assert_eq!(response["id"], id);
+        let page: SessionCorpusSearchPage =
+            serde_json::from_value(response["result"]["structuredContent"].clone()).unwrap();
+        assert_eq!(page.hits.len(), 1);
+        assert!(page.hits[0].session.live);
+        assert!(!page.hits[0].session.persisted);
+        if active {
+            active_revision = Some(page.hits[0].session.revision);
+        } else {
+            assert!(page.hits[0].session.revision > active_revision.unwrap());
+        }
+    }
+    wire.send(json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kirin_session_search_messages_live","arguments":{"session":"a","text":"a","limit":1}}})).await;
+    let response = wire.recv().await;
+    let page: SessionLiveMessageSearchPage =
+        serde_json::from_value(response["result"]["structuredContent"].clone()).unwrap();
+    assert_eq!(page.hits.len(), 1);
+    let cursor = page.next_cursor.as_ref().unwrap();
+    wire.send(json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kirin_session_search_live","arguments":{"text":"a","limit":1,"cursor":cursor}}})).await;
+    let response = wire.recv().await;
+    assert_eq!(response["id"], 5);
+    assert!(response.get("error").is_some() || response["result"]["isError"] == true);
+    registration.dispose().unwrap();
+    wire.send(json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"kirin_session_search_live","arguments":{"text":"a"}}})).await;
+    assert_eq!(
+        wire.recv().await["result"]["structuredContent"]["hits"],
         json!([])
     );
     runtime.shutdown().await.unwrap();
