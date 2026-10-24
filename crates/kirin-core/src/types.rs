@@ -56,6 +56,8 @@ macro_rules! validated_type {
         }
     };
 }
+mod session_projection;
+pub use session_projection::*;
 mod session_corpus;
 pub use session_corpus::*;
 mod session_observation;

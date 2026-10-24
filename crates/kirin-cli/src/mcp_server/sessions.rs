@@ -67,6 +67,16 @@ impl Filters {
 struct Observe {
     session: String,
 }
+fn concurrency() -> usize {
+    4
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ObserveMany {
+    sessions: Vec<String>,
+    #[serde(default = "concurrency")]
+    concurrency: usize,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Get {
@@ -159,26 +169,44 @@ fn arguments<T: DeserializeOwned>(value: Value) -> std::result::Result<T, ErrorD
 fn encode<T: serde::Serialize>(value: T) -> Result<Value> {
     Ok(serde_json::to_value(value)?)
 }
+fn not_found() -> Value {
+    json!({"code":"session_not_found","message":"Session not found"})
+}
+fn read_failure(error: &Error) -> Value {
+    let (code, message) = match error {
+        Error::Conflict => ("session_conflict", "Session changed; restart the query"),
+        Error::Integrity => ("session_integrity", "Session integrity check failed"),
+        Error::Invalid(_) => ("session_limit_exceeded", "Session read limit exceeded"),
+        _ => ("session_read_failed", "Session read failed"),
+    };
+    json!({"code":code,"message":message})
+}
 fn result(value: Result<Option<Value>>) -> std::result::Result<CallToolResponse, ErrorData> {
     let (data, failed) = match value {
         Ok(Some(data)) => (data, false),
-        Ok(None) => (
-            json!({"code":"session_not_found","message":"Session not found"}),
-            true,
-        ),
-        Err(error) => {
-            let (code, message) = match error {
-                Error::Conflict => ("session_conflict", "Session changed; restart the query"),
-                Error::Integrity => ("session_integrity", "Session integrity check failed"),
-                Error::Invalid(_) => ("session_limit_exceeded", "Session read limit exceeded"),
-                _ => ("session_read_failed", "Session read failed"),
-            };
-            (json!({"code":code,"message":message}), true)
-        }
+        Ok(None) => (not_found(), true),
+        Err(error) => (read_failure(&error), true),
     };
     let mut response = CallToolResult::structured(data);
     response.is_error = Some(failed);
     Ok(response.into())
+}
+fn observations(entries: Vec<SessionProjection<SessionObservation>>) -> Value {
+    let sessions = entries
+        .iter()
+        .map(|entry| match entry.result() {
+            Ok(Some(observation)) => json!({
+                "scope": entry.scope(), "status": "fulfilled", "observation": observation
+            }),
+            Ok(None) => json!({
+                "scope": entry.scope(), "status": "rejected", "error": not_found()
+            }),
+            Err(error) => json!({
+                "scope": entry.scope(), "status": "rejected", "error": read_failure(error)
+            }),
+        })
+        .collect::<Vec<_>>();
+    json!({"sessions": sessions})
 }
 pub(super) async fn call(
     runtime: &Runtime,
@@ -196,6 +224,27 @@ pub(super) async fn call(
                     .await
                     .and_then(|v| v.map(encode).transpose()),
             )
+        }
+        "kirin_session_observe_many" => {
+            let args: ObserveMany = arguments(args)?;
+            let query = SessionProjectionQuery::try_new(SessionProjectionQueryData {
+                principal: runtime.inner.host.principal.clone(),
+                tenant: runtime.inner.host.tenant.clone(),
+                sessions: args.sessions,
+                concurrency: args.concurrency,
+            })
+            .map_err(invalid)?;
+            let batch = runtime
+                .project_sessions(&query, Some(reader), |source, scope, checkpoint| {
+                    SessionObservation::try_new(SessionObservationData {
+                        source,
+                        scope: scope.clone(),
+                        checkpoint: checkpoint.clone(),
+                    })
+                })
+                .await
+                .map(observations);
+            result(batch.map(Some))
         }
         "kirin_session_get" => {
             let args: Get = arguments(args)?;
@@ -395,6 +444,12 @@ pub(super) fn tools() -> Vec<Tool> {
             "Read a detached live-preferred checkpoint in this host's principal/tenant. Initialized attached sessions and active runs bypass storage; otherwise read the durable head and recheck live attachment. Excludes tentative text and does not repair unfinished calls.",
             json!({"session":session}),
             json!(["session"]),
+        ),
+        tool(
+            "kirin_session_observe_many",
+            "Read live-preferred checkpoints for unique session IDs in first-occurrence order. Known initialized live cuts bypass persistence; other IDs share one catalog scan and bounded current-head reads. Each ID settles independently with an observation or sanitized error. Not a global snapshot; excludes tentative text and does not repair unfinished calls.",
+            json!({"sessions":{"type":"array","maxItems":1000,"items":session},"concurrency":{"type":"integer","minimum":1,"maximum":32,"default":4}}),
+            json!(["sessions"]),
         ),
         tool(
             "kirin_session_get",

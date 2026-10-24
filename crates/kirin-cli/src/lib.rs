@@ -5,6 +5,7 @@ mod lifecycle_registry;
 mod preparation;
 mod session_corpus;
 mod session_observation;
+mod session_projection;
 mod session_registry;
 mod session_search;
 mod sessions;

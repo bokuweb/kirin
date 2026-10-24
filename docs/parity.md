@@ -769,8 +769,40 @@ The query observes detached cuts, not an atomic transaction across all sources.
 Unlike DeepSeek's serialized incremental SQLite cache and generation counters,
 Kirin reconstructs an ephemeral index and uses content/source digests. It searches
 checkpoint messages rather than the full semantic event log. Persistent prepared
-indexes, parent/seeded/delegation headers, bulk projections and shared execution of
+indexes, parent/seeded/delegation headers and shared execution of
 the entire upstream query service remain open.
+
+Borrowed bulk projections now follow the inspected pinned DeepSeek
+[`SessionCorpus.projectMany`](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query/src/corpus.ts)
+source ordering and settlement boundary. `Runtime::project_sessions` deduplicates
+IDs in first-occurrence order and synchronously folds initialized live cuts before
+persistence. Remaining IDs share one validated catalog scan and bounded current-head
+reads. Catalog failure affects unresolved IDs only; read, integrity and projector
+failures settle per target. Successful reads recheck live attachment, while failed
+inspections settle before rechecking, matching the pinned batch implementation.
+Absent catalog IDs also recheck attachment. Current-head turn/revision advances are
+allowed; immutable scope, cwd and creation time remain checked against the listing.
+The fold borrows each checkpoint and retains only owned output. Dropping the future
+drops pending reads; no writer lease or detached read task is introduced.
+
+Checked construction and serde enforce at most 1,000 raw IDs, valid host/ID fields
+and concurrency 1–32 (default 4). Empty batches are allowed. Results preserve errors
+without exposing adapter details through MCP. `kirin_session_observe_many` exposes
+checked detached observations and sanitized per-ID errors in the same order.
+These are checkpoint projections, not full semantic event-log folds. The existing
+point observation intentionally retains its separate error/attachment behavior.
+
+Controlled regressions cover live-first ordering, deduplication, live-only backend
+bypass, catalog and projector failure isolation, bounded simultaneous cold reads,
+future cancellation releasing pending reads, and attachment during successful and
+failed cold reads. A 32-case stateful property generates up to 20 attach, duplicate
+attach, dispose, invoke, reader reopen, catalog/read/projector failure and batch
+selection commands. After every command it checks ordered per-ID outcomes, sources,
+turn/message counts and adapter calls against a simple independent model, then
+loads actual FileStore checkpoints and verifies turns and message contents. MCP
+wire tests cover strict arguments, discovery, deduplication, empty batches and
+cancellation without closing the connection. This does not establish complete
+upstream query-service conformance.
 
 Live search regressions cover accent-insensitive phrase ranking shared with the
 committed adapter, detached results, target-only and endpoint-bound continuation,

@@ -175,9 +175,10 @@ async fn configured_mcp_exposes_scoped_read_only_queries_and_pinned_history() {
     let before = tree(&state);
     let listed = wire.request(2, "tools/list", json!({})).await;
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 10);
+    assert_eq!(tools.len(), 11);
     for name in [
         "kirin_session_observe",
+        "kirin_session_observe_many",
         "kirin_session_get",
         "kirin_session_list",
         "kirin_session_list_live",
@@ -223,6 +224,34 @@ async fn configured_mcp_exposes_scoped_read_only_queries_and_pinned_history() {
         .await;
     assert_eq!(content(&observed)["source"], "durable");
     assert_eq!(content(&observed)["scope"]["session"], "saved");
+    let batch = wire
+        .call(
+            "kirin_session_observe_many",
+            json!({"sessions":["saved","missing","saved"],"concurrency":2}),
+        )
+        .await;
+    let entries = content(&batch)["sessions"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["scope"]["session"], "saved");
+    assert_eq!(entries[0]["status"], "fulfilled");
+    assert_eq!(entries[0]["observation"]["source"], "durable");
+    assert_eq!(entries[0]["observation"]["checkpoint"]["revision"], 3);
+    assert_eq!(entries[1]["status"], "rejected");
+    assert_eq!(entries[1]["error"]["code"], "session_not_found");
+    for arguments in [
+        json!({"sessions":["saved"],"concurrency":0}),
+        json!({"sessions":["saved"],"concurrency":33}),
+        json!({"sessions":[""]}),
+        json!({"sessions":["saved"],"principal":"mallory"}),
+        json!({"sessions":vec!["saved";1001]}),
+    ] {
+        let rejected = wire.call("kirin_session_observe_many", arguments).await;
+        assert_eq!(rejected["error"]["code"], -32602);
+    }
+    let empty = wire
+        .call("kirin_session_observe_many", json!({"sessions":[]}))
+        .await;
+    assert_eq!(content(&empty)["sessions"], json!([]));
     let search = wire
         .call("kirin_session_search", json!({"text":"needle"}))
         .await;

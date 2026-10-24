@@ -62,6 +62,7 @@ async fn event(rx: &mut mpsc::UnboundedReceiver<&'static str>) -> &'static str {
 async fn query(wire: &mut Wire, id: u32, kind: &str) {
     let args = match kind {
         "get" | "observe" | "history" => json!({"session":"a"}),
+        "observe_many" => json!({"sessions":["a"]}),
         "list" | "list_live" => json!({}),
         "search" | "search_live" => json!({"text":"word"}),
         "search_messages" | "search_messages_live" => json!({"session":"a", "text":"word"}),
@@ -108,6 +109,7 @@ async fn all_session_queries_release_cancelled_futures_and_keep_connection_usabl
     for (index, kind) in [
         "get",
         "observe",
+        "observe_many",
         "list",
         "list_live",
         "search",
@@ -123,7 +125,7 @@ async fn all_session_queries_release_cancelled_futures_and_keep_connection_usabl
         query(&mut wire, id, kind).await;
         let backend_kind = match kind {
             "observe" => "get",
-            "list_live" | "search_live" => "list",
+            "observe_many" | "list_live" | "search_live" => "list",
             "search_messages_live" => "get",
             _ => kind,
         };
@@ -146,6 +148,21 @@ async fn all_session_queries_release_cancelled_futures_and_keep_connection_usabl
     );
     assert!(!response.to_string().contains("private query failure"));
     assert_eq!(event(&mut dropped).await, "get");
+    query(&mut wire, 20, "observe_many").await;
+    assert_eq!(event(&mut entered).await, "list");
+    probe.release.add_permits(1);
+    let response = wire.recv().await;
+    assert_eq!(response["id"], 20);
+    assert_eq!(response["result"]["isError"], false);
+    let entries = response["result"]["structuredContent"]["sessions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["scope"]["session"], "a");
+    assert_eq!(entries[0]["status"], "rejected");
+    assert_eq!(entries[0]["error"]["code"], "session_read_failed");
+    assert!(!response.to_string().contains("private query failure"));
+    assert_eq!(event(&mut dropped).await, "list");
     runtime.shutdown().await.unwrap();
 }
 

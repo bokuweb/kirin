@@ -891,7 +891,7 @@ kirin mcp --config examples/config.json
 ```
 
 The configured server advertises `kirin_run`, five committed-session query tools,
-and four live-preferred query tools for observation, listing and search.
+and five live-preferred query tools for observation, bulk observation, listing and search.
 `kirin_run` arguments use the invocation JSON above and return a structured
 `RunResult`. Stdout is reserved for MCP messages. Tools used by
 the nested agent may mutate state, so apply the appropriate policy in the outer host.
@@ -905,6 +905,7 @@ Results use `structuredContent` and the matching JSON text content.
 | Tool | Arguments and result |
 | --- | --- |
 | `kirin_session_observe` | Required `session`. Returns a detached checkpoint with `source: live` for initialized attached sessions or active runs, otherwise `source: durable`. Live reads bypass storage; cold reads recheck attachment before returning. |
+| `kirin_session_observe_many` | Required `sessions` (0–1,000 IDs, including duplicates); optional `concurrency` (1–32, default 4). Returns one observation or sanitized per-ID error in first-occurrence order. Known initialized live cuts run before storage; unresolved IDs share one catalog scan and bounded current-head reads. |
 | `kirin_session_get` | Required `session`; optional positive `revision`. Returns one checkpoint snapshot; omitted revision reads the durable head. |
 | `kirin_session_list` | Optional `filters`, `order`, `after`, `after_created_at_ms`, `limit`. Returns session summaries; default order is `created_newest`, or choose `session_id`. Copy both `next_after` and `next_after_created_at_ms` into the corresponding continuation arguments. |
 | `kirin_session_list_live` | The same list arguments, plus optional `live` and `persisted` booleans. Returns live-preferred records with both availability flags, resolving duplicate IDs before filtering and pagination. |
@@ -923,7 +924,7 @@ Copy a returned `next_cursor` unchanged into `cursor`, preserving all other quer
 options. Search continuation rejects changes to its observed corpus; history
 continuation excludes later commits. History reads saved revisions, including
 pre-compaction content, rather than a complete semantic event log. These tools
-query committed storage, except the four live-preferred tools.
+query committed storage, except the five live-preferred tools.
 
 `kirin_session_list_live` scans the durable catalog before capturing current initialized
 live cuts. Duplicate IDs prefer the live turn/revision; scope, cwd and creation
@@ -976,6 +977,25 @@ the run's first validated cut or completion. Dropping the query leaves that run
 running. Shared-adapter hosts retain live state only for the duration of each run.
 Live catalog/search projections and complete semantic event logs remain separate
 capabilities.
+
+Rust hosts can use `Runtime::project_sessions(query, reader, project)` for bulk
+borrowed projections. `SessionProjectionQuery::try_new` and deserialization check
+host identity, every ID, the raw batch size and concurrency before admission.
+The synchronous callback receives source, scope and a borrowed checkpoint; each
+result retains only its owned output. Duplicate IDs are projected once. Initialized
+live cuts run before listing and survive catalog failure; unresolved targets share
+one bounded catalog scan. A missing listed checkpoint, foreign scope or changed
+immutable metadata rejects only that ID. Successful cold reads recheck live
+attachment; failed cold reads settle that ID immediately. Mutable head progress is
+allowed. A batch is not an atomic snapshot across sources. Dropping the future
+releases pending reads without acquiring writer leases.
+
+`kirin_session_observe_many` returns `sessions` entries with `scope`, `status` and
+either `observation` (`fulfilled`) or `error` (`rejected`). Missing IDs use
+`session_not_found`; adapter details stay private. Per-ID failures do not set the
+whole response's `isError`. The MCP endpoint clones checked checkpoint observations
+for transport; generic Rust projections can retain smaller summaries. An empty
+batch or an all-live batch does not touch persistence.
 
 Rust hosts use `Runtime::observe_session(session, reader)` with an explicit
 `SessionReader` adapter and receive checked `SessionObservation` values. Core
