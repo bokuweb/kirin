@@ -1,6 +1,9 @@
 use async_trait::async_trait;
 use kirin_core::*;
-use kirin_runtime::{ScopedRuntime, ToolMiddleware, ToolNext};
+use kirin_runtime::{
+    ScopedRuntime, ToolApprovalRequest, ToolMiddleware, ToolNext, ToolPreDecision, ToolPreNext,
+    ToolPrePolicy,
+};
 use kirin_skills::SkillLayer;
 use kirin_store::FileStore;
 use serde_json::json;
@@ -59,8 +62,32 @@ impl ToolMiddleware for Policy {
         }
         match self.mode {
             "changed" => Err(Error::ToolDefinitionChanged),
+            "cancelled" => Err(Error::ToolCancelledBeforeDispatch),
             "panic" => panic!("PRIVATE middleware panic"),
             _ => Err(Error::ToolDenied(ToolDenial::try_new("policy denial")?)),
+        }
+    }
+}
+#[async_trait]
+impl ToolPrePolicy for Policy {
+    async fn decide(
+        &self,
+        call: &ToolCall,
+        _: CancellationToken,
+        next: ToolPreNext<'_>,
+    ) -> Result<ToolPreDecision> {
+        if call.name != "write" {
+            return next.run().await;
+        }
+        match self.mode {
+            "pre-cancel" => Ok(ToolPreDecision::Cancel),
+            "pre-ask" => Ok(ToolPreDecision::Ask(ToolApprovalRequest::try_new(
+                Some(ToolDenial::try_new("policy denial")?),
+                BTreeMap::new(),
+            )?)),
+            "pre-error" => Err(Error::Adapter("PRIVATE policy error".into())),
+            "pre-panic" => panic!("PRIVATE policy panic"),
+            _ => Ok(ToolPreDecision::Deny(ToolDenial::try_new("policy denial")?)),
         }
     }
 }
@@ -86,8 +113,15 @@ async fn middleware_cannot_clear_a_dispatched_mutations_durable_verification() {
     for (after, mode) in [
         (false, "denied"),
         (false, "changed"),
+        (false, "cancelled"),
+        (false, "pre-denied"),
+        (false, "pre-cancel"),
+        (false, "pre-ask"),
+        (false, "pre-error"),
+        (false, "pre-panic"),
         (true, "denied"),
         (true, "changed"),
+        (true, "cancelled"),
         (true, "panic"),
     ] {
         let root = tempfile::tempdir().unwrap();
@@ -122,9 +156,15 @@ async fn middleware_cannot_clear_a_dispatched_mutations_durable_verification() {
         owner
             .register_tool(&registry, body.verify.clone(), body.clone())
             .unwrap();
-        owner
-            .wrap_tools(&registry, Arc::new(Policy { after, mode }))
-            .unwrap();
+        if mode.starts_with("pre-") {
+            owner
+                .before_tools(&registry, Arc::new(Policy { after, mode }))
+                .unwrap();
+        } else {
+            owner
+                .wrap_tools(&registry, Arc::new(Policy { after, mode }))
+                .unwrap();
+        }
         let view = registry.view(&owner).unwrap();
         let scope = Scope::try_new(ScopeData {
             principal: "host".into(),
@@ -176,6 +216,10 @@ async fn middleware_cannot_clear_a_dispatched_mutations_durable_verification() {
             write_result.text_content(),
             if after {
                 "TOOL_OUTCOME_UNKNOWN: verify external state"
+            } else if mode == "cancelled" || mode == "pre-cancel" {
+                "CANCELLED"
+            } else if mode == "pre-error" || mode == "pre-panic" {
+                "TOOL_DENIED: tool pre-execute policy failed"
             } else if mode == "changed" {
                 "TOOL_DEFINITION_CHANGED: request a new call using the current definition"
             } else {

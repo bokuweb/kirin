@@ -682,7 +682,7 @@ async fn guards_fail_closed_and_recheck_cancellation_without_holding_registry_lo
         .unwrap();
     assert!(matches!(
         view.execute_checked(&body.definition, &call, token).await,
-        Err(Error::Cancelled)
+        Err(Error::ToolCancelledBeforeDispatch)
     ));
     assert_eq!(body.calls.load(Ordering::SeqCst), 0);
     let foreign = ScopedRuntime::try_new(1, 0)

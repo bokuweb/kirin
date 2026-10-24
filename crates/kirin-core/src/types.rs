@@ -91,6 +91,10 @@ pub enum Error {
     Transient,
     #[error("cancelled")]
     Cancelled,
+    /// Cancellation settled before any tool body was dispatched. Adapters must
+    /// never return this after an external effect may have occurred.
+    #[error("tool cancelled before dispatch")]
+    ToolCancelledBeforeDispatch,
     /// The adapter guarantees no request was dispatched under the stale definition.
     #[error("tool definition changed before dispatch")]
     ToolDefinitionChanged,

@@ -22,8 +22,9 @@ use tokio_util::sync::CancellationToken;
 /// abandons an execution when its own cancellation relay fires. Panics are
 /// converted to a generic adapter failure. Cached reads and harness controls do
 /// not dispatch and therefore do not run these wrappers.
-/// `ToolDenied` and `ToolDefinitionChanged` must only describe rejection before
-/// external effects; the dispatcher prevents them from hiding a delegated body.
+/// `ToolDenied`, `ToolDefinitionChanged` and `ToolCancelledBeforeDispatch`
+/// must only describe rejection before external effects; the dispatcher prevents
+/// them from hiding a delegated body.
 #[async_trait]
 pub trait ToolMiddleware: Send + Sync {
     async fn execute(
@@ -109,7 +110,9 @@ impl ToolNext<'_> {
                     .await;
                 if matches!(
                     result,
-                    Err(Error::ToolDenied(_) | Error::ToolDefinitionChanged)
+                    Err(Error::ToolDenied(_)
+                        | Error::ToolDefinitionChanged
+                        | Error::ToolCancelledBeforeDispatch)
                 ) {
                     self.state.possible_effects.fetch_sub(1, Ordering::SeqCst);
                 }
@@ -154,11 +157,13 @@ pub(super) async fn dispatch(
     if state.possible_effects.load(Ordering::SeqCst) > 0
         && matches!(
             result,
-            Err(Error::ToolDenied(_) | Error::ToolDefinitionChanged)
+            Err(Error::ToolDenied(_)
+                | Error::ToolDefinitionChanged
+                | Error::ToolCancelledBeforeDispatch)
         )
     {
         // These variants promise no external effects. A wrapper cannot erase
-        // an already admitted mutation/verification by returning either one.
+        // an already admitted mutation/verification by returning any of them.
         Err(Error::Adapter(
             "tool middleware reported no dispatch after body invocation".into(),
         ))

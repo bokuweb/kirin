@@ -1155,7 +1155,12 @@ impl Engine<'_> {
             self.emit(s, "tool_started", Some(&call.name));
             let result = self.execute(s, spec, &call, cancel).await;
             let operational_failure = result.as_ref().is_err_and(|error| {
-                !matches!(error, Error::ToolDenied(_) | Error::ToolDefinitionChanged)
+                !matches!(
+                    error,
+                    Error::ToolDenied(_)
+                        | Error::ToolDefinitionChanged
+                        | Error::ToolCancelledBeforeDispatch
+                )
             });
             let result = match result {
                 Ok(r) => r,
@@ -1178,6 +1183,14 @@ impl Engine<'_> {
                         s.progress.mutations -= 1;
                     }
                     ToolResult::error(format!("TOOL_DENIED: {reason}"))
+                }
+                Err(Error::ToolCancelledBeforeDispatch) => {
+                    s.cp.verifications
+                        .retain(|verification| verification.mutation_id != id);
+                    if !spec.policy.read_only() {
+                        s.progress.mutations -= 1;
+                    }
+                    ToolResult::error("CANCELLED")
                 }
                 Err(Error::Cancelled) => ToolResult::error("CANCELLED"),
                 Err(_) => ToolResult::error(if spec.policy.read_only() {

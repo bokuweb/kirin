@@ -6,6 +6,7 @@ enum Op {
     Register(usize, usize),
     Guard(usize, u8),
     Wrap(usize, u8),
+    Pre(usize, u8),
     Restrict(usize, Option<u8>, Option<u8>),
     Remove(usize),
     Rebind(bool),
@@ -16,6 +17,7 @@ enum Value {
     Tool(usize, String),
     Guard(u8, String),
     Wrapper(u8, String),
+    Pre(u8, String),
     Filter(Option<u8>, Option<u8>),
 }
 #[derive(Clone, Debug)]
@@ -82,6 +84,34 @@ struct ModelWrapper {
     label: String,
     trace: Arc<std::sync::Mutex<Vec<String>>>,
 }
+struct ModelPre {
+    kind: u8,
+    label: String,
+    trace: Arc<std::sync::Mutex<Vec<String>>>,
+}
+#[async_trait::async_trait]
+impl kirin_runtime::ToolPrePolicy for ModelPre {
+    async fn decide(
+        &self,
+        _: &ToolCall,
+        _: CancellationToken,
+        next: kirin_runtime::ToolPreNext<'_>,
+    ) -> Result<kirin_runtime::ToolPreDecision> {
+        use kirin_runtime::{ToolApprovalRequest, ToolPreDecision};
+        self.trace.lock().unwrap().push(format!("{}+", self.label));
+        let result = match self.kind {
+            0 => next.run().await?,
+            1 => ToolPreDecision::Deny(kirin_core::ToolDenial::try_new(self.label.clone())?),
+            2 => ToolPreDecision::Cancel,
+            _ => ToolPreDecision::Ask(ToolApprovalRequest::try_new(
+                Some(kirin_core::ToolDenial::try_new(self.label.clone())?),
+                Default::default(),
+            )?),
+        };
+        self.trace.lock().unwrap().push(format!("{}-", self.label));
+        Ok(result)
+    }
+}
 #[async_trait::async_trait]
 impl kirin_runtime::ToolMiddleware for ModelWrapper {
     async fn execute(
@@ -106,6 +136,7 @@ proptest! {
     fn histories_match_independent_capability_model(ops in prop::collection::vec(prop_oneof![
         4 => (0usize..4, 0u8..16).prop_map(|(s,m)| Op::Guard(s,m)),
         4 => (0usize..4, 0u8..3).prop_map(|(s,k)| Op::Wrap(s,k)),
+        5 => (0usize..4, 0u8..4).prop_map(|(s,k)| Op::Pre(s,k)),
         4 => (0usize..4, 0usize..3).prop_map(|(s,n)| Op::Register(s,n)),
         4 => (0usize..4, prop::option::of(0u8..16), prop::option::of(0u8..16)).prop_map(|(s,a,d)| Op::Restrict(s,a,d)),
         3 => (0usize..24).prop_map(Op::Remove),
@@ -165,6 +196,17 @@ proptest! {
                             records.push(Record {scope, live:true, value:Value::Wrapper(kind,name)});
                         }
                     }
+                    Op::Pre(scope, kind) => {
+                        let name=format!("pre-{step}");
+                        let result=owners[scope].before_tools(&registry,Arc::new(ModelPre {kind,label:name.clone(),trace:trace.clone()}));
+                        if closed[scope] {
+                            assert!(matches!(result,Err(Error::Cancelled)),"{label}");
+                            assert_eq!(runtime.topology().revision().unwrap(),before,"{label}");
+                        } else {
+                            receipts.push(result.unwrap());
+                            records.push(Record {scope,live:true,value:Value::Pre(kind,name)});
+                        }
+                    }
                     Op::Restrict(scope, allow, deny) => {
                         let ancestry = chain(scope, parent);
                         let known = records.iter().filter_map(|r| match r.value {
@@ -213,10 +255,24 @@ proptest! {
                                 _ => None,
                             }
                         }));
+                        let mut pre_entered=Vec::new();
+                        let mut pre_rejection=None;
+                        for r in records.iter().filter(|r|r.live && chain(scope,parent).contains(&r.scope)) {
+                            if let Value::Pre(kind,name)=&r.value {
+                                pre_entered.push(name.clone());
+                                if *kind!=0 {pre_rejection=Some((*kind,name.clone()));break;}
+                            }
+                        }
+                        let mut expected_trace=pre_entered.iter().map(|n|format!("{n}+")).chain(pre_entered.iter().rev().map(|n|format!("{n}-"))).collect::<Vec<_>>();
                         let result = view.execute_checked(tool, &call, CancellationToken::new()).await;
-                        if let Some(expected) = denial {
+                        if let Some((kind,expected))=pre_rejection {
+                            if kind==2 {assert!(matches!(result,Err(Error::ToolCancelledBeforeDispatch)),"{label}");}
+                            else {assert!(matches!(result,Err(Error::ToolDenied(d)) if d.reason()==expected),"{label}");}
+                            assert_eq!(*trace.lock().unwrap(),expected_trace,"{label}");
+                        }
+                        else if let Some(expected) = denial {
                             assert!(matches!(result, Err(Error::ToolDenied(d)) if d.reason() == expected), "{label}");
-                            assert!(trace.lock().unwrap().is_empty(), "{label}");
+                            assert_eq!(*trace.lock().unwrap(),expected_trace, "{label}");
                         }
                         else {
                             // A separate logical sequence predicts visible order,
@@ -230,7 +286,7 @@ proptest! {
                                     if *kind != 0 { text = name.clone(); is_error = *kind == 2; break; }
                                 }
                             }
-                            let expected_trace = entered.iter().map(|n| format!("{n}+")).chain(entered.iter().rev().map(|n| format!("{n}-"))).collect::<Vec<_>>();
+                            expected_trace.extend(entered.iter().map(|n| format!("{n}+")).chain(entered.iter().rev().map(|n| format!("{n}-"))));
                             let actual = result.unwrap();
                             assert_eq!(actual.text_content(), text, "{label}");
                             assert_eq!(actual.is_error, is_error, "{label}");

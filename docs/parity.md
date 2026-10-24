@@ -45,7 +45,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill invocation and portability | Paths and references are scoped to the package; opt-in direct prompt gestures with seventeen actual pre-step shared cases and independent 64-history filesystem PBT; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
 | Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition with explicit branch/tag/default resolution, blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries/catalogs, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
 | Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; twenty-five shared stream fixtures against the pinned translator/replay/assembler plus real HTTP adapter; explicit max-token partial output without tool dispatch; reasoning-only completion with empty answer text; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Broader Chat/Messages streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
-| Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation; owned scoped native tool registration, inherited restriction intersections and exact disposal, three shared actual ToolRuntime histories with 18 ordered catalogs and 54 dispatch probes, independent 64-case stateful PBT, retained in-flight routing and real Engine/FileStore integration; owned monotonic guards and scoped around-dispatch middleware, actual ToolRuntime guard/wrapper histories, generated guard/route/filter/wrapper histories and durable denial/cache/verification coverage | General pre/post-policy hooks, definition-owned output normalization, PTC, result spill and rich result handling compared end to end |
+| Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation; owned scoped native tool registration, inherited restriction intersections and exact disposal, three shared actual ToolRuntime histories with 18 ordered catalogs and 54 dispatch probes, independent 64-case stateful PBT, retained in-flight routing and real Engine/FileStore integration; owned monotonic guards and scoped around-dispatch middleware, actual ToolRuntime guard/wrapper histories, generated guard/route/filter/wrapper histories and durable denial/cache/verification coverage; owned asynchronous pre-execute decisions and scoped per-call approval, five shared actual-runtime histories with 25 probes, mixed pre-policy stateful PBT and durable pre-dispatch cancellation coverage | Complete pre-policy execution context, post-policy hooks, definition-owned output normalization, PTC, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export and paged immutable checkpoint history with a pinned upper cut; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, literal-phrase FTS5 search with ranked checkpoint-message hits and corpus-bound cursors, 14 session and 17 within-session shared actual upstream SQL/excerpt cases, independent stateful property tests and concurrent readers/writers; retained exact-generation live observations and a live-preferred metadata corpus with availability filters, immutable overlap checks, bounded scans and MCP wire/PBT coverage | Live search projections, additional immutable headers/parent filters, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
@@ -3103,5 +3103,78 @@ phantom obligation. Reopened checkpoints are validated and omit panic payloads.
 Boundaries: these are trusted native host APIs. Cache hits, harness controls and
 local handoff do not enter external-dispatch wrappers. Checked `ToolResult`
 construction does not establish upstream definition-owned output schema/rendering
-or canonical execution-token projection. General pre/approval and post-policy
-contexts, rich result handling, PTC/run_code and spill still require acceptance.
+or canonical execution-token projection. Complete pre-policy execution contexts, post-policy hooks, rich result handling,
+PTC/run_code and spill still require acceptance.
+
+
+## Scoped pre-execute policy and per-call approval
+
+`RuntimeScope::before_tools` owns an asynchronous `ToolPrePolicy` contribution in
+the same bounded registry as tools, guards, filters and wrappers. Registration
+validates runtime identity, owner admission and total capacity before publication;
+exact receipt disposal and closure withdraw future admissions. Visible listeners
+use registration order across ancestry and a shared continuation cursor. Their
+immutable calls and exact route/policy snapshot survive awaits, removal, route
+replacement and parent rebinding without holding registry locks in callbacks.
+Outer listeners can replace delegated decisions, so mandatory policy remains in
+monotonic guards after the pre-policy/approval waterfall.
+
+The [shared histories](../crates/kirin-runtime/tests/fixtures/deepseek_tool_pre_policy.json)
+run against Rust and the actual SHA-256-checked upstream Cordis/scope/tools/prompt
+graph at commit `687f282e8625c6b8d11ff58211a90524be2e4317`:
+
+```sh
+node --experimental-vm-modules scripts/check_tool_pre_policy_reference.mjs \
+  /path/to/pinned/source/root /path/to/typescript/lib/typescript.js
+```
+
+Five histories contain 25 dispatch probes. They compare exact listener/guard/body
+traces, immutable call identity and arguments, body invocation deltas, denial
+reasons, cancellation classification and approval invocation counts. Cases cover
+mixed-layer registration order, siblings, reparenting, repeated next consumption,
+exact/idempotent disposal, closure, deny/cancel/ask, absent approval channels,
+agentless calls, per-call grants, rejection, cancellation, unavailable channels
+and mandatory guards after approval. Cancellation histories check denial
+precedence: a guard can still deny after a cancelled allow; an explicit denial or
+rejected approval survives caller cancellation, while cancelled approval plus
+caller cancellation becomes a pre-dispatch abort. The approval service is an
+explicit host adapter fixture installed into the real tool runtime; this does not
+claim conformance of the upstream approval-service implementation itself.
+
+`ToolApprovalRequest::try_new` and serde decoding enforce checked reasons,
+16 translation entries, bounded ASCII locale tags and an English fallback for
+nonempty translations. The registry's approval adapter is fixed at construction.
+Each grant is scoped to one immutable call, scope and request; it never persists
+a blanket permission. Missing channel/agent and negative outcomes fail closed.
+Rust policy/approval errors and panics deliberately become a generic denial,
+redacting arbitrary host payloads. Upstream structured exception projection and
+optional denial `info` are not implemented by this API.
+
+The independent capability PBT adds pre-policy registration/delegation and
+allow/deny/cancel/ask to its route/filter/guard/wrapper/removal/reparent/closure
+commands. Each of 64 generated histories (1–32 commands after three initial
+routes) compares catalogs, controls, policy enter/unwind traces, first guard
+rejection and dispatched results after every command. This is sequential stateful
+coverage, not concurrent linearizability. Rendezvous tests separately prove that
+cancellation awaits policy/approval quiescence through owner closure and that
+in-flight admission retains its route/policies across reentrant replacement.
+Callback failures are redacted; registration rejection leaves epochs unchanged.
+
+`Error::ToolCancelledBeforeDispatch` is a no-external-effects guarantee. Engine
+settles it as `CANCELLED` and removes only that call's provisional mutation
+verification. Around-dispatch middleware cannot return this guarantee after an
+invoked body with possible effects; it becomes an unknown outcome requiring
+fresh verification. [Engine/FileStore coverage](../crates/kirin-cli/tests/tool_middleware.rs)
+checks pre-policy deny/cancel/ask/error/panic and around-wrapper cancellation
+before/after a body. Reopened checkpoints have no phantom obligations before
+execution, preserve verification after execution and exclude private payloads.
+
+Boundaries: trusted native callbacks must avoid effects during admission, observe
+cancellation and settle owned work without detached tasks or abandoned futures.
+Registry-owned execution awaits callbacks; Engine's existing read deadlines and
+caller cancellation can still drop the outer read future. Cached reads, controls
+and local handoff use synchronous guards and do not run this async waterfall.
+Engine also checks guards before its own approval/cache path; the external
+scoped dispatch uses pre-policy/approval, guards, then wrappers. Full upstream
+execution contexts, post-policy hooks, definition-owned output normalization,
+PTC/run_code, rich result handling and spill remain separate acceptance work.

@@ -248,6 +248,7 @@ struct RejectingBackend {
     body: Arc<Body>,
     denials: AtomicUsize,
     attempts: AtomicUsize,
+    cancelled: bool,
 }
 #[async_trait]
 impl Toolbox for RejectingBackend {
@@ -270,9 +271,13 @@ impl Toolbox for RejectingBackend {
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok()
         {
-            Err(Error::ToolDenied(
-                ToolDenial::try_new("backend admission").unwrap(),
-            ))
+            if self.cancelled {
+                Err(Error::ToolCancelledBeforeDispatch)
+            } else {
+                Err(Error::ToolDenied(
+                    ToolDenial::try_new("backend admission").unwrap(),
+                ))
+            }
         } else {
             self.execute(call, cancel).await
         }
@@ -296,34 +301,37 @@ impl ToolMiddleware for DelegateTwiceThenDeny {
 }
 #[tokio::test]
 async fn effect_accounting_distinguishes_backend_rejections_from_retried_dispatch() {
-    for denials in 0..=2 {
-        let runtime = ScopedRuntime::try_new(1, 0).unwrap();
-        let registry = runtime.try_tool_registry(4).unwrap();
-        let owner = runtime.try_scope(layer(""), 4).unwrap();
-        let body = Body::new(0);
-        let backend = Arc::new(RejectingBackend {
-            body: body.clone(),
-            denials: AtomicUsize::new(denials),
-            attempts: AtomicUsize::new(0),
-        });
-        owner
-            .register_tool(&registry, body.spec.clone(), backend.clone())
-            .unwrap();
-        owner
-            .wrap_tools(&registry, Arc::new(DelegateTwiceThenDeny))
-            .unwrap();
-        let error = registry
-            .view(&owner)
-            .unwrap()
-            .execute(&call(), CancellationToken::new())
-            .await
-            .unwrap_err();
-        assert_eq!(backend.attempts.load(Ordering::SeqCst), 2);
-        assert_eq!(body.calls.load(Ordering::SeqCst), 2 - denials);
-        if denials == 2 {
-            assert!(matches!(error, Error::ToolDenied(_)));
-        } else {
-            assert!(matches!(error, Error::Adapter(_)));
+    for cancelled in [false, true] {
+        for denials in 0..=2 {
+            let runtime = ScopedRuntime::try_new(1, 0).unwrap();
+            let registry = runtime.try_tool_registry(4).unwrap();
+            let owner = runtime.try_scope(layer(""), 4).unwrap();
+            let body = Body::new(0);
+            let backend = Arc::new(RejectingBackend {
+                body: body.clone(),
+                denials: AtomicUsize::new(denials),
+                attempts: AtomicUsize::new(0),
+                cancelled,
+            });
+            owner
+                .register_tool(&registry, body.spec.clone(), backend.clone())
+                .unwrap();
+            owner
+                .wrap_tools(&registry, Arc::new(DelegateTwiceThenDeny))
+                .unwrap();
+            let error = registry
+                .view(&owner)
+                .unwrap()
+                .execute(&call(), CancellationToken::new())
+                .await
+                .unwrap_err();
+            assert_eq!(backend.attempts.load(Ordering::SeqCst), 2);
+            assert_eq!(body.calls.load(Ordering::SeqCst), 2 - denials);
+            if denials == 2 {
+                assert!(matches!(error, Error::ToolDenied(_)));
+            } else {
+                assert!(matches!(error, Error::Adapter(_)));
+            }
         }
     }
 }

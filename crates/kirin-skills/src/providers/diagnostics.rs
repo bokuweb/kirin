@@ -44,7 +44,7 @@ impl SkillProviderFailure {
             Error::Json(_) => Self::Json,
             Error::Adapter(_) => Self::Adapter,
             Error::Transient => Self::Transient,
-            Error::Cancelled => Self::Cancelled,
+            Error::Cancelled | Error::ToolCancelledBeforeDispatch => Self::Cancelled,
             Error::ToolDefinitionChanged => Self::ToolDefinitionChanged,
             Error::ToolDenied(_) => Self::ToolDenied,
         }

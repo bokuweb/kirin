@@ -1429,15 +1429,15 @@ shadow. JSON deserialization uses the same validation as `try_new`.
 
 Registrations belong to their runtime owner and support exact, idempotent disposal;
 dropping the receipt does not unregister a contribution. Closing the owner or
-dropping its last clone removes its tools, filters, guards and wrappers. Views share the
+dropping its last clone removes its tools, filters, guards, pre-policies and wrappers. Views share the
 runtime's skills/resource
 ancestry and follow parent rebinding; the host must start a fresh session after a
 parent change to avoid retaining old-parent context. Registry capacity counts all
-tools, filters, guards and wrappers, including hidden entries. Visible backend guidance is
+tools, filters, guards, pre-policies and wrappers, including hidden entries. Visible backend guidance is
 included once per adapter. Route changes and backend cache epochs invalidate read results;
 full current backend definitions are checked before dispatch and cache admission.
 An admitted call pins its selected adapter and can finish after removal or closure;
-owner teardown does not join tool calls. Pre/post-policy hooks, PTC and result spill
+owner teardown does not join tool calls. Post-policy hooks, PTC and result spill
 remain separate host concerns. These are library APIs, not model arguments or
 CLI configuration.
 
@@ -1477,11 +1477,36 @@ without detaching caller cancellation. Cancellation signals delegated work and
 waits for it to settle. Wrappers must observe cancellation, await their delegated
 work, and avoid dropping in-flight futures or detaching tasks. A successful
 wrapper result after caller cancellation becomes `Cancelled`; error feedback is
-preserved. Panics become generic adapter failures. Returning `ToolDenied` or
-`ToolDefinitionChanged` after invoking a body cannot erase its durable mutation
+preserved. Panics become generic adapter failures. Returning `ToolDenied`,
+`ToolDefinitionChanged` or `ToolCancelledBeforeDispatch` after invoking a body cannot erase its durable mutation
 verification obligation. Cached reads and harness controls do not run wrappers.
 This is the around-dispatch portion of the pipeline; definition-owned output
-schemas/rendering and complete pre/post-policy contexts remain acceptance work.
+schemas/rendering and complete post-policy contexts remain acceptance work.
+
+
+`scope.before_tools(&registry, Arc<dyn ToolPrePolicy>)` adds asynchronous admission
+before guards and wrappers. Visible listeners run in registration order and return
+`ToolPreDecision::{Allow, Deny, Cancel, Ask}`. Their immutable `ToolPreNext` uses a
+shared cursor; exhausted delegation allows. Mandatory restrictions belong in
+`ToolGuard`, since outer pre-policies can replace a delegated decision.
+
+`ToolApprovalRequest::try_new(reason, display_reason)` validates bounded reasons
+and locale tags; nonempty translations require an English fallback. JSON decoding
+runs the same validation. `try_tool_registry_with_approval(capacity, adapter)`
+binds one trusted `ToolApproval` channel to the registry. Each ask receives the
+exact call, scope, request and cancellation token; `AllowedOnce` grants only this
+execution. Missing channels, global calls without an agent scope, rejection and
+unavailable approval fail closed. Approval does not bypass guards.
+
+Pre-policies and approval adapters must settle owned work when cancelled and must
+not perform tool effects themselves. Admitted calls retain their exact route and
+policy snapshot across removal and parent changes. Errors and panics become a
+redacted denial. An explicit pre-policy cancellation becomes
+`ToolCancelledBeforeDispatch`; Engine records `CANCELLED` without a phantom
+mutation or verification obligation. Cache hits, controls and local handoff do not
+run asynchronous pre-policies; use synchronous guards for those admission paths.
+These APIs cover native pre-execute admission and per-call approval, not the full
+upstream execution context or post-policy result pipeline.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`

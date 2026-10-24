@@ -1,5 +1,6 @@
 //! Owned tool routes, intersecting restrictions, guards and dispatch middleware.
 use super::tool_middleware::{self, ToolMiddleware};
+use super::tool_pre_policy::{self, ToolApproval, ToolPrePolicy};
 use super::{Entry, RuntimeScope, ScopeRegistration, ScopedRuntime, values::ValueRemoval};
 use async_trait::async_trait;
 use kirin_core::{
@@ -97,6 +98,7 @@ enum Contribution {
     Restriction(ToolRestriction),
     Guard(Arc<dyn ToolGuard>),
     Middleware(Arc<dyn ToolMiddleware>),
+    PrePolicy(Arc<dyn ToolPrePolicy>),
 }
 struct Stored {
     id: u64,
@@ -107,18 +109,35 @@ struct Registry {
     identity: Arc<()>,
     topology: ScopeTopology,
     capacity: usize,
+    approval: Option<Arc<dyn ToolApproval>>,
     entries: RwLock<Vec<Stored>>,
 }
 
-/// A bounded registry of routes, restrictions, guards and middleware, sharing the runtime's
-/// topology, epochs and exact registration ownership. Capacity includes hidden
-/// routes and every independent restriction, guard or wrapper across all layers.
+/// A bounded registry of routes, restrictions, guards and middleware, sharing
+/// the runtime's topology, epochs and exact registration ownership. Capacity
+/// includes hidden routes and every restriction, guard, pre-policy and wrapper.
 #[derive(Clone)]
 pub struct ScopedToolRegistry {
     inner: Arc<Registry>,
 }
 impl ScopedRuntime {
     pub fn try_tool_registry(&self, capacity: usize) -> Result<ScopedToolRegistry> {
+        self.tool_registry(capacity, None)
+    }
+    /// Bind one trusted approval channel for scoped pre-execute `Ask` decisions.
+    /// The ordinary constructor fails such requests closed without a channel.
+    pub fn try_tool_registry_with_approval(
+        &self,
+        capacity: usize,
+        approval: Arc<dyn ToolApproval>,
+    ) -> Result<ScopedToolRegistry> {
+        self.tool_registry(capacity, Some(approval))
+    }
+    fn tool_registry(
+        &self,
+        capacity: usize,
+        approval: Option<Arc<dyn ToolApproval>>,
+    ) -> Result<ScopedToolRegistry> {
         if !(1..=256).contains(&capacity) {
             return Err(Error::Invalid("scoped tool registry capacity".into()));
         }
@@ -127,12 +146,24 @@ impl ScopedRuntime {
                 identity: self.identity.clone(),
                 topology: self.topology.clone(),
                 capacity,
+                approval,
                 entries: RwLock::new(Vec::new()),
             }),
         })
     }
 }
 impl RuntimeScope {
+    /// Own an asynchronous pre-execute policy. Visible listeners run in
+    /// registration order, then approval and the mandatory monotonic guards.
+    pub fn before_tools(
+        &self,
+        registry: &ScopedToolRegistry,
+        policy: Arc<dyn ToolPrePolicy>,
+    ) -> Result<ScopeRegistration> {
+        let ticket = self.0.reserve()?;
+        let receipt = registry.insert(self, Contribution::PrePolicy(policy))?;
+        ticket.publish(Entry::Value(receipt))
+    }
     /// Own an around-dispatch wrapper. Visible global, ancestor and own wrappers
     /// run in registration order. Exact disposal and closure affect subsequent
     /// admissions; an accepted waterfall keeps its captured route and wrappers.
@@ -216,7 +247,7 @@ impl ScopedToolRegistry {
         let mut topology = self.inner.topology.write()?;
         let mut entries = self.inner.entries.write().map_err(|_| Error::Integrity)?;
         match &value {
-            Contribution::Guard(_) | Contribution::Middleware(_) => {}
+            Contribution::Guard(_) | Contribution::Middleware(_) | Contribution::PrePolicy(_) => {}
             Contribution::Tool(tool) => {
                 if entries.iter().any(|e| e.path == path && matches!(&e.value, Contribution::Tool(t) if t.definition.name == tool.definition.name)) {
                     return Err(Error::Invalid("duplicate scoped tool name".into()));
@@ -279,6 +310,7 @@ struct Snapshot {
     controls: [bool; 4],
     guards: Vec<Arc<dyn ToolGuard>>,
     middleware: Vec<Arc<dyn ToolMiddleware>>,
+    pre_policies: Vec<Arc<dyn ToolPrePolicy>>,
 }
 #[derive(Default)]
 struct Epoch {
@@ -289,7 +321,8 @@ struct Epoch {
 /// every restriction in the ancestry; exact-layer routes are overlaid last and
 /// exempt. Only visible adapters contribute guidance and cache epochs. All
 /// inherited and own guards apply even to exact-layer tools. Owned middleware
-/// wraps external dispatch; PTC and pre/post policy remain separate concerns.
+/// wraps external dispatch after pre-policy and guards; PTC and post-policy
+/// remain separate concerns.
 #[derive(Clone)]
 pub struct ScopedToolbox {
     registry: ScopedToolRegistry,
@@ -335,6 +368,13 @@ impl ScopedToolbox {
             })
             .collect();
         Ok(Snapshot {
+            pre_policies: entries
+                .iter()
+                .filter_map(|entry| match &entry.value {
+                    Contribution::PrePolicy(p) if chain.contains(&entry.path) => Some(p.clone()),
+                    _ => None,
+                })
+                .collect(),
             middleware: entries
                 .iter()
                 .filter_map(|entry| match &entry.value {
@@ -461,16 +501,25 @@ impl Toolbox for ScopedToolbox {
             routes,
             guards,
             middleware,
+            pre_policies,
             ..
         } = self.snapshot()?;
         let route = routes
             .into_iter()
             .find(|r| r.tool.definition == expected)
             .ok_or(Error::ToolDefinitionChanged)?;
+        tool_pre_policy::prepare(
+            call,
+            &self.path,
+            cancel.clone(),
+            &pre_policies,
+            self.registry.inner.approval.as_deref(),
+        )
+        .await?;
         check_guards(&guards, call)?;
         drop(guards);
         if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
+            return Err(Error::ToolCancelledBeforeDispatch);
         }
         tool_middleware::dispatch(&route.tool, call, cancel, &middleware).await
     }
@@ -479,6 +528,7 @@ impl Toolbox for ScopedToolbox {
             routes,
             guards,
             middleware,
+            pre_policies,
             ..
         } = self.snapshot()?;
         let route = routes
@@ -491,10 +541,18 @@ impl Toolbox for ScopedToolbox {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        tool_pre_policy::prepare(
+            call,
+            &self.path,
+            cancel.clone(),
+            &pre_policies,
+            self.registry.inner.approval.as_deref(),
+        )
+        .await?;
         check_guards(&guards, call)?;
         drop(guards);
         if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
+            return Err(Error::ToolCancelledBeforeDispatch);
         }
         tool_middleware::dispatch(&route.tool, call, cancel, &middleware).await
     }

@@ -1,0 +1,487 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "histories": [
+    {
+      "name": "ordered-inheritance-and-owned-disposal",
+      "approval": false,
+      "actions": [
+        {
+          "op": "pre",
+          "scope": 3,
+          "id": "child",
+          "kind": "delegate"
+        },
+        {
+          "op": "pre",
+          "scope": 1,
+          "id": "parent",
+          "kind": "delegate"
+        },
+        {
+          "op": "pre",
+          "scope": 2,
+          "id": "sibling",
+          "kind": "deny"
+        },
+        {
+          "op": "pre",
+          "scope": 0,
+          "id": "global",
+          "kind": "delegate"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "child+",
+            "parent+",
+            "global+",
+            "global-",
+            "parent-",
+            "child-",
+            "body"
+          ],
+          "status": "allowed"
+        },
+        {
+          "op": "rebind",
+          "parent": 2
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "child+",
+            "sibling+",
+            "sibling-",
+            "child-"
+          ],
+          "status": "denied",
+          "reason": "policy denial"
+        },
+        {
+          "op": "remove",
+          "id": "sibling"
+        },
+        {
+          "op": "remove",
+          "id": "sibling"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "child+",
+            "global+",
+            "global-",
+            "child-",
+            "body"
+          ],
+          "status": "allowed"
+        },
+        {
+          "op": "pre",
+          "scope": 0,
+          "id": "deny",
+          "kind": "deny"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "child+",
+            "global+",
+            "deny+",
+            "deny-",
+            "global-",
+            "child-"
+          ],
+          "status": "denied",
+          "reason": "policy denial"
+        },
+        {
+          "op": "remove",
+          "id": "deny"
+        },
+        {
+          "op": "pre",
+          "scope": 2,
+          "id": "cancel",
+          "kind": "cancel"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "child+",
+            "global+",
+            "cancel+",
+            "cancel-",
+            "global-",
+            "child-"
+          ],
+          "status": "cancelled"
+        },
+        {
+          "op": "close",
+          "scope": 2
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "child+",
+            "global+",
+            "global-",
+            "child-",
+            "body"
+          ],
+          "status": "allowed"
+        },
+        {
+          "op": "close",
+          "scope": 3
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "global+",
+            "global-",
+            "body"
+          ],
+          "status": "allowed"
+        }
+      ]
+    },
+    {
+      "name": "shared-cursor-and-mandatory-guard",
+      "approval": false,
+      "actions": [
+        {
+          "op": "pre",
+          "scope": 0,
+          "id": "twice",
+          "kind": "twice"
+        },
+        {
+          "op": "pre",
+          "scope": 3,
+          "id": "deny",
+          "kind": "deny"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "twice+",
+            "deny+",
+            "deny-",
+            "twice-",
+            "body"
+          ],
+          "status": "allowed"
+        },
+        {
+          "op": "guard",
+          "scope": 1,
+          "id": "guard"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "twice+",
+            "deny+",
+            "deny-",
+            "twice-",
+            "guard"
+          ],
+          "status": "denied",
+          "reason": "mandatory guard"
+        },
+        {
+          "op": "rebind",
+          "parent": 2
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "twice+",
+            "deny+",
+            "deny-",
+            "twice-",
+            "body"
+          ],
+          "status": "allowed"
+        }
+      ]
+    },
+    {
+      "name": "ask-without-approval-channel",
+      "approval": false,
+      "actions": [
+        {
+          "op": "pre",
+          "scope": 0,
+          "id": "ask",
+          "kind": "ask"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "ask+",
+            "ask-"
+          ],
+          "status": "denied",
+          "reason": "audit reason"
+        }
+      ]
+    },
+    {
+      "name": "approval-is-per-call-and-scope-bound",
+      "approval": true,
+      "actions": [
+        {
+          "op": "pre",
+          "scope": 0,
+          "id": "ask",
+          "kind": "ask"
+        },
+        {
+          "op": "outcome",
+          "value": "allowed-once"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "ask+",
+            "ask-",
+            "approval",
+            "body"
+          ],
+          "status": "allowed"
+        },
+        {
+          "op": "outcome",
+          "value": "rejected"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "ask+",
+            "ask-",
+            "approval"
+          ],
+          "status": "denied",
+          "reason": "the user rejected tool \"read\""
+        },
+        {
+          "op": "outcome",
+          "value": "cancelled"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "ask+",
+            "ask-",
+            "approval"
+          ],
+          "status": "denied",
+          "reason": "approval for tool \"read\" was cancelled"
+        },
+        {
+          "op": "outcome",
+          "value": "unavailable"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "ask+",
+            "ask-",
+            "approval"
+          ],
+          "status": "denied",
+          "reason": "tool \"read\" requires approval, but no approval channel is available"
+        },
+        {
+          "op": "call",
+          "scope": 0,
+          "trace": [
+            "ask+",
+            "ask-"
+          ],
+          "status": "denied",
+          "reason": "tool \"read\" requires approval, but the call has no agent to route it through"
+        },
+        {
+          "op": "outcome",
+          "value": "allowed-once"
+        },
+        {
+          "op": "guard",
+          "scope": 1,
+          "id": "guard"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "ask+",
+            "ask-",
+            "approval",
+            "guard"
+          ],
+          "status": "denied",
+          "reason": "mandatory guard"
+        },
+        {
+          "op": "remove",
+          "id": "guard"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "ask+",
+            "ask-",
+            "approval",
+            "body"
+          ],
+          "status": "allowed"
+        }
+      ]
+    },
+    {
+      "name": "cancellation-and-denial-precedence",
+      "approval": true,
+      "actions": [
+        {
+          "op": "pre",
+          "scope": 1,
+          "id": "p",
+          "kind": "abort-allow"
+        },
+        {
+          "op": "guard",
+          "scope": 1,
+          "id": "g"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "p+",
+            "p-",
+            "g"
+          ],
+          "status": "denied",
+          "reason": "mandatory guard"
+        },
+        {
+          "op": "remove",
+          "id": "g"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "p+",
+            "p-"
+          ],
+          "status": "cancelled"
+        },
+        {
+          "op": "remove",
+          "id": "p"
+        },
+        {
+          "op": "pre",
+          "scope": 1,
+          "id": "d",
+          "kind": "abort-deny"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "d+",
+            "d-"
+          ],
+          "status": "denied",
+          "reason": "policy denial"
+        },
+        {
+          "op": "remove",
+          "id": "d"
+        },
+        {
+          "op": "pre",
+          "scope": 1,
+          "id": "ask",
+          "kind": "abort-ask"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "ask+",
+            "ask-",
+            "approval"
+          ],
+          "status": "cancelled"
+        },
+        {
+          "op": "outcome",
+          "value": "rejected"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "ask+",
+            "ask-",
+            "approval"
+          ],
+          "status": "denied",
+          "reason": "the user rejected tool \"read\""
+        },
+        {
+          "op": "outcome",
+          "value": "cancelled"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "ask+",
+            "ask-",
+            "approval"
+          ],
+          "status": "cancelled"
+        },
+        {
+          "op": "outcome",
+          "value": "unavailable"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "ask+",
+            "ask-",
+            "approval"
+          ],
+          "status": "denied",
+          "reason": "tool \"read\" requires approval, but no approval channel is available"
+        }
+      ]
+    }
+  ]
+}
