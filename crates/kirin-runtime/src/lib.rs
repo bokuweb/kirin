@@ -2,6 +2,7 @@
 mod closing;
 mod effects;
 mod tool_middleware;
+mod tool_output;
 mod tool_pre_policy;
 mod tools;
 mod values;
@@ -20,6 +21,7 @@ use std::{
 };
 use tokio::sync::watch;
 pub use tool_middleware::{ToolMiddleware, ToolNext};
+pub use tool_output::{NativeTool, ToolOutput, ToolPresentation, ToolValueExecutor};
 pub use tool_pre_policy::{
     ToolApproval, ToolApprovalOutcome, ToolApprovalRequest, ToolPreDecision, ToolPreNext,
     ToolPrePolicy,

@@ -377,6 +377,8 @@ mod tests {
                 result: ToolResult::try_new(ToolResultData {
                     content:vec![json!({"type":"text","text":"first"}),json!({"type":"resource_link","uri":"https://example.test","name":"resource"}),json!({"type":"text","text":"second"})],
                     structured_content:Some(json!({"secret":"structured"})),
+                    value:None,
+                    meta:None,
                     model_text:Some("alternative".into()),
                     is_error:error,
                 }).unwrap(),

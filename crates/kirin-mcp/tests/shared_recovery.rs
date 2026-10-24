@@ -177,8 +177,12 @@ fn serve(scenario: &Scenario, directory: &Path, address: &str) {
         output.flush().unwrap();
     }
 }
+// Negotiation itself permits 60 seconds. Observations must also leave room for
+// old-child cleanup and process scheduling on a busy host; they are not latency
+// assertions. Successful observations still return immediately.
+const RECOVERY_OBSERVATION_LIMIT: Duration = Duration::from_secs(90);
 async fn wait_for(mut predicate: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(8), async {
+    tokio::time::timeout(RECOVERY_OBSERVATION_LIMIT, async {
         while !predicate() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -232,6 +236,15 @@ fn scoped_snapshot(view: &ScopedMcpResourceView, generation: Option<usize>) {
 }
 async fn check(scenario: &Scenario) {
     let directory = tempfile::tempdir().unwrap();
+    struct FailureJournal<'a>(&'a str, &'a Path);
+    impl Drop for FailureJournal<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("recovery scenario {} journal: {:?}", self.0, events(self.1));
+            }
+        }
+    }
+    let _journal = FailureJournal(&scenario.name, directory.path());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap().to_string();
     drop(listener);
@@ -328,7 +341,7 @@ async fn check(scenario: &Scenario) {
             assert_eq!(result.data(), json!({"generation":generation}));
         }
         "withdrawn" => {
-            tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::time::timeout(RECOVERY_OBSERVATION_LIMIT, async {
                 while !hub.catalog().await.unwrap().is_empty() {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
@@ -359,7 +372,7 @@ async fn check(scenario: &Scenario) {
     registry.close().unwrap();
     assert!(view.instructions().unwrap().is_empty());
     let hub = Arc::try_unwrap(hub).ok().unwrap();
-    tokio::time::timeout(Duration::from_secs(8), hub.close())
+    tokio::time::timeout(RECOVERY_OBSERVATION_LIMIT, hub.close())
         .await
         .unwrap();
     let before = events(directory.path());

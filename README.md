@@ -1480,8 +1480,8 @@ wrapper result after caller cancellation becomes `Cancelled`; error feedback is
 preserved. Panics become generic adapter failures. Returning `ToolDenied`,
 `ToolDefinitionChanged` or `ToolCancelledBeforeDispatch` after invoking a body cannot erase its durable mutation
 verification obligation. Cached reads and harness controls do not run wrappers.
-This is the around-dispatch portion of the pipeline; definition-owned output
-schemas/rendering and complete post-policy contexts remain acceptance work.
+This is the around-dispatch portion of the pipeline. Native definition-owned
+output contracts are described below; complete post-policy contexts remain acceptance work.
 
 
 `scope.before_tools(&registry, Arc<dyn ToolPrePolicy>)` adds asynchronous admission
@@ -1507,6 +1507,35 @@ mutation or verification obligation. Cache hits, controls and local handoff do n
 run asynchronous pre-policies; use synchronous guards for those admission paths.
 These APIs cover native pre-execute admission and per-call approval, not the full
 upstream execution context or post-policy result pipeline.
+
+
+`NativeTool::try_new(definition, body, output)` pairs an immutable external tool
+with `ToolValueExecutor` and `ToolOutput` adapters. The definition must have an
+output schema. Register it using `scope.register_value_tool(&registry, tool)` to
+normalize both body values and middleware-authored successes through that exact
+captured contract. Existing `register_tool` adapters retain their original MCP or
+host result behavior.
+
+The body returns an owned JSON value, including arrays, scalars or explicit null.
+The runtime checks its size/depth and output schema before calling the pure
+`output.render(arguments, value)`. `ToolPresentation::try_new(content, meta,
+model_text)` checks the presentation before construction. `ToolResult.value`
+retains canonical data separately from content and optional `meta`; it cannot
+coexist with MCP `structuredContent` or an error. `data()` and Engine verification
+use this value. Explicit null values/metadata survive checkpoint serialization.
+Native values and metadata are each limited to 2,000,000 serialized JSON bytes and
+64 nesting edges. MCP structured content remains object-only.
+
+An untouched cloned body result is already canonical for that dispatch and is
+not rendered again. Reconstructing a result, returning one from another dispatch,
+or short-circuiting with an authored success requires a `value`; the captured
+contract validates and renders it again, replacing authored content, metadata and
+model text. The opaque canonical identity is never serialized. Errors preserve
+checked wrapper feedback. Body, validation and projection failures become
+redacted error results and retain any durable mutation verification obligation.
+
+This covers native JSON value normalization. Complete post-execute decisions,
+rich result contexts, PTC/run_code and result spill remain comparison work.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`

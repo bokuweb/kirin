@@ -1,0 +1,285 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "cases": [
+    {
+      "name": "null",
+      "value": null,
+      "schema": {},
+      "mode": "pass",
+      "calls": [
+        {
+          "prefix": "p",
+          "error": false,
+          "value": null,
+          "trace": [
+            "body",
+            "render"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "array",
+      "value": [
+        1,
+        "二",
+        null
+      ],
+      "schema": {},
+      "mode": "pass",
+      "calls": [
+        {
+          "prefix": "p",
+          "error": false,
+          "value": [
+            1,
+            "二",
+            null
+          ],
+          "trace": [
+            "body",
+            "render"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "object",
+      "value": {
+        "a": 1
+      },
+      "schema": {},
+      "mode": "pass",
+      "calls": [
+        {
+          "prefix": "p",
+          "error": false,
+          "value": {
+            "a": 1
+          },
+          "trace": [
+            "body",
+            "render"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "string",
+      "value": "日本語",
+      "schema": {},
+      "mode": "pass",
+      "calls": [
+        {
+          "prefix": "p",
+          "error": false,
+          "value": "日本語",
+          "trace": [
+            "body",
+            "render"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "number",
+      "value": 3.5,
+      "schema": {},
+      "mode": "pass",
+      "calls": [
+        {
+          "prefix": "p",
+          "error": false,
+          "value": 3.5,
+          "trace": [
+            "body",
+            "render"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "boolean",
+      "value": false,
+      "schema": {},
+      "mode": "pass",
+      "calls": [
+        {
+          "prefix": "p",
+          "error": false,
+          "value": false,
+          "trace": [
+            "body",
+            "render"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "reconstructed-result-is-rendered-again",
+      "value": {
+        "a": 1
+      },
+      "schema": {},
+      "mode": "rebuild",
+      "calls": [
+        {
+          "prefix": "p",
+          "error": false,
+          "value": {
+            "a": 1
+          },
+          "trace": [
+            "body",
+            "render",
+            "render"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "wrapper-presentation-is-discarded",
+      "value": 1,
+      "schema": {},
+      "mode": "replace",
+      "calls": [
+        {
+          "prefix": "p",
+          "error": false,
+          "value": [
+            "wrapped"
+          ],
+          "trace": [
+            "body",
+            "render",
+            "render"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "wrapper-short-circuit-is-validated",
+      "value": 1,
+      "schema": {},
+      "mode": "short",
+      "calls": [
+        {
+          "prefix": "p",
+          "error": false,
+          "value": [
+            "wrapped"
+          ],
+          "trace": [
+            "render"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "another-dispatch-result-is-rendered-again",
+      "value": null,
+      "schema": {},
+      "mode": "save",
+      "calls": [
+        {
+          "prefix": "p",
+          "error": false,
+          "value": null,
+          "trace": [
+            "body",
+            "render"
+          ]
+        },
+        {
+          "prefix": "q",
+          "error": false,
+          "value": null,
+          "trace": [
+            "render"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "invalid-body-does-not-render",
+      "value": "bad",
+      "schema": {
+        "type": "integer"
+      },
+      "mode": "pass",
+      "calls": [
+        {
+          "prefix": "p",
+          "error": true,
+          "value": "bad",
+          "trace": [
+            "body"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "invalid-authored-value-does-not-render",
+      "value": 1,
+      "schema": {
+        "type": "integer"
+      },
+      "mode": "short",
+      "calls": [
+        {
+          "prefix": "p",
+          "error": true,
+          "value": [
+            "wrapped"
+          ],
+          "trace": []
+        }
+      ]
+    },
+    {
+      "name": "missing-native-value",
+      "value": 1,
+      "schema": {},
+      "mode": "missing",
+      "calls": [
+        {
+          "prefix": "p",
+          "error": true,
+          "value": 1,
+          "trace": []
+        }
+      ]
+    },
+    {
+      "name": "render-failure-is-tool-error",
+      "value": 1,
+      "schema": {},
+      "mode": "render-fail",
+      "calls": [
+        {
+          "prefix": "p",
+          "error": true,
+          "value": 1,
+          "trace": [
+            "body",
+            "render"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "error-presentation-is-preserved",
+      "value": 1,
+      "schema": {},
+      "mode": "error",
+      "calls": [
+        {
+          "prefix": "p",
+          "error": true,
+          "value": 1,
+          "trace": []
+        }
+      ]
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 //! Owned tool routes, intersecting restrictions, guards and dispatch middleware.
 use super::tool_middleware::{self, ToolMiddleware};
+use super::tool_output::NativeTool;
 use super::tool_pre_policy::{self, ToolApproval, ToolPrePolicy};
 use super::{Entry, RuntimeScope, ScopeRegistration, ScopedRuntime, values::ValueRemoval};
 use async_trait::async_trait;
@@ -92,6 +93,7 @@ where
 pub(super) struct RegisteredTool {
     pub(super) definition: ToolSpec,
     pub(super) backend: Arc<dyn Toolbox>,
+    pub(super) output: Option<Arc<NativeTool>>,
 }
 enum Contribution {
     Tool(Arc<RegisteredTool>),
@@ -197,6 +199,29 @@ impl RuntimeScope {
         definition: ToolSpec,
         backend: Arc<dyn Toolbox>,
     ) -> Result<ScopeRegistration> {
+        self.register_tool_route(registry, definition, backend, None)
+    }
+    /// Register a native body with its immutable value validation/render contract.
+    pub fn register_value_tool(
+        &self,
+        registry: &ScopedToolRegistry,
+        tool: NativeTool,
+    ) -> Result<ScopeRegistration> {
+        let tool = Arc::new(tool);
+        self.register_tool_route(
+            registry,
+            tool.definition().clone(),
+            tool.clone(),
+            Some(tool),
+        )
+    }
+    fn register_tool_route(
+        &self,
+        registry: &ScopedToolRegistry,
+        definition: ToolSpec,
+        backend: Arc<dyn Toolbox>,
+        output: Option<Arc<NativeTool>>,
+    ) -> Result<ScopeRegistration> {
         let ticket = self.0.reserve()?;
         if definition.name == "run_code" || CONTROLS.iter().any(|c| c.name() == definition.name) {
             return Err(Error::Invalid("reserved scoped tool name".into()));
@@ -207,6 +232,7 @@ impl RuntimeScope {
             Contribution::Tool(Arc::new(RegisteredTool {
                 definition,
                 backend,
+                output,
             })),
         )?;
         ticket.publish(Entry::Value(receipt))

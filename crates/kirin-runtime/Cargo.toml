@@ -15,9 +15,9 @@ kirin-core = { path = "../kirin-core" }
 kirin-mcp = { path = "../kirin-mcp" }
 kirin-skills = { path = "../kirin-skills" }
 serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 proptest.workspace = true

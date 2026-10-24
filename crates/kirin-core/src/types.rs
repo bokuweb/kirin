@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use tokio_util::sync::CancellationToken;
@@ -56,6 +56,8 @@ macro_rules! validated_type {
         }
     };
 }
+mod tool_result;
+pub use tool_result::*;
 mod session_projection;
 pub use session_projection::*;
 mod session_corpus;
@@ -178,56 +180,6 @@ impl ToolCall {
             name: name.into(),
             arguments,
         })
-    }
-}
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolResultData {
-    #[serde(default)]
-    pub content: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub structured_content: Option<Value>,
-    /// Optional model-facing projection. Canonical content remains available to hosts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_text: Option<String>,
-    #[serde(default)]
-    pub is_error: bool,
-}
-validated_type!(ToolResult, ToolResultData);
-impl ToolResult {
-    pub fn text(text: impl Into<String>) -> Self {
-        Self::try_new(ToolResultData {
-            content: vec![json!({"type":"text","text":text.into()})],
-            structured_content: None,
-            model_text: None,
-            is_error: false,
-        })
-        .expect("text is valid content")
-    }
-    pub fn error(text: impl Into<String>) -> Self {
-        Self::try_new(ToolResultData {
-            is_error: true,
-            ..Self::text(text).into_data()
-        })
-        .expect("error is valid content")
-    }
-    pub fn text_content(&self) -> String {
-        self.content
-            .iter()
-            .filter_map(|v| v.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-    pub fn model_content(&self) -> Result<String> {
-        match &self.model_text {
-            Some(text) => Ok(text.clone()),
-            None => Ok(serde_json::to_string(self)?),
-        }
-    }
-    pub fn data(&self) -> Value {
-        self.structured_content
-            .clone()
-            .unwrap_or_else(|| json!({"text":self.text_content()}))
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1687,25 +1639,6 @@ impl Validate for ToolCallData {
                 || !self.arguments.is_object()
                 || serde_json::to_vec(&self.arguments)?.len() > 1_000_000,
             "tool call",
-        )
-    }
-}
-impl Validate for ToolResultData {
-    fn check(&self) -> Result<()> {
-        invalid_if(
-            self.content.iter().any(|v| {
-                v.get("type").and_then(Value::as_str).is_none()
-                    || v.get("type") == Some(&json!("text"))
-                        && v.get("text").and_then(Value::as_str).is_none()
-            }) || self
-                .model_text
-                .as_ref()
-                .is_some_and(|s| s.len() > 2_000_000)
-                || self
-                    .structured_content
-                    .as_ref()
-                    .is_some_and(|v| !v.is_object()),
-            "tool result",
         )
     }
 }

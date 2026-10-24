@@ -54,6 +54,8 @@ pub(super) fn project_result(server: &str, data: Value) -> Result<ToolResult> {
     ToolResult::try_new(ToolResultData {
         content: vec![json!({"type":"text","text":model_text})],
         structured_content: Some(data),
+        value: None,
+        meta: None,
         model_text: Some(model_text),
         is_error: false,
     })

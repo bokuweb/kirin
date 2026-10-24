@@ -1,0 +1,220 @@
+//! Immutable tool results, canonical values and dispatch-local result identity.
+use super::{Error, Result, Validate, invalid_if};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolResultData {
+    #[serde(default)]
+    pub content: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_content: Option<Value>,
+    /// Canonical native tool value. Explicit JSON null differs from absence.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_json"
+    )]
+    pub value: Option<Value>,
+    /// Host presentation metadata; never an alternative source of tool data.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_json"
+    )]
+    pub meta: Option<Value>,
+    /// Optional model-facing projection. Canonical content remains available to hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_text: Option<String>,
+    #[serde(default)]
+    pub is_error: bool,
+}
+fn present_json<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
+}
+
+/// Opaque process-local identity. Cloning preserves it; reconstruction and
+/// deserialization mint fresh identities. It has no wire representation.
+#[derive(Clone)]
+pub struct ToolResultIdentity(std::sync::Arc<()>);
+impl PartialEq for ToolResultIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for ToolResultIdentity {}
+impl std::fmt::Debug for ToolResultIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ToolResultIdentity")
+    }
+}
+/// Validated immutable result with a non-serializable canonicalization identity.
+#[derive(Debug, Clone, Serialize)]
+#[serde(transparent)]
+pub struct ToolResult {
+    data: ToolResultData,
+    #[serde(skip)]
+    identity: ToolResultIdentity,
+}
+impl ToolResult {
+    pub fn try_new(data: ToolResultData) -> Result<Self> {
+        Validate::check(&data)?;
+        Ok(Self {
+            data,
+            identity: ToolResultIdentity(std::sync::Arc::new(())),
+        })
+    }
+    pub fn validate(&self) -> Result<()> {
+        Validate::check(&self.data)
+    }
+    pub fn into_data(self) -> ToolResultData {
+        self.data
+    }
+    pub fn to_data(&self) -> ToolResultData {
+        self.data.clone()
+    }
+    pub fn identity(&self) -> ToolResultIdentity {
+        self.identity.clone()
+    }
+}
+impl std::ops::Deref for ToolResult {
+    type Target = ToolResultData;
+    fn deref(&self) -> &Self::Target {
+        &self.data
+    }
+}
+impl TryFrom<ToolResultData> for ToolResult {
+    type Error = Error;
+    fn try_from(data: ToolResultData) -> Result<Self> {
+        Self::try_new(data)
+    }
+}
+impl<'de> Deserialize<'de> for ToolResult {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        Self::try_new(ToolResultData::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+impl PartialEq for ToolResult {
+    fn eq(&self, other: &Self) -> bool {
+        self.data == other.data
+    }
+}
+impl ToolResult {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::try_new(ToolResultData {
+            content: vec![json!({"type":"text","text":text.into()})],
+            structured_content: None,
+            value: None,
+            meta: None,
+            model_text: None,
+            is_error: false,
+        })
+        .expect("text is valid content")
+    }
+    pub fn error(text: impl Into<String>) -> Self {
+        Self::try_new(ToolResultData {
+            is_error: true,
+            ..Self::text(text).into_data()
+        })
+        .expect("error is valid content")
+    }
+    pub fn text_content(&self) -> String {
+        self.content
+            .iter()
+            .filter_map(|v| v.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    pub fn model_content(&self) -> Result<String> {
+        match &self.model_text {
+            Some(text) => Ok(text.clone()),
+            None => Ok(serde_json::to_string(self)?),
+        }
+    }
+    pub fn data(&self) -> Value {
+        self.value
+            .as_ref()
+            .or(self.structured_content.as_ref())
+            .cloned()
+            .unwrap_or_else(|| json!({"text":self.text_content()}))
+    }
+}
+
+// Bound native payloads before serialization/recursive schema evaluation. Depth
+// leaves space for the result and checkpoint envelopes under serde's limit.
+fn bounded_tool_json(value: &Value) -> bool {
+    let mut pending = vec![(value, 0usize)];
+    let mut budget = 2_000_000usize;
+    while let Some((value, depth)) = pending.pop() {
+        if depth > 64 {
+            return false;
+        }
+        let cost = match value {
+            Value::String(s) => s.len().saturating_add(2),
+            Value::Array(items) => {
+                if items.len() > budget {
+                    return false;
+                }
+                pending.extend(items.iter().map(|v| (v, depth + 1)));
+                items.len().saturating_add(1)
+            }
+            Value::Object(items) => {
+                if items.len() > budget {
+                    return false;
+                }
+                pending.extend(items.values().map(|v| (v, depth + 1)));
+                items
+                    .keys()
+                    .fold(2usize, |n, k| n.saturating_add(k.len().saturating_add(3)))
+            }
+            _ => 1,
+        };
+        let Some(left) = budget.checked_sub(cost) else {
+            return false;
+        };
+        budget = left;
+    }
+    struct Limit(usize);
+    impl std::io::Write for Limit {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or_else(|| std::io::Error::other("tool JSON size"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Limit(2_000_000), value).is_ok()
+}
+impl Validate for ToolResultData {
+    fn check(&self) -> Result<()> {
+        invalid_if(
+            self.value.is_some() && (self.structured_content.is_some() || self.is_error)
+                || self
+                    .value
+                    .iter()
+                    .chain(self.meta.iter())
+                    .any(|v| !bounded_tool_json(v))
+                || self.content.iter().any(|v| {
+                    v.get("type").and_then(Value::as_str).is_none()
+                        || v.get("type") == Some(&json!("text"))
+                            && v.get("text").and_then(Value::as_str).is_none()
+                })
+                || self
+                    .model_text
+                    .as_ref()
+                    .is_some_and(|s| s.len() > 2_000_000)
+                || self
+                    .structured_content
+                    .as_ref()
+                    .is_some_and(|v| !v.is_object()),
+            "tool result",
+        )
+    }
+}

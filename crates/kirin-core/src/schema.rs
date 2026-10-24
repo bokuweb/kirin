@@ -116,8 +116,9 @@ pub fn validate_output(tool: &ToolSpec, result: &ToolResult) -> Result<()> {
     }
     if let Some(schema) = &tool.output_schema {
         let data = result
-            .structured_content
+            .value
             .as_ref()
+            .or(result.structured_content.as_ref())
             .ok_or_else(|| Error::Invalid("structured tool output missing".into()))?;
         if !jsonschema::validator_for(schema)
             .map_err(|_| Error::Invalid("output schema".into()))?

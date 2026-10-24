@@ -2,11 +2,11 @@
 use super::tools::RegisteredTool;
 use async_trait::async_trait;
 use futures::{FutureExt, future::BoxFuture};
-use kirin_core::{Error, Result, ToolCall, ToolResult};
+use kirin_core::{Error, Result, ToolCall, ToolResult, ToolResultIdentity};
 use std::{
     panic::AssertUnwindSafe,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -52,6 +52,7 @@ struct Dispatch<'a> {
     // Includes dropped in-flight futures conservatively. Only explicit adapter
     // no-dispatch guarantees withdraw an attempted body's effect possibility.
     possible_effects: AtomicUsize,
+    canonical: Mutex<Vec<ToolResultIdentity>>,
 }
 impl ToolNext<'_> {
     pub async fn run(&self) -> Result<ToolResult> {
@@ -116,6 +117,15 @@ impl ToolNext<'_> {
                 ) {
                     self.state.possible_effects.fetch_sub(1, Ordering::SeqCst);
                 }
+                if self.state.route.output.is_some()
+                    && let Ok(result) = &result
+                {
+                    self.state
+                        .canonical
+                        .lock()
+                        .map_err(|_| Error::Integrity)?
+                        .push(result.identity());
+                }
                 result
             };
             if cancel.is_cancelled() && outcome.as_ref().is_ok_and(|r| !r.is_error) {
@@ -145,6 +155,7 @@ pub(super) async fn dispatch(
         middleware,
         cursor: AtomicUsize::new(0),
         possible_effects: AtomicUsize::new(0),
+        canonical: Mutex::new(Vec::new()),
     };
     let next = ToolNext {
         state: &state,
@@ -168,6 +179,19 @@ pub(super) async fn dispatch(
             "tool middleware reported no dispatch after body invocation".into(),
         ))
     } else {
-        result
+        match (result, &route.output) {
+            (Ok(result), Some(output)) if !result.is_error => {
+                let canonical = state.canonical.lock().map_err(|_| Error::Integrity)?;
+                if canonical.contains(&result.identity()) {
+                    return Ok(result);
+                }
+                drop(canonical);
+                Ok(match &result.value {
+                    Some(value) => output.normalize(call, value.clone()),
+                    None => ToolResult::error("native tool output failed"),
+                })
+            }
+            (result, _) => result,
+        }
     }
 }
