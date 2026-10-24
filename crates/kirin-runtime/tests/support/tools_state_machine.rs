@@ -5,6 +5,7 @@ use proptest::prelude::*;
 enum Op {
     Register(usize, usize),
     Guard(usize, u8),
+    Wrap(usize, u8),
     Restrict(usize, Option<u8>, Option<u8>),
     Remove(usize),
     Rebind(bool),
@@ -14,6 +15,7 @@ enum Op {
 enum Value {
     Tool(usize, String),
     Guard(u8, String),
+    Wrapper(u8, String),
     Filter(Option<u8>, Option<u8>),
 }
 #[derive(Clone, Debug)]
@@ -75,11 +77,35 @@ fn names(mask: Option<u8>) -> Option<Vec<String>> {
             .collect()
     })
 }
+struct ModelWrapper {
+    kind: u8,
+    label: String,
+    trace: Arc<std::sync::Mutex<Vec<String>>>,
+}
+#[async_trait::async_trait]
+impl kirin_runtime::ToolMiddleware for ModelWrapper {
+    async fn execute(
+        &self,
+        _: &ToolCall,
+        _: CancellationToken,
+        next: kirin_runtime::ToolNext<'_>,
+    ) -> Result<ToolResult> {
+        self.trace.lock().unwrap().push(format!("{}+", self.label));
+        let result = match self.kind {
+            0 => next.run().await,
+            1 => Ok(ToolResult::text(self.label.clone())),
+            _ => Ok(ToolResult::error(self.label.clone())),
+        };
+        self.trace.lock().unwrap().push(format!("{}-", self.label));
+        result
+    }
+}
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
     #[test]
     fn histories_match_independent_capability_model(ops in prop::collection::vec(prop_oneof![
         4 => (0usize..4, 0u8..16).prop_map(|(s,m)| Op::Guard(s,m)),
+        4 => (0usize..4, 0u8..3).prop_map(|(s,k)| Op::Wrap(s,k)),
         4 => (0usize..4, 0usize..3).prop_map(|(s,n)| Op::Register(s,n)),
         4 => (0usize..4, prop::option::of(0u8..16), prop::option::of(0u8..16)).prop_map(|(s,a,d)| Op::Restrict(s,a,d)),
         3 => (0usize..24).prop_map(Op::Remove),
@@ -96,6 +122,7 @@ proptest! {
             let mut closed = [false;4];
             let mut records: Vec<Record> = Vec::new();
             let mut receipts = Vec::new();
+            let trace = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
             let setup = [Op::Register(0, 0), Op::Register(0, 1), Op::Register(0, 2)];
             for (step, op) in setup.iter().chain(ops.iter()).enumerate() {
                 let label = format!("step {step} {op:?}; {records:?}");
@@ -125,6 +152,17 @@ proptest! {
                         } else {
                             receipts.push(result.unwrap());
                             records.push(Record {scope, live:true, value:Value::Guard(mask, reason)});
+                        }
+                    }
+                    Op::Wrap(scope, kind) => {
+                        let name = format!("wrapper-{step}");
+                        let result = owners[scope].wrap_tools(&registry, Arc::new(ModelWrapper {kind, label:name.clone(), trace:trace.clone()}));
+                        if closed[scope] {
+                            assert!(matches!(result, Err(Error::Cancelled)), "{label}");
+                            assert_eq!(runtime.topology().revision().unwrap(), before, "{label}");
+                        } else {
+                            receipts.push(result.unwrap());
+                            records.push(Record {scope, live:true, value:Value::Wrapper(kind,name)});
                         }
                     }
                     Op::Restrict(scope, allow, deny) => {
@@ -167,6 +205,7 @@ proptest! {
                     let controls = records.iter().filter(|r| r.live && chain(scope, parent).contains(&r.scope)).all(|r| !matches!(r.value, Value::Filter(Some(_), _)));
                     assert_eq!(view.control_visible(HarnessControl::ActivateSkill), controls, "{label}");
                     for tool in &catalog {
+                        trace.lock().unwrap().clear();
                         let call = ToolCall::try_call("model", &tool.name, json!({})).unwrap();
                         let denial = chain(scope,parent).iter().find_map(|layer| records.iter().find_map(|r| {
                             match &r.value {
@@ -175,8 +214,28 @@ proptest! {
                             }
                         }));
                         let result = view.execute_checked(tool, &call, CancellationToken::new()).await;
-                        if let Some(expected) = denial { assert!(matches!(result, Err(Error::ToolDenied(d)) if d.reason() == expected), "{label}"); }
-                        else { assert_eq!(result.unwrap().text_content(), tool.description, "{label}"); }
+                        if let Some(expected) = denial {
+                            assert!(matches!(result, Err(Error::ToolDenied(d)) if d.reason() == expected), "{label}");
+                            assert!(trace.lock().unwrap().is_empty(), "{label}");
+                        }
+                        else {
+                            // A separate logical sequence predicts visible order,
+                            // the first short-circuit and the unwind trace.
+                            let mut entered = Vec::new();
+                            let mut text = expected.iter().find(|(n,_)| tool.name == format!("tool{n}")).unwrap().1.clone();
+                            let mut is_error = false;
+                            for r in records.iter().filter(|r| r.live && chain(scope,parent).contains(&r.scope)) {
+                                if let Value::Wrapper(kind,name) = &r.value {
+                                    entered.push(name.clone());
+                                    if *kind != 0 { text = name.clone(); is_error = *kind == 2; break; }
+                                }
+                            }
+                            let expected_trace = entered.iter().map(|n| format!("{n}+")).chain(entered.iter().rev().map(|n| format!("{n}-"))).collect::<Vec<_>>();
+                            let actual = result.unwrap();
+                            assert_eq!(actual.text_content(), text, "{label}");
+                            assert_eq!(actual.is_error, is_error, "{label}");
+                            assert_eq!(*trace.lock().unwrap(), expected_trace, "{label}");
+                        }
                     }
                 }
             }

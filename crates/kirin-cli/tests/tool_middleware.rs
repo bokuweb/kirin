@@ -1,0 +1,189 @@
+use async_trait::async_trait;
+use kirin_core::*;
+use kirin_runtime::{ScopedRuntime, ToolMiddleware, ToolNext};
+use kirin_skills::SkillLayer;
+use kirin_store::FileStore;
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
+use tokio_util::sync::CancellationToken;
+
+struct Backend {
+    write: ToolSpec,
+    verify: ToolSpec,
+    changed: AtomicBool,
+    writes: AtomicUsize,
+    verifies: AtomicUsize,
+}
+#[async_trait]
+impl Toolbox for Backend {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        Ok(vec![self.write.clone(), self.verify.clone()])
+    }
+    async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+        if call.name == "write" {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            self.changed.store(true, Ordering::SeqCst);
+            Ok(ToolResult::text("written"))
+        } else {
+            self.verifies.fetch_add(1, Ordering::SeqCst);
+            ToolResult::try_new(ToolResultData {
+                structured_content: Some(json!({"ok": self.changed.load(Ordering::SeqCst)})),
+                ..ToolResult::text("verified").into_data()
+            })
+        }
+    }
+}
+struct Policy {
+    after: bool,
+    mode: &'static str,
+}
+#[async_trait]
+impl ToolMiddleware for Policy {
+    async fn execute(
+        &self,
+        call: &ToolCall,
+        _: CancellationToken,
+        next: ToolNext<'_>,
+    ) -> Result<ToolResult> {
+        if call.name != "write" {
+            return next.run().await;
+        }
+        if self.after {
+            next.run().await?;
+        }
+        match self.mode {
+            "changed" => Err(Error::ToolDefinitionChanged),
+            "panic" => panic!("PRIVATE middleware panic"),
+            _ => Err(Error::ToolDenied(ToolDenial::try_new("policy denial")?)),
+        }
+    }
+}
+struct WriteOnce(AtomicUsize);
+#[async_trait]
+impl Model for WriteOnce {
+    async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+        let first = self.0.fetch_add(1, Ordering::SeqCst) == 0;
+        ModelResponse::try_new(ModelResponseData {
+            calls: if first {
+                vec![ToolCall::try_call("write-call", "write", json!({}))?]
+            } else {
+                vec![]
+            },
+            text: if first { String::new() } else { "done".into() },
+            ..Default::default()
+        })
+    }
+}
+
+#[tokio::test]
+async fn middleware_cannot_clear_a_dispatched_mutations_durable_verification() {
+    for (after, mode) in [
+        (false, "denied"),
+        (false, "changed"),
+        (true, "denied"),
+        (true, "changed"),
+        (true, "panic"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let store = FileStore::try_new(root.path()).unwrap();
+        let runtime = ScopedRuntime::try_new(1, 0).unwrap();
+        let registry = runtime.try_tool_registry(8).unwrap();
+        let owner = runtime
+            .try_scope(SkillLayer::try_new(vec![]).unwrap(), 8)
+            .unwrap();
+        let mut data = ToolSpec::try_read("write", json!({"type":"object"}))
+            .unwrap()
+            .into_data();
+        data.policy = ToolPolicy::Mutation {
+            approval: false,
+            verification: Verification::try_new(VerificationData {
+                tool: "verify".into(),
+                arguments: json!({}),
+                expected: BTreeMap::from([("/ok".into(), json!(true))]),
+            })
+            .unwrap(),
+        };
+        let body = Arc::new(Backend {
+            write: ToolSpec::try_new(data).unwrap(),
+            verify: ToolSpec::try_read("verify", json!({"type":"object"})).unwrap(),
+            changed: AtomicBool::new(false),
+            writes: AtomicUsize::new(0),
+            verifies: AtomicUsize::new(0),
+        });
+        owner
+            .register_tool(&registry, body.write.clone(), body.clone())
+            .unwrap();
+        owner
+            .register_tool(&registry, body.verify.clone(), body.clone())
+            .unwrap();
+        owner
+            .wrap_tools(&registry, Arc::new(Policy { after, mode }))
+            .unwrap();
+        let view = registry.view(&owner).unwrap();
+        let scope = Scope::try_new(ScopeData {
+            principal: "host".into(),
+            tenant: "team".into(),
+            session: format!("{after}-{mode}"),
+        })
+        .unwrap();
+        let model = WriteOnce(AtomicUsize::new(0));
+        let output = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &view,
+            store: &store,
+            skills: None,
+            events: &NoEvents,
+            system: "Help".into(),
+            budget: Budget::default(),
+        })
+        .unwrap()
+        .run(
+            RunInput::try_prompt(scope.clone(), "write").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.termination, Termination::FinalResponse);
+        assert_eq!(output.progress.mutations, u32::from(after));
+        assert_eq!(body.writes.load(Ordering::SeqCst), usize::from(after));
+        assert_eq!(body.verifies.load(Ordering::SeqCst), usize::from(after));
+        let checkpoint = FileStore::try_new(root.path())
+            .unwrap()
+            .load(&scope.key().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(checkpoint.verifications.is_empty());
+        assert!(checkpoint.pending.is_empty());
+        let write_result = checkpoint
+            .messages
+            .iter()
+            .find_map(|m| match m {
+                Message::Tool {
+                    call_id, result, ..
+                } if call_id == "write-call" => Some(result),
+                _ => None,
+            })
+            .unwrap();
+        assert!(write_result.is_error);
+        assert_eq!(
+            write_result.text_content(),
+            if after {
+                "TOOL_OUTCOME_UNKNOWN: verify external state"
+            } else if mode == "changed" {
+                "TOOL_DEFINITION_CHANGED: request a new call using the current definition"
+            } else {
+                "TOOL_DENIED: policy denial"
+            }
+        );
+        let bytes = serde_json::to_vec(&checkpoint).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE"));
+        let _: Checkpoint = serde_json::from_slice(&bytes).unwrap();
+    }
+}

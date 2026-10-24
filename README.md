@@ -1429,15 +1429,15 @@ shadow. JSON deserialization uses the same validation as `try_new`.
 
 Registrations belong to their runtime owner and support exact, idempotent disposal;
 dropping the receipt does not unregister a contribution. Closing the owner or
-dropping its last clone removes its tools, filters and guards. Views share the
+dropping its last clone removes its tools, filters, guards and wrappers. Views share the
 runtime's skills/resource
 ancestry and follow parent rebinding; the host must start a fresh session after a
 parent change to avoid retaining old-parent context. Registry capacity counts all
-tools, filters and guards, including hidden entries. Visible backend guidance is
+tools, filters, guards and wrappers, including hidden entries. Visible backend guidance is
 included once per adapter. Route changes and backend cache epochs invalidate read results;
 full current backend definitions are checked before dispatch and cache admission.
 An admitted call pins its selected adapter and can finish after removal or closure;
-owner teardown does not join tool calls. General middleware, PTC and result spill
+owner teardown does not join tool calls. Pre/post-policy hooks, PTC and result spill
 remain separate host concerns. These are library APIs, not model arguments or
 CLI configuration.
 
@@ -1463,6 +1463,25 @@ before external dispatch is recorded as `TOOL_DENIED`, without a phantom mutatio
 or verification obligation. Admitted calls may finish after later policy changes,
 and an admission snapshot retains its guard set despite concurrent removal.
 These guards do not implement the general pre/around/post middleware pipeline.
+
+`scope.wrap_tools(&registry, Arc<dyn ToolMiddleware>)` adds trusted host middleware
+around external dispatch. Visible global, ancestor and own wrappers run in
+registration order. Each receives immutable call data and a registry-minted
+`ToolNext` tied to that admission's exact route and wrapper snapshot. `next.run()`
+consumes the next remaining wrapper; repeated delegation after exhaustion calls
+the captured backend again. It does not restart inner wrappers, so mandatory
+policy belongs in guards, which run before any wrapper can short-circuit.
+
+`next.run_with_cancellation(token)` adds a deadline or other cancellation source
+without detaching caller cancellation. Cancellation signals delegated work and
+waits for it to settle. Wrappers must observe cancellation, await their delegated
+work, and avoid dropping in-flight futures or detaching tasks. A successful
+wrapper result after caller cancellation becomes `Cancelled`; error feedback is
+preserved. Panics become generic adapter failures. Returning `ToolDenied` or
+`ToolDefinitionChanged` after invoking a body cannot erase its durable mutation
+verification obligation. Cached reads and harness controls do not run wrappers.
+This is the around-dispatch portion of the pipeline; definition-owned output
+schemas/rendering and complete pre/post-policy contexts remain acceptance work.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`

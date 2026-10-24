@@ -1,4 +1,5 @@
-//! Owned tool routes, intersecting capability restrictions and monotonic guards.
+//! Owned tool routes, intersecting restrictions, guards and dispatch middleware.
+use super::tool_middleware::{self, ToolMiddleware};
 use super::{Entry, RuntimeScope, ScopeRegistration, ScopedRuntime, values::ValueRemoval};
 use async_trait::async_trait;
 use kirin_core::{
@@ -87,14 +88,15 @@ where
     }
 }
 
-struct RegisteredTool {
-    definition: ToolSpec,
-    backend: Arc<dyn Toolbox>,
+pub(super) struct RegisteredTool {
+    pub(super) definition: ToolSpec,
+    pub(super) backend: Arc<dyn Toolbox>,
 }
 enum Contribution {
     Tool(Arc<RegisteredTool>),
     Restriction(ToolRestriction),
     Guard(Arc<dyn ToolGuard>),
+    Middleware(Arc<dyn ToolMiddleware>),
 }
 struct Stored {
     id: u64,
@@ -108,9 +110,9 @@ struct Registry {
     entries: RwLock<Vec<Stored>>,
 }
 
-/// A bounded registry of tool routes, restrictions and guards, sharing the runtime's
+/// A bounded registry of routes, restrictions, guards and middleware, sharing the runtime's
 /// topology, epochs and exact registration ownership. Capacity includes hidden
-/// routes and every independent restriction or guard across all layers.
+/// routes and every independent restriction, guard or wrapper across all layers.
 #[derive(Clone)]
 pub struct ScopedToolRegistry {
     inner: Arc<Registry>,
@@ -131,6 +133,18 @@ impl ScopedRuntime {
     }
 }
 impl RuntimeScope {
+    /// Own an around-dispatch wrapper. Visible global, ancestor and own wrappers
+    /// run in registration order. Exact disposal and closure affect subsequent
+    /// admissions; an accepted waterfall keeps its captured route and wrappers.
+    pub fn wrap_tools(
+        &self,
+        registry: &ScopedToolRegistry,
+        middleware: Arc<dyn ToolMiddleware>,
+    ) -> Result<ScopeRegistration> {
+        let ticket = self.0.reserve()?;
+        let receipt = registry.insert(self, Contribution::Middleware(middleware))?;
+        ticket.publish(Entry::Value(receipt))
+    }
     /// Own a guard in this layer. Global and inherited guards run farthest
     /// first, then own guards, in registration order. Exact receipt disposal
     /// and scope closure remove only the corresponding contributions.
@@ -202,7 +216,7 @@ impl ScopedToolRegistry {
         let mut topology = self.inner.topology.write()?;
         let mut entries = self.inner.entries.write().map_err(|_| Error::Integrity)?;
         match &value {
-            Contribution::Guard(_) => {}
+            Contribution::Guard(_) | Contribution::Middleware(_) => {}
             Contribution::Tool(tool) => {
                 if entries.iter().any(|e| e.path == path && matches!(&e.value, Contribution::Tool(t) if t.definition.name == tool.definition.name)) {
                     return Err(Error::Invalid("duplicate scoped tool name".into()));
@@ -264,6 +278,7 @@ struct Snapshot {
     routes: Vec<Route>,
     controls: [bool; 4],
     guards: Vec<Arc<dyn ToolGuard>>,
+    middleware: Vec<Arc<dyn ToolMiddleware>>,
 }
 #[derive(Default)]
 struct Epoch {
@@ -273,8 +288,8 @@ struct Epoch {
 /// Native tool presentation/dispatch adapter. Inherited routes are filtered by
 /// every restriction in the ancestry; exact-layer routes are overlaid last and
 /// exempt. Only visible adapters contribute guidance and cache epochs. All
-/// inherited and own guards apply even to exact-layer tools. PTC mode and
-/// general middleware remain separate host concerns.
+/// inherited and own guards apply even to exact-layer tools. Owned middleware
+/// wraps external dispatch; PTC and pre/post policy remain separate concerns.
 #[derive(Clone)]
 pub struct ScopedToolbox {
     registry: ScopedToolRegistry,
@@ -320,6 +335,13 @@ impl ScopedToolbox {
             })
             .collect();
         Ok(Snapshot {
+            middleware: entries
+                .iter()
+                .filter_map(|entry| match &entry.value {
+                    Contribution::Middleware(m) if chain.contains(&entry.path) => Some(m.clone()),
+                    _ => None,
+                })
+                .collect(),
             guards,
             revision: topology.revision(),
             routes,
@@ -435,7 +457,12 @@ impl Toolbox for ScopedToolbox {
         }
         validate_arguments(expected, &call.arguments)?;
         let expected = canonical_tool_definition(expected.clone())?;
-        let Snapshot { routes, guards, .. } = self.snapshot()?;
+        let Snapshot {
+            routes,
+            guards,
+            middleware,
+            ..
+        } = self.snapshot()?;
         let route = routes
             .into_iter()
             .find(|r| r.tool.definition == expected)
@@ -445,14 +472,15 @@ impl Toolbox for ScopedToolbox {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        route
-            .tool
-            .backend
-            .execute_checked(&route.tool.definition, call, cancel)
-            .await
+        tool_middleware::dispatch(&route.tool, call, cancel, &middleware).await
     }
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
-        let Snapshot { routes, guards, .. } = self.snapshot()?;
+        let Snapshot {
+            routes,
+            guards,
+            middleware,
+            ..
+        } = self.snapshot()?;
         let route = routes
             .into_iter()
             .find(|r| r.tool.definition.name == call.name)
@@ -468,11 +496,7 @@ impl Toolbox for ScopedToolbox {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        route
-            .tool
-            .backend
-            .execute_checked(&route.tool.definition, call, cancel)
-            .await
+        tool_middleware::dispatch(&route.tool, call, cancel, &middleware).await
     }
 }
 

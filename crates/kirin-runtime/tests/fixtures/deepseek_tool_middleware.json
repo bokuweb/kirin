@@ -1,0 +1,232 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "histories": [
+    {
+      "name": "registration-order-live-ancestry-and-exact-disposal",
+      "actions": [
+        {
+          "op": "wrap",
+          "scope": 3,
+          "id": "c",
+          "kind": "delegate"
+        },
+        {
+          "op": "wrap",
+          "scope": 0,
+          "id": "g",
+          "kind": "delegate"
+        },
+        {
+          "op": "wrap",
+          "scope": 1,
+          "id": "a",
+          "kind": "delegate"
+        },
+        {
+          "op": "wrap",
+          "scope": 2,
+          "id": "b",
+          "kind": "delegate"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "c+",
+            "g+",
+            "a+",
+            "body",
+            "a-",
+            "g-",
+            "c-"
+          ],
+          "value": "body",
+          "error": false,
+          "bodies": 1
+        },
+        {
+          "op": "call",
+          "scope": 0,
+          "trace": [
+            "g+",
+            "body",
+            "g-"
+          ],
+          "value": "body",
+          "error": false,
+          "bodies": 1
+        },
+        {
+          "op": "call",
+          "scope": 2,
+          "trace": [
+            "g+",
+            "b+",
+            "body",
+            "b-",
+            "g-"
+          ],
+          "value": "body",
+          "error": false,
+          "bodies": 1
+        },
+        {
+          "op": "rebind",
+          "parent": 2
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "c+",
+            "g+",
+            "b+",
+            "body",
+            "b-",
+            "g-",
+            "c-"
+          ],
+          "value": "body",
+          "error": false,
+          "bodies": 1
+        },
+        {
+          "op": "remove",
+          "id": "g"
+        },
+        {
+          "op": "remove",
+          "id": "g"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "c+",
+            "b+",
+            "body",
+            "b-",
+            "c-"
+          ],
+          "value": "body",
+          "error": false,
+          "bodies": 1
+        },
+        {
+          "op": "wrap",
+          "scope": 0,
+          "id": "short",
+          "kind": "short"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "c+",
+            "b+",
+            "short+",
+            "short-",
+            "b-",
+            "c-"
+          ],
+          "value": "short",
+          "error": false,
+          "bodies": 0
+        },
+        {
+          "op": "remove",
+          "id": "short"
+        },
+        {
+          "op": "close",
+          "scope": 3
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "b+",
+            "body",
+            "b-"
+          ],
+          "value": "body",
+          "error": false,
+          "bodies": 1
+        }
+      ]
+    },
+    {
+      "name": "retry-delegation-and-error-outcomes",
+      "failures": 1,
+      "actions": [
+        {
+          "op": "wrap",
+          "scope": 0,
+          "id": "retry",
+          "kind": "retry"
+        },
+        {
+          "op": "wrap",
+          "scope": 3,
+          "id": "inner",
+          "kind": "delegate"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "retry+",
+            "inner+",
+            "body",
+            "inner-",
+            "body",
+            "retry-"
+          ],
+          "value": "body",
+          "error": false,
+          "bodies": 2
+        },
+        {
+          "op": "wrap",
+          "scope": 0,
+          "id": "deny",
+          "kind": "deny"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "retry+",
+            "inner+",
+            "deny+",
+            "deny-",
+            "inner-",
+            "body",
+            "retry-"
+          ],
+          "value": "body",
+          "error": false,
+          "bodies": 1
+        },
+        {
+          "op": "remove",
+          "id": "deny"
+        },
+        {
+          "op": "call",
+          "scope": 3,
+          "trace": [
+            "retry+",
+            "inner+",
+            "body",
+            "inner-",
+            "retry-"
+          ],
+          "value": "body",
+          "error": false,
+          "bodies": 1
+        }
+      ]
+    }
+  ]
+}

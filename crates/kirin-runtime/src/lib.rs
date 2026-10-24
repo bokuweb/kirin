@@ -1,6 +1,7 @@
 //! Host-owned composition of scoped tools, MCP resources, skills and typed values.
 mod closing;
 mod effects;
+mod tool_middleware;
 mod tools;
 mod values;
 pub use effects::{EffectSetup, ScopeEffect};
@@ -17,6 +18,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 use tokio::sync::watch;
+pub use tool_middleware::{ToolMiddleware, ToolNext};
 pub use tools::{ScopedToolRegistry, ScopedToolbox, ToolGuard, ToolRestriction};
 pub use values::{
     ScopedAnonymousCursor, ScopedAnonymousRegistry, ScopedAnonymousSnapshot, ScopedAnonymousView,

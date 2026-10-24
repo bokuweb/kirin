@@ -1,0 +1,168 @@
+//! Scope-owned around-dispatch waterfall with immutable call identity.
+use super::tools::RegisteredTool;
+use async_trait::async_trait;
+use futures::{FutureExt, future::BoxFuture};
+use kirin_core::{Error, Result, ToolCall, ToolResult};
+use std::{
+    panic::AssertUnwindSafe,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+use tokio_util::sync::CancellationToken;
+
+/// Trusted host wrappers for retries, deadlines, metrics or result shaping.
+/// Visible registrations run in registration order, regardless of ancestor
+/// distance. Use guards for mandatory policy: a wrapper may short-circuit or
+/// consume later wrappers by delegating repeatedly. Call data is immutable.
+///
+/// Wrappers must observe cancellation and await all delegated work to quiescence;
+/// do not drop an in-flight `next` future or detach work. The registry never
+/// abandons an execution when its own cancellation relay fires. Panics are
+/// converted to a generic adapter failure. Cached reads and harness controls do
+/// not dispatch and therefore do not run these wrappers.
+/// `ToolDenied` and `ToolDefinitionChanged` must only describe rejection before
+/// external effects; the dispatcher prevents them from hiding a delegated body.
+#[async_trait]
+pub trait ToolMiddleware: Send + Sync {
+    async fn execute(
+        &self,
+        call: &ToolCall,
+        cancel: CancellationToken,
+        next: ToolNext<'_>,
+    ) -> Result<ToolResult>;
+}
+
+/// A registry-minted continuation tied to this exact call, route and snapshot.
+/// Each delegation consumes the next remaining wrapper. Once all wrappers have
+/// been consumed, repeated delegation invokes the same captured backend again.
+/// This matches Cordis waterfall semantics; it does not restart inner wrappers.
+/// No public constructor can mint or replace a call's continuation.
+pub struct ToolNext<'a> {
+    state: &'a Dispatch<'a>,
+    cancel: CancellationToken,
+}
+struct Dispatch<'a> {
+    route: &'a RegisteredTool,
+    call: &'a ToolCall,
+    middleware: &'a [Arc<dyn ToolMiddleware>],
+    cursor: AtomicUsize,
+    // Includes dropped in-flight futures conservatively. Only explicit adapter
+    // no-dispatch guarantees withdraw an attempted body's effect possibility.
+    possible_effects: AtomicUsize,
+}
+impl ToolNext<'_> {
+    pub async fn run(&self) -> Result<ToolResult> {
+        self.run_stage(self.cancel.child_token()).await
+    }
+    /// Add cancellation without detaching the inherited caller/delegator token.
+    /// Cancellation signals the body, then waits for it to settle. A wrapper can
+    /// use a timed token for a deadline and still retain caller cancellation.
+    pub async fn run_with_cancellation(&self, additional: CancellationToken) -> Result<ToolResult> {
+        let fused = self.cancel.child_token();
+        if additional.is_cancelled() {
+            fused.cancel();
+        }
+        let execution = self.run_stage(fused.clone());
+        tokio::pin!(execution);
+        tokio::select! {
+            biased;
+            _ = additional.cancelled() => { fused.cancel(); execution.await }
+            result = &mut execution => result,
+        }
+    }
+    fn run_stage(&self, cancel: CancellationToken) -> BoxFuture<'_, Result<ToolResult>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            // Saturation keeps the exhausted cursor stable even after repeated
+            // terminal delegation; registry capacity bounds the upper value.
+            let index = self
+                .state
+                .cursor
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                    Some(n.saturating_add(1).min(self.state.middleware.len()))
+                })
+                .expect("total update");
+            let outcome = if let Some(wrapper) = self.state.middleware.get(index) {
+                let next = ToolNext {
+                    state: self.state,
+                    cancel: cancel.clone(),
+                };
+                wrapper.execute(self.state.call, cancel.clone(), next).await
+            } else {
+                self.state
+                    .possible_effects
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_add(1))
+                    .map_err(|_| Error::Integrity)?;
+                let result = self
+                    .state
+                    .route
+                    .backend
+                    .execute_checked(
+                        &self.state.route.definition,
+                        self.state.call,
+                        cancel.clone(),
+                    )
+                    .await;
+                if matches!(
+                    result,
+                    Err(Error::ToolDenied(_) | Error::ToolDefinitionChanged)
+                ) {
+                    self.state.possible_effects.fetch_sub(1, Ordering::SeqCst);
+                }
+                result
+            };
+            if cancel.is_cancelled() && outcome.as_ref().is_ok_and(|r| !r.is_error) {
+                Err(Error::Cancelled)
+            } else {
+                outcome
+            }
+        })
+    }
+}
+
+pub(super) async fn dispatch(
+    route: &RegisteredTool,
+    call: &ToolCall,
+    cancel: CancellationToken,
+    middleware: &[Arc<dyn ToolMiddleware>],
+) -> Result<ToolResult> {
+    if middleware.is_empty() {
+        return route
+            .backend
+            .execute_checked(&route.definition, call, cancel)
+            .await;
+    }
+    let state = Dispatch {
+        route,
+        call,
+        middleware,
+        cursor: AtomicUsize::new(0),
+        possible_effects: AtomicUsize::new(0),
+    };
+    let next = ToolNext {
+        state: &state,
+        cancel,
+    };
+    let result = AssertUnwindSafe(next.run())
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| Err(Error::Adapter("tool middleware failed".into())));
+    if state.possible_effects.load(Ordering::SeqCst) > 0
+        && matches!(
+            result,
+            Err(Error::ToolDenied(_) | Error::ToolDefinitionChanged)
+        )
+    {
+        // These variants promise no external effects. A wrapper cannot erase
+        // an already admitted mutation/verification by returning either one.
+        Err(Error::Adapter(
+            "tool middleware reported no dispatch after body invocation".into(),
+        ))
+    } else {
+        result
+    }
+}
