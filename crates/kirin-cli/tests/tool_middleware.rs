@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use kirin_core::*;
 use kirin_runtime::{
-    ScopedRuntime, ToolApprovalRequest, ToolMiddleware, ToolNext, ToolPreDecision, ToolPreNext,
-    ToolPrePolicy,
+    ScopedRuntime, ToolApprovalRequest, ToolMiddleware, ToolNext, ToolPostDecision, ToolPostNext,
+    ToolPostPolicy, ToolPreDecision, ToolPreNext, ToolPrePolicy,
 };
 use kirin_skills::SkillLayer;
 use kirin_store::FileStore;
@@ -88,6 +88,40 @@ impl ToolPrePolicy for Policy {
             "pre-error" => Err(Error::Adapter("PRIVATE policy error".into())),
             "pre-panic" => panic!("PRIVATE policy panic"),
             _ => Ok(ToolPreDecision::Deny(ToolDenial::try_new("policy denial")?)),
+        }
+    }
+}
+#[async_trait]
+impl ToolPostPolicy for Policy {
+    async fn decide(
+        &self,
+        call: &ToolCall,
+        _: &ToolResult,
+        cancel: CancellationToken,
+        next: ToolPostNext<'_>,
+    ) -> Result<ToolPostDecision> {
+        if call.name != "write" {
+            return next.run().await;
+        }
+        match self.mode {
+            "post-block" => ToolPostDecision::try_block(vec![
+                json!({"type":"text","text":"blocked after write"}),
+            ]),
+            "post-error" => Err(Error::ToolDenied(ToolDenial::try_new(
+                "PRIVATE post error",
+            )?)),
+            "post-panic" => panic!("PRIVATE post panic"),
+            "post-cancel" => {
+                cancel.cancel();
+                ToolPostDecision::try_accept(None, None)
+            }
+            "post-value" => ToolPostDecision::try_accept(None, Some(json!(false))),
+            "post-invalid" => ToolPostDecision::try_accept(None, Some(json!("wrong type"))),
+            "post-content" => ToolPostDecision::try_accept(
+                Some(vec![json!({"type":"text","text":"reviewed write"})]),
+                None,
+            ),
+            _ => next.run().await,
         }
     }
 }
@@ -289,6 +323,13 @@ async fn native_output_failures_preserve_durable_mutation_verification() {
         "invalid-value",
         "render-error",
         "render-panic",
+        "post-block",
+        "post-error",
+        "post-panic",
+        "post-cancel",
+        "post-value",
+        "post-invalid",
+        "post-content",
     ] {
         let root = tempfile::tempdir().unwrap();
         let store = FileStore::try_new(root.path()).unwrap();
@@ -348,6 +389,11 @@ async fn native_output_failures_preserve_durable_mutation_verification() {
                 .unwrap(),
             )
             .unwrap();
+        if mode.starts_with("post-") {
+            owner
+                .after_tools(&registry, Arc::new(Policy { after: true, mode }))
+                .unwrap();
+        }
         let view = registry.view(&owner).unwrap();
         let scope = Scope::try_new(ScopeData {
             principal: "host".into(),
@@ -393,12 +439,19 @@ async fn native_output_failures_preserve_durable_mutation_verification() {
                 _ => None,
             })
             .unwrap();
-        assert_eq!(result.is_error, mode != "ok", "{mode}");
-        if mode == "ok" {
-            assert_eq!(result.value, Some(json!(true)));
+        let success = matches!(mode, "ok" | "post-value" | "post-content");
+        assert_eq!(result.is_error, !success, "{mode}");
+        if success {
+            assert_eq!(result.value, Some(json!(mode != "post-value")));
             assert_eq!(result.meta, Some(Value::Null));
+            if mode == "post-content" {
+                assert_eq!(result.text_content(), "reviewed write");
+            }
         } else {
             assert_eq!(result.value, None);
+            if mode == "post-block" {
+                assert_eq!(result.text_content(), "blocked after write");
+            }
         }
         assert!(
             !serde_json::to_string(&checkpoint)

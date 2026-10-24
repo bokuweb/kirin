@@ -1,6 +1,7 @@
 //! Owned tool routes, intersecting restrictions, guards and dispatch middleware.
 use super::tool_middleware::{self, ToolMiddleware};
 use super::tool_output::NativeTool;
+use super::tool_post_policy::{self, ToolPostPolicy};
 use super::tool_pre_policy::{self, ToolApproval, ToolPrePolicy};
 use super::{Entry, RuntimeScope, ScopeRegistration, ScopedRuntime, values::ValueRemoval};
 use async_trait::async_trait;
@@ -101,6 +102,7 @@ enum Contribution {
     Guard(Arc<dyn ToolGuard>),
     Middleware(Arc<dyn ToolMiddleware>),
     PrePolicy(Arc<dyn ToolPrePolicy>),
+    PostPolicy(Arc<dyn ToolPostPolicy>),
 }
 struct Stored {
     id: u64,
@@ -117,7 +119,7 @@ struct Registry {
 
 /// A bounded registry of routes, restrictions, guards and middleware, sharing
 /// the runtime's topology, epochs and exact registration ownership. Capacity
-/// includes hidden routes and every restriction, guard, pre-policy and wrapper.
+/// includes hidden routes and every restriction, guard, pre/post policy and wrapper.
 #[derive(Clone)]
 pub struct ScopedToolRegistry {
     inner: Arc<Registry>,
@@ -164,6 +166,18 @@ impl RuntimeScope {
     ) -> Result<ScopeRegistration> {
         let ticket = self.0.reserve()?;
         let receipt = registry.insert(self, Contribution::PrePolicy(policy))?;
+        ticket.publish(Entry::Value(receipt))
+    }
+    /// Own a post-execute decision over normalized external tool results.
+    /// Visible listeners run in registration order; admitted calls retain their
+    /// captured listeners and native output contract across later disposal.
+    pub fn after_tools(
+        &self,
+        registry: &ScopedToolRegistry,
+        policy: Arc<dyn ToolPostPolicy>,
+    ) -> Result<ScopeRegistration> {
+        let ticket = self.0.reserve()?;
+        let receipt = registry.insert(self, Contribution::PostPolicy(policy))?;
         ticket.publish(Entry::Value(receipt))
     }
     /// Own an around-dispatch wrapper. Visible global, ancestor and own wrappers
@@ -273,7 +287,7 @@ impl ScopedToolRegistry {
         let mut topology = self.inner.topology.write()?;
         let mut entries = self.inner.entries.write().map_err(|_| Error::Integrity)?;
         match &value {
-            Contribution::Guard(_) | Contribution::Middleware(_) | Contribution::PrePolicy(_) => {}
+            Contribution::Guard(_) | Contribution::Middleware(_) | Contribution::PrePolicy(_) | Contribution::PostPolicy(_) => {}
             Contribution::Tool(tool) => {
                 if entries.iter().any(|e| e.path == path && matches!(&e.value, Contribution::Tool(t) if t.definition.name == tool.definition.name)) {
                     return Err(Error::Invalid("duplicate scoped tool name".into()));
@@ -337,6 +351,7 @@ struct Snapshot {
     guards: Vec<Arc<dyn ToolGuard>>,
     middleware: Vec<Arc<dyn ToolMiddleware>>,
     pre_policies: Vec<Arc<dyn ToolPrePolicy>>,
+    post_policies: Vec<Arc<dyn ToolPostPolicy>>,
 }
 #[derive(Default)]
 struct Epoch {
@@ -347,8 +362,8 @@ struct Epoch {
 /// every restriction in the ancestry; exact-layer routes are overlaid last and
 /// exempt. Only visible adapters contribute guidance and cache epochs. All
 /// inherited and own guards apply even to exact-layer tools. Owned middleware
-/// wraps external dispatch after pre-policy and guards; PTC and post-policy
-/// remain separate concerns.
+/// wraps external dispatch after pre-policy and guards; post-policy examines the
+/// normalized result. PTC remains a separate concern.
 #[derive(Clone)]
 pub struct ScopedToolbox {
     registry: ScopedToolRegistry,
@@ -394,6 +409,13 @@ impl ScopedToolbox {
             })
             .collect();
         Ok(Snapshot {
+            post_policies: entries
+                .iter()
+                .filter_map(|entry| match &entry.value {
+                    Contribution::PostPolicy(p) if chain.contains(&entry.path) => Some(p.clone()),
+                    _ => None,
+                })
+                .collect(),
             pre_policies: entries
                 .iter()
                 .filter_map(|entry| match &entry.value {
@@ -528,6 +550,7 @@ impl Toolbox for ScopedToolbox {
             guards,
             middleware,
             pre_policies,
+            post_policies,
             ..
         } = self.snapshot()?;
         let route = routes
@@ -547,7 +570,9 @@ impl Toolbox for ScopedToolbox {
         if cancel.is_cancelled() {
             return Err(Error::ToolCancelledBeforeDispatch);
         }
-        tool_middleware::dispatch(&route.tool, call, cancel, &middleware).await
+        let result =
+            tool_middleware::dispatch(&route.tool, call, cancel.clone(), &middleware).await?;
+        tool_post_policy::finish(&route.tool, call, result, cancel, &post_policies).await
     }
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
         let Snapshot {
@@ -555,6 +580,7 @@ impl Toolbox for ScopedToolbox {
             guards,
             middleware,
             pre_policies,
+            post_policies,
             ..
         } = self.snapshot()?;
         let route = routes
@@ -580,7 +606,9 @@ impl Toolbox for ScopedToolbox {
         if cancel.is_cancelled() {
             return Err(Error::ToolCancelledBeforeDispatch);
         }
-        tool_middleware::dispatch(&route.tool, call, cancel, &middleware).await
+        let result =
+            tool_middleware::dispatch(&route.tool, call, cancel.clone(), &middleware).await?;
+        tool_post_policy::finish(&route.tool, call, result, cancel, &post_policies).await
     }
 }
 

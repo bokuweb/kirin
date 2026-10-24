@@ -1505,8 +1505,8 @@ redacted denial. An explicit pre-policy cancellation becomes
 `ToolCancelledBeforeDispatch`; Engine records `CANCELLED` without a phantom
 mutation or verification obligation. Cache hits, controls and local handoff do not
 run asynchronous pre-policies; use synchronous guards for those admission paths.
-These APIs cover native pre-execute admission and per-call approval, not the full
-upstream execution context or post-policy result pipeline.
+These APIs cover native pre-execute admission and per-call approval. The complete
+upstream execution context remains comparison work; post decisions follow below.
 
 
 `NativeTool::try_new(definition, body, output)` pairs an immutable external tool
@@ -1534,8 +1534,30 @@ model text. The opaque canonical identity is never serialized. Errors preserve
 checked wrapper feedback. Body, validation and projection failures become
 redacted error results and retain any durable mutation verification obligation.
 
-This covers native JSON value normalization. Complete post-execute decisions,
-rich result contexts, PTC/run_code and result spill remain comparison work.
+`scope.after_tools(&registry, policy)` owns a `ToolPostPolicy` over the normalized
+result after dispatch middleware. Visible listeners run in registration order.
+Every listener sees the same immutable call/result; `ToolPostNext::run()` consumes
+the remaining waterfall and defaults to accept. Only the final decision is applied.
+`ToolPostDecision::try_accept(content, value)` can replace content or the native
+value, never both. Content replacement preserves canonical data/metadata and clears
+a stale model projection; value replacement validates and renders through the
+captured native output contract. Explicit null is a replacement. Failed results
+cannot become successful by replacing their value, and legacy routes cannot gain
+a native output contract through a policy. `try_block(feedback)` returns an error
+with only that feedback. Constructor and JSON decoding enforce the same rules;
+replacement JSON is bounded to 2,000,000 serialized bytes and 64 nesting edges.
+
+Errors/panics in post policies become redacted tool errors. They cannot claim a
+pre-dispatch denial or erase an executed mutation's durable verification. Admitted
+calls retain the captured policies/output contract across disposal or replacement.
+When the owning future is awaited, cancellation waits for post callbacks to settle,
+then cancels a successful outcome; a blocked/error result remains an error. Host
+callbacks must cooperate and settle their work. Outer Engine deadlines or callers
+that drop the future cannot guarantee callback settlement. Cache hits and harness
+controls do not enter this external pipeline; policy changes advance cache epochs.
+
+Additional result contexts, concludes-turn flags, full execution contexts,
+projection/finalization hooks, PTC/run_code and result spill remain comparison work.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`

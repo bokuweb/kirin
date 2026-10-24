@@ -1,0 +1,117 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "cases": [
+    {
+      "name": "default accept",
+      "mode": "accept",
+      "error": false,
+      "value": 3,
+      "text": "p:3",
+      "renders": 1
+    },
+    {
+      "name": "content replacement retains value",
+      "mode": "content",
+      "error": false,
+      "value": 3,
+      "text": "reviewed",
+      "renders": 1
+    },
+    {
+      "name": "value replacement rerenders",
+      "mode": "value",
+      "error": false,
+      "value": 7,
+      "text": "p:7",
+      "renders": 2
+    },
+    {
+      "name": "explicit null replacement",
+      "mode": "null",
+      "error": false,
+      "value": null,
+      "text": "p:null",
+      "renders": 2
+    },
+    {
+      "name": "empty content replacement",
+      "mode": "empty",
+      "error": false,
+      "value": 3,
+      "text": "",
+      "renders": 1
+    },
+    {
+      "name": "blocking discards value and metadata",
+      "mode": "block",
+      "error": true,
+      "value": null,
+      "text": "blocked",
+      "renders": 1
+    },
+    {
+      "name": "empty feedback blocks",
+      "mode": "empty-block",
+      "error": true,
+      "value": null,
+      "text": "",
+      "renders": 1
+    },
+    {
+      "name": "policy exception fails closed",
+      "mode": "throw",
+      "error": true,
+      "value": null,
+      "text": null,
+      "renders": 1
+    },
+    {
+      "name": "schema rejects replacement",
+      "mode": "invalid",
+      "error": true,
+      "value": null,
+      "text": null,
+      "renders": 1
+    },
+    {
+      "name": "failed body can be accepted",
+      "mode": "accept-error",
+      "error": true,
+      "value": null,
+      "text": null,
+      "renders": 0
+    },
+    {
+      "name": "failed body can replace content",
+      "mode": "content-error",
+      "error": true,
+      "value": null,
+      "text": "reviewed",
+      "renders": 0
+    },
+    {
+      "name": "failed body cannot gain a value",
+      "mode": "value-error",
+      "error": true,
+      "value": null,
+      "text": null,
+      "renders": 0
+    },
+    {
+      "name": "delegation preserves original result",
+      "mode": "delegate",
+      "error": false,
+      "value": 7,
+      "text": "p:7",
+      "renders": 2
+    },
+    {
+      "name": "repeated delegation consumes waterfall",
+      "mode": "twice",
+      "error": false,
+      "value": 3,
+      "text": "p:3",
+      "renders": 1
+    }
+  ]
+}
