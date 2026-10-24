@@ -301,7 +301,7 @@ async fn async_skill_waits_obey_wall_time_and_initial_timeout_does_not_touch_sto
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn finalization_skill_waits_use_the_reserved_deadline_and_still_commit_on_interruption() {
     for cancel_wait in [false, true] {
         let skills = Skills::new(5);
@@ -324,6 +324,7 @@ async fn finalization_skill_waits_use_the_reserved_deadline_and_still_commit_on_
         })
         .unwrap();
         let cancel = CancellationToken::new();
+        let started = tokio::time::Instant::now();
         let future = e.run(input(), cancel.clone());
         tokio::pin!(future);
         tokio::select! { result = &mut future => panic!("unexpected completion: {result:?}"), _ = skills.started.notified() => {} }
@@ -335,6 +336,11 @@ async fn finalization_skill_waits_use_the_reserved_deadline_and_still_commit_on_
             .unwrap()
             .unwrap();
         assert_eq!(result.termination, Termination::BudgetExhausted);
+        assert_eq!(
+            started.elapsed(),
+            std::time::Duration::from_millis(if cancel_wait { 0 } else { 200 }),
+            "finalization uses the full deadline, rather than the 100ms work deadline"
+        );
         assert_eq!(model.requests.lock().unwrap().len(), 1);
         assert_eq!(skills.dropped.load(Ordering::SeqCst), 1);
         let checkpoint = store
