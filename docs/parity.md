@@ -46,7 +46,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition with explicit branch/tag/default resolution, blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries/catalogs, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
 | Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; twenty-five shared stream fixtures against the pinned translator/replay/assembler plus real HTTP adapter; explicit max-token partial output without tool dispatch; reasoning-only completion with empty answer text; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Broader Chat/Messages streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation | General dynamic registration/disposal, hooks/middleware, result spill and rich result handling compared end to end |
-| Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export and paged immutable checkpoint history with a pinned upper cut; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, literal-phrase FTS5 search with ranked checkpoint-message hits and corpus-bound cursors, 14 session and 17 within-session shared actual upstream SQL/excerpt cases, independent stateful property tests and concurrent readers/writers | Live-preferred query projections, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
+| Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export and paged immutable checkpoint history with a pinned upper cut; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, literal-phrase FTS5 search with ranked checkpoint-message hits and corpus-bound cursors, 14 session and 17 within-session shared actual upstream SQL/excerpt cases, independent stateful property tests and concurrent readers/writers; retained exact-generation live observations and a live-preferred metadata corpus with availability filters, immutable overlap checks, bounded scans and MCP wire/PBT coverage | Live search projections, additional immutable headers/parent filters, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
 | Planning and sustained execution | Durable task state, tool budgets, suspension/resume | Goals, jobs, schedules, workflow and subagent lifecycles still need specification and implementation comparison |
@@ -393,8 +393,8 @@ the catalog and page sequence are not a global transaction and do not prefer liv
 state. New sessions capture Unix millisecond creation time once, including durable
 preparation before the first turn. Both stores preserve it across updates and reject
 adding it to committed legacy checkpoints. Inclusive creation ranges exclude unknown
-times, without inferring them from file metadata. The upstream live-preferred corpus,
-parent/availability filters, complete event-log search, traces and archives remain open. UTF-8
+times, without inferring them from file metadata. The committed-only catalog stays separate from the live-preferred corpus described
+below. Parent filters, complete event-log search, traces and archives remain open. UTF-8
 ID ties intentionally differ from the reference corpus's locale-dependent comparison;
 Rust timestamps/range bounds are nonnegative integer milliseconds, while upstream
 accepts finite numeric bounds. Rust also rejects blank/oversized filter strings.
@@ -673,9 +673,9 @@ fragments, preserve running invocation completion and cancel the added query;
 executable tests also cover cold fallback and rejected scope/revision arguments.
 
 This narrows the live-preferred point-read gap; it does not provide upstream's full
-live corpus. Arbitrary uncommitted event cuts, live catalog
-and search projections, lazy event-log materialization, cold preparation caches,
-and cross-source immutable-header conflict checks remain open. The current
+live corpus. Arbitrary uncommitted event cuts, live search projections,
+lazy event-log materialization, cold preparation caches and conflict checks for
+headers absent from the portable catalog remain open. The current
 checkpoint API does not claim semantic event-log or upstream service conformance.
 
 The same pinned observation reader selects an attached session independently of
@@ -702,7 +702,42 @@ failure and invalid requests. Its retained minimum `[register, start, finish]`
 exposes the former idle fallback. A real MCP wire test reads after invocation
 completion without entering storage, then detaches and cancels a cold read while
 keeping the connection usable. These are local checkpoint contracts; full semantic
-event-log cuts, live catalog/search and cold preparation caches remain gaps.
+event-log cuts, live search and cold preparation caches remain gaps.
+
+Live-preferred catalog resolution now follows the inspected pinned DeepSeek
+[`SessionCorpus.listSessions`](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query/src/corpus.ts)
+and [`assertSessionHeadersCompatible`](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query/src/sources.ts):
+list persistence first, capture the current live set afterward, reject incompatible
+overlaps, then prefer live records before filtering and paging. The checked
+`SessionRecord` distinguishes `live` and `persisted` evidence, permits revision zero
+only for live cuts, and compares immutable scope, cwd and creation time exactly.
+It does not invent parent, seeded or delegation-depth metadata absent from the
+portable catalog. `Runtime::list_session_corpus` accepts an optional catalog;
+without one it lists only current initialized live sources, with no persistence
+evidence. `kirin_session_list_live` exposes the configured catalog through MCP.
+The existing committed list and search tools retain their semantics.
+
+The durable scan uses unfiltered ID pages of 1,000 with a 10,000-record bound;
+overflow, adapter failure, foreign rows, incorrect order and repeated continuation
+rows fail the whole query. Even overlaps excluded by requested filters are checked.
+Current attached generations and active runs share point observation's exact-owner
+selection under one admission lock; an uninitialized replacement cannot inherit
+its predecessor's cut. Bodies are retained by Arc only during capture. Listing
+neither waits for initialization nor acquires a writer lease. It is not a global
+transaction over paged storage or changing registrations.
+
+Regressions exercise merge-before-filter, known/unknown timestamp pagination,
+availability combinations, excluded conflicts, post-listing generation replacement,
+whole-query failure, dropped reads, malformed adapters, scan boundaries and a real
+FileStore catalog under a held writer lease. Constructor and serde tests reject
+invalid availability, cold revision zero, invalid cwd, duplicate/mixed-scope pages
+and malformed continuation. An independent 32-history PBT generates registration,
+exact disposal, invocation, durable presence/progress and metadata conflict commands,
+then checks source preference, turn counts, flags, ordering, filters and continuation
+after every transition. MCP wire coverage checks active/idle/detached generations,
+read-only discovery, strict arguments, cold records and cancellation. Remaining gaps
+include live search, parent/seeded/delegation headers and filters, complete semantic
+event logs and cold preparation caches; this is not whole-service conformance.
 
 Resource scoping follows the inspected pinned DeepSeek
 [`mcp-resources` service](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-resources/src/index.ts)

@@ -175,11 +175,12 @@ async fn configured_mcp_exposes_scoped_read_only_queries_and_pinned_history() {
     let before = tree(&state);
     let listed = wire.request(2, "tools/list", json!({})).await;
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 8);
     for name in [
         "kirin_session_observe",
         "kirin_session_get",
         "kirin_session_list",
+        "kirin_session_list_live",
         "kirin_session_search",
         "kirin_session_search_messages",
         "kirin_session_history",
@@ -193,6 +194,24 @@ async fn configured_mcp_exposes_scoped_read_only_queries_and_pinned_history() {
     let sessions = content(&list)["sessions"].as_array().unwrap();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0]["scope"]["session"], "saved");
+    let logical = wire
+        .call("kirin_session_list_live", json!({"persisted":true}))
+        .await;
+    let records = content(&logical)["sessions"].as_array().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["scope"]["session"], "saved");
+    assert_eq!(records[0]["live"], false);
+    assert_eq!(records[0]["persisted"], true);
+    assert!(
+        content(
+            &wire
+                .call("kirin_session_list_live", json!({"live":true}))
+                .await
+        )["sessions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     let got = wire
         .call("kirin_session_get", json!({"session":"saved","revision":1}))
         .await;
@@ -263,6 +282,12 @@ async fn configured_mcp_exposes_scoped_read_only_queries_and_pinned_history() {
         ("kirin_session_get", json!({"session":"saved","revision":0})),
         ("kirin_session_list", json!({"filters":{"tenant":"other"}})),
         ("kirin_session_list", json!({"limit":0})),
+        ("kirin_session_list_live", json!({"limit":0})),
+        ("kirin_session_list_live", json!({"live":"yes"})),
+        (
+            "kirin_session_list_live",
+            json!({"filters":{"principal":"other"}}),
+        ),
         ("kirin_session_list", json!({"limit":1001})),
         ("kirin_session_search", json!({"text":" "})),
         (

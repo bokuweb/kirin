@@ -3,6 +3,7 @@ mod durable;
 mod lifecycle;
 mod lifecycle_registry;
 mod preparation;
+mod session_corpus;
 mod session_observation;
 mod session_registry;
 mod sessions;

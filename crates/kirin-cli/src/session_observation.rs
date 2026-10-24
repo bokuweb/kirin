@@ -1,4 +1,4 @@
-use crate::{Inner, Runtime, SessionRef};
+use crate::{Active, Inner, Runtime, SessionRef};
 use kirin_core::*;
 use std::sync::Arc;
 
@@ -31,6 +31,23 @@ impl CheckpointObserver for RunObserver<'_> {
         self.inner.changes.send_replace(());
     }
 }
+impl Active {
+    pub(super) fn observed_checkpoint(&self, key: &str) -> Option<Option<Arc<Checkpoint>>> {
+        let attached = self.registry.observation(key);
+        match attached {
+            Some((_, Some(checkpoint))) => Some(Some(checkpoint)),
+            attached => self
+                .observations
+                .get(key)
+                .filter(|run| {
+                    attached
+                        .as_ref()
+                        .is_none_or(|(owner, _)| run.owner.as_ref() == Some(owner))
+                })
+                .map(|run| run.checkpoint.clone()),
+        }
+    }
+}
 impl Runtime {
     /// Read a detached live-preferred checkpoint cut within this host's scope.
     /// Active runs publish the validated initial checkpoint and successful commits;
@@ -56,19 +73,7 @@ impl Runtime {
         loop {
             let live = {
                 let active = self.inner.active.lock().map_err(|_| Error::Integrity)?;
-                let attached = active.registry.observation(&key);
-                match attached {
-                    Some((_, Some(checkpoint))) => Some(Some(checkpoint)),
-                    attached => active
-                        .observations
-                        .get(&key)
-                        .filter(|run| {
-                            attached
-                                .as_ref()
-                                .is_none_or(|(owner, _)| run.owner.as_ref() == Some(owner))
-                        })
-                        .map(|run| run.checkpoint.clone()),
-                }
+                active.observed_checkpoint(&key)
             };
             match live {
                 Some(Some(checkpoint)) => {

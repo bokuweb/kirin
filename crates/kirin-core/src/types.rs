@@ -56,6 +56,8 @@ macro_rules! validated_type {
         }
     };
 }
+mod session_corpus;
+pub use session_corpus::*;
 mod session_observation;
 pub use session_observation::*;
 mod session_history;
@@ -562,32 +564,42 @@ impl Validate for SessionListQueryData {
 }
 impl SessionListQuery {
     pub fn matches(&self, session: &SessionSummary) -> bool {
-        session.scope.principal == self.principal
-            && session.scope.tenant == self.tenant
+        self.matches_metadata(
+            &session.scope,
+            session.turn,
+            &session.cwd,
+            session.created_at_ms,
+        )
+    }
+    fn matches_metadata(
+        &self,
+        scope: &Scope,
+        turn: u64,
+        cwd: &Option<String>,
+        created_at_ms: Option<u64>,
+    ) -> bool {
+        scope.principal == self.principal
+            && scope.tenant == self.tenant
             && self.after.as_ref().is_none_or(|id| match self.order {
-                SessionOrder::SessionId => session.scope.session > *id,
+                SessionOrder::SessionId => scope.session > *id,
                 SessionOrder::CreatedNewest => {
-                    session.created_at_ms < self.after_created_at_ms
-                        || (session.created_at_ms == self.after_created_at_ms
-                            && session.scope.session > *id)
+                    created_at_ms < self.after_created_at_ms
+                        || (created_at_ms == self.after_created_at_ms && scope.session > *id)
                 }
             })
             && self
                 .session_ids
                 .as_ref()
-                .is_none_or(|ids| ids.contains(&session.scope.session))
-            && self
-                .cwds
-                .as_ref()
-                .is_none_or(|cwds| cwds.contains(&session.cwd))
-            && self.min_turn.is_none_or(|min| session.turn >= min)
-            && self.max_turn.is_none_or(|max| session.turn <= max)
+                .is_none_or(|ids| ids.contains(&scope.session))
+            && self.cwds.as_ref().is_none_or(|cwds| cwds.contains(cwd))
+            && self.min_turn.is_none_or(|min| turn >= min)
+            && self.max_turn.is_none_or(|max| turn <= max)
             && self
                 .created_from_ms
-                .is_none_or(|min| session.created_at_ms.is_some_and(|time| time >= min))
+                .is_none_or(|min| created_at_ms.is_some_and(|time| time >= min))
             && self
                 .created_to_ms
-                .is_none_or(|max| session.created_at_ms.is_some_and(|time| time <= max))
+                .is_none_or(|max| created_at_ms.is_some_and(|time| time <= max))
     }
 }
 

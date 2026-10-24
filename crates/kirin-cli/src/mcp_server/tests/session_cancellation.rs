@@ -62,7 +62,7 @@ async fn event(rx: &mut mpsc::UnboundedReceiver<&'static str>) -> &'static str {
 async fn query(wire: &mut Wire, id: u32, kind: &str) {
     let args = match kind {
         "get" | "observe" | "history" => json!({"session":"a"}),
-        "list" => json!({}),
+        "list" | "list_live" => json!({}),
         "search" => json!({"text":"word"}),
         "search_messages" => json!({"session":"a", "text":"word"}),
         _ => unreachable!(),
@@ -109,6 +109,7 @@ async fn all_session_queries_release_cancelled_futures_and_keep_connection_usabl
         "get",
         "observe",
         "list",
+        "list_live",
         "search",
         "search_messages",
         "history",
@@ -118,7 +119,11 @@ async fn all_session_queries_release_cancelled_futures_and_keep_connection_usabl
     {
         let id = index as u32 + 1;
         query(&mut wire, id, kind).await;
-        let backend_kind = if kind == "observe" { "get" } else { kind };
+        let backend_kind = match kind {
+            "observe" => "get",
+            "list_live" => "list",
+            _ => kind,
+        };
         assert_eq!(event(&mut entered).await, backend_kind);
         cancel_query(&mut wire, id).await;
         assert_eq!(event(&mut dropped).await, backend_kind);
@@ -311,5 +316,59 @@ async fn wire_idle_registration_observation_bypasses_storage_until_detachment() 
     cancel_query(&mut wire, 3).await;
     assert_eq!(event(&mut dropped).await, "get");
     ping(&mut wire, 4).await;
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn wire_corpus_lists_active_and_idle_cuts_and_removes_disposed_generations() {
+    let (_, model, store) = setup();
+    let runtime = Runtime::try_new_scoped(
+        crate::HostData {
+            principal: "alice".into(),
+            tenant: "team".into(),
+            system: "Help".into(),
+            budget: Budget::default(),
+        },
+        store,
+        2,
+    )
+    .unwrap();
+    let registration = runtime
+        .register_session(
+            "a".into(),
+            model.clone(),
+            Arc::new(McpTools::default()),
+            None,
+        )
+        .unwrap();
+    // This independent empty catalog deliberately does not report the runtime's
+    // memory store. The persisted flag describes the supplied catalog's evidence.
+    let root = tempfile::tempdir().unwrap();
+    let reader = Arc::new(kirin_store::FileStoreReader::try_new(root.path()).unwrap());
+    let mut wire = Wire::with_sessions(runtime.clone(), Some(reader)).await;
+    wire.call(1, "a", None).await;
+    model.entered.acquire().await.unwrap().forget();
+    for id in [2, 3] {
+        if id == 3 {
+            model.release.add_permits(1);
+            assert_eq!(wire.recv().await["id"], 1);
+        }
+        query(&mut wire, id, "list_live").await;
+        let response = wire.recv().await;
+        assert_eq!(response["id"], id);
+        let page: SessionCorpusPage =
+            serde_json::from_value(response["result"]["structuredContent"].clone()).unwrap();
+        assert_eq!(page.sessions.len(), 1);
+        assert_eq!(page.sessions[0].scope.session, "a");
+        assert_eq!(page.sessions[0].turn, 1);
+        assert!(page.sessions[0].live);
+        assert!(!page.sessions[0].persisted);
+    }
+    registration.dispose().unwrap();
+    query(&mut wire, 4, "list_live").await;
+    assert_eq!(
+        wire.recv().await["result"]["structuredContent"]["sessions"],
+        json!([])
+    );
     runtime.shutdown().await.unwrap();
 }

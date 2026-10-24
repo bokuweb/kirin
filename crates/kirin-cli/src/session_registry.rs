@@ -75,6 +75,11 @@ impl Registry {
             checkpoint,
         });
     }
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.entries
+            .iter()
+            .map(|entry| entry.reference.key.as_str())
+    }
     pub fn observation(&self, key: &str) -> Option<(SessionRef, Option<Arc<Checkpoint>>)> {
         self.entries
             .iter()

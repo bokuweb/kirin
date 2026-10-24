@@ -891,7 +891,7 @@ kirin mcp --config examples/config.json
 ```
 
 The configured server advertises `kirin_run`, five committed-session query tools,
-and `kirin_session_observe` for live-preferred checkpoint reads.
+and `kirin_session_observe` / `kirin_session_list_live` for live-preferred reads.
 `kirin_run` arguments use the invocation JSON above and return a structured
 `RunResult`. Stdout is reserved for MCP messages. Tools used by
 the nested agent may mutate state, so apply the appropriate policy in the outer host.
@@ -907,6 +907,7 @@ Results use `structuredContent` and the matching JSON text content.
 | `kirin_session_observe` | Required `session`. Returns a detached checkpoint with `source: live` for initialized attached sessions or active runs, otherwise `source: durable`. Live reads bypass storage; cold reads recheck attachment before returning. |
 | `kirin_session_get` | Required `session`; optional positive `revision`. Returns one checkpoint snapshot; omitted revision reads the durable head. |
 | `kirin_session_list` | Optional `filters`, `order`, `after`, `after_created_at_ms`, `limit`. Returns session summaries; default order is `created_newest`, or choose `session_id`. Copy both `next_after` and `next_after_created_at_ms` into the corresponding continuation arguments. |
+| `kirin_session_list_live` | The same list arguments, plus optional `live` and `persisted` booleans. Returns live-preferred records with both availability flags, resolving duplicate IDs before filtering and pagination. |
 | `kirin_session_search` | Required `text`; optional `filters`, `kinds`, `limit`, `snippet_chars`, `cursor`. Returns the strongest literal-phrase message match per current session. |
 | `kirin_session_search_messages` | Required `session` and `text`; optional `kinds`, `limit`, `snippet_chars`, `cursor`. Returns all ranked matching messages in one current checkpoint. |
 | `kirin_session_history` | Required `session`; optional `from_revision`, `through_revision`, `limit`, `cursor`. Returns saved checkpoints in ascending revision order with a pinned upper cut. |
@@ -920,7 +921,23 @@ Copy a returned `next_cursor` unchanged into `cursor`, preserving all other quer
 options. Search continuation rejects changes to its observed corpus; history
 continuation excludes later commits. History reads saved revisions, including
 pre-compaction content, rather than a complete semantic event log. These tools
-query committed storage, except `kirin_session_observe`.
+query committed storage, except `kirin_session_observe` and `kirin_session_list_live`.
+
+`kirin_session_list_live` scans the durable catalog before capturing current initialized
+live cuts. Duplicate IDs prefer the live turn/revision; scope, cwd and creation
+time must agree, including unknown timestamps. An incompatible overlap or any
+catalog error rejects the whole query, even when filters would exclude that ID.
+Availability flags describe the observed sources; they do not promise permanent
+registration or storage. Uninitialized registrations without a cut are omitted.
+This operation scans at most 10,000 durable records in pages of 1,000 and fails
+on overflow. It takes no writer lease and makes no global snapshot promise across
+storage pages or continuation calls. Search remains committed-only.
+
+The library provides checked `SessionCorpusQuery`, `SessionRecord` and
+`SessionCorpusPage` types and `Runtime::list_session_corpus`. Supplying no catalog
+lists current initialized live sources only, with `persisted: false` describing
+that query's evidence. Query cancellation drops the catalog read without cancelling
+agent runs. Parent/profile metadata and full event-log projections are separate work.
 
 `kirin_session_observe` reads the validated initial checkpoint or the latest
 successful commit retained by a session or active run. It excludes tentative model

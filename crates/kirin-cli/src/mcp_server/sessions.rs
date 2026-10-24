@@ -87,6 +87,20 @@ struct List {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ListLive {
+    #[serde(default)]
+    filters: Filters,
+    live: Option<bool>,
+    persisted: Option<bool>,
+    #[serde(default = "newest")]
+    order: SessionOrder,
+    after: Option<String>,
+    after_created_at_ms: Option<u64>,
+    #[serde(default = "limit")]
+    limit: usize,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Search {
     #[serde(default)]
     filters: Filters,
@@ -196,6 +210,31 @@ pub(super) async fn call(
                 .map_err(invalid)?;
             result(reader.list(&query).await.and_then(encode).map(Some))
         }
+        "kirin_session_list_live" => {
+            let args: ListLive = arguments(args)?;
+            let query = SessionCorpusQuery::try_new(SessionCorpusQueryData {
+                sessions: args
+                    .filters
+                    .query(
+                        runtime,
+                        args.limit,
+                        args.order,
+                        args.after,
+                        args.after_created_at_ms,
+                    )
+                    .map_err(invalid)?,
+                live: args.live,
+                persisted: args.persisted,
+            })
+            .map_err(invalid)?;
+            result(
+                runtime
+                    .list_session_corpus(&query, Some(reader))
+                    .await
+                    .and_then(encode)
+                    .map(Some),
+            )
+        }
         "kirin_session_search" => {
             let args: Search = arguments(args)?;
             let query = SessionSearchQuery::try_new(SessionSearchQueryData {
@@ -300,6 +339,12 @@ pub(super) fn tools() -> Vec<Tool> {
             "kirin_session_list",
             "List committed sessions in this host's principal/tenant. Filters are ANDed; values within a filter are ORed. No live-only sessions.",
             json!({"filters":filters,"order":{"enum":["session_id","created_newest"],"default":"created_newest"},"after":{"type":["string","null"]},"after_created_at_ms":{"type":["integer","null"],"minimum":0},"limit":limit}),
+            json!([]),
+        ),
+        tool(
+            "kirin_session_list_live",
+            "List a live-preferred logical session corpus in this host's principal/tenant. Merge all durable metadata before filtering and paging; conflicting immutable metadata or backend failures reject the query. Availability flags describe observed sources. Registration changes between pages are not pinned. At most 10000 durable sessions.",
+            json!({"filters":filters,"live":{"type":["boolean","null"]},"persisted":{"type":["boolean","null"]},"order":{"enum":["session_id","created_newest"],"default":"created_newest"},"after":{"type":["string","null"]},"after_created_at_ms":{"type":["integer","null"],"minimum":0},"limit":limit}),
             json!([]),
         ),
         tool(
