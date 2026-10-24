@@ -11,3 +11,9 @@ workspace = true
 [dependencies]
 kirin-core = { path = "../kirin-core" }
 rusqlite.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true

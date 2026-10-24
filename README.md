@@ -563,11 +563,37 @@ projection or attachment search.
 Rust hosts use `SessionSearch` with `FileStoreReader` and checked
 `SessionSearchQuery`, cursor, hit and page types. The query's `sessions` supplies
 catalog metadata filters and page size, with ID order and no catalog cursor. An
-empty optional filter list matches nothing. Search creates an in-memory disposable
-index and never takes a writer lease or changes the state directory. It applies the
-same checked head traversal and per-file bounds as listing, plus limits of 250,000
+empty optional filter list matches nothing. By default, search creates an in-memory
+disposable index. Search never takes a checkpoint writer lease or changes the state
+directory. It applies the same checked head traversal and per-file bounds as listing,
+plus limits of 250,000
 indexed documents and 64,000,000 indexed text bytes. Exceeding a bound or encountering
 corruption fails the whole request before stdout; there are no partial pages.
+
+An optional derived SQLite cache reuses unchanged committed search documents. Set
+`"session_search_cache": "./session-search.sqlite"` in the runtime JSON config to
+use it for MCP searches. Its parent directory must already exist and the cache must
+be outside `state_dir`. This setting is read at startup. The standalone `session`
+subcommands keep their default in-memory behavior.
+
+Rust hosts construct `kirin_search::PreparedSearchCache::try_new(path)`, then pass
+clones of that handle to `FileStoreReader::try_with_prepared_search` and
+`Runtime::try_with_prepared_search` before sharing or registering the runtime.
+Construction validates the path without creating a file. The first search creates
+the cache (mode `0600` on Unix). Searches sharing a handle serialize; independently
+opened handles reject a concurrent writer. Running blocking jobs retain the cache
+permit until their connection closes, including after caller cancellation.
+
+The cache contains committed text from the last selected corpus and message kinds;
+changing those selections can prune or rebuild entries. Live text stays in a
+separate in-memory FTS table. Every search still reads and validates authoritative
+checkpoint cuts, compares cached documents with their expected projection, and
+binds cursors to source content. Cache updates and stale-entry removal commit
+atomically after successful match traversal; errors before that point roll them back.
+This avoids repeated FTS insertion, rather than avoiding authoritative reads.
+Unrelated or corrupt cache files fail closed. To rebuild, close all users and
+remove only the derived cache file. Bounds are 10,000 sessions, 250,000 documents,
+64,000,000 text bytes and a 512,000,000-byte cache file.
 
 Engine-created and durably prepared sessions capture creation time once before
 their first checkpoint is committed,
@@ -942,7 +968,9 @@ phrases, ranking and snippets. Corpus search resolves the catalog's exact cold
 revisions, rechecks live attachment after each cold read, and applies filters to
 the selected cuts. Listing failures or incompatible metadata fail the whole query.
 Its cursor binds every observed cut and source flags, including excluded sessions;
-message search binds only its exact target. A change requires restarting the query.
+message search binds only its exact target. The optional `session_search_cache`
+setting described above also applies to these tools; live documents remain in RAM.
+A change requires restarting the query.
 Cursors cannot cross endpoints or change query options. These are detached cuts,
 not one atomic snapshot over the whole corpus.
 

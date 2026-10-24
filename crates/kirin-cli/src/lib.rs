@@ -89,6 +89,7 @@ struct Inner {
     store: Arc<dyn CheckpointStore>,
     active: Mutex<Active>,
     changes: tokio::sync::watch::Sender<()>,
+    prepared_search: Option<kirin_search::PreparedSearchCache>,
 }
 #[derive(Default)]
 struct Active {
@@ -181,8 +182,20 @@ impl Runtime {
                 store,
                 active: Mutex::new(Active::default()),
                 changes: tokio::sync::watch::channel(()).0,
+                prepared_search: None,
             }),
         }
+    }
+    /// Configure derived indexes before cloning or registering sessions. Share
+    /// the same cache handle with a FileStoreReader to serialize both surfaces.
+    pub fn try_with_prepared_search(
+        mut self,
+        cache: kirin_search::PreparedSearchCache,
+    ) -> Result<Self> {
+        let inner = Arc::get_mut(&mut self.inner)
+            .ok_or_else(|| Error::Invalid("configure search before sharing runtime".into()))?;
+        inner.prepared_search = Some(cache);
+        Ok(self)
     }
     fn scope(&self, session: String) -> Result<Scope> {
         Scope::try_new(ScopeData {

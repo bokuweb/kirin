@@ -169,15 +169,22 @@ async fn shared_pinned_fts5_sql_and_excerpt_fixtures() {
         )
         .await;
     }
-    let reader = FileStoreReader::try_new(root.path()).unwrap();
-    for case in fixtures["cases"].as_array().unwrap() {
-        let mut data = query(case["text"].as_str().unwrap(), 100).into_data();
-        data.snippet_chars = case["snippet_chars"].as_u64().unwrap() as usize;
-        let page = reader
-            .search(&SessionSearchQuery::try_new(data).unwrap())
-            .await
-            .unwrap();
-        let actual: Vec<_> = page
+    let cache_root = tempfile::tempdir().unwrap();
+    let cache =
+        kirin_search::PreparedSearchCache::try_new(cache_root.path().join("index.sqlite")).unwrap();
+    let plain = FileStoreReader::try_new(root.path()).unwrap();
+    for reader in [
+        plain.clone(),
+        plain.try_with_prepared_search(cache).unwrap(),
+    ] {
+        for case in fixtures["cases"].as_array().unwrap() {
+            let mut data = query(case["text"].as_str().unwrap(), 100).into_data();
+            data.snippet_chars = case["snippet_chars"].as_u64().unwrap() as usize;
+            let page = reader
+                .search(&SessionSearchQuery::try_new(data).unwrap())
+                .await
+                .unwrap();
+            let actual: Vec<_> = page
             .hits
             .iter()
             .map(|h| {
@@ -187,13 +194,14 @@ async fn shared_pinned_fts5_sql_and_excerpt_fixtures() {
                 })
             })
             .collect();
-        assert_eq!(
-            serde_json::json!(actual),
-            case["expected"],
-            "{} / {}",
-            case["text"],
-            case["snippet_chars"]
-        );
+            assert_eq!(
+                serde_json::json!(actual),
+                case["expected"],
+                "{} / {}",
+                case["text"],
+                case["snippet_chars"]
+            );
+        }
     }
 }
 
@@ -577,4 +585,70 @@ fn query_construction_rejects_a_cursor_for_different_conditions() {
     assert!(
         serde_json::from_value::<SessionSearchQuery>(serde_json::to_value(raw).unwrap()).is_err()
     );
+}
+
+#[tokio::test]
+async fn prepared_search_preserves_results_cursors_and_authoritative_source_checks() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    let store = FileStore::try_new(&state).unwrap();
+    save(&store, "a", &["red"]).await;
+    save(&store, "b", &["red red"]).await;
+    let cache =
+        kirin_search::PreparedSearchCache::try_new(root.path().join("search.sqlite")).unwrap();
+    assert!(
+        FileStoreReader::try_new(&state)
+            .unwrap()
+            .try_with_prepared_search(
+                kirin_search::PreparedSearchCache::try_new(state.join("index.sqlite")).unwrap()
+            )
+            .is_err()
+    );
+    let plain = FileStoreReader::try_new(&state).unwrap();
+    let cached = plain
+        .clone()
+        .try_with_prepared_search(cache.clone())
+        .unwrap();
+    assert!(!cache.path().exists());
+    let expected = plain.search(&query("red", 1)).await.unwrap();
+    assert_eq!(cached.search(&query("red", 1)).await.unwrap(), expected);
+    assert!(cache.path().is_file());
+    let mut next = query("red", 1).into_data();
+    next.cursor = expected.next_cursor.clone();
+    let next = SessionSearchQuery::try_new(next).unwrap();
+    let reopened = FileStoreReader::try_new(&state)
+        .unwrap()
+        .try_with_prepared_search(cache)
+        .unwrap();
+    assert_eq!(
+        reopened.search(&next).await.unwrap(),
+        plain.search(&next).await.unwrap()
+    );
+    save(&store, "a", &["blue"]).await;
+    assert!(matches!(reopened.search(&next).await, Err(Error::Conflict)));
+    assert_eq!(
+        reopened.search(&query("blue", 10)).await.unwrap(),
+        plain.search(&query("blue", 10)).await.unwrap()
+    );
+    let exact: SessionMessageSearchQuery = serde_json::from_value(serde_json::json!({
+        "scope":{"principal":"p","tenant":"t","session":"b"},"text":"red","limit":10,"snippet_chars":240
+    }))
+    .unwrap();
+    assert_eq!(
+        reopened.search_messages(&exact).await.unwrap(),
+        plain.search_messages(&exact).await.unwrap()
+    );
+    let red_query = query("red", 10);
+    let blue_query = query("blue", 10);
+    let (red, blue) = tokio::join!(reopened.search(&red_query), reopened.search(&blue_query));
+    assert_eq!(red.unwrap().hits.len(), 1);
+    assert_eq!(blue.unwrap().hits.len(), 1);
+    // A warm derived index cannot hide source corruption.
+    let scope: Scope =
+        serde_json::from_value(serde_json::json!({"principal":"p","tenant":"t","session":"a"}))
+            .unwrap();
+    let head = state.join(digest(scope.key().unwrap())).join("head.json");
+    assert!(head.is_file());
+    std::fs::write(head, b"corrupt").unwrap();
+    assert!(reopened.search(&query("blue", 10)).await.is_err());
 }

@@ -473,3 +473,38 @@ async fn configured_mcp_catalog_and_search_continue_with_host_filters() {
     assert_eq!(tree(&state), before);
     wire.close().await;
 }
+
+#[tokio::test]
+async fn configured_mcp_search_uses_an_explicit_external_prepared_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    let store = FileStore::try_new(&state).unwrap();
+    save(&store, &scope("alice", "team", "saved"), 0, "red red").await;
+    let path = config(root.path(), &state);
+    let cache = root.path().join("search.sqlite");
+    let mut body: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    body["session_search_cache"] = json!(cache);
+    std::fs::write(&path, serde_json::to_vec(&body).unwrap()).unwrap();
+    let before = tree(&state);
+    let mut wire = Wire::try_new(&path).await;
+    assert!(!cache.exists());
+    for name in ["kirin_session_search", "kirin_session_search_live"] {
+        let response = wire.call(name, json!({"text":"red","limit":10})).await;
+        assert_eq!(
+            content(&response)["hits"][0]["session"]["scope"]["session"],
+            "saved"
+        );
+    }
+    wire.close().await;
+    assert!(cache.is_file());
+    assert_eq!(tree(&state), before);
+    let mut reopened = Wire::try_new(&path).await;
+    let response = reopened
+        .call(
+            "kirin_session_search_messages",
+            json!({"session":"saved","text":"red"}),
+        )
+        .await;
+    assert_eq!(content(&response)["hits"].as_array().unwrap().len(), 1);
+    reopened.close().await;
+}

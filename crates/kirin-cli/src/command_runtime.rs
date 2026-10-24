@@ -40,6 +40,17 @@ impl CommandRuntime {
     ) -> Result<Self> {
         let source = ConfigFile::try_new(path)?;
         let loaded = source.load().await?;
+        let cache = loaded
+            .config
+            .session_search_cache
+            .as_ref()
+            .map(kirin_search::PreparedSearchCache::try_new)
+            .transpose()?;
+        let store = Arc::new(FileStore::try_new(&loaded.config.state_dir)?);
+        let mut reader = FileStoreReader::try_new(&loaded.config.state_dir)?;
+        if let Some(cache) = &cache {
+            reader = reader.try_with_prepared_search(cache.clone())?;
+        }
         let skills = SkillHost::try_from_config(&loaded.config, watch_skills)?;
         let tools = Arc::new(
             ReloadableMcpTools::connect(loaded.mcp.clone(), CancellationToken::new()).await?,
@@ -48,15 +59,16 @@ impl CommandRuntime {
         let watcher = watch_mcp
             .then(|| McpWatcher::try_start(source, tools.clone(), &loaded))
             .transpose()?;
-        let store = Arc::new(FileStore::try_new(&loaded.config.state_dir)?);
-        let reader = FileStoreReader::try_new(&loaded.config.state_dir)?;
-        let runtime = Runtime::try_new(
+        let mut runtime = Runtime::try_new(
             loaded.config.host,
             Arc::new(loaded.model),
             tools.clone(),
             store,
             Some(skills.source()),
         )?;
+        if let Some(cache) = cache {
+            runtime = runtime.try_with_prepared_search(cache)?;
+        }
         let mut host = Self::try_own(runtime, tools, skills, watcher).await?;
         host.sessions = Some(reader);
         Ok(host)

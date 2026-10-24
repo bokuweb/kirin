@@ -50,6 +50,7 @@ pub struct FileStoreReader {
     pub(super) limit: u64,
     workers: Arc<tokio::sync::Semaphore>,
     pub(super) control: Option<ReadControl>,
+    pub(super) prepared_search: Option<kirin_search::PreparedSearchCache>,
 }
 impl FileStoreReader {
     pub fn try_new(root: impl AsRef<Path>) -> Result<Self> {
@@ -70,7 +71,28 @@ impl FileStoreReader {
             limit,
             workers: Arc::new(tokio::sync::Semaphore::new(QUERY_WORKERS)),
             control: None,
+            prepared_search: None,
         })
+    }
+    /// Opt into a derived search cache outside the checkpoint directory. The
+    /// default reader remains entirely read-only; this only affects searches.
+    pub fn try_with_prepared_search(
+        mut self,
+        cache: kirin_search::PreparedSearchCache,
+    ) -> Result<Self> {
+        if cache.path().starts_with(&self.root) {
+            return Err(Error::Invalid(
+                "search cache must be outside the checkpoint directory".into(),
+            ));
+        }
+        self.prepared_search = Some(cache);
+        Ok(self)
+    }
+    pub(super) async fn search_permit(&self) -> Result<Option<tokio::sync::OwnedSemaphorePermit>> {
+        match &self.prepared_search {
+            Some(cache) => cache.acquire().await.map(Some),
+            None => Ok(None),
+        }
     }
     /// All clones share a bounded worker pool. A cancelled waiter cannot
     /// release a running worker's permit before that worker actually exits.

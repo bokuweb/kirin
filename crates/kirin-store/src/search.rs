@@ -1,5 +1,5 @@
-//! Ephemeral FTS5 index over checked durable heads. No files or writer leases
-//! are created. Ranking counts highlighted literal phrases, not BM25 scores.
+//! FTS5 over checked durable heads, with an explicit optional derived cache.
+//! No checkpoint writer lease is acquired. Ranking counts highlighted literal phrases, not BM25 scores.
 use super::FileStoreReader;
 use async_trait::async_trait;
 use kirin_core::*;
@@ -11,7 +11,12 @@ use std::sync::Arc;
 impl SessionSearch for FileStoreReader {
     async fn search(&self, query: &SessionSearchQuery) -> Result<SessionSearchPage> {
         let query = query.clone();
-        self.run(move |reader| reader.search_checked(&query)).await
+        let permit = self.search_permit().await?;
+        self.run(move |reader| {
+            let _permit = permit;
+            reader.search_checked(&query)
+        })
+        .await
     }
 }
 #[async_trait]
@@ -21,14 +26,22 @@ impl SessionMessageSearch for FileStoreReader {
         query: &SessionMessageSearchQuery,
     ) -> Result<Option<SessionMessageSearchPage>> {
         let query = query.clone();
-        self.run(move |reader| reader.search_messages_checked(&query))
-            .await
+        let permit = self.search_permit().await?;
+        self.run(move |reader| {
+            let _permit = permit;
+            reader.search_messages_checked(&query)
+        })
+        .await
     }
 }
 impl FileStoreReader {
     fn search_index(&self) -> Result<SearchIndex> {
         let control = self.control.clone().ok_or(Error::Integrity)?;
-        SearchIndex::try_new(Arc::new(move || control.check()))
+        let control: Arc<dyn Fn() -> Result<()> + Send + Sync> = Arc::new(move || control.check());
+        match &self.prepared_search {
+            Some(cache) => SearchIndex::try_prepared(cache, control),
+            None => SearchIndex::try_new(control),
+        }
     }
     fn search_checked(&self, query: &SessionSearchQuery) -> Result<SessionSearchPage> {
         let mut index = self.search_index()?;

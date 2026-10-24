@@ -1297,7 +1297,11 @@ name = "kirin-search"
 version = "0.1.0"
 dependencies = [
  "kirin-core",
+ "proptest",
  "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -1,5 +1,7 @@
-//! Shared bounded, ephemeral FTS5 search over validated checkpoint cuts.
+//! Shared bounded FTS5 search over validated checkpoint cuts.
+mod prepared;
 use kirin_core::*;
+pub use prepared::{PreparedIndexStats, PreparedSearchCache};
 use rusqlite::{Connection, params};
 use std::{collections::BTreeMap, sync::Arc};
 const MAX_DOCUMENTS: usize = 250_000;
@@ -17,6 +19,7 @@ pub struct SearchIndex {
     kinds: BTreeMap<(String, usize), SessionSearchKind>,
     documents: usize,
     bytes: usize,
+    prepared: Option<prepared::PreparedState>,
 }
 impl SearchIndex {
     pub fn try_new(control: Arc<dyn Fn() -> Result<()> + Send + Sync>) -> Result<Self> {
@@ -33,7 +36,37 @@ impl SearchIndex {
             kinds: BTreeMap::new(),
             documents: 0,
             bytes: 0,
+            prepared: None,
         })
+    }
+    /// Reconcile one checked corpus atomically. A prepared index accepts exactly
+    /// one successful visit; dropping it beforehand rolls back all changes.
+    pub fn try_prepared(
+        cache: &PreparedSearchCache,
+        control: Arc<dyn Fn() -> Result<()> + Send + Sync>,
+    ) -> Result<Self> {
+        let (db, prepared) = cache.open(&control)?;
+        Ok(Self {
+            control,
+            db,
+            summaries: BTreeMap::new(),
+            kinds: BTreeMap::new(),
+            documents: 0,
+            bytes: 0,
+            prepared: Some(prepared),
+        })
+    }
+    pub fn prepared_stats(&self) -> Option<PreparedIndexStats> {
+        self.prepared.as_ref().map(|p| p.stats.get())
+    }
+    fn check_open(&self) -> Result<()> {
+        if self.prepared.as_ref().is_some_and(|p| p.finished.get()) {
+            return Err(Error::Invalid("prepared search already consumed".into()));
+        }
+        if self.prepared.is_some() && self.db.is_autocommit() {
+            return Err(Error::Integrity);
+        }
+        Ok(())
     }
     pub fn insert(
         &mut self,
@@ -42,7 +75,11 @@ impl SearchIndex {
         kinds: Option<&[SessionSearchKind]>,
     ) -> Result<()> {
         (self.control)()?;
+        self.check_open()?;
         cp.validate()?;
+        if self.summaries.len() >= 10_000 {
+            return Err(Error::Invalid("search session limit".into()));
+        }
         if kinds.is_some_and(|k| k.len() > 5)
             || self.summaries.values().next().is_some_and(|s| {
                 s.scope.principal != summary.scope.principal
@@ -78,30 +115,103 @@ impl SearchIndex {
         let mut documents = self.documents;
         let mut bytes = self.bytes;
         let mut kinds_added = Vec::new();
-        let tx = self.db.transaction().map_err(sqlite)?;
-        {
-            let mut insert = tx
-                .prepare("INSERT INTO documents(text, session_id, message_index) VALUES (?,?,?)")
-                .map_err(sqlite)?;
-            for (index, message) in cp.messages.iter().enumerate() {
+        let mut projected = Vec::new();
+        for (index, message) in cp.messages.iter().enumerate() {
+            (self.control)()?;
+            let (kind, text) = document(message);
+            if kinds.is_some_and(|k| !k.contains(&kind)) || text.is_empty() {
+                continue;
+            }
+            let text = text.replace(['\0', START, END], "\u{fffd}");
+            documents += 1;
+            bytes = bytes.saturating_add(text.len());
+            if documents > MAX_DOCUMENTS || bytes > MAX_TEXT_BYTES {
+                return Err(Error::Invalid("session search exceeds index limit".into()));
+            }
+            projected.push((index as i64, text));
+            kinds_added.push(((summary.scope.session.clone(), index), kind));
+        }
+        let persistent = self.prepared.is_some() && !summary.live;
+        let fingerprint = if persistent {
+            Some(digest(serde_json::to_vec(&(cp, &summary, kinds))?))
+        } else {
+            None
+        };
+        let previous = self
+            .prepared
+            .as_ref()
+            .and_then(|p| p.remaining.get(&summary.scope.session));
+        let reuse = persistent && previous == fingerprint.as_ref();
+        let replaced = previous.is_some();
+        // Savepoints preserve per-insert atomicity inside the prepared corpus
+        // transaction, and also protect the disposable index on cancellation.
+        let tx = self.db.savepoint().map_err(sqlite)?;
+        if reuse {
+            let mut statement = tx.prepare("SELECT m.message_index,d.text FROM prepared_documents m JOIN documents d ON d.rowid=m.document_rowid WHERE m.session_id=? ORDER BY m.message_index").map_err(sqlite)?;
+            let mut rows = statement.query([&summary.scope.session]).map_err(sqlite)?;
+            for (expected_index, expected_text) in &projected {
                 (self.control)()?;
-                let (kind, text) = document(message);
-                if kinds.is_some_and(|k| !k.contains(&kind)) || text.is_empty() {
-                    continue;
+                let row = rows.next().map_err(sqlite)?.ok_or(Error::Integrity)?;
+                if row.get::<_, i64>(0).map_err(|_| Error::Integrity)? != *expected_index
+                    || row.get::<_, String>(1).map_err(|_| Error::Integrity)? != *expected_text
+                {
+                    return Err(Error::Integrity);
                 }
-                let text = text.replace(['\0', START, END], "\u{fffd}");
-                documents += 1;
-                bytes = bytes.saturating_add(text.len());
-                if documents > MAX_DOCUMENTS || bytes > MAX_TEXT_BYTES {
-                    return Err(Error::Invalid("session search exceeds index limit".into()));
-                }
+            }
+            if rows.next().map_err(sqlite)?.is_some() {
+                return Err(Error::Integrity);
+            }
+        } else {
+            let live = self.prepared.is_some() && summary.live;
+            if persistent {
+                tx.execute(
+                    "DELETE FROM documents WHERE rowid IN (SELECT document_rowid FROM prepared_documents WHERE session_id=?)",
+                    [&summary.scope.session],
+                )
+                .map_err(sqlite)?;
+                tx.execute(
+                    "DELETE FROM prepared_documents WHERE session_id=?",
+                    [&summary.scope.session],
+                )
+                .map_err(sqlite)?;
+            }
+            let sql = if live {
+                "INSERT INTO temp.live_documents(text, session_id, message_index) VALUES (?,?,?)"
+            } else {
+                "INSERT INTO documents(text, session_id, message_index) VALUES (?,?,?)"
+            };
+            let mut insert = tx.prepare(sql).map_err(sqlite)?;
+            for (index, text) in &projected {
+                (self.control)()?;
                 insert
-                    .execute(params![text, summary.scope.session, index as i64])
+                    .execute(params![text, summary.scope.session, index])
                     .map_err(sqlite)?;
-                kinds_added.push(((summary.scope.session.clone(), index), kind));
+                if persistent {
+                    tx.execute(
+                        "INSERT INTO prepared_documents VALUES(?,?,?)",
+                        params![summary.scope.session, index, tx.last_insert_rowid()],
+                    )
+                    .map_err(sqlite)?;
+                }
+            }
+            if let Some(fingerprint) = &fingerprint {
+                tx.execute("INSERT INTO prepared_sessions VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET fingerprint=excluded.fingerprint", params![summary.scope.session,fingerprint]).map_err(sqlite)?;
             }
         }
+        (self.control)()?;
         tx.commit().map_err(sqlite)?;
+        if persistent {
+            let p = self.prepared.as_mut().ok_or(Error::Integrity)?;
+            p.remaining.remove(&summary.scope.session);
+            let stats = p.stats.get_mut();
+            if reuse {
+                stats.reused += 1;
+            } else if replaced {
+                stats.replaced += 1;
+            } else {
+                stats.inserted += 1;
+            }
+        }
         self.documents = documents;
         self.bytes = bytes;
         self.kinds.extend(kinds_added);
@@ -123,8 +233,28 @@ impl SearchIndex {
         {
             return Err(Error::Invalid("search index query".into()));
         }
+        self.check_open()?;
+        if let Some(p) = &self.prepared {
+            for id in p.remaining.keys() {
+                (self.control)()?;
+                self.db
+                    .execute("DELETE FROM documents WHERE rowid IN (SELECT document_rowid FROM prepared_documents WHERE session_id=?)", [id])
+                    .map_err(sqlite)?;
+                self.db
+                    .execute("DELETE FROM prepared_documents WHERE session_id=?", [id])
+                    .map_err(sqlite)?;
+                self.db
+                    .execute("DELETE FROM prepared_sessions WHERE session_id=?", [id])
+                    .map_err(sqlite)?;
+            }
+        }
         let phrase = format!("\"{}\"", text.replace('"', "\"\""));
-        let mut statement = self.db.prepare("SELECT session_id, message_index, highlight(documents,0,?,?), text FROM documents WHERE documents MATCH ?").map_err(sqlite)?;
+        let sql = if self.prepared.is_some() {
+            "SELECT session_id,message_index,highlight(documents,0,?1,?2),text FROM documents WHERE documents MATCH ?3 UNION ALL SELECT session_id,message_index,highlight(live_documents,0,?1,?2),text FROM temp.live_documents WHERE live_documents MATCH ?3"
+        } else {
+            "SELECT session_id,message_index,highlight(documents,0,?1,?2),text FROM documents WHERE documents MATCH ?3"
+        };
+        let mut statement = self.db.prepare(sql).map_err(sqlite)?;
         let mut rows = statement
             .query(params![START.to_string(), END.to_string(), phrase])
             .map_err(sqlite)?;
@@ -145,6 +275,16 @@ impl SearchIndex {
                     snippet: snippet(&marked, snippet_chars),
                 },
             )?);
+        }
+        drop(rows);
+        drop(statement);
+        (self.control)()?;
+        if let Some(p) = &self.prepared {
+            self.db.execute_batch("COMMIT").map_err(sqlite)?;
+            let mut stats = p.stats.get();
+            stats.removed = p.remaining.len();
+            p.stats.set(stats);
+            p.finished.set(true);
         }
         Ok(())
     }

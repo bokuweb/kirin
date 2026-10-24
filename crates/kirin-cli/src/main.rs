@@ -135,6 +135,8 @@ struct ConfigData {
     #[serde(default)]
     skill_inline_shell: Option<kirin_skill_shell::InlineShellOptions>,
     state_dir: PathBuf,
+    #[serde(default)]
+    session_search_cache: Option<PathBuf>,
 }
 fn default_skill_roots() -> bool {
     true

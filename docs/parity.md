@@ -416,9 +416,10 @@ limit to a content digest of checked heads in the principal/tenant. It works acr
 reader/process reopening; query mismatch is invalid input and changed heads are a
 conflict. Per-session observations are not a global transaction. Searches share the
 catalog's checked head traversal and physical file bounds, stop at 250,000 indexed
-documents or 64,000,000 text bytes, and never publish partial results or write files.
-Each query builds a fresh disposable index, trading repeated scan work for no
-persistent derived-index state or repair requirement.
+documents or 64,000,000 text bytes, and never publish partial results. By default,
+each query builds a fresh disposable in-memory index without writing files. The
+optional prepared-cache adapter described below reuses committed FTS documents;
+authoritative checkpoint reads and cursor validation remain mandatory.
 
 The shared `session_search.json` corpus exercises 14 cross-session and 17 within-session
 phrase/operator/quote,
@@ -478,7 +479,7 @@ fixture now admits the writer before checking that rejection preserves the tree.
 
 Remaining gaps include live-preferred source selection, the complete event log,
 true event timestamps and separate tool-call events,
-parent/availability filters, tracing, persistent derived-index lifecycle, upstream
+parent/availability filters, tracing, broader derived-index lifecycle conformance, upstream
 query-service cancellation conformance and attachment/archive surfaces. Current-message search does not recover compacted
 or historical revision content; callers can now retrieve saved revisions separately
 through history paging. The reference is
@@ -766,11 +767,47 @@ The shared index limits extracted text to 64,000,000 bytes and 250,000 messages.
 Live indexing runs on a separate four-permit blocking pool; cancellation signals
 SQLite progress handling and retains each running job's permit until it exits.
 The query observes detached cuts, not an atomic transaction across all sources.
-Unlike DeepSeek's serialized incremental SQLite cache and generation counters,
-Kirin reconstructs an ephemeral index and uses content/source digests. It searches
-checkpoint messages rather than the full semantic event log. Persistent prepared
-indexes, parent/seeded/delegation headers and shared execution of
-the entire upstream query service remain open.
+Kirin retains content/source digests for continuation rather than DeepSeek's
+generation counters. It searches checkpoint messages rather than the full semantic
+event log. Parent/seeded/delegation headers, the full prepared-session lifecycle and
+shared execution of the entire upstream query service remain open.
+
+The optional `PreparedSearchCache` now follows the pinned
+[SQLite adapter's](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query-sqlite/src/index.ts)
+serialized incremental update boundary: unchanged committed fingerprints reuse FTS
+rows, changed sources replace them, and absent sources are removed in one
+`BEGIN IMMEDIATE` transaction. Live documents use temporary FTS tables with
+`temp_store=MEMORY`. Successful match traversal commits; cancellation, failed source
+validation, or dropping an unfinished index rolls back. It is a cache of the last
+selected corpus/kinds, not the upstream complete prepared-session LRU or generation
+protocol. Runtime configuration can share one checked cache handle between the
+committed reader and live MCP search. Default adapters remain disposable.
+
+The cache path is checked before construction, must be outside the checkpoint
+root, and is created privately on Unix. A format application ID/version rejects
+unrelated SQLite files before mutation. Bounded manifests, document mappings, FTS
+integrity checks and exact comparison with authoritative projections reject
+modified cached content. Independent handles fail on an active writer; clones
+queue before consuming a bounded blocking-worker slot. Connection lifetime retains
+the gate after cancellation. Limits are 10,000 sessions, 250,000 documents,
+64,000,000 text bytes and a 512,000,000-byte physical file. SQLite page limits also
+cap growth; a forced small-capacity test verifies full-disk rollback and subsequent
+authoritative reuse. Corrupt caches fail closed
+and require explicit removal while all users are closed; automatic repair and the
+broader upstream cache lifecycle remain open.
+
+Prepared-index tests cover reuse/replacement/removal statistics, reopening,
+unrelated databases, symlinks, coherent FTS tampering, mapping tampering, live text
+remaining off disk, cancellation before commit and competing handles. A 32-case
+stateful property runs up to 24 operations (put/remove/reopen/cancel/empty) against
+an independent map and checks hits plus the real SQLite manifest after every step.
+The existing 32-case live/durable property now runs each history through both
+adapters, up to 19 operations of attach/dispose/invoke/external replacement/reopen,
+checking real FileStore state, source selection, exact-message results and corpus
+pagination after every step. All 14 corpus and 17 within-session pinned SQL/excerpt
+fixtures run through both adapters. MCP coverage includes first-use cache creation,
+process reopening and unchanged checkpoint storage. These checks establish this
+adapter boundary, not full execution of the upstream query service.
 
 Borrowed bulk projections now follow the inspected pinned DeepSeek
 [`SessionCorpus.projectMany`](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/session-query/session-query/src/corpus.ts)

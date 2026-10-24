@@ -167,38 +167,46 @@ async fn shared_pinned_within_session_sql_and_excerpt_fixtures() {
         )
         .await;
     }
-    let reader = FileStoreReader::try_new(root.path()).unwrap();
-    for case in fixtures["message_cases"].as_array().unwrap() {
-        let mut raw = query(
-            case["id"].as_str().unwrap(),
-            case["text"].as_str().unwrap(),
-            case["limit"].as_u64().unwrap() as usize,
-        )
-        .into_data();
-        raw.snippet_chars = case["snippet_chars"].as_u64().unwrap() as usize;
-        let offset = case["offset"].as_u64().unwrap() as usize;
-        if offset > 0 {
-            let first = reader
-                .search_messages(&SessionMessageSearchQuery::try_new(raw.clone()).unwrap())
+    let cache_root = tempfile::tempdir().unwrap();
+    let cache =
+        kirin_search::PreparedSearchCache::try_new(cache_root.path().join("index.sqlite")).unwrap();
+    let plain = FileStoreReader::try_new(root.path()).unwrap();
+    for reader in [
+        plain.clone(),
+        plain.try_with_prepared_search(cache).unwrap(),
+    ] {
+        for case in fixtures["message_cases"].as_array().unwrap() {
+            let mut raw = query(
+                case["id"].as_str().unwrap(),
+                case["text"].as_str().unwrap(),
+                case["limit"].as_u64().unwrap() as usize,
+            )
+            .into_data();
+            raw.snippet_chars = case["snippet_chars"].as_u64().unwrap() as usize;
+            let offset = case["offset"].as_u64().unwrap() as usize;
+            if offset > 0 {
+                let first = reader
+                    .search_messages(&SessionMessageSearchQuery::try_new(raw.clone()).unwrap())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(first.next_cursor.as_ref().unwrap().offset, offset);
+                raw.cursor = first.next_cursor.clone();
+            }
+            let page = reader
+                .search_messages(&SessionMessageSearchQuery::try_new(raw).unwrap())
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(first.next_cursor.as_ref().unwrap().offset, offset);
-            raw.cursor = first.next_cursor.clone();
-        }
-        let page = reader
-            .search_messages(&SessionMessageSearchQuery::try_new(raw).unwrap())
-            .await
-            .unwrap()
-            .unwrap();
-        let actual:Vec<_>=page.hits.iter().map(|h| serde_json::json!({"id":h.session.scope.session,
+            let actual:Vec<_>=page.hits.iter().map(|h| serde_json::json!({"id":h.session.scope.session,
             "index":h.message_index,"matches":h.match_count,"chars":h.document_chars,"snippet":h.snippet})).collect();
-        assert_eq!(serde_json::json!(actual), case["expected"], "{case}");
-        assert_eq!(
-            page.next_cursor.is_some(),
-            case["more"].as_bool().unwrap(),
-            "{case}"
-        );
+            assert_eq!(serde_json::json!(actual), case["expected"], "{case}");
+            assert_eq!(
+                page.next_cursor.is_some(),
+                case["more"].as_bool().unwrap(),
+                "{case}"
+            );
+        }
     }
 }
 

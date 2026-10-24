@@ -2,7 +2,7 @@
 use crate::Runtime;
 use async_trait::async_trait;
 use kirin_core::*;
-use kirin_search::{SearchIndex, check_corpus, page};
+use kirin_search::{PreparedSearchCache, SearchIndex, check_corpus, page};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -14,10 +14,14 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 // Every query holds a permit while loading and indexing cuts. Blocking jobs keep
 // their own permit until they actually exit, including after caller cancellation.
+struct IndexCapacity {
+    _worker: OwnedSemaphorePermit,
+    _cache: Option<OwnedSemaphorePermit>,
+}
 struct IndexWorker {
     index: Option<SearchIndex>,
     handle: tokio::runtime::Handle,
-    permit: Arc<OwnedSemaphorePermit>,
+    permit: Arc<IndexCapacity>,
     cancelled: Arc<AtomicBool>,
 }
 impl Drop for IndexWorker {
@@ -26,13 +30,29 @@ impl Drop for IndexWorker {
     }
 }
 impl IndexWorker {
-    async fn try_new() -> Result<Self> {
+    async fn try_new(cache: Option<PreparedSearchCache>) -> Result<Self> {
         static WORKERS: OnceLock<Arc<Semaphore>> = OnceLock::new();
-        Self::try_with_workers(WORKERS.get_or_init(|| Arc::new(Semaphore::new(4))).clone()).await
+        Self::try_with_cache_workers(
+            WORKERS.get_or_init(|| Arc::new(Semaphore::new(4))).clone(),
+            cache,
+        )
+        .await
     }
+    #[cfg(test)]
     async fn try_with_workers(workers: Arc<Semaphore>) -> Result<Self> {
+        Self::try_with_cache_workers(workers, None).await
+    }
+    async fn try_with_cache_workers(
+        workers: Arc<Semaphore>,
+        cache: Option<PreparedSearchCache>,
+    ) -> Result<Self> {
         let handle = tokio::runtime::Handle::try_current()
             .map_err(|_| Error::Invalid("session search requires a Tokio runtime".into()))?;
+        // Queue for this cache before consuming the global worker capacity.
+        let cache_permit = match &cache {
+            Some(cache) => Some(cache.acquire().await?),
+            None => None,
+        };
         let permit = workers
             .acquire_owned()
             .await
@@ -40,27 +60,35 @@ impl IndexWorker {
         let mut worker = Self {
             index: None,
             handle,
-            permit: Arc::new(permit),
+            permit: Arc::new(IndexCapacity {
+                _worker: permit,
+                _cache: cache_permit,
+            }),
             cancelled: Arc::new(AtomicBool::new(false)),
         };
         let cancelled = worker.cancelled.clone();
         let permit = worker.permit.clone();
-        worker.index = Some(
-            worker
-                .handle
-                .spawn_blocking(move || {
-                    let _permit = permit;
-                    SearchIndex::try_new(Arc::new(move || {
-                        if cancelled.load(Ordering::Acquire) {
-                            Err(Error::Cancelled)
-                        } else {
-                            Ok(())
-                        }
-                    }))
-                })
-                .await
-                .map_err(|_| Error::Adapter("session search worker".into()))??,
-        );
+        let (index, _permit) = worker
+            .handle
+            .spawn_blocking(move || {
+                let control: Arc<dyn Fn() -> Result<()> + Send + Sync> = Arc::new(move || {
+                    if cancelled.load(Ordering::Acquire) {
+                        Err(Error::Cancelled)
+                    } else {
+                        Ok(())
+                    }
+                });
+                let index = match &cache {
+                    Some(cache) => SearchIndex::try_prepared(cache, control),
+                    None => SearchIndex::try_new(control),
+                };
+                // Keep capacity in the output too: cancellation may detach this
+                // result, and the connection must close before its gate reopens.
+                (index, permit)
+            })
+            .await
+            .map_err(|_| Error::Adapter("session search worker".into()))?;
+        worker.index = Some(index?);
         Ok(worker)
     }
     async fn step<T: Send + 'static>(
@@ -69,12 +97,11 @@ impl IndexWorker {
     ) -> Result<T> {
         let mut index = self.index.take().ok_or(Error::Integrity)?;
         let permit = self.permit.clone();
-        let (index, result) = self
+        let (index, result, _permit) = self
             .handle
             .spawn_blocking(move || {
-                let _permit = permit;
                 let result = job(&mut index);
-                (index, result)
+                (index, result, permit)
             })
             .await
             .map_err(|_| Error::Adapter("session search worker".into()))?;
@@ -106,7 +133,7 @@ impl Runtime {
             )
             .await?;
         let filter = query.corpus_query()?;
-        let mut worker = IndexWorker::try_new().await?;
+        let mut worker = IndexWorker::try_new(self.inner.prepared_search.clone()).await?;
         let mut corpus = BTreeMap::new();
         for (id, (mut record, cut)) in cuts {
             let checkpoint = if let Some(cut) = cut {
@@ -216,7 +243,7 @@ impl Runtime {
             }
         };
         let query = query.clone();
-        let mut worker = IndexWorker::try_new().await?;
+        let mut worker = IndexWorker::try_new(self.inner.prepared_search.clone()).await?;
         worker
             .step(move |index| {
                 let corpus_digest =
@@ -280,6 +307,53 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn cancellation_retains_cache_gate_until_the_connection_is_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = PreparedSearchCache::try_new(root.path().join("index.sqlite")).unwrap();
+        let pool = Arc::new(Semaphore::new(2));
+        let mut worker = IndexWorker::try_with_cache_workers(pool.clone(), Some(cache.clone()))
+            .await
+            .unwrap();
+        {
+            let queued = IndexWorker::try_with_cache_workers(pool.clone(), Some(cache.clone()));
+            tokio::pin!(queued);
+            assert!(futures::poll!(&mut queued).is_pending());
+            assert_eq!(pool.available_permits(), 1);
+        }
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let running = tokio::spawn(async move {
+            worker
+                .step(move |_| {
+                    entered_tx.send(()).unwrap();
+                    release_rx
+                        .recv_timeout(std::time::Duration::from_secs(10))
+                        .unwrap();
+                    Ok(())
+                })
+                .await
+        });
+        entered_rx.await.unwrap();
+        running.abort();
+        assert!(running.await.unwrap_err().is_cancelled());
+        let queued = cache.acquire();
+        tokio::pin!(queued);
+        assert!(futures::poll!(&mut queued).is_pending());
+        assert_eq!(pool.available_permits(), 1);
+        release_tx.send(()).unwrap();
+        let _gate = tokio::time::timeout(std::time::Duration::from_secs(10), queued)
+            .await
+            .unwrap()
+            .unwrap();
+        // The transaction was rolled back and the connection has closed before
+        // publishing capacity, even when the job's returned result was detached.
+        let index = SearchIndex::try_prepared(&cache, Arc::new(|| Ok(()))).unwrap();
+        index
+            .visit_matches("red", 80, |_| panic!("cancelled query published rows"))
+            .unwrap();
+        assert_eq!(pool.available_permits(), 2);
+    }
     #[tokio::test]
     async fn abort_keeps_worker_capacity_until_blocking_job_really_exits() {
         let pool = Arc::new(Semaphore::new(1));

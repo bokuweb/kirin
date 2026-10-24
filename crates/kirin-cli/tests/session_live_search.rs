@@ -386,8 +386,13 @@ proptest::proptest! {
     #[test]
     fn live_search_tracks_mixed_attachment_invocation_and_persistence_histories(ops in proptest::collection::vec(op(),1..20)) {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
+            for prepared in [false,true] {
             let root=tempfile::tempdir().unwrap();let store=Arc::new(FileStore::try_new(root.path()).unwrap());
-            let mut reader=FileStoreReader::try_new(root.path()).unwrap();let runtime=runtime(store.clone());
+            let cache_root=tempfile::tempdir().unwrap();
+            let cache=prepared.then(||kirin_search::PreparedSearchCache::try_new(cache_root.path().join("search.sqlite")).unwrap());
+            let make_reader=||{let reader=FileStoreReader::try_new(root.path()).unwrap();match &cache{Some(cache)=>reader.try_with_prepared_search(cache.clone()).unwrap(),None=>reader}};
+            let mut reader=make_reader();let runtime=runtime(store.clone());
+            let runtime=match &cache{Some(cache)=>runtime.try_with_prepared_search(cache.clone()).unwrap(),None=>runtime};
             let mut handles=std::collections::BTreeMap::new();let mut model=std::collections::BTreeMap::<String,ModelState>::new();
             for (step,op) in ops.iter().enumerate() {
                 match op {
@@ -409,7 +414,7 @@ proptest::proptest! {
                         let mut data=old.map_or_else(CheckpointData::default,|c|c.into_data());data.session_scope=Some(scope(&id));if data.created_at_ms.is_none(){data.created_at_ms=Some(123);}data.run_journal=None;data.messages=vec![Message::User{text:text.clone()}];
                         store.save(&key,rev,&Checkpoint::try_new(data).unwrap()).await.unwrap();state.saved=Some(vec![(true,text)]);
                     }
-                    Op::Reopen=>{reader=FileStoreReader::try_new(root.path()).unwrap();}
+                    Op::Reopen=>{reader=make_reader();}
                 }
                 let mut expected=Vec::new();
                 for (id,state) in &model {
@@ -442,6 +447,7 @@ proptest::proptest! {
                 }
             }
             drop(handles);runtime.shutdown().await.unwrap();
+            }
         });
     }
 }
@@ -487,4 +493,61 @@ fn corpus_search_outside_tokio_returns_a_checked_error() {
     let result =
         futures::executor::block_on(runtime.search_session_corpus(&query("red", 20), None));
     assert!(matches!(result, Err(Error::Invalid(_))));
+}
+
+#[tokio::test]
+async fn configured_prepared_search_handles_live_cold_and_detached_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    let store = Arc::new(FileStore::try_new(&state).unwrap());
+    let cache =
+        kirin_search::PreparedSearchCache::try_new(root.path().join("search.sqlite")).unwrap();
+    let reader = FileStoreReader::try_new(&state)
+        .unwrap()
+        .try_with_prepared_search(cache.clone())
+        .unwrap();
+    let runtime = runtime(store)
+        .try_with_prepared_search(cache.clone())
+        .unwrap();
+    let copy = runtime.clone();
+    assert!(copy.try_with_prepared_search(cache.clone()).is_err());
+    let registration = runtime
+        .register_session(
+            "a".into(),
+            Arc::new(ModelStub),
+            Arc::new(McpTools::default()),
+            None,
+        )
+        .unwrap();
+    invoke(&runtime, "a", "red").await;
+    assert!(!cache.path().exists());
+    let live = runtime
+        .search_session_corpus(&query("red", 10), Some(&reader))
+        .await
+        .unwrap();
+    assert!(live.hits[0].session.live);
+    assert!(cache.path().exists());
+    let exact = runtime
+        .search_live_session_messages(&message_query("a", "red", 10), Some(&reader))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(exact.hits.len(), 1);
+    registration.dispose().unwrap();
+    let cold = runtime
+        .search_session_corpus(&query("red", 10), Some(&reader))
+        .await
+        .unwrap();
+    assert!(!cold.hits[0].session.live);
+    assert_eq!(cold.hits[0].snippet, live.hits[0].snippet);
+    assert_eq!(
+        reader
+            .search(&query("red", 10).search)
+            .await
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+    runtime.shutdown().await.unwrap();
 }
