@@ -548,18 +548,57 @@ impl Toolbox for ScopedToolbox {
         call: &ToolCall,
         cancel: CancellationToken,
     ) -> Result<ToolResult> {
-        self.execute_snapshot(Some(expected), call, cancel).await
+        self.execute_snapshot(Some(expected), call, cancel, None)
+            .await
     }
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
-        self.execute_snapshot(None, call, cancel).await
+        self.execute_snapshot(None, call, cancel, None).await
     }
 }
 impl ScopedToolbox {
+    /// Dispatch through this view's complete pipeline with the enclosing body's
+    /// cancellation, root call ID and immediate parent token. Cancelling a child
+    /// cannot cancel its parent or siblings. This view determines visibility;
+    /// parent metadata grants no authority and remains readable after settlement.
+    /// Composite bodies explicitly forward additional contexts and successful
+    /// conclusion requests from the returned result to their own live context.
+    /// This runtime API does not enqueue Engine checkpoints or verification for
+    /// children. The composite's policy and verification must cover its effects.
+    pub async fn execute_nested(
+        &self,
+        parent: &super::ToolRunContext,
+        call: &ToolCall,
+    ) -> Result<ToolResult> {
+        self.execute_snapshot(
+            None,
+            call,
+            parent.cancellation().child_token(),
+            Some(parent.execution()),
+        )
+        .await
+    }
+    /// Nested dispatch bound to a captured definition. A changed definition is
+    /// rejected before the body, as in `Toolbox::execute_checked`.
+    pub async fn execute_nested_checked(
+        &self,
+        parent: &super::ToolRunContext,
+        expected: &ToolSpec,
+        call: &ToolCall,
+    ) -> Result<ToolResult> {
+        self.execute_snapshot(
+            Some(expected),
+            call,
+            parent.cancellation().child_token(),
+            Some(parent.execution()),
+        )
+        .await
+    }
     async fn execute_snapshot(
         &self,
         expected: Option<&ToolSpec>,
         call: &ToolCall,
         cancel: CancellationToken,
+        parent: Option<&super::ToolExecution>,
     ) -> Result<ToolResult> {
         let Snapshot {
             routes,
@@ -575,10 +614,11 @@ impl ScopedToolbox {
             .into_iter()
             .find(|r| r.tool.definition.name == call.name);
         let output = route.as_ref().and_then(|r| r.tool.output.clone());
-        let execution = super::ToolExecution::try_new(
+        let execution = super::ToolExecution::try_capture(
             call,
             route.as_ref().map(|r| &r.tool.definition),
             Some(&self.path),
+            parent,
         )?;
         let result = async {
             if expected.is_some() && cancel.is_cancelled() {

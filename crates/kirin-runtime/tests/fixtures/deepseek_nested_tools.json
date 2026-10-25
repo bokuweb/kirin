@@ -1,0 +1,14 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "contexts": ["outer-before", "middle-before", "leaf", "middle-after", "outer-after"],
+  "cases": [
+    {"mode": "conclude", "error": false, "concludes": true},
+    {"mode": "leaf_error", "error": false, "concludes": false},
+    {"mode": "middle_block", "error": false, "concludes": false, "contexts": ["outer-before", "outer-after"]},
+    {"mode": "outer_error", "error": true, "concludes": false},
+    {"mode": "outer_block", "error": true, "concludes": false, "contexts": []},
+    {"mode": "no_conclusion", "error": false, "concludes": false},
+    {"mode": "child_cancel", "error": false, "concludes": false},
+    {"mode": "parent_cancel", "error": true, "concludes": false}
+  ]
+}

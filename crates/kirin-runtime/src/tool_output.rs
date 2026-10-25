@@ -27,8 +27,10 @@ pub trait ToolValueExecutor: Send + Sync {
         self.execute(call, cancel).await
     }
 }
-/// Live, registry-minted authority for one native dispatch. Clones share the same
-/// request and expire together; no public constructor can forge execution scope.
+/// Registry-minted context for one native dispatch. Clones share append and turn
+/// control requests, which expire together. Read-only identity and cancellation
+/// remain available afterward; routing authority belongs to the host's toolbox.
+/// No public constructor can forge an execution context.
 #[derive(Clone)]
 pub struct ToolRunContext {
     execution: super::ToolExecution,

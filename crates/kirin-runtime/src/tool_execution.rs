@@ -27,6 +27,8 @@ pub struct ToolExecution(Arc<Identity>);
 #[derive(Debug)]
 struct Identity {
     token: ToolExecutionToken,
+    parent: Option<ToolExecutionToken>,
+    root_call_id: String,
     call: ToolCall,
     definition: Option<ToolSpec>,
     scope: Option<ScopePath>,
@@ -36,6 +38,14 @@ impl ToolExecution {
         call: &ToolCall,
         definition: Option<&ToolSpec>,
         scope: Option<&ScopePath>,
+    ) -> Result<Self> {
+        Self::try_capture(call, definition, scope, None)
+    }
+    pub(crate) fn try_capture(
+        call: &ToolCall,
+        definition: Option<&ToolSpec>,
+        scope: Option<&ScopePath>,
+        parent: Option<&Self>,
     ) -> Result<Self> {
         call.validate()?;
         let definition = definition
@@ -47,6 +57,8 @@ impl ToolExecution {
         }
         Ok(Self(Arc::new(Identity {
             token: ToolExecutionToken(Arc::new(())),
+            parent: parent.map(|p| p.token().clone()),
+            root_call_id: parent.map_or(call.id.as_str(), Self::root_call_id).into(),
             call: call.clone(),
             definition,
             scope: scope.cloned(),
@@ -54,6 +66,15 @@ impl ToolExecution {
     }
     pub fn token(&self) -> &ToolExecutionToken {
         &self.0.token
+    }
+    /// Immediate enclosing execution, independent of reused call IDs.
+    /// This process-local correlation token grants no routing authority.
+    pub fn parent(&self) -> Option<&ToolExecutionToken> {
+        self.0.parent.as_ref()
+    }
+    /// Original call ID propagated through every level of nested execution.
+    pub fn root_call_id(&self) -> &str {
+        &self.0.root_call_id
     }
     pub fn call(&self) -> &ToolCall {
         &self.0.call

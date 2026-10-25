@@ -163,6 +163,8 @@ fn check(
     for (_, execution) in seen.iter() {
         assert_eq!(execution.token(), first);
         assert_eq!(execution.call(), call);
+        assert_eq!(execution.root_call_id(), call.id);
+        assert_eq!(execution.parent(), None);
         assert_eq!(execution.scope(), scope);
         assert_eq!(execution.definition(), Some(&spec()));
     }

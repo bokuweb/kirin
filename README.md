@@ -1717,7 +1717,8 @@ Every admitted dispatch captures a checked, immutable `ToolExecution` before
 argument-schema checks and policies. `ToolRunContext::execution()`, policy and
 middleware `next.execution()`, and the optional `ToolOutput::project_execution`
 and `finalize_execution` hooks share that snapshot. It contains the call, the
-captured visible tool definition and the caller's composition scope. Standalone
+captured visible tool definition, the caller's composition scope, the root call
+ID and the immediate parent's opaque token (absent on a root). Standalone
 native execution has no scope; a global routing view has an empty scope. The
 scope describes routing and does not grant durable session access.
 
@@ -1729,8 +1730,24 @@ append and turn-control handles expire. `ToolRunContext::cancellation()` exposes
 the actual body signal after middleware cancellation fusion. Context-aware guards
 also run on cache admission and harness controls, using a separate observation
 token. These tokens are never serialized. Existing output hooks and closure guards
-remain supported. Nested execution parents and service handles remain comparison
-work.
+remain supported.
+
+Trusted composite bodies can use `ScopedToolbox::execute_nested(context, call)`
+or `execute_nested_checked(context, definition, call)`. Both use the selected
+view's normal admission, guards, middleware, output and policy pipeline. Each
+child gets a fresh token, inherits the root ID and receives a child of the actual
+parent body cancellation signal, including middleware deadlines. Child cancellation
+does not cancel its parent or siblings; cancellation still awaits body cleanup.
+The checked variant rejects a changed definition. A parent token grants no extra
+visibility, and retained metadata does not revive expired append/turn controls.
+
+The composite explicitly forwards child `additional_contexts` with `defer_context`
+and successful `concludes_turn` with `conclude_turn`. Nested runtime calls commit
+through the outer result; they do not independently create Engine checkpoints,
+verification obligations or model-requested calls. The composite's declared
+policy and verification must cover all nested effects. This is native composition;
+PTC/run_code scheduling, SDK code execution and durable child-dispatch logs remain
+comparison work, along with service handles.
 
 Native bodies can call `ToolRunContext::defer_context(checked_context)` inside
 `ToolValueExecutor::execute_in_context`. Accepted calls form one FIFO across

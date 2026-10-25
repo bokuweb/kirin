@@ -45,7 +45,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill invocation and portability | Paths and references are scoped to the package; opt-in direct prompt gestures with seventeen actual pre-step shared cases and independent 64-history filesystem PBT; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
 | Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition and immediate-directory catalog/search, configured or bundled 24-tap discovery with additional taps, per-search immutable tree reuse and optional checked SQLite discovery caching with shared pinned TTL fixtures and independent persisted-history PBT, provider routing, identifier deduplication and pinned sidecar/bucket labels with nine shared actual Hermes search cases and independent 64-history HTTP PBT; explicit branch/tag/default resolution, blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
 | Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; twenty-five shared stream fixtures against the pinned translator/replay/assembler plus real HTTP adapter; explicit max-token partial output without tool dispatch; reasoning-only completion with empty answer text; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Broader Chat/Messages streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
-| Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation; owned scoped native tool registration, inherited restriction intersections and exact disposal, three shared actual ToolRuntime histories with 18 ordered catalogs and 54 dispatch probes, independent 64-case stateful PBT, retained in-flight routing and real Engine/FileStore integration; owned monotonic guards and scoped around-dispatch middleware, actual ToolRuntime guard/wrapper histories, generated guard/route/filter/wrapper histories and durable denial/cache/verification coverage; owned asynchronous pre-execute decisions and scoped per-call approval, five shared actual-runtime histories with 25 probes, mixed pre-policy stateful PBT and durable pre-dispatch cancellation coverage; checked native JSON value/schema/render contracts, per-dispatch canonical identity and authored-result normalization, 15 shared actual-runtime cases/16 probes, 64 registration/replay histories and durable output-failure verification; scoped checked post decisions, 14 actual-runtime cases, 64 stateful visibility histories and durable post-failure verification; producer-authored contexts, 11 actual-runtime composition cases, checked FIFO persistence and 32 on-disk histories; body-owned deferred contexts, 18 actual-runtime cases, checked bounded appends, 64 command histories and 32 settlement races; dispatch-owned turn conclusion with 14 actual-runtime cases, eight actual-scheduler batches and 32 persisted command histories; opt-in text spill SDK adapter, full-text private Unix storage, Engine/FileStore reopen, 48 storage histories and 24 actual pinned retention-helper cases; scope-bound paged retrieval, checked CLI configuration, restart/foreign-session executable coverage and 48 mixed retrieval histories; bounded authorized literal artifact search with 48 mixed search histories; owned best-effort startup age retention, independent 48-history filesystem PBT and real CLI lock/disposal coverage; opt-in fixed-density text token budgets, 32 pinned retention/estimate cases, 256 pure retention properties and native/CLI restart coverage; immutable execution identity with captured calling scope/definition, 12 actual-runtime histories across 24 executions, 64 mixed registration/admission histories, concurrent route replacement and durable cache-guard checks | Nested execution contexts/services, rich context rendering, PTC, image spill, quotas, prior-default-root discovery and rich result handling compared end to end |
+| Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation; owned scoped native tool registration, inherited restriction intersections and exact disposal, three shared actual ToolRuntime histories with 18 ordered catalogs and 54 dispatch probes, independent 64-case stateful PBT, retained in-flight routing and real Engine/FileStore integration; owned monotonic guards and scoped around-dispatch middleware, actual ToolRuntime guard/wrapper histories, generated guard/route/filter/wrapper histories and durable denial/cache/verification coverage; owned asynchronous pre-execute decisions and scoped per-call approval, five shared actual-runtime histories with 25 probes, mixed pre-policy stateful PBT and durable pre-dispatch cancellation coverage; checked native JSON value/schema/render contracts, per-dispatch canonical identity and authored-result normalization, 15 shared actual-runtime cases/16 probes, 64 registration/replay histories and durable output-failure verification; scoped checked post decisions, 14 actual-runtime cases, 64 stateful visibility histories and durable post-failure verification; producer-authored contexts, 11 actual-runtime composition cases, checked FIFO persistence and 32 on-disk histories; body-owned deferred contexts, 18 actual-runtime cases, checked bounded appends, 64 command histories and 32 settlement races; dispatch-owned turn conclusion with 14 actual-runtime cases, eight actual-scheduler batches and 32 persisted command histories; opt-in text spill SDK adapter, full-text private Unix storage, Engine/FileStore reopen, 48 storage histories and 24 actual pinned retention-helper cases; scope-bound paged retrieval, checked CLI configuration, restart/foreign-session executable coverage and 48 mixed retrieval histories; bounded authorized literal artifact search with 48 mixed search histories; owned best-effort startup age retention, independent 48-history filesystem PBT and real CLI lock/disposal coverage; opt-in fixed-density text token budgets, 32 pinned retention/estimate cases, 256 pure retention properties and native/CLI restart coverage; immutable execution identity with captured calling scope/definition, 12 actual-runtime histories across 24 executions, 64 mixed registration/admission histories, concurrent route replacement and durable cache-guard checks; native nested dispatch with root/immediate-parent identity, selected-view admission, fused cancellation, 8 shared reference histories across 16 outer executions, 96 mixed nested histories and durable composite verification | Services, rich context rendering, PTC, image spill, quotas, prior-default-root discovery and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export and paged immutable checkpoint history with a pinned upper cut; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, literal-phrase FTS5 search with ranked checkpoint-message hits and corpus-bound cursors, 14 session and 17 within-session shared actual upstream SQL/excerpt cases, independent stateful property tests and concurrent readers/writers; retained exact-generation live observations and a live-preferred metadata corpus with availability filters, immutable overlap checks, bounded scans and MCP wire/PBT coverage | Live search projections, additional immutable headers/parent filters, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
@@ -4257,8 +4257,9 @@ live in-memory routing; an Engine/FileStore reopen regression separately
 checks cached reads, harness controls and non-persistence of identity. It does not
 claim persistence coverage from the in-memory model.
 
-Nested parent/root identity, service handles, PTC/run_code and complete upstream
-execution-context semantics remain open. Unknown-route policy behavior also
+At that increment, nested parent/root identity, service handles, PTC/run_code and
+complete upstream execution-context semantics remained open; native nested dispatch
+is covered in the following increment. Unknown-route policy behavior also
 remains different: Kirin rejects an absent route before execution policies.
 
 Validation: all 486 tests across `kirin-runtime`, `kirin-cli` and `kirin-spill`
@@ -4268,3 +4269,79 @@ the exact-error oracle and separating the property interpreter from its macro,
 all six execution-identity tests passed again. Workspace all-target Clippy with
 warnings denied, formatting and diff checks passed. The remaining workspace
 crates' full test suites were not rerun.
+
+### Native nested execution and composite settlement
+
+The pinned [ToolRuntime contract](https://github.com/deepseek-ai/DeepSeek-Harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/tools/src/index.ts)
+assigns each dispatch a fresh opaque token, defaults the root ID to its call ID
+and accepts an immediate parent token for correlation. The pinned
+[PTC adapter](https://github.com/deepseek-ai/DeepSeek-Harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/tools/src/ptc.ts)
+passes those fields and forwards child contexts and successful conclusions.
+These are the reference contracts for this increment; a parent token does not
+confer routing authority or automatically forward control requests.
+
+`ScopedToolbox::execute_nested` and `execute_nested_checked` now accept a
+registry-minted `ToolRunContext`. Both use the selected view's complete normal
+pipeline, including schema validation, pre-policies, guards, middleware, native
+execution, projection, post-policies and finalization. Read-only `ToolExecution`
+metadata records the original root call ID and immediate parent token, including
+through repeated call IDs and multiple nesting levels. Construction stays
+private and checked. Parent metadata remains usable after settlement, while its
+append/conclusion requests stay expired. Checked dispatch rejects a replaced
+whole definition before the body; matching the whole spec remains stricter than
+the upstream optional schema-only check.
+
+The nested call inherits a child of the parent's actual fused body cancellation
+token. Caller cancellation or an added middleware deadline reaches descendants;
+cancelling one child does not cancel its parent or siblings. A controlled
+interleaving test holds child cleanup open after cancellation and checks that
+both dispatches drain before settlement, including disposal of an in-flight
+registration. A separate visibility test proves that holding a parent context
+cannot expose a tool outside the selected view.
+
+The shared [eight-history fixture](../crates/kirin-runtime/tests/fixtures/deepseek_nested_tools.json)
+covers three nested bodies, successful conclusion, leaf failure, middle and outer
+post-policy blocks, outer failure, no conclusion, and child/parent cancellation.
+The [reference runner](../scripts/check_nested_tools_reference.mjs) executes each
+history twice against the full hash-verified pinned module graph with TypeScript
+6.0.3. All 16 outer executions (48 native dispatches) passed. Both implementations
+check the same ordered 24 pipeline observations, FIFO context IDs and error/control
+outcomes; the runner additionally checks fresh symbol identities, shared callback
+identity, frozen arguments, root/parent IDs and agent identity. A post-policy
+block discards earlier contexts and conclusions unless explicitly supplied by
+the block result, matching the actual runtime behavior.
+
+An independent in-memory stateful property runs 96 histories of up to 60 mixed
+root/nested dispatch, checked/unchecked dispatch, repeated ID, invalid argument,
+guard toggle, cancel, registration/replacement and disposal operations. After
+every operation it checks exact domain errors and precedence, cancellation
+ancestry, body counts, immutable metadata, token uniqueness and visible catalog
+state. No counterexample was found. This sequential model does not claim
+persistence or concurrency coverage; the controlled cancellation test is separate.
+
+An Engine/FileStore reopen integration exercises a native composite with a
+mutating child, forwarded context and conclusion, outer verification, and a
+remaining sibling in the model batch. Verification belongs to the composite's
+declared aggregate policy and runs before the next sibling; conclusion does not
+skip either operation. The outer result durably contains the forwarded context
+and conclusion, and reopening does not replay that conclusion into the next turn.
+Opaque identities are not serialized and child calls do not invent standalone
+Engine messages or checkpoints.
+
+This is native composition infrastructure. It does not implement PTC/run_code,
+program evaluation, SDK generation, collapsed admission, scheduler limits,
+backpressure, durable child dispatch logs, service handles or full upstream
+execution-context semantics. Hosts must declare aggregate composite approval and
+verification policies, explicitly forward contexts and successful conclusions,
+and choose the intended view. Nested runtime dispatch does not independently
+queue Engine mutation verification or durable child checkpoints. Unknown-route
+policy ordering and other previously recorded differences remain open.
+
+Validation: all 139 `kirin-runtime` tests and six targeted `kirin-cli` tests
+(`nested_tools`, `tool_guards`, `tool_middleware`) passed with no ignored tests.
+This includes the 96-history nested property, existing 64-history execution
+identity property, deterministic cancellation interleavings and real FileStore
+reopen coverage. All eight pinned reference histories passed across 16 outer
+executions. Workspace all-target Clippy passed with warnings denied; formatting
+and diff checks passed. The remaining workspace test suites were not rerun for
+this increment.
