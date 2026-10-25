@@ -12,3 +12,6 @@ workspace = true
 kirin-core = { path = "../kirin-core" }
 serde_json.workspace = true
 ryu-js = "1.0.3"
+# Pin Unicode 17 tables to the reference engine; newer releases use Unicode 18.
+unicode-ident = "=1.0.24"
+unicode-normalization = "=0.1.25"

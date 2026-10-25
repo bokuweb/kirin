@@ -4519,7 +4519,7 @@ the existing `ToolDefinitionChanged` contract. These histories do not exercise
 persistence, network adapters, topology reparenting or concurrent mutation.
 
 TypeScript SDK generation closes part of the preceding generated-bindings gap.
-The program evaluator, Python SDK, collapsed model admission, persistent child
+The program evaluator, Python runtime bindings, collapsed model admission, persistent child
 dispatch events/log backpressure, sandbox/platform integration and service
 handles remain open. SDK declarations alone grant no execution authority; hosts
 must mount compatible bindings, use checked live dispatch and honor the promised
@@ -4529,3 +4529,45 @@ Verification for this increment passed 164 runtime/SDK tests (including two
 compile-fail doctests), 20 related CLI integration tests, the actual-reference
 runner above, workspace all-target Clippy with warnings denied, formatting and
 whitespace checks. Other workspace test suites were not rerun.
+
+## Python program SDK projection
+
+`PythonSdk::try_new` and `ScopedToolbox::try_python_sdk` now project checked,
+immutable Python static declarations from one visible tool snapshot. Shared
+catalog validation rejects duplicates before excluding `run_code`, canonicalizes
+individual definitions and preserves partial views without resolving hidden
+verification tools. The generated protocol, nested `TypedDict` declarations,
+optional fields, literal values, subscript guidance and instructions follow the
+actual pinned [`py-types.ts`](https://github.com/deepseek-ai/DeepSeek-Harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/tools/src/py-types.ts).
+Missing output schemas and unsupported whole schemas degrade to `Any`; the
+conservative integer and negative-zero rejection boundary is shared with the
+TypeScript projection. Integral f64 literals use the exact integer value of the
+binary float rather than JavaScript's shortest decimal spelling.
+
+The actual hash-verified graph comparison covers 38 raw schema projections and
+ten complete prompts, including nested declarations, reserved and normalized
+identifiers, control characters, empty protocols, class-name collisions and
+UTF-16 caps, deep objects and array limits. CPython 3.12 parses and compiles these
+selected declarations; it does not execute them or perform static type checking.
+Unicode identifier/normalization dependencies are pinned to Unicode 17 and case
+mapping is checked in the Rust 1.97.1 environment. Like the reference, names from
+newer Unicode tables can fail under older Python versions. Floating-point
+`Literal` members also remain advisory rather than universally accepted by
+Python static checkers. No broader Python-version compatibility is claimed.
+
+The independent sequential scoped-registry model now mixes captures in both
+languages over 96 histories of up to 60 register/dispose/restrict/capture/dispatch
+operations. Every step checks both current projections, every prior immutable
+capture, exact dispatch errors and body call counts. This is an in-memory
+visibility and dispatch property, without persistence or concurrent mutation.
+The generated bindings gap is reduced; Python execution and runtime bindings,
+program-only model admission, persistent child logs/backpressure and sandbox or
+service integration remain open. A host must supply compatible execution and
+checked live dispatch before exposing either language's instructions.
+
+The focused runtime/SDK suite passed 168 tests (including two compile-fail
+doctests), and 20 related CLI integration tests passed. Both actual-reference
+runners passed, including strict TypeScript checks and the selected CPython
+parse/compile checks.
+Workspace all-target Clippy with warnings denied, formatting and whitespace
+checks also passed. Other workspace test suites were not rerun.

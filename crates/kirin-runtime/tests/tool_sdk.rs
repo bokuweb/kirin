@@ -72,7 +72,19 @@ impl Model {
         })
     }
 }
-fn assert_snapshot(sdk: &TypeScriptSdk, expected: Option<(usize, bool)>) {
+enum Sdk {
+    TypeScript(TypeScriptSdk),
+    Python(PythonSdk),
+}
+impl Sdk {
+    fn definitions(&self) -> &[ToolSpec] {
+        match self {
+            Self::TypeScript(sdk) => sdk.definitions(),
+            Self::Python(sdk) => sdk.definitions(),
+        }
+    }
+}
+fn assert_snapshot(sdk: &Sdk, expected: Option<(usize, bool)>) {
     assert_eq!(sdk.definitions().len(), usize::from(expected.is_some()));
     if let Some((slot, version)) = expected {
         let label = format!("slot{slot}-v{version}");
@@ -81,10 +93,24 @@ fn assert_snapshot(sdk: &TypeScriptSdk, expected: Option<(usize, bool)>) {
             sdk.definitions()[0].output_schema,
             Some(json!({"type":"string"}))
         );
-        assert!(sdk.render().contains(&format!("/** {label} */")));
-        assert!(sdk.render().contains("probe: string;"));
+        match sdk {
+            Sdk::TypeScript(sdk) => {
+                assert!(sdk.render().contains(&format!("/** {label} */")));
+                assert!(sdk.render().contains("probe: string;"));
+            }
+            Sdk::Python(sdk) => {
+                assert!(sdk.render().contains(&format!("\"\"\"{label}\"\"\"")));
+                assert!(
+                    sdk.render()
+                        .contains("async def probe(self, args: ProbeArgs) -> str:")
+                );
+            }
+        }
     } else {
-        assert!(sdk.render().contains("interface ToolArgsMap {}"));
+        match sdk {
+            Sdk::TypeScript(sdk) => assert!(sdk.render().contains("interface ToolArgsMap {}")),
+            Sdk::Python(sdk) => assert!(sdk.render().contains("class Tools(Protocol):\n    pass")),
+        }
     }
 }
 
@@ -101,7 +127,7 @@ proptest! {
             let mut model = Model::default();
             let mut receipts: [Option<ScopeRegistration>;2] = [None,None];
             let mut restriction: Option<ScopeRegistration> = None;
-            let mut snapshots: Vec<(TypeScriptSdk,Option<(usize,bool)>)> = vec![];
+            let mut snapshots: Vec<(Sdk,Option<(usize,bool)>)> = vec![];
             for (step,command) in commands.iter().enumerate() {
                 let before_calls = calls.load(Ordering::SeqCst);
                 let mut expected_calls = before_calls;
@@ -125,9 +151,10 @@ proptest! {
                             else { restriction=Some(result.unwrap()); model.restricted=true; }
                         }
                     }
-                    Command::Capture(repl) => {
-                        let format = if repl { ProgramFormat::Repl } else { ProgramFormat::FunctionBody };
-                        snapshots.push((view.try_typescript_sdk(format).unwrap(),model.visible()));
+                    Command::Capture(python) => {
+                        let sdk = if python { Sdk::Python(view.try_python_sdk().unwrap()) }
+                            else { Sdk::TypeScript(view.try_typescript_sdk(ProgramFormat::FunctionBody).unwrap()) };
+                        snapshots.push((sdk,model.visible()));
                     }
                     Command::Dispatch(checked) => {
                         if let Some((sdk,captured)) = snapshots.last()
@@ -142,7 +169,9 @@ proptest! {
                         }
                     }
                 }
-                let current = view.try_typescript_sdk(ProgramFormat::FunctionBody).unwrap();
+                let current = Sdk::TypeScript(view.try_typescript_sdk(ProgramFormat::FunctionBody).unwrap());
+                assert_snapshot(&current,model.visible());
+                let current = Sdk::Python(view.try_python_sdk().unwrap());
                 assert_snapshot(&current,model.visible());
                 for (sdk,expected) in &snapshots { assert_snapshot(sdk,*expected); }
                 assert_eq!(calls.load(Ordering::SeqCst),expected_calls,"step {step} {command:?}");

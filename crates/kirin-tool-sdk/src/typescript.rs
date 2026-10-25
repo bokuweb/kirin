@@ -15,7 +15,7 @@ const CONSTRAINTS: &[&str] = &[
 // The SDK projects the reference's enforced subset. Kirin's schema validator
 // accepts a wider dialect, so unsupported constraints must invalidate the whole
 // projection instead of quietly advertising a weaker argument/output type.
-fn supported(root: &Value) -> bool {
+pub(crate) fn supported(root: &Value) -> bool {
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
         let Some(obj) = node.as_object() else {
@@ -195,7 +195,7 @@ fn key(name: &str) -> String {
         quote(name)
     }
 }
-fn whitespace(c: char) -> bool {
+pub(crate) fn whitespace(c: char) -> bool {
     matches!(c, '\u{9}'..='\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
 }
 fn doc(description: Option<&str>, indent: usize) -> Option<String> {
@@ -211,7 +211,7 @@ fn doc(description: Option<&str>, indent: usize) -> Option<String> {
             .replace("*/", "*\\/")
     ))
 }
-fn entries(properties: Option<&Map<String, Value>>) -> Vec<(&str, &Value)> {
+pub(crate) fn entries(properties: Option<&Map<String, Value>>) -> Vec<(&str, &Value)> {
     let mut entries: Vec<_> = properties
         .into_iter()
         .flatten()

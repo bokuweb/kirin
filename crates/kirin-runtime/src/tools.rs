@@ -439,6 +439,17 @@ impl ScopedToolbox {
             format,
         )
     }
+    /// Capture Python static declarations from one current visible snapshot.
+    /// Bindings must retain checked dispatch and the live scoped policy pipeline.
+    pub fn try_python_sdk(&self) -> Result<super::PythonSdk> {
+        super::PythonSdk::try_new(
+            self.snapshot()?
+                .routes
+                .into_iter()
+                .map(|route| route.tool.definition.clone())
+                .collect(),
+        )
+    }
     /// Re-read the current visible route immediately before scheduling. This
     /// observation grants no dispatch authority; checked admission still runs.
     pub fn execution_mode(&self, call: &ToolCall) -> super::ToolExecutionMode {

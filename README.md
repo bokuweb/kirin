@@ -1804,21 +1804,24 @@ preserves the parent's root ID/opaque token and derives cancellation from its
 actual body signal. Cancelling this queue never cancels its parent or siblings.
 The host must drain before its composite body returns, explicitly forward child
 contexts/conclusion and cover nested effects in its declared policy. This queue
-is in memory: program evaluation, Python SDK bindings, collapsed model
+is in memory: program evaluation, Python runtime bindings, collapsed model
 admission, persistent child dispatch logs and log backpressure remain open.
 
-`kirin-tool-sdk` projects checked tool definitions into a TypeScript SDK with
-argument and canonical return types. `TypeScriptSdk::try_new(definitions, format)`
+`kirin-tool-sdk` projects checked tool definitions into TypeScript and Python
+SDK declarations with argument and canonical return types.
+`TypeScriptSdk::try_new(definitions, format)` or `PythonSdk::try_new(definitions)`
 validates and canonicalizes each visible definition, rejects duplicate names,
 excludes `run_code` and captures an immutable declaration.
 `ScopedToolbox::try_typescript_sdk(ProgramFormat::FunctionBody)` (or `Repl`)
-uses one current visibility snapshot, including inherited restrictions and local
-shadowing. The captured definitions support `execute_checked`/`submit_checked`;
-SDK text never grants execution authority. Missing output schemas, unsupported
+and `ScopedToolbox::try_python_sdk()` each use one current visibility snapshot,
+including inherited restrictions and local shadowing. The captured definitions
+support `execute_checked`/`submit_checked`; SDK text never grants execution
+authority. Missing output schemas, unsupported
 JSON Schema constructs and integers outside JavaScript's safe integer range
-render as `unknown`. See the [crate contract](crates/kirin-tool-sdk/README.md)
-for the exact boundary and reference checks. This API does not install an
-evaluator or enable program-only model admission. Hosts must only mount these
+render as `unknown` (TypeScript) or `Any` (Python). See the
+[crate contract](crates/kirin-tool-sdk/README.md) for the exact boundary and
+reference checks. This API does not install an evaluator or enable program-only
+model admission. Hosts must only mount these
 instructions alongside compatible bindings and execution semantics.
 
 Native bodies can call `ToolRunContext::defer_context(checked_context)` inside

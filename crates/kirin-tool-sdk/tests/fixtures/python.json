@@ -1,0 +1,882 @@
+{
+  "prompts": [
+    {
+      "name": "nested-typed-contracts",
+      "tools": [
+        {
+          "description": " Read files \\ \".\nNext\u0000 line ",
+          "name": "read",
+          "output": {
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "items": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "size": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "items"
+            ],
+            "type": "object"
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "options": {
+                "additionalProperties": false,
+                "properties": {
+                  "limit": {
+                    "type": "integer"
+                  },
+                  "mode": {
+                    "enum": [
+                      "fast",
+                      "full"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode"
+                ],
+                "type": "object"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        }
+      ],
+      "expected": "## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. At run time exactly two of the names declared below are bound: `tools` and `ToolCallError`. Everything else is a STATIC STUB describing argument and return types — in particular the `TypedDict` classes do NOT exist at run time, so build arguments as plain `dict`/`list` JSON values: `await tools.name({\"field\": 1})`, never `FooArgs(field=1)`, which raises `NameError`. Inside the program:\n\n- Call tools as `await tools.name(args)` — subscript access for exotic, reserved, or underscore-leading names: `await tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value (each method's return type below). Tool arguments must be lossless JSON.\n- A FAILED tool call raises `ToolCallError`, whose `toolName` identifies the failed tool and whose message is human-readable — wrap in `try/except` to handle and continue.\n- Independent read-only calls MAY overlap under `asyncio.gather` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Only values emitted as program output enter the conversation. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nThe available tools:\n\n```python\nfrom typing import Literal, NotRequired, Protocol, TypedDict\n\nclass ToolCallError(Exception):\n    toolName: str\n\nclass ReadArgsOptions(TypedDict):\n    limit: NotRequired[int]\n    mode: Literal[\"fast\", \"full\"]\n\nclass ReadArgs(TypedDict):\n    options: NotRequired[ReadArgsOptions]\n    path: str\n\nclass ReadOutputItems(TypedDict):\n    name: str\n    size: NotRequired[int]\n\nclass ReadOutput(TypedDict):\n    cursor: NotRequired[str | None]\n    items: list[ReadOutputItems]\n\nclass Tools(Protocol):\n    async def read(self, args: ReadArgs) -> ReadOutput:\n        \"\"\"Read files \\\\ \\\". Next\\\\x00\\\\x85 line\"\"\"\n\ntools: Tools\n```"
+    },
+    {
+      "name": "empty",
+      "tools": [],
+      "expected": "## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. At run time exactly two of the names declared below are bound: `tools` and `ToolCallError`. Everything else is a STATIC STUB describing argument and return types — in particular the `TypedDict` classes do NOT exist at run time, so build arguments as plain `dict`/`list` JSON values: `await tools.name({\"field\": 1})`, never `FooArgs(field=1)`, which raises `NameError`. Inside the program:\n\n- Call tools as `await tools.name(args)` — subscript access for exotic, reserved, or underscore-leading names: `await tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value (each method's return type below). Tool arguments must be lossless JSON.\n- A FAILED tool call raises `ToolCallError`, whose `toolName` identifies the failed tool and whose message is human-readable — wrap in `try/except` to handle and continue.\n- Independent read-only calls MAY overlap under `asyncio.gather` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Only values emitted as program output enter the conversation. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nThe available tools:\n\n```python\nfrom typing import Protocol\n\nclass ToolCallError(Exception):\n    toolName: str\n\nclass Tools(Protocol):\n    pass\n\ntools: Tools\n```"
+    },
+    {
+      "name": "subscript-only-pass",
+      "tools": [
+        {
+          "description": "keyword",
+          "name": "class",
+          "output": {
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {},
+            "required": [],
+            "type": "object"
+          }
+        },
+        {
+          "description": "builtin",
+          "name": "__class__",
+          "output": {
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "properties": {},
+            "required": [],
+            "type": "object"
+          }
+        },
+        {
+          "description": "hyphen",
+          "name": "a-b",
+          "output": {
+            "type": "integer"
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "class": {
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          }
+        }
+      ],
+      "expected": "## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. At run time exactly two of the names declared below are bound: `tools` and `ToolCallError`. Everything else is a STATIC STUB describing argument and return types — in particular the `TypedDict` classes do NOT exist at run time, so build arguments as plain `dict`/`list` JSON values: `await tools.name({\"field\": 1})`, never `FooArgs(field=1)`, which raises `NameError`. Inside the program:\n\n- Call tools as `await tools.name(args)` — subscript access for exotic, reserved, or underscore-leading names: `await tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value (each method's return type below). Tool arguments must be lossless JSON.\n- A FAILED tool call raises `ToolCallError`, whose `toolName` identifies the failed tool and whose message is human-readable — wrap in `try/except` to handle and continue.\n- Independent read-only calls MAY overlap under `asyncio.gather` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Only values emitted as program output enter the conversation. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nThe available tools:\n\n```python\nfrom typing import Any, Protocol, TypedDict\n\nclass ToolCallError(Exception):\n    toolName: str\n\nclass ClassArgs(TypedDict):\n    pass\n\nclass Tools(Protocol):\n    pass\n    # tools[\"__class__\"](args: dict[str, Any]) -> str\n    #   builtin\n    # tools[\"a-b\"](args: dict[str, Any]) -> int\n    #   hyphen\n    # tools[\"class\"](args: ClassArgs) -> str\n    #   keyword\n\ntools: Tools\n```"
+    },
+    {
+      "name": "ordered-members-and-collisions",
+      "tools": [
+        {
+          "description": "",
+          "name": "a-b",
+          "output": {
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "x": {
+                "type": "integer"
+              }
+            },
+            "required": [],
+            "type": "object"
+          }
+        },
+        {
+          "description": "",
+          "name": "a_b",
+          "output": {
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "x": {
+                "type": "integer"
+              }
+            },
+            "required": [],
+            "type": "object"
+          }
+        },
+        {
+          "description": "",
+          "name": "type",
+          "output": {
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "_": {
+                "type": "integer"
+              },
+              "case": {
+                "type": "integer"
+              },
+              "match": {
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          }
+        },
+        {
+          "description": "",
+          "name": "z_last",
+          "output": {
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {},
+            "required": [],
+            "type": "object"
+          }
+        }
+      ],
+      "expected": "## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. At run time exactly two of the names declared below are bound: `tools` and `ToolCallError`. Everything else is a STATIC STUB describing argument and return types — in particular the `TypedDict` classes do NOT exist at run time, so build arguments as plain `dict`/`list` JSON values: `await tools.name({\"field\": 1})`, never `FooArgs(field=1)`, which raises `NameError`. Inside the program:\n\n- Call tools as `await tools.name(args)` — subscript access for exotic, reserved, or underscore-leading names: `await tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value (each method's return type below). Tool arguments must be lossless JSON.\n- A FAILED tool call raises `ToolCallError`, whose `toolName` identifies the failed tool and whose message is human-readable — wrap in `try/except` to handle and continue.\n- Independent read-only calls MAY overlap under `asyncio.gather` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Only values emitted as program output enter the conversation. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nThe available tools:\n\n```python\nfrom typing import NotRequired, Protocol, TypedDict\n\nclass ToolCallError(Exception):\n    toolName: str\n\nclass ABArgs(TypedDict):\n    x: NotRequired[int]\n\nclass ABArgs2(TypedDict):\n    x: NotRequired[int]\n\nclass TypeArgs(TypedDict):\n    _: NotRequired[int]\n    case: NotRequired[int]\n    match: NotRequired[str]\n\nclass ZLastArgs(TypedDict):\n    pass\n\nclass Tools(Protocol):\n    # tools[\"a-b\"](args: ABArgs) -> str\n    async def a_b(self, args: ABArgs2) -> str: ...\n    async def type(self, args: TypeArgs) -> str: ...\n    async def z_last(self, args: ZLastArgs) -> str: ...\n\ntools: Tools\n```"
+    },
+    {
+      "name": "unicode-normalization-and-field-keys",
+      "tools": [
+        {
+          "description": "Unicode 😀",
+          "name": "unicode",
+          "output": {
+            "additionalProperties": false,
+            "properties": {
+              "café": {
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "ß": {
+                "additionalProperties": false,
+                "properties": {
+                  "value": {
+                    "type": "integer"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              },
+              "ᄀ": {
+                "additionalProperties": false,
+                "properties": {
+                  "ᅡ": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "ᆨ": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [],
+                    "type": "object"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              },
+              "路径": {
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          }
+        }
+      ],
+      "expected": "## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. At run time exactly two of the names declared below are bound: `tools` and `ToolCallError`. Everything else is a STATIC STUB describing argument and return types — in particular the `TypedDict` classes do NOT exist at run time, so build arguments as plain `dict`/`list` JSON values: `await tools.name({\"field\": 1})`, never `FooArgs(field=1)`, which raises `NameError`. Inside the program:\n\n- Call tools as `await tools.name(args)` — subscript access for exotic, reserved, or underscore-leading names: `await tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value (each method's return type below). Tool arguments must be lossless JSON.\n- A FAILED tool call raises `ToolCallError`, whose `toolName` identifies the failed tool and whose message is human-readable — wrap in `try/except` to handle and continue.\n- Independent read-only calls MAY overlap under `asyncio.gather` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Only values emitted as program output enter the conversation. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nThe available tools:\n\n```python\nfrom typing import NotRequired, Protocol, TypedDict\n\nclass ToolCallError(Exception):\n    toolName: str\n\nclass UnicodeArgsSS(TypedDict):\n    value: NotRequired[int]\n\nclass UnicodeArgs가(TypedDict):\n    ᆨ: NotRequired[int]\n\nclass UnicodeArgsᄀ(TypedDict):\n    ᅡ: NotRequired[UnicodeArgs가]\n\nclass UnicodeArgs(TypedDict):\n    ß: NotRequired[UnicodeArgsSS]\n    ᄀ: NotRequired[UnicodeArgsᄀ]\n    路径: NotRequired[str]\n\nclass UnicodeOutput(TypedDict):\n    café: NotRequired[str]\n\nclass Tools(Protocol):\n    async def unicode(self, args: UnicodeArgs) -> UnicodeOutput:\n        \"\"\"Unicode 😀\"\"\"\n\ntools: Tools\n```"
+    },
+    {
+      "name": "unexpressible-object-keys",
+      "tools": [
+        {
+          "description": "",
+          "name": "bad",
+          "output": {
+            "additionalProperties": false,
+            "properties": {
+              "__token": {
+                "type": "integer"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "ﬁeld": {
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          }
+        },
+        {
+          "description": "",
+          "name": "keyword",
+          "output": {
+            "type": "integer"
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "__debug__": {
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          }
+        },
+        {
+          "description": "",
+          "name": "dunder",
+          "output": {
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "__token__": {
+                "type": "integer"
+              }
+            },
+            "required": [],
+            "type": "object"
+          }
+        }
+      ],
+      "expected": "## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. At run time exactly two of the names declared below are bound: `tools` and `ToolCallError`. Everything else is a STATIC STUB describing argument and return types — in particular the `TypedDict` classes do NOT exist at run time, so build arguments as plain `dict`/`list` JSON values: `await tools.name({\"field\": 1})`, never `FooArgs(field=1)`, which raises `NameError`. Inside the program:\n\n- Call tools as `await tools.name(args)` — subscript access for exotic, reserved, or underscore-leading names: `await tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value (each method's return type below). Tool arguments must be lossless JSON.\n- A FAILED tool call raises `ToolCallError`, whose `toolName` identifies the failed tool and whose message is human-readable — wrap in `try/except` to handle and continue.\n- Independent read-only calls MAY overlap under `asyncio.gather` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Only values emitted as program output enter the conversation. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nThe available tools:\n\n```python\nfrom typing import Any, NotRequired, Protocol, TypedDict\n\nclass ToolCallError(Exception):\n    toolName: str\n\nclass DunderArgs(TypedDict):\n    __token__: NotRequired[int]\n\nclass Tools(Protocol):\n    async def bad(self, args: dict[str, Any]) -> dict[str, Any]: ...\n    async def dunder(self, args: DunderArgs) -> str: ...\n    async def keyword(self, args: dict[str, Any]) -> int: ...\n\ntools: Tools\n```"
+    },
+    {
+      "name": "literal-control-roundtrip",
+      "tools": [
+        {
+          "description": "",
+          "name": "literal",
+          "output": {
+            "const": 1152921504606847000,
+            "type": "number"
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "choice": {
+                "enum": [
+                  "quote\"",
+                  "slash\\",
+                  "\u0000",
+                  "",
+                  " ",
+                  "😀"
+                ],
+                "type": "string"
+              },
+              "enabled": {
+                "const": true,
+                "type": "boolean"
+              },
+              "ratio": {
+                "const": 1.5,
+                "type": "number"
+              }
+            },
+            "required": [
+              "choice"
+            ],
+            "type": "object"
+          }
+        }
+      ],
+      "expected": "## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. At run time exactly two of the names declared below are bound: `tools` and `ToolCallError`. Everything else is a STATIC STUB describing argument and return types — in particular the `TypedDict` classes do NOT exist at run time, so build arguments as plain `dict`/`list` JSON values: `await tools.name({\"field\": 1})`, never `FooArgs(field=1)`, which raises `NameError`. Inside the program:\n\n- Call tools as `await tools.name(args)` — subscript access for exotic, reserved, or underscore-leading names: `await tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value (each method's return type below). Tool arguments must be lossless JSON.\n- A FAILED tool call raises `ToolCallError`, whose `toolName` identifies the failed tool and whose message is human-readable — wrap in `try/except` to handle and continue.\n- Independent read-only calls MAY overlap under `asyncio.gather` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Only values emitted as program output enter the conversation. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nThe available tools:\n\n```python\nfrom typing import Literal, NotRequired, Protocol, TypedDict\n\nclass ToolCallError(Exception):\n    toolName: str\n\nclass LiteralArgs(TypedDict):\n    choice: Literal[\"quote\\\"\", \"slash\\\\\", \"\\u0000\", \"\", \" \", \"😀\"]\n    enabled: NotRequired[Literal[True]]\n    ratio: NotRequired[Literal[1.5]]\n\nclass Tools(Protocol):\n    async def literal(self, args: LiteralArgs) -> Literal[1152921504606846976]: ...\n\ntools: Tools\n```",
+      "output_json": "{\"type\":\"number\",\"const\":1.152921504606847e18}"
+    },
+    {
+      "array_depth": 182,
+      "name": "array-nesting-cap",
+      "tools": [
+        {
+          "description": "",
+          "name": "arrays",
+          "output": {
+            "additionalProperties": false,
+            "properties": {
+              "deep": {
+                "const": "end",
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "deep": {
+                "type": "string",
+                "const": "end"
+              }
+            }
+          }
+        }
+      ],
+      "expected": "## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. At run time exactly two of the names declared below are bound: `tools` and `ToolCallError`. Everything else is a STATIC STUB describing argument and return types — in particular the `TypedDict` classes do NOT exist at run time, so build arguments as plain `dict`/`list` JSON values: `await tools.name({\"field\": 1})`, never `FooArgs(field=1)`, which raises `NameError`. Inside the program:\n\n- Call tools as `await tools.name(args)` — subscript access for exotic, reserved, or underscore-leading names: `await tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value (each method's return type below). Tool arguments must be lossless JSON.\n- A FAILED tool call raises `ToolCallError`, whose `toolName` identifies the failed tool and whose message is human-readable — wrap in `try/except` to handle and continue.\n- Independent read-only calls MAY overlap under `asyncio.gather` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Only values emitted as program output enter the conversation. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nThe available tools:\n\n```python\nfrom typing import Any, NotRequired, Protocol, TypedDict\n\nclass ToolCallError(Exception):\n    toolName: str\n\nclass ArraysArgs(TypedDict):\n    deep: NotRequired[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[Any]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n    # Additional keys beyond those declared are allowed.\n\nclass ArraysOutput(TypedDict):\n    deep: NotRequired[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[list[Any]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n\nclass Tools(Protocol):\n    async def arrays(self, args: ArraysArgs) -> ArraysOutput: ...\n\ntools: Tools\n```"
+    },
+    {
+      "name": "deep-object-class-cap-and-collisions",
+      "object_depth": 96,
+      "tools": [
+        {
+          "name": "nested",
+          "description": "",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "branch": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          },
+          "output": {
+            "type": "null"
+          }
+        }
+      ],
+      "expected": "## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. At run time exactly two of the names declared below are bound: `tools` and `ToolCallError`. Everything else is a STATIC STUB describing argument and return types — in particular the `TypedDict` classes do NOT exist at run time, so build arguments as plain `dict`/`list` JSON values: `await tools.name({\"field\": 1})`, never `FooArgs(field=1)`, which raises `NameError`. Inside the program:\n\n- Call tools as `await tools.name(args)` — subscript access for exotic, reserved, or underscore-leading names: `await tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value (each method's return type below). Tool arguments must be lossless JSON.\n- A FAILED tool call raises `ToolCallError`, whose `toolName` identifies the failed tool and whose message is human-readable — wrap in `try/except` to handle and continue.\n- Independent read-only calls MAY overlap under `asyncio.gather` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Only values emitted as program output enter the conversation. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nThe available tools:\n\n```python\nfrom typing import NotRequired, Protocol, TypedDict\n\nclass ToolCallError(Exception):\n    toolName: str\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr79(TypedDict):\n    pass\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr78(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr79]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr77(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr78]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr76(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr77]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr75(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr76]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr74(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr75]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr73(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr74]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr72(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr73]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr71(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr72]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr70(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr71]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr69(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr70]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr68(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr69]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr67(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr68]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr66(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr67]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr65(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr66]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr64(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr65]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr63(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr64]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr62(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr63]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr61(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr62]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr60(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr61]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr59(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr60]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr58(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr59]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr57(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr58]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr56(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr57]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr55(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr56]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr54(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr55]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr53(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr54]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr52(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr53]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr51(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr52]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr50(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr51]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr49(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr50]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr48(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr49]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr47(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr48]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr46(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr47]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr45(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr46]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr44(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr45]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr43(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr44]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr42(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr43]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr41(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr42]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr40(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr41]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr39(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr40]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr38(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr39]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr37(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr38]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr36(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr37]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr35(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr36]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr34(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr35]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr33(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr34]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr32(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr33]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr31(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr32]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr30(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr31]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr29(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr30]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr28(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr29]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr27(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr28]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr26(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr27]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr25(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr26]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr24(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr25]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr23(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr24]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr22(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr23]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr21(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr22]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr20(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr21]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr19(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr20]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr18(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr19]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr17(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr18]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr16(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr17]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr15(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr16]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr14(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr15]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr13(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr14]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr12(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr13]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr11(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr12]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr10(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr11]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr9(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr10]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr8(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr9]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr7(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr8]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr6(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr7]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr5(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr6]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr4(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr5]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr3(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr4]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr2(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr3]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr2]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBr]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranchBranch]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranchBranch]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranchBranch]\n\nclass NestedArgsBranchBranchBranchBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranchBranch]\n\nclass NestedArgsBranchBranchBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranchBranch]\n\nclass NestedArgsBranchBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranchBranch]\n\nclass NestedArgsBranchBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranchBranch]\n\nclass NestedArgsBranchBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranchBranch]\n\nclass NestedArgsBranch(TypedDict):\n    branch: NotRequired[NestedArgsBranchBranch]\n\nclass NestedArgs(TypedDict):\n    branch: NotRequired[NestedArgsBranch]\n    # Additional keys beyond those declared are allowed.\n\nclass Tools(Protocol):\n    async def nested(self, args: NestedArgs) -> None: ...\n\ntools: Tools\n```"
+    },
+    {
+      "name": "class-name-utf16-cap-and-tool-collisions",
+      "tools": [
+        {
+          "name": "a-b",
+          "description": "",
+          "parameters": {
+            "type": "object",
+            "additionalProperties": false
+          },
+          "output": {
+            "type": "null"
+          }
+        },
+        {
+          "name": "a_b",
+          "description": "",
+          "parameters": {
+            "type": "object",
+            "additionalProperties": false
+          },
+          "output": {
+            "type": "null"
+          }
+        },
+        {
+          "name": "a__b",
+          "description": "",
+          "parameters": {
+            "type": "object",
+            "additionalProperties": false
+          },
+          "output": {
+            "type": "null"
+          }
+        },
+        {
+          "name": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+          "description": "",
+          "parameters": {
+            "type": "object",
+            "additionalProperties": false
+          },
+          "output": {
+            "type": "null"
+          }
+        },
+        {
+          "name": "nested",
+          "description": "",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa𐐨": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          },
+          "output": {
+            "type": "null"
+          }
+        }
+      ],
+      "expected": "## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. At run time exactly two of the names declared below are bound: `tools` and `ToolCallError`. Everything else is a STATIC STUB describing argument and return types — in particular the `TypedDict` classes do NOT exist at run time, so build arguments as plain `dict`/`list` JSON values: `await tools.name({\"field\": 1})`, never `FooArgs(field=1)`, which raises `NameError`. Inside the program:\n\n- Call tools as `await tools.name(args)` — subscript access for exotic, reserved, or underscore-leading names: `await tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value (each method's return type below). Tool arguments must be lossless JSON.\n- A FAILED tool call raises `ToolCallError`, whose `toolName` identifies the failed tool and whose message is human-readable — wrap in `try/except` to handle and continue.\n- Independent read-only calls MAY overlap under `asyncio.gather` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Only values emitted as program output enter the conversation. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nThe available tools:\n\n```python\nfrom typing import NotRequired, Protocol, TypedDict\n\nclass ToolCallError(Exception):\n    toolName: str\n\nclass ABArgs(TypedDict):\n    pass\n\nclass ABArgs2(TypedDict):\n    pass\n\nclass ABArgs3(TypedDict):\n    pass\n\nclass NestedArgsAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa(TypedDict):\n    pass\n\nclass NestedArgs(TypedDict):\n    aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa𐐨: NotRequired[NestedArgsAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n    # Additional keys beyond those declared are allowed.\n\nclass Zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz(TypedDict):\n    pass\n\nclass Tools(Protocol):\n    # tools[\"a-b\"](args: ABArgs) -> None\n    async def a__b(self, args: ABArgs2) -> None: ...\n    async def a_b(self, args: ABArgs3) -> None: ...\n    async def nested(self, args: NestedArgs) -> None: ...\n    async def zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz(self, args: Zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz) -> None: ...\n\ntools: Tools\n```"
+    }
+  ],
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "schemas": [
+    {
+      "name": "any",
+      "schema": {},
+      "expected": "Any"
+    },
+    {
+      "name": "annotations",
+      "schema": {
+        "description": "any",
+        "examples": [
+          null
+        ],
+        "title": "value"
+      },
+      "expected": "Any"
+    },
+    {
+      "name": "string",
+      "schema": {
+        "type": "string"
+      },
+      "expected": "str"
+    },
+    {
+      "name": "number",
+      "schema": {
+        "type": "number"
+      },
+      "expected": "float"
+    },
+    {
+      "name": "integer",
+      "schema": {
+        "type": "integer"
+      },
+      "expected": "int"
+    },
+    {
+      "name": "boolean",
+      "schema": {
+        "type": "boolean"
+      },
+      "expected": "bool"
+    },
+    {
+      "name": "null",
+      "schema": {
+        "type": "null"
+      },
+      "expected": "None"
+    },
+    {
+      "name": "enum",
+      "schema": {
+        "enum": [
+          "a",
+          "b"
+        ],
+        "type": "string"
+      },
+      "expected": "Literal[\"a\", \"b\"]"
+    },
+    {
+      "name": "const-and-enum",
+      "schema": {
+        "const": 2,
+        "enum": [
+          1,
+          2
+        ],
+        "type": "number"
+      },
+      "expected": "Literal[2]"
+    },
+    {
+      "name": "false-literal",
+      "schema": {
+        "const": false,
+        "type": "boolean"
+      },
+      "expected": "Literal[False]"
+    },
+    {
+      "name": "null-literal",
+      "schema": {
+        "const": null,
+        "type": "null"
+      },
+      "expected": "None"
+    },
+    {
+      "name": "array",
+      "schema": {
+        "type": "array"
+      },
+      "expected": "list[Any]"
+    },
+    {
+      "name": "array-union",
+      "schema": {
+        "items": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": "array"
+      },
+      "expected": "list[str | None]"
+    },
+    {
+      "name": "open",
+      "schema": {
+        "type": "object"
+      },
+      "expected": "dict[str, Any]"
+    },
+    {
+      "name": "closed",
+      "schema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "expected": "dict[str, Any]"
+    },
+    {
+      "name": "object",
+      "schema": {
+        "properties": {
+          "a": {
+            "description": " count\n now */ x",
+            "type": "integer"
+          },
+          "my-key": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "z": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "z"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "a"
+        ],
+        "type": "object"
+      },
+      "expected": "dict[str, Any]"
+    },
+    {
+      "name": "indexed-keys",
+      "schema": {
+        "properties": {
+          "2": {
+            "type": "string"
+          },
+          "10": {
+            "type": "number"
+          },
+          "01": {
+            "type": "null"
+          },
+          "__proto__": {},
+          "constructor": {},
+          "quote\"line\n": {}
+        },
+        "type": "object"
+      },
+      "expected": "dict[str, Any]"
+    },
+    {
+      "name": "bool-schema",
+      "schema": true,
+      "expected": "Any"
+    },
+    {
+      "name": "type-array",
+      "schema": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "expected": "Any"
+    },
+    {
+      "name": "unsupported",
+      "schema": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "expected": "Any"
+    },
+    {
+      "name": "misplaced",
+      "schema": {
+        "properties": {},
+        "type": "array"
+      },
+      "expected": "Any"
+    },
+    {
+      "name": "missing-type",
+      "schema": {
+        "items": {}
+      },
+      "expected": "Any"
+    },
+    {
+      "name": "oneof-with-type",
+      "schema": {
+        "oneOf": [
+          {},
+          {}
+        ],
+        "type": "string"
+      },
+      "expected": "Any"
+    },
+    {
+      "name": "oneof-short",
+      "schema": {
+        "oneOf": [
+          {}
+        ]
+      },
+      "expected": "Any"
+    },
+    {
+      "name": "bad-enum",
+      "schema": {
+        "enum": [
+          1.5
+        ],
+        "type": "integer"
+      },
+      "expected": "Any"
+    },
+    {
+      "name": "empty-enum",
+      "schema": {
+        "enum": [],
+        "type": "string"
+      },
+      "expected": "Any"
+    },
+    {
+      "name": "const-outside-enum",
+      "schema": {
+        "const": 2,
+        "enum": [
+          1
+        ],
+        "type": "integer"
+      },
+      "expected": "Any"
+    },
+    {
+      "name": "required-missing",
+      "schema": {
+        "required": [
+          "x"
+        ],
+        "type": "object"
+      },
+      "expected": "Any"
+    },
+    {
+      "name": "bad-nested",
+      "schema": {
+        "items": {
+          "$ref": "#"
+        },
+        "type": "array"
+      },
+      "expected": "Any"
+    },
+    {
+      "name": "fraction",
+      "schema": {
+        "enum": [
+          1,
+          1e-7,
+          0.000001,
+          100000000000000000000,
+          1e+21,
+          1.2345678901234567,
+          -2.2250738585072014e-308,
+          5e-324
+        ],
+        "type": "number"
+      },
+      "expected": "Literal[1, 1e-7, 0.000001, 100000000000000000000, 1000000000000000000000, 1.2345678901234567, -2.2250738585072014e-308, 5e-324]"
+    },
+    {
+      "name": "negative-zero-const",
+      "schema_json": "{\"type\":\"number\",\"const\":-0.0}",
+      "expected": "Any"
+    },
+    {
+      "name": "negative-zero-annotation",
+      "schema_json": "{\"type\":\"string\",\"default\":{\"nested\":[-0.0]}}",
+      "expected": "Any"
+    },
+    {
+      "name": "unicode-whitespace",
+      "schema": {
+        "properties": {
+          "x": {
+            "description": "﻿ AB C */﻿",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "expected": "dict[str, Any]"
+    },
+    {
+      "name": "python-bool-enum",
+      "schema": {
+        "enum": [
+          true,
+          false
+        ],
+        "type": "boolean"
+      },
+      "expected": "Literal[True, False]"
+    },
+    {
+      "name": "python-null-const",
+      "schema": {
+        "const": null,
+        "type": "null"
+      },
+      "expected": "None"
+    },
+    {
+      "name": "python-exact-large-float-integer",
+      "expected": "Literal[1152921504606846976]",
+      "schema_json": "{\"type\":\"number\",\"const\":1.152921504606847e18}"
+    },
+    {
+      "name": "context-free-nested-object-union",
+      "schema": {
+        "oneOf": [
+          {
+            "properties": {
+              "x": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
+      "expected": "dict[str, Any] | str"
+    },
+    {
+      "name": "unknown-object-field",
+      "schema": {
+        "properties": {
+          "class": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "expected": "dict[str, Any]"
+    }
+  ]
+}
