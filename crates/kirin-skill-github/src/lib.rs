@@ -1,7 +1,10 @@
 //! Bounded GitHub acquisition. No installation, code execution or trust verdict.
 mod catalog;
+mod groupings;
 mod refs;
+mod taps;
 pub use catalog::{GitHubCatalog, GitHubCatalogEntry, SkillQuery};
+pub use taps::{GitHubSearch, GitHubSearchReport, GitHubTap, GitHubTapObservation, TapOutcome};
 mod retry;
 pub use refs::GitHubSkillRef;
 mod updates;

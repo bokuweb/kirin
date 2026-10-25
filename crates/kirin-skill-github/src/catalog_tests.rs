@@ -1,6 +1,6 @@
 use super::*;
 
-fn add_skill(fixture: &Fixture, version: u8, path: &str, source: &str) {
+pub(super) fn add_skill(fixture: &Fixture, version: u8, path: &str, source: &str) {
     let bytes = source.as_bytes().to_vec();
     let mut data = fixture.data.lock().unwrap();
     data.blobs.insert(blob(&bytes), bytes.clone());
@@ -12,7 +12,7 @@ fn add_skill(fixture: &Fixture, version: u8, path: &str, source: &str) {
             "sha":blob(&bytes), "size":bytes.len()
         }));
 }
-fn skill(name: &str, description: &str, tags: &str) -> String {
+pub(super) fn skill(name: &str, description: &str, tags: &str) -> String {
     format!("---\nname: {name}\ndescription: {description}\n{tags}\n---\nInstructions")
 }
 

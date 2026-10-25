@@ -591,3 +591,49 @@ fn remote_ref_acquisition_is_explicit_and_rejects_conflicting_selectors() {
         assert!(rejected.stdout.is_empty(), "{args:?}");
     }
 }
+
+#[test]
+fn executable_tap_search_validates_bounded_configuration_before_credentials() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("taps.json");
+    for (json, expected) in [
+        ("[]".to_owned(), "tap search configuration"),
+        ("[{}]".to_owned(), "revision"),
+        (" ".repeat(128_001), "tap configuration size"),
+        (r#"[{"revision":{"kind":"reference","address":{"repository":"owner/repo","path":"skills","reference":null}},"bucket":"bad\nlabel"}]"#.to_owned(), "tap category"),
+    ] {
+        fs::write(&config, json).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .env("KIRIN_GITHUB_TOKEN", "invalid\ncredential")
+            .args(["skills", "search-taps", "--taps", config.to_str().unwrap()]).output().unwrap();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(expected), "{:?}", result);
+    }
+}
+
+#[test]
+fn executable_tap_search_reports_all_provider_skips_without_network() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("taps.json");
+    fs::write(&config, r#"[{"revision":{"kind":"reference","address":{"repository":"owner/repo","path":"skills","reference":null}}}]"#).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_kirin"))
+        .env_remove("KIRIN_GITHUB_TOKEN")
+        .args([
+            "skills",
+            "search-taps",
+            "--taps",
+            config.to_str().unwrap(),
+            "--provider",
+            "unknown",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{:?}", result);
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["entries"], json!([]));
+    assert_eq!(
+        report["observations"][0]["outcome"]["status"],
+        "skipped_provider"
+    );
+}

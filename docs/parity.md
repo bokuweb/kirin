@@ -43,7 +43,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests; four shared actual skill-tool histories with 31 model-origin loads, exact body-access traces, scoped winners, cwd isolation and loaded-policy revocation; explicit user commands through CLI, HTTP and MCP with rejection atomicity and independent 48-history filesystem-backed PBT; durable catalog publication with seven actual Session histories and independent 64-history filesystem PBT; host control visibility with three shared scoped histories, actual Rust Runtime admission and independent persisted history PBT; incomplete metadata publication with three actual Session histories, 18 pre-step decisions and independent 64-case FileStore PBT; validated partial-candidate loading with a shared 20-action actual registry/tool history, Engine/FileStore integration and independent 64-case persisted history PBT | Interactive terminal conformance; broader agent/session integration |
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT; ranked default discovery in library/CLI, independent 96-history six-source PBT and real executable precedence/isolation tests; automatic cwd-aware local filesystem provider with bounded project LRU, registration-owned observation, independent 96-history remount PBT and controlled cancellation/concurrency tests | Shared upstream watcher fixtures and non-macOS execution; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package; opt-in direct prompt gestures with seventeen actual pre-step shared cases and independent 64-history filesystem PBT; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
-| Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition and immediate-directory catalog/search with explicit branch/tag/default resolution, blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Multi-tap/provider/category catalogs, additional remote registries, catalog caching, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
+| Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition and immediate-directory catalog/search, configured multi-tap provider routing, identifier deduplication and pinned sidecar/bucket labels with nine shared actual Hermes search cases and independent 64-history HTTP PBT; explicit branch/tag/default resolution, blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Category query filters, bundled default taps, additional remote registries, cross-command catalog caching, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
 | Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; twenty-five shared stream fixtures against the pinned translator/replay/assembler plus real HTTP adapter; explicit max-token partial output without tool dispatch; reasoning-only completion with empty answer text; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Broader Chat/Messages streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation; owned scoped native tool registration, inherited restriction intersections and exact disposal, three shared actual ToolRuntime histories with 18 ordered catalogs and 54 dispatch probes, independent 64-case stateful PBT, retained in-flight routing and real Engine/FileStore integration; owned monotonic guards and scoped around-dispatch middleware, actual ToolRuntime guard/wrapper histories, generated guard/route/filter/wrapper histories and durable denial/cache/verification coverage; owned asynchronous pre-execute decisions and scoped per-call approval, five shared actual-runtime histories with 25 probes, mixed pre-policy stateful PBT and durable pre-dispatch cancellation coverage; checked native JSON value/schema/render contracts, per-dispatch canonical identity and authored-result normalization, 15 shared actual-runtime cases/16 probes, 64 registration/replay histories and durable output-failure verification; scoped checked post decisions, 14 actual-runtime cases, 64 stateful visibility histories and durable post-failure verification; producer-authored contexts, 11 actual-runtime composition cases, checked FIFO persistence and 32 on-disk histories; body-owned deferred contexts, 18 actual-runtime cases, checked bounded appends, 64 command histories and 32 settlement races; dispatch-owned turn conclusion with 14 actual-runtime cases, eight actual-scheduler batches and 32 persisted command histories | Complete execution context, rich context rendering, PTC, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export and paged immutable checkpoint history with a pinned upper cut; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, literal-phrase FTS5 search with ranked checkpoint-message hits and corpus-bound cursors, 14 session and 17 within-session shared actual upstream SQL/excerpt cases, independent stateful property tests and concurrent readers/writers; retained exact-generation live observations and a live-preferred metadata corpus with availability filters, immutable overlap checks, bounded scans and MCP wire/PBT coverage | Live search projections, additional immutable headers/parent filters, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
@@ -3693,11 +3693,80 @@ serial and with their normal parallel execution. The pinned Hermes runner passed
 all 22 shared queries. Workspace all-target Clippy with warnings denied passed.
 The complete workspace test suite was not rerun.
 
-This closes only explicit single-repository listing and metadata substring search.
-Hermes multi-tap routing, provider/category filters, sidecar groupings, catalog
-caching, bundled default taps, additional registries and publisher authentication
-remain work. Kirin uses strict skill validation and rejects a failed catalog as a
+This stage closed explicit single-repository listing and metadata substring search.
+Multi-tap routing, provider filters and sidecar groupings were subsequently added
+as described below. Category filters, cross-command catalog caching, bundled
+default taps, additional registries and publisher authentication remain work.
+Kirin uses strict skill validation and rejects a failed catalog as a
 whole; Hermes accepts looser metadata and can skip failed directories/taps. Remote
 tree ordering is retained, without claiming arbitrary Contents API ordering or
 malformed-input parity. Repository-root skills are fetched directly; a catalog
 lists immediate child skills and does not include its own `SKILL.md`.
+
+## Configured multi-tap GitHub search and category labels
+
+The GitHub adapter now accepts checked `GitHubTap` instances with immutable commit
+or branch/tag/default selectors and optional fallback category labels. Checked
+`GitHubSearch` requests require 1–32 taps, the existing bounded query, and a bounded
+provider input. Fields are private and tap deserialization re-enters validation;
+unknown fields and invalid revisions/labels are rejected. The CLI exposes bounded
+JSON configuration through `skills search-taps` before constructing credentials.
+
+Provider routing uses the seven fixed repository mappings in the pinned Hermes
+GitHub source. It skips mismatched taps before I/O, merges matching metadata in
+tap order, deduplicates by repository/path and only then limits the result. The
+first matching tap wins for the same identifier. Hermes's trust-preference helper
+cannot change a tie here because a given repository/path has the same intrinsic
+provider/trust mapping; Kirin does not infer admission trust from a provider label.
+Repeated successful repository/reference resolutions share a commit within one
+search, and identical pinned catalogs are memoized within that search. A later
+search observes the remote head again; this is not cross-command caching.
+
+A repository-root `skills.sh.json` is read from the same immutable tree as the
+SKILL.md metadata, checked as a regular blob with exact size and Git SHA-1, and
+included in the aggregate metadata budget. The sidecar is capped at 128 KB;
+member keys and labels are bounded and checked, with at most 4,096 unique keys.
+Groupings use the actual upstream `skills` member array. First membership wins,
+including an empty title that permits fallback. A nonempty name grouping takes
+precedence over a directory grouping and then the tap bucket. Invalid JSON or
+an irrelevant JSON shape falls back; unsafe labels and integrity errors fail
+that tap. Categories/provider labels do not participate in the text query.
+
+Every configured tap has an explicit observed/failed/provider-skipped outcome.
+Observed outcomes record the immutable directory and total validated catalog
+entries. Per-tap failures contribute no entries and contain no arbitrary adapter
+message, URL, token or server body. Cancellation and the single whole-search
+deadline return an error with no report, even after earlier taps succeeded. The
+single-catalog API remains all-or-nothing. Partial reports are output metadata,
+not deserializable installation or trust authority.
+
+`tap_cases.json` supplies nine shared cases layered on the existing catalog
+fixture: ordered multi-repository merge, repeated identifiers, global limiting,
+duplicate names, provider normalization and pre-I/O pruning, query matching,
+category name precedence, first grouping/empty-title fallback, unknown provider,
+and a failed tap. The reference runner verifies the same pinned source hashes as
+the preceding catalog section and now also executes the unchanged static
+`_parse_skillsh_groupings` method with the actual provider mapping constant.
+HTTP, cache, trust and file fetching remain controlled adapters; this does not
+execute a whole upstream application or prove live GitHub API behavior.
+
+A separate independent stateful property generates 64 histories of up to 16
+operations after an initial search. It models head moves, blob availability,
+provider/query/limit changes, cancellation and retained immutable fetches. Every
+step checks all retained entries against independent repository/revision/category
+expectations. Search observations and request traces check filtering, failure
+isolation and at-most-once successful reference resolution per search. Binary
+fetch results are checked against the modeled immutable revision. This is real
+local HTTP with controlled responses, not a filesystem or concurrent test.
+
+Validation: all 64 GitHub adapter tests, 13 skill CLI executable tests, 26 CLI
+library tests and two skill command parser tests passed (105 tests total).
+The pinned Hermes runner passed the nine shared multi-tap cases and all 22
+existing catalog queries. Workspace all-target Clippy with warnings denied passed.
+The complete workspace test suite was not rerun.
+
+Remaining work includes bundled default taps, category query filters, persistent
+catalog caches, other registries, publisher authentication and broader installation
+conformance. Strict malformed-metadata/label and complete-catalog rules remain
+intentional differences from Hermes's looser, directory-skipping behavior. No
+whole-harness parity claim is made.

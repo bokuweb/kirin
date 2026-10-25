@@ -19,6 +19,19 @@ impl SkillQuery {
             limit,
         })
     }
+    pub(super) fn limit(&self) -> usize {
+        self.limit
+    }
+    pub(super) fn matches(&self, entry: &GitHubCatalogEntry) -> bool {
+        format!(
+            "{} {} {}",
+            entry.name,
+            entry.description,
+            entry.tags.join(" ")
+        )
+        .to_lowercase()
+        .contains(&self.text)
+    }
 }
 
 /// Checked SKILL.md metadata and the exact address to pass to `GitHubSource::fetch`.
@@ -28,6 +41,8 @@ pub struct GitHubCatalogEntry {
     name: String,
     description: String,
     tags: Vec<String>,
+    provider: Option<&'static str>,
+    category: Option<String>,
 }
 impl GitHubCatalogEntry {
     pub fn try_new(address: GitHubSkill, source: &str) -> Result<Self> {
@@ -68,6 +83,8 @@ impl GitHubCatalogEntry {
             return Err(Error::Invalid("skill catalog tags".into()));
         }
         Ok(Self {
+            provider: super::taps::provider_for(address.repository()),
+            category: None,
             address,
             name: skill.name().into(),
             description: skill.description().into(),
@@ -85,6 +102,18 @@ impl GitHubCatalogEntry {
     }
     pub fn tags(&self) -> &[String] {
         &self.tags
+    }
+    pub fn provider(&self) -> Option<&str> {
+        self.provider
+    }
+    pub fn category(&self) -> Option<&str> {
+        self.category.as_deref()
+    }
+    pub(super) fn with_bucket(mut self, bucket: Option<&str>) -> Self {
+        if self.category.is_none() {
+            self.category = bucket.map(str::to_owned);
+        }
+        self
     }
 }
 
@@ -128,16 +157,7 @@ impl GitHubCatalog {
     pub fn search(&self, query: &SkillQuery) -> Vec<&GitHubCatalogEntry> {
         self.entries
             .iter()
-            .filter(|entry| {
-                format!(
-                    "{} {} {}",
-                    entry.name,
-                    entry.description,
-                    entry.tags.join(" ")
-                )
-                .to_lowercase()
-                .contains(&query.text)
-            })
+            .filter(|entry| query.matches(entry))
             .take(query.limit)
             .collect()
     }
@@ -174,7 +194,7 @@ impl GitHubSource {
                 result.map_err(|_| Error::Adapter("GitHub catalog deadline exceeded".into()))?,
         }
     }
-    async fn catalog_inner(&self, address: &GitHubSkill) -> Result<GitHubCatalog> {
+    pub(super) async fn catalog_inner(&self, address: &GitHubSkill) -> Result<GitHubCatalog> {
         let tree: Tree = serde_json::from_slice(
             &self
                 .get(
@@ -198,7 +218,24 @@ impl GitHubSource {
         let mut seen = BTreeSet::new();
         let mut candidates = Vec::new();
         let mut total = 0u64;
+        let mut sidecar = None;
         for entry in &tree.tree {
+            if entry.path == "skills.sh.json" {
+                let size = entry.size.ok_or(Error::Integrity)?;
+                if sidecar.is_some()
+                    || !sha(&entry.sha)
+                    || size > 128_000
+                    || entry.kind != "blob"
+                    || !matches!(entry.mode.as_str(), "100644" | "100755")
+                {
+                    return Err(Error::Integrity);
+                }
+                sidecar = Some((&entry.sha, size));
+                total = total.checked_add(size).ok_or(Error::Integrity)?;
+                if total > 2_000_000 {
+                    return Err(Error::Integrity);
+                }
+            }
             // Reject symlink/submodule ancestors; unrelated leaf files are not skill metadata.
             if (entry.path == address.path()
                 || address.path().starts_with(&format!("{}/", entry.path)))
@@ -239,31 +276,50 @@ impl GitHubSource {
             }
             candidates.push((directory, &entry.sha, size));
         }
+        let groups = if let Some((hash, size)) = sidecar {
+            let bytes = self.catalog_blob(address.repository(), hash, size).await?;
+            super::groupings::parse(&bytes)?
+        } else {
+            BTreeMap::new()
+        };
         let mut entries = Vec::new();
         for (path, hash, size) in candidates {
-            let bytes = self
-                .get(
-                    address.repository(),
-                    &["git", "blobs", hash],
-                    &[],
-                    "application/vnd.github.raw+json",
-                    size as usize,
-                )
-                .await?;
-            let mut hasher = Sha1::new();
-            hasher.update(format!("blob {}\0", bytes.len()));
-            hasher.update(&bytes);
-            if bytes.len() as u64 != size || format!("{:x}", hasher.finalize()) != *hash {
-                return Err(Error::Integrity);
-            }
+            let bytes = self.catalog_blob(address.repository(), hash, size).await?;
             let source = std::str::from_utf8(&bytes).map_err(|_| Error::Integrity)?;
-            let entry = GitHubCatalogEntry::try_new(
+            let mut entry = GitHubCatalogEntry::try_new(
                 GitHubSkill::try_new(address.repository(), path, address.commit())?,
                 source,
             )
             .map_err(|_| Error::Integrity)?;
+            entry.category = groups
+                .get(entry.name())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    groups
+                        .get(entry.address().path().rsplit('/').next().unwrap_or(""))
+                        .filter(|s| !s.is_empty())
+                })
+                .cloned();
             entries.push(entry);
         }
         GitHubCatalog::try_new(address.clone(), entries).map_err(|_| Error::Integrity)
+    }
+    async fn catalog_blob(&self, repository: &str, hash: &str, size: u64) -> Result<Vec<u8>> {
+        let bytes = self
+            .get(
+                repository,
+                &["git", "blobs", hash],
+                &[],
+                "application/vnd.github.raw+json",
+                size as usize,
+            )
+            .await?;
+        let mut hasher = Sha1::new();
+        hasher.update(format!("blob {}\0", bytes.len()));
+        hasher.update(&bytes);
+        if bytes.len() as u64 != size || format!("{:x}", hasher.finalize()) != hash {
+            return Err(Error::Integrity);
+        }
+        Ok(bytes)
     }
 }

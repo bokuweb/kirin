@@ -67,6 +67,7 @@ struct Data {
     advance_head: bool,
     head_gate: Option<Arc<tokio::sync::Notify>>,
     blob_gate: Option<Arc<tokio::sync::Notify>>,
+    repository_aliases: BTreeSet<String>,
 }
 struct Fixture {
     source: GitHubSource,
@@ -139,7 +140,17 @@ async fn handler(State(data): State<Arc<Mutex<Data>>>, request: Request<Body>) -
     };
     let (status, bytes, delayed, streamed) = {
         let mut data = data.lock().unwrap();
-        let path = request.uri().path();
+        let requested_path = request.uri().path();
+        let path = data
+            .repository_aliases
+            .iter()
+            .find_map(|repository| {
+                requested_path
+                    .strip_prefix(&format!("/repos/{repository}/"))
+                    .map(|suffix| format!("/repos/owner/repo/{suffix}"))
+            })
+            .unwrap_or_else(|| requested_path.to_owned());
+        let path = path.as_str();
         data.requests.push((
             request.uri().to_string(),
             request
@@ -746,3 +757,6 @@ async fn protocol_errors_do_not_echo_untrusted_success_response_values() {
 mod catalog_tests;
 #[path = "refs_tests.rs"]
 mod refs_tests;
+
+#[path = "taps_tests.rs"]
+mod taps_tests;

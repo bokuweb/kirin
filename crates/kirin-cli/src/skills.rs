@@ -1,16 +1,31 @@
 //! Managed package acquisition/review, independent of runtime/provider config.
 use clap::Subcommand;
 use kirin_core::{Result, digest};
-use kirin_skill_github::{GitHubSkill, GitHubSkillRef, GitHubSource, SkillQuery};
+use kirin_skill_github::{
+    GitHubSearch, GitHubSkill, GitHubSkillRef, GitHubSource, GitHubTap, SkillQuery,
+};
 use kirin_skill_guard::{SkillGuard, TrustLevel};
 use kirin_skill_store::{PackageSource, SkillPackage, SkillStore};
 use serde_json::json;
 use std::{collections::BTreeMap, path::PathBuf};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Subcommand)]
 pub(super) enum SkillsCommand {
+    /// Search 1–32 configured GitHub taps; include an outcome for each tap.
+    SearchTaps {
+        /// JSON array of validated revision selectors and optional bucket labels (128 KB max).
+        #[arg(long)]
+        taps: PathBuf,
+        /// Restrict repositories by their known provider label before network I/O.
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long, default_value = "")]
+        query: String,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
     /// List/search immediate skill directories without installing or executing them.
     Search {
         #[arg(long)]
@@ -113,9 +128,38 @@ impl SkillsCommand {
             Self::Pack { .. }
                 | Self::Fetch { .. }
                 | Self::Search { .. }
+                | Self::SearchTaps { .. }
                 | Self::CheckUpdates { .. }
         );
         let value = match self {
+            Self::SearchTaps {
+                taps,
+                provider,
+                query,
+                limit,
+            } => {
+                let query = SkillQuery::try_new(query, limit)?;
+                let mut bytes = Vec::new();
+                tokio::fs::File::open(taps)
+                    .await?
+                    .take(128_001)
+                    .read_to_end(&mut bytes)
+                    .await?;
+                if bytes.len() > 128_000 {
+                    return Err(kirin_core::Error::Invalid(
+                        "GitHub tap configuration size".into(),
+                    ));
+                }
+                let taps: Vec<GitHubTap> = serde_json::from_slice(&bytes)?;
+                let request = GitHubSearch::try_new(taps, query, provider)?;
+                let source = github_source()?;
+                let report = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.search_taps(&request, CancellationToken::new()) => result?,
+                };
+                serde_json::to_value(report)?
+            }
             Self::Search {
                 repository,
                 path,

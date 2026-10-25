@@ -1,0 +1,322 @@
+{
+  "taps": [
+    {
+      "repo": "nvidia/skills",
+      "path": "skills",
+      "bucket": "science"
+    },
+    {
+      "repo": "owner/repo",
+      "path": "skills",
+      "bucket": "misc"
+    },
+    {
+      "repo": "nvidia/skills",
+      "path": "skills",
+      "bucket": "ignored"
+    },
+    {
+      "repo": "openai/skills",
+      "path": "skills"
+    },
+    {
+      "repo": "unavailable/repo",
+      "path": "skills"
+    }
+  ],
+  "sidecar": {
+    "groupings": [
+      {
+        "title": "Tools",
+        "skills": [
+          "research"
+        ]
+      },
+      {
+        "title": "Second",
+        "skills": [
+          "research",
+          "analyze"
+        ]
+      },
+      {
+        "title": "By directory",
+        "skills": [
+          "alias"
+        ]
+      },
+      {
+        "title": "",
+        "skills": [
+          "automation"
+        ]
+      },
+      {
+        "title": "Ignored",
+        "skills": [
+          "automation"
+        ]
+      },
+      null,
+      {
+        "title": 12,
+        "skills": [
+          "fallback"
+        ]
+      },
+      {
+        "title": "Bad",
+        "skills": "fallback"
+      }
+    ]
+  },
+  "queries": [
+    {
+      "text": "",
+      "limit": 100,
+      "provider": "",
+      "expected": [
+        [
+          "nvidia/skills",
+          "skills/research",
+          "NVIDIA",
+          "Tools"
+        ],
+        [
+          "nvidia/skills",
+          "skills/analyze",
+          "NVIDIA",
+          "Second"
+        ],
+        [
+          "nvidia/skills",
+          "skills/automation",
+          "NVIDIA",
+          "science"
+        ],
+        [
+          "nvidia/skills",
+          "skills/fallback",
+          "NVIDIA",
+          "science"
+        ],
+        [
+          "nvidia/skills",
+          "skills/alias",
+          "NVIDIA",
+          "Tools"
+        ],
+        [
+          "owner/repo",
+          "skills/research",
+          null,
+          "Tools"
+        ],
+        [
+          "owner/repo",
+          "skills/analyze",
+          null,
+          "Second"
+        ],
+        [
+          "owner/repo",
+          "skills/automation",
+          null,
+          "misc"
+        ],
+        [
+          "owner/repo",
+          "skills/fallback",
+          null,
+          "misc"
+        ],
+        [
+          "owner/repo",
+          "skills/alias",
+          null,
+          "Tools"
+        ],
+        [
+          "openai/skills",
+          "skills/research",
+          "OpenAI",
+          "Tools"
+        ],
+        [
+          "openai/skills",
+          "skills/analyze",
+          "OpenAI",
+          "Second"
+        ],
+        [
+          "openai/skills",
+          "skills/automation",
+          "OpenAI",
+          null
+        ],
+        [
+          "openai/skills",
+          "skills/fallback",
+          "OpenAI",
+          null
+        ],
+        [
+          "openai/skills",
+          "skills/alias",
+          "OpenAI",
+          "Tools"
+        ]
+      ]
+    },
+    {
+      "text": "",
+      "limit": 2,
+      "provider": "",
+      "expected": [
+        [
+          "nvidia/skills",
+          "skills/research",
+          "NVIDIA",
+          "Tools"
+        ],
+        [
+          "nvidia/skills",
+          "skills/analyze",
+          "NVIDIA",
+          "Second"
+        ]
+      ]
+    },
+    {
+      "text": "RESEARCH",
+      "limit": 10,
+      "provider": "",
+      "expected": [
+        [
+          "nvidia/skills",
+          "skills/research",
+          "NVIDIA",
+          "Tools"
+        ],
+        [
+          "nvidia/skills",
+          "skills/alias",
+          "NVIDIA",
+          "Tools"
+        ],
+        [
+          "owner/repo",
+          "skills/research",
+          null,
+          "Tools"
+        ],
+        [
+          "owner/repo",
+          "skills/alias",
+          null,
+          "Tools"
+        ],
+        [
+          "openai/skills",
+          "skills/research",
+          "OpenAI",
+          "Tools"
+        ],
+        [
+          "openai/skills",
+          "skills/alias",
+          "OpenAI",
+          "Tools"
+        ]
+      ]
+    },
+    {
+      "text": "",
+      "limit": 10,
+      "provider": " NVIDIA ",
+      "expected": [
+        [
+          "nvidia/skills",
+          "skills/research",
+          "NVIDIA",
+          "Tools"
+        ],
+        [
+          "nvidia/skills",
+          "skills/analyze",
+          "NVIDIA",
+          "Second"
+        ],
+        [
+          "nvidia/skills",
+          "skills/automation",
+          "NVIDIA",
+          "science"
+        ],
+        [
+          "nvidia/skills",
+          "skills/fallback",
+          "NVIDIA",
+          "science"
+        ],
+        [
+          "nvidia/skills",
+          "skills/alias",
+          "NVIDIA",
+          "Tools"
+        ]
+      ]
+    },
+    {
+      "text": "Data SCIENCE",
+      "limit": 10,
+      "provider": "openai",
+      "expected": [
+        [
+          "openai/skills",
+          "skills/analyze",
+          "OpenAI",
+          "Second"
+        ]
+      ]
+    },
+    {
+      "text": "",
+      "limit": 10,
+      "provider": "unknown",
+      "expected": []
+    },
+    {
+      "text": "Tools",
+      "limit": 10,
+      "provider": "",
+      "expected": []
+    },
+    {
+      "text": "science",
+      "limit": 10,
+      "provider": "nvidia",
+      "expected": [
+        [
+          "nvidia/skills",
+          "skills/analyze",
+          "NVIDIA",
+          "Second"
+        ]
+      ]
+    },
+    {
+      "text": "other publisher",
+      "limit": 1,
+      "provider": "",
+      "expected": [
+        [
+          "nvidia/skills",
+          "skills/alias",
+          "NVIDIA",
+          "Tools"
+        ]
+      ]
+    }
+  ]
+}

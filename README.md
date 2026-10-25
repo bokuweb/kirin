@@ -1292,13 +1292,68 @@ repeat at different paths. Hidden/underscore directories, deeper descendants and
 the selected directory's own `SKILL.md` are excluded.
 
 The entire bounded catalog is validated before results are printed, even with a
-small result limit. Limits are 256 skills, 24 KB per `SKILL.md`, 2 MB total skill
-text and a 20,000-entry / 8 MB tree. Invalid metadata, truncated trees, missing or
+small result limit. Limits are 256 skills, 24 KB per `SKILL.md`, 2 MB total metadata
+and a 20,000-entry / 8 MB tree. Invalid metadata, truncated trees, missing or
 corrupt blobs, cancellation and deadline failures return no partial results.
 Queries permit up to 1,024 bytes without control characters and limits of 1–100.
 The same fixed-origin credentials and retry policy as acquisition apply. Remote
 metadata grants no trust; use the review/scan/approval workflow before installation.
-Multi-repository/provider/category search and remote catalog caching remain work.
+Search several explicitly configured repositories with a JSON tap array:
+
+```json
+[
+  {
+    "revision": {
+      "kind": "reference",
+      "address": {"repository": "owner/repository", "path": "skills", "reference": null}
+    },
+    "bucket": "science"
+  },
+  {
+    "revision": {
+      "kind": "reference",
+      "address": {"repository": "openai/skills", "path": "skills/.curated", "reference": "main"}
+    }
+  }
+]
+```
+
+```sh
+kirin skills search-taps --taps taps.json --query research --limit 20
+kirin skills search-taps --taps taps.json --provider OpenAI
+```
+
+A tap can use `kind: "commit"` with a validated immutable address containing
+`commit` instead of `reference`. Reference `null` explicitly selects the default
+branch. Configuration permits 1–32 taps and at most 128 KB; category labels and
+provider inputs permit at most 128 bytes without control characters. Categories
+must be nonblank. Configuration is validated before reading API credentials.
+
+Search preserves tap order, matches metadata, deduplicates by repository/path,
+then applies the global limit. The first matching observation wins, including its
+commit and category; identical names at different paths remain distinct. Successful
+reference resolutions and catalogs are reused within one search. All reads share
+one deadline; cancellation or deadline failure prints no report.
+
+`--provider` trims spaces and ignores case, using fixed repository mappings for
+OpenAI, Anthropic, HuggingFace, NVIDIA, VoltAgent, gstack and MiniMax. Other provider
+names select no taps. Filtering happens before network I/O. A provider label grants
+no trust. A root `skills.sh.json` at the same immutable commit can supply category
+labels through `groupings: [{"title": "Tools", "skills": ["research"]}]`.
+The first grouping for a member wins; the skill name takes precedence over its
+directory name, then the tap's optional `bucket`. Sidecars are regular blobs,
+hash/size checked, at most 128 KB and included in the 2 MB metadata budget. Missing
+or malformed JSON uses the bucket fallback; invalid labels or failed integrity
+checks reject that tap. Categories and provider labels are display metadata and
+are not included in the text query.
+
+`search-taps` returns `entries` and one `observations` item per configured tap:
+`observed` with its pinned directory address and catalog count, `skipped_provider`,
+or `failed`. Failed taps contribute no entries; the command can succeed with a
+partial or empty result, so clients must inspect observations. Server error bodies
+and credentials are excluded. The single-repository `search` command still rejects
+the whole operation on a catalog failure. Bundled default taps, category query
+filters and cross-command catalog caching remain work.
 
 ### GitHub skill acquisition
 
