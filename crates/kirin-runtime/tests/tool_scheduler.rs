@@ -667,3 +667,155 @@ async fn start_hooks_fail_closed_and_contain_private_errors_and_panics() {
         }
     }).await.unwrap();
 }
+
+struct CommitHook {
+    probe: Arc<Probe>,
+    gate: Arc<Notify>,
+    failure: u8,
+}
+#[async_trait]
+impl ToolScheduleStart for CommitHook {
+    async fn before_prepare(&self) -> Result<()> {
+        Ok(())
+    }
+}
+impl ToolScheduleCommit for CommitHook {
+    fn after_settlement(
+        &self,
+        call: &ToolCall,
+        result: &Result<ToolResult>,
+    ) -> futures::future::BoxFuture<'static, Result<()>> {
+        assert!(result.is_ok());
+        if self.failure == 3 {
+            panic!("PRIVATE SNAPSHOT PANIC");
+        }
+        let (probe, gate, call, failure) = (
+            self.probe.clone(),
+            self.gate.clone(),
+            call.clone(),
+            self.failure,
+        );
+        Box::pin(async move {
+            probe.record("observe", &call);
+            gate.notified().await;
+            match failure {
+                1 => Err(Error::Adapter("PRIVATE COMMIT ERROR".into())),
+                2 => panic!("PRIVATE COMMIT PANIC"),
+                _ => Ok(()),
+            }
+        })
+    }
+}
+#[tokio::test]
+async fn commit_observers_publish_before_wait_and_block_queued_admission_on_cancel() {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        for drop_ticket in [false, true] {
+            let mut s = Setup::new();
+            s.register(Arc::new(|_: &ToolCall| false));
+            let (driver, queue) =
+                ToolScheduleDriver::try_new(s.view.clone(), 1, 2, CancellationToken::new())
+                    .unwrap();
+            let hook = Arc::new(CommitHook {
+                probe: s.probe.clone(),
+                gate: Arc::new(Notify::new()),
+                failure: 0,
+            });
+            let first = queue
+                .submit_checked_with_observers(spec(), call(0), hook.clone(), hook.clone())
+                .await
+                .unwrap();
+            let second = queue.submit(call(1)).await.unwrap();
+            let driver = tokio::spawn(driver.run());
+            s.until("body:0").await;
+            s.probe.body[0].notify_one();
+            s.probe.post[0].notify_one();
+            s.until("observe:0").await;
+            if drop_ticket {
+                drop(first);
+            } else {
+                first.settled_result().await.unwrap();
+            }
+            assert!(!s.events().contains(&"pre:1".into()));
+            queue.cancel();
+            tokio::task::yield_now().await;
+            assert!(!driver.is_finished());
+            hook.gate.notify_one();
+            assert!(matches!(
+                second.settled_result().await,
+                Err(Error::Cancelled)
+            ));
+            driver.await.unwrap().unwrap();
+            assert!(!s.events().contains(&"pre:1".into()));
+        }
+    })
+    .await
+    .unwrap();
+}
+#[tokio::test]
+async fn commit_observer_failures_preserve_published_results_and_drain_with_generic_errors() {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        for failure in [1, 2, 3] {
+            let mut s = Setup::new();
+            s.register(Arc::new(|_: &ToolCall| false));
+            let (driver, queue) = ToolScheduleDriver::try_new(s.view.clone(), 1, 2, CancellationToken::new()).unwrap();
+            let hook = Arc::new(CommitHook { probe: s.probe.clone(), gate: Arc::new(Notify::new()), failure });
+            let first = queue.submit_checked_with_observers(spec(), call(0), hook.clone(), hook.clone()).await.unwrap();
+            let second = queue.submit(call(1)).await.unwrap();
+            let driver = tokio::spawn(driver.run());
+            s.until("body:0").await;
+            s.probe.body[0].notify_one();
+            s.probe.post[0].notify_one();
+            first.settled_result().await.unwrap();
+            hook.gate.notify_one();
+            assert!(matches!(second.settled_result().await, Err(Error::Cancelled)));
+            assert!(matches!(driver.await.unwrap(), Err(Error::Adapter(ref text)) if text == "tool commit observation failed"));
+            assert!(!s.events().contains(&"pre:1".into()));
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn slow_commit_observation_blocks_later_commits_while_admitted_bodies_can_settle() {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut s = Setup::new();
+        s.register(Arc::new(|_: &ToolCall| true));
+        let (driver, queue) =
+            ToolScheduleDriver::try_new(s.view.clone(), 2, 3, CancellationToken::new()).unwrap();
+        let hook = Arc::new(CommitHook {
+            probe: s.probe.clone(),
+            gate: Arc::new(Notify::new()),
+            failure: 0,
+        });
+        let first = queue
+            .submit_checked_with_observers(spec(), call(0), hook.clone(), hook.clone())
+            .await
+            .unwrap();
+        let second = queue.submit(call(1)).await.unwrap();
+        let third = queue.submit(call(2)).await.unwrap();
+        let driver = tokio::spawn(driver.run());
+        s.until("body:1").await;
+        s.probe.body[0].notify_one();
+        s.probe.post[0].notify_one();
+        s.until("observe:0").await;
+        first.settled_result().await.unwrap();
+        s.probe.body[1].notify_one();
+        s.until("done:1").await;
+        assert!(!s.events().contains(&"pre:2".into()));
+        assert!(!s.events().contains(&"post:1".into()));
+        queue.cancel();
+        hook.gate.notify_one();
+        s.until("post:1").await;
+        s.probe.post[1].notify_one();
+        assert!(matches!(
+            second.settled_result().await,
+            Err(Error::Cancelled)
+        ));
+        assert!(matches!(
+            third.settled_result().await,
+            Err(Error::Cancelled)
+        ));
+        driver.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+}

@@ -1,6 +1,6 @@
 //! Host-only, incremental dispatch recording. Records are checked snapshots,
 //! separate from interpreter responses and the final program observer.
-use crate::{ProgramDispatch, ProgramStatus};
+use crate::ProgramStatus;
 use async_trait::async_trait;
 use kirin_core::{Error, Result, ToolCall, ToolResult};
 use serde::{Deserialize, Serialize};
@@ -152,8 +152,12 @@ impl ProgramDispatchRecord {
     pub fn data(&self) -> &ProgramDispatchRecordData {
         &self.0
     }
-    pub(crate) fn capture(sequence: usize, dispatch: &ProgramDispatch) -> Result<Self> {
-        let outcome = match dispatch.result() {
+    pub(crate) fn capture(
+        sequence: usize,
+        call: &ToolCall,
+        result: &Result<ToolResult>,
+    ) -> Result<Self> {
+        let outcome = match result {
             Ok(result) => ProgramDispatchOutcomeData::Result(result.clone()),
             Err(error) => ProgramDispatchOutcomeData::Failure {
                 cause: error.to_string(),
@@ -165,7 +169,7 @@ impl ProgramDispatchRecord {
         };
         Self::try_new(ProgramDispatchRecordData {
             sequence,
-            call: dispatch.call().clone(),
+            call: call.clone(),
             outcome,
         })
     }

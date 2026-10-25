@@ -1,7 +1,8 @@
+use super::process_journal::{JournalLog, JournalWorker};
 use super::*;
-use futures::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
+use futures::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use kirin_core::ToolSpec;
-use kirin_runtime::{ToolScheduleDriver, ToolScheduleHandle, ToolScheduleStart};
+use kirin_runtime::{ToolScheduleDriver, ToolScheduleHandle};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -81,36 +82,14 @@ async fn send(stdin: &mut ChildStdin, value: &Value) -> Result<()> {
     stdin.flush().await?;
     Ok(())
 }
-type Settled = (usize, ProgramDispatch);
-struct StartLog {
-    journal: Arc<dyn ProgramRunJournal>,
-    start: ProgramDispatchStart,
-    failed: Arc<AtomicBool>,
-}
-#[async_trait::async_trait]
-impl ToolScheduleStart for StartLog {
-    async fn before_prepare(&self) -> Result<()> {
-        match std::panic::AssertUnwindSafe(async { self.journal.start(&self.start).await })
-            .catch_unwind()
-            .await
-        {
-            Ok(Ok(())) => Ok(()),
-            _ => {
-                self.failed.store(true, Ordering::SeqCst);
-                Err(Error::Adapter("program dispatch journal failed".into()))
-            }
-        }
-    }
-}
+type Settled = (usize, ProgramDispatch, Arc<AtomicBool>);
 struct Session {
     stdout: String,
     stderr: Vec<u8>,
     pending: FuturesUnordered<BoxFuture<'static, Settled>>,
     settled: Vec<Settled>,
     submitted: usize,
-    journal: Option<std::sync::Arc<dyn ProgramRunJournal>>,
-    log_work: FuturesUnordered<BoxFuture<'static, Result<()>>>,
-    journal_failed: Arc<AtomicBool>,
+    journal: Option<JournalLog>,
 }
 struct Io {
     stdin: ChildStdin,
@@ -138,28 +117,13 @@ impl Session {
             }),
             Err(error) => json!({"id":settled.0,"ok":false,"error":error.to_string()}),
         };
-        let record = self
-            .journal
-            .as_ref()
-            .map(|_| ProgramDispatchRecord::capture(settled.0, &settled.1));
+        let logged = match &self.journal {
+            Some(log) if !settled.2.load(Ordering::SeqCst) => log.abandoned(settled.0, &settled.1),
+            _ => Ok(()),
+        };
         self.settled.push(settled);
-        if let Some(record) = record {
-            let record = record.map_err(|_| self.log_error())?;
-            let journal = self.journal.as_ref().expect("captured journal").clone();
-            self.log_work
-                .push(async move { journal.append(&record).await }.boxed());
-        }
+        logged?;
         Ok(response)
-    }
-    fn log_error(&mut self) -> Error {
-        self.journal_failed.store(true, Ordering::SeqCst);
-        Error::Adapter("program dispatch journal failed".into())
-    }
-    async fn log_one(&mut self) -> Result<()> {
-        if let Some(Err(_)) = self.log_work.next().await {
-            return Err(self.log_error());
-        }
-        Ok(())
     }
     async fn evaluate(
         &mut self,
@@ -175,21 +139,18 @@ impl Session {
         } = bindings;
         let mut chunk = [0; 8192];
         let mut stderr_closed = false;
+        let journal_failure = self
+            .journal
+            .as_ref()
+            .map_or_else(CancellationToken::new, |log| log.failed.clone());
         send(&mut io.stdin, start).await?;
         loop {
             tokio::select! {
+                biased;
+                _ = journal_failure.cancelled() => return Err(Error::Adapter("program dispatch journal failed".into())),
                 settled = self.pending.next(), if !self.pending.is_empty() => {
                     let response = self.settle(settled.expect("nonempty pending"))?;
                     send(&mut io.stdin, &response).await?;
-                    // Deliver the binding before slow storage. Once the cap is
-                    // reached, stop consuming new call frames until one write
-                    // completes. Futures remain owned by Session on cancellation.
-                    while self.log_work.len() >= limits.parallel {
-                        self.log_one().await?;
-                    }
-                }
-                logged = self.log_work.next(), if !self.log_work.is_empty() => {
-                    if let Some(Err(_)) = logged { return Err(self.log_error()); }
                 }
                 event = io.frames.next() => match event? {
                     Event::Call {id, name, arguments} => {
@@ -198,17 +159,16 @@ impl Session {
                         }
                         let expected = definitions.get(&name).ok_or_else(|| Error::Adapter("undeclared Python tool binding".into()))?;
                         let call = ToolCall::try_call(&format!("{prefix}:{id}"), &name, arguments)?;
-                        let ticket = if let Some(journal) = self.journal.clone() {
-                            let start = ProgramDispatchStart::try_new(ProgramDispatchStartData { sequence: id, call: call.clone() })
-                                .map_err(|_| self.log_error())?;
-                            handle.submit_checked_with_start(expected.clone(), call.clone(), Arc::new(StartLog {
-                                journal, start, failed: self.journal_failed.clone(),
-                            })).await?
+                        let observed = Arc::new(AtomicBool::new(false));
+                        let ticket = if let Some(log) = &self.journal {
+                            let start = ProgramDispatchStart::try_new(ProgramDispatchStartData { sequence: id, call: call.clone() })?;
+                            let observer = log.observer(start, observed.clone());
+                            handle.submit_checked_with_observers(expected.clone(), call.clone(), observer.clone(), observer).await?
                         } else {
                             handle.submit_checked(expected.clone(), call.clone()).await?
                         };
                         self.submitted = id;
-                        self.pending.push(async move { (id, ProgramDispatch { call, result: ticket.settled_result().await }) }.boxed());
+                        self.pending.push(Box::pin(async move { (id, ProgramDispatch { call, result: ticket.settled_result().await }, observed) }));
                     }
                     Event::Output {text} => {
                         if self.stdout.len() + self.stderr.len() + text.len() > limits.output_bytes {
@@ -298,6 +258,16 @@ pub(super) async fn run(
     } else {
         None
     };
+    let (journal_worker, journal_log) = match &journal {
+        Some(journal) => {
+            let (worker, log) = JournalWorker::try_new(journal.clone(), limits.parallel)?;
+            (Some(worker), Some(log))
+        }
+        None => (None, None),
+    };
+    let journal_failure = journal_log
+        .as_ref()
+        .map_or_else(CancellationToken::new, |log| log.failed.clone());
     let mut child = Command::new(&process.executable)
         .args(["-I", "-u", "-c", include_str!("python.py")])
         .stdin(Stdio::piped())
@@ -321,9 +291,7 @@ pub(super) async fn run(
             pending: FuturesUnordered::new(),
             settled: vec![],
             submitted: 0,
-            journal: journal.clone(),
-            log_work: FuturesUnordered::new(),
-            journal_failed: Arc::new(AtomicBool::new(false)),
+            journal: journal_log,
         };
         let bindings = Bindings {
             definitions: &definitions,
@@ -350,12 +318,6 @@ pub(super) async fn run(
         }
         while let Some(settled) = session.pending.next().await {
             let _ = session.settle(settled);
-            while session.log_work.len() >= limits.parallel {
-                let _ = session.log_one().await;
-            }
-        }
-        while !session.log_work.is_empty() {
-            let _ = session.log_one().await;
         }
         // A child may emit stderr immediately before its done frame. Read the
         // remaining pipe after reaping it. A descendant holding the pipe open
@@ -370,7 +332,7 @@ pub(super) async fn run(
             Ok(Err(error)) => status = ProgramStatus::Failed(error.to_string()),
             Err(_) => status = ProgramStatus::Failed("Python stderr did not close".into()),
         }
-        session.settled.sort_by_key(|(id, _)| *id);
+        session.settled.sort_by_key(|(id, _, _)| *id);
         let mut stderr = String::from_utf8_lossy(&session.stderr).into_owned();
         let remaining = limits.output_bytes - session.stdout.len();
         if stderr.len() > remaining {
@@ -381,27 +343,31 @@ pub(super) async fn run(
             stderr.truncate(end);
             status = ProgramStatus::Failed("Python output limit exceeded".into());
         }
-        let journal_failed = session.journal_failed.load(Ordering::SeqCst);
-        if journal_failed {
-            status = ProgramStatus::Failed("program dispatch journal failed".into());
+        ProgramReport {
+            status,
+            stdout: session.stdout,
+            stderr,
+            dispatches: session
+                .settled
+                .into_iter()
+                .map(|(_, dispatch, _)| dispatch)
+                .collect(),
         }
-        (
-            ProgramReport {
-                status,
-                stdout: session.stdout,
-                stderr,
-                dispatches: session
-                    .settled
-                    .into_iter()
-                    .map(|(_, dispatch)| dispatch)
-                    .collect(),
-            },
-            journal_failed,
-        )
     };
-    let (driven, (mut report, journal_failed)) = tokio::join!(driver.run(), evaluation);
+    // All accepted writes stay owned here. Normal cancellation never detaches
+    // or aborts storage, including records for abandoned queue entries.
+    let work = async {
+        if let Some(worker) = journal_worker {
+            worker.run().await;
+        }
+    };
+    let (driven, mut report, ()) = tokio::join!(driver.run(), evaluation, work);
     if let Err(error) = driven {
         report.status = ProgramStatus::Failed(format!("tool scheduler: {error}"));
+    }
+    let journal_failed = journal_failure.is_cancelled();
+    if journal_failed {
+        report.status = ProgramStatus::Failed("program dispatch journal failed".into());
     }
     if !journal_failed
         && let Some(journal) = journal

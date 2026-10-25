@@ -10,6 +10,7 @@ use std::{path::PathBuf, time::Duration};
 use tokio_util::sync::CancellationToken;
 mod journal;
 mod process;
+mod process_journal;
 mod tool;
 pub use journal::*;
 pub use tool::{ProgramObserver, PythonToolbox};

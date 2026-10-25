@@ -56,7 +56,13 @@ async fn real_python_settlements_are_readable_before_completion_and_survive_rest
         });
         read.entered.notified().await;
         let independent=SqliteProgramJournal::try_new(&path).unwrap();
-        let open=independent.load(1).await.unwrap().unwrap();
+        // Settlement append may race with the next durable start. Observe the
+        // incremental write while the second body remains blocked.
+        let open=loop {
+            let open=independent.load(1).await.unwrap().unwrap();
+            if !open.records().is_empty() { break open; }
+            tokio::task::yield_now().await;
+        };
         assert_eq!(open.status(),None);
         assert_eq!(open.records().len(),1);
         assert_eq!(open.starts().len(),2);

@@ -1809,6 +1809,15 @@ started bodies plus applicable post/finalization before the driver returns.
 Policies and bodies must cooperate with cancellation; aborting/dropping the
 driver aborts its Tokio tasks and cannot await asynchronous cleanup.
 
+Hosts can attach `ToolScheduleStart` and `ToolScheduleCommit` through
+`submit_checked_with_observers`. Starts run before preparation. Commit observers
+capture an owned settlement snapshot, then their future runs after the ticket
+result is published. The ordered lane waits for that future before another
+admission or commit; admitted bodies may still settle. Queued calls abandoned
+before admission invoke neither hook. A failed or panicking commit observation
+cancels the queue, preserves the published result and returns a generic driver
+error after started cleanup drains. Dropped tickets still invoke observers.
+
 `ToolScheduleDriver::try_nested(view, parent_context, max_parallel, capacity)`
 preserves the parent's root ID/opaque token and derives cancellation from its
 actual body signal. Cancelling this queue never cancels its parent or siblings.
@@ -1855,8 +1864,10 @@ permissions and is not a sandbox. The CLI does not install it automatically.
 Hosts can opt into incremental start and settlement logging with
 `PythonProcess::try_new_with_journal` and the `ProgramDispatchJournal` adapter.
 Ordered starts commit before pre-policy and body execution. Bindings return
-before slow settlement writes; pending settlement writes are bounded by
-`parallel` and drain before final settlement. The separate
+before slow settlement writes. Once pending appends exceed `parallel`, the
+ordered lane waits for one write, blocking later admission and commit while
+already admitted bodies may settle. At most `parallel + 1` writes are active;
+all accepted writes drain before final settlement. The separate
 [`kirin-program-store`](crates/kirin-program-store/README.md) adapter commits
 private run/child records to SQLite and reloads checked snapshots after restart.
 Failed writes fail the program without discarding accepted cleanup or the final

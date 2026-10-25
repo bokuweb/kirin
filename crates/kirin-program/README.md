@@ -139,13 +139,18 @@ suffix. The ordered driver awaits `ProgramRunJournal::start` before preparation,
 pre-policy and body dispatch. A queued call abandoned before admission has no
 start event. A failed or panicking start write cancels later admission; it never
 allows that call's policy or body to run. Normal cancellation awaits an accepted
-start write before draining. Bindings are sent
-before waiting for their asynchronous append. Outstanding append futures are
-bounded by `parallel`; at the cap the process stops reading new call frames until
-a write completes. Accepted native calls and log writes drain on cancellation,
-timeout and failure. Only after the driver drains does the journal receive the
+start write before draining. Binding results are published before waiting for
+their asynchronous append. Once outstanding appends exceed `parallel`, the
+ordered driver waits for a write to complete before later admission or commit.
+Already admitted bodies can settle during this wait. At most `parallel + 1`
+append futures are active; the process transport and owned journal worker remain
+independent so a full call queue cannot prevent storage from progressing.
+Accepted native calls and log writes drain on cancellation, timeout and failure,
+including raw cancellation records for abandoned queued calls. Only after both
+the driver and journal worker drain does the journal receive the
 final status and dispatch count. Start/append/capture failure leaves the run open;
-open, start, append and finish failures produce generic errors. The final observer
+open, start, append and finish failures produce generic errors. Append errors
+and panics preserve already published tool results and the drained raw report. The final observer
 still receives the drained raw report when recording fails after startup.
 Journal implementations must cooperate; process timeouts do not bound storage
 opening or cleanup drain. Dropping execution cannot await asynchronous writes.

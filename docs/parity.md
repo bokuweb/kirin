@@ -4875,3 +4875,60 @@ program/store/integration/compile-fail tests. All 51 program/store tests ran
 with CPython 3.9.6 and 3.12.15. Workspace all-target Clippy with warnings denied,
 formatting and whitespace checks passed. Other workspace test suites and
 upstream runners were not rerun for this increment.
+
+### Ordered commit backpressure for program settlement writes
+
+This increment supersedes the process-frame cap described in the previous two
+journal entries. In the same pinned DeepSeek PTC source at revision
+`687f282e8625c6b8d11ff58211a90524be2e4317`, `settle` resolves the tool binding,
+adds asynchronous dispatch-log work, and the ordered commit stage waits while
+`logWork.size > maxParallel`. That wait prevents later admission and commit;
+already admitted body promises can settle independently. This comparison uses
+source inspection, not execution of the upstream runner.
+
+Kirin exposes `ToolScheduleCommit` with `submit_checked_with_observers`.
+The callback captures an owned snapshot of the normalized result; its future
+runs after the ticket result is published. The shared admission/commit lane
+awaits that future, preserving the exclusive barrier and accepted observation
+through normal cancellation. Dropped tickets still invoke it; abandoned queued
+entries do not. Synchronous callback panics, asynchronous panics and errors
+cancel the queue and produce a generic driver error after started cleanup drains.
+Already published results remain intact.
+
+The opt-in Python journal uses a separate owned worker, joined with the process
+transport and scheduler rather than detached. It starts settlement appends and
+acknowledges the commit lane only when outstanding work is at most `parallel`;
+there can be at most `parallel + 1` active append futures. This matches the
+reference's strict greater-than threshold for this boundary. The transport can
+continue receiving bounded call submissions while the lane waits. Storage makes
+progress independently even when the scheduler's total queue capacity is one.
+Accepted writes, including cancellation records for abandoned calls, drain
+before the final journal status. Append errors and panics stop later admission,
+preserve the raw host report, redact private causes and leave the journal open.
+The immutable checked journal record types and SQLite storage format are unchanged.
+
+The threshold regression failed before implementation. Controlled scheduler
+examples cover publication before waiting, dropped tickets, blocking later
+admission/commit, independent completion of admitted bodies, cancellation drain
+and both callback/future panic boundaries. Real Python tests hold storage writes,
+verify the `parallel + 1` threshold, cancel and drain, and run six gathered calls
+through queue capacity one while releasing writes individually. An append panic
+also retains the successful raw tool result and generic recording failure.
+The independent queue property now mixes start/commit observations into 96
+shrinkable histories of up to 60 wave, registration, disposal, guard,
+cancellation and restart operations. It compares hook order and normalized
+settlements against the model after each command, alongside existing execution
+and pool bounds. This property is in memory; SQLite's separate 48-by-40
+start/append/finish/reopen model and controlled races exercise persistence.
+Sequential properties do not establish general concurrent correctness.
+
+This closes the earlier commit-lane backpressure gap for the opt-in Python
+journal. Automatic crash recovery or effect replay, TypeScript evaluation,
+persistent interpreters, log shaping/spill, OS sandbox/escalation integration
+and automatic CLI installation remain separate comparison work.
+
+Verification: all 217 runtime/program/store tests, including integration and
+compile-fail documentation tests, passed with CPython 3.9.6. All 52
+program/store tests also passed with CPython 3.12.15. Workspace all-target
+Clippy with warnings denied, formatting and whitespace checks passed. Other
+workspace test suites and upstream runners were not rerun for this increment.

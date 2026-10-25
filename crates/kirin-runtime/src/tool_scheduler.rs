@@ -1,6 +1,6 @@
 //! One ordered admission/commit lane with a live bounded body pool.
 use super::{DispatchedTool, ScopedToolbox, ToolExecution, ToolExecutionToken, ToolRunContext};
-use futures::FutureExt;
+use futures::{FutureExt, future::BoxFuture};
 use kirin_core::{Error, Result, ToolCall, ToolResult, ToolSpec};
 use std::{collections::VecDeque, future::poll_fn, panic::AssertUnwindSafe, sync::Arc};
 use tokio::{
@@ -34,10 +34,23 @@ pub trait ToolScheduleStart: Send + Sync {
     async fn before_prepare(&self) -> Result<()>;
 }
 
+/// Host observation of a normalized settlement. Capture a bounded owned snapshot
+/// synchronously; the returned future runs after publishing the ticket result.
+/// Admission and later commits wait for that future, even during cancellation.
+/// Dropped tickets still invoke it; abandoned queued calls do not.
+pub trait ToolScheduleCommit: Send + Sync {
+    fn after_settlement(
+        &self,
+        call: &ToolCall,
+        result: &Result<ToolResult>,
+    ) -> BoxFuture<'static, Result<()>>;
+}
+
 struct Request {
     call: ToolCall,
     expected: Option<ToolSpec>,
     start: Option<Arc<dyn ToolScheduleStart>>,
+    commit: Option<Arc<dyn ToolScheduleCommit>>,
     reply: oneshot::Sender<Result<ToolResult>>,
     _permit: OwnedSemaphorePermit,
 }
@@ -77,14 +90,14 @@ pub struct ToolScheduleHandle {
 }
 impl ToolScheduleHandle {
     pub async fn submit(&self, call: ToolCall) -> Result<ToolScheduleTicket> {
-        self.send(None, call, None).await
+        self.send(None, call, None, None).await
     }
     pub async fn submit_checked(
         &self,
         expected: ToolSpec,
         call: ToolCall,
     ) -> Result<ToolScheduleTicket> {
-        self.send(Some(expected), call, None).await
+        self.send(Some(expected), call, None, None).await
     }
     /// A failed or panicking start observation rejects this call and cancels
     /// the queue, preserving already started cleanup. Private errors are hidden.
@@ -95,13 +108,28 @@ impl ToolScheduleHandle {
         start: Arc<dyn ToolScheduleStart>,
     ) -> Result<ToolScheduleTicket> {
         call.validate()?;
-        self.send(Some(expected), call, Some(start)).await
+        self.send(Some(expected), call, Some(start), None).await
+    }
+    /// Observe ordered start and settlement. Commit observation failures cancel
+    /// queued work and are reported by the driver after started cleanup drains;
+    /// the already published tool result remains intact. Private causes are hidden.
+    pub async fn submit_checked_with_observers(
+        &self,
+        expected: ToolSpec,
+        call: ToolCall,
+        start: Arc<dyn ToolScheduleStart>,
+        commit: Arc<dyn ToolScheduleCommit>,
+    ) -> Result<ToolScheduleTicket> {
+        call.validate()?;
+        self.send(Some(expected), call, Some(start), Some(commit))
+            .await
     }
     async fn send(
         &self,
         expected: Option<ToolSpec>,
         call: ToolCall,
         start: Option<Arc<dyn ToolScheduleStart>>,
+        commit: Option<Arc<dyn ToolScheduleCommit>>,
     ) -> Result<ToolScheduleTicket> {
         let permit = tokio::select! {
             biased;
@@ -117,6 +145,7 @@ impl ToolScheduleHandle {
                 call,
                 expected,
                 start,
+                commit,
                 reply,
                 _permit: permit,
             })
@@ -225,6 +254,7 @@ impl ToolScheduleDriver {
         let mut exclusive = false;
         let mut closed = false;
         let mut cancelled = false;
+        let mut observation_failed = false;
         loop {
             if self.cancel.is_cancelled() && !cancelled {
                 cancelled = true;
@@ -251,7 +281,22 @@ impl ToolScheduleDriver {
                 };
                 // Keep the normalized settlement for host observation. The
                 // ordinary ticket result still checks cancellation on delivery.
+                let observation = entry.request.commit.as_ref().map(|commit| {
+                    std::panic::catch_unwind(AssertUnwindSafe(|| {
+                        commit.after_settlement(&entry.request.call, &result)
+                    }))
+                });
                 let _ = entry.request.reply.send(result);
+                if let Some(observation) = observation {
+                    let observed = match observation {
+                        Ok(future) => AssertUnwindSafe(future).catch_unwind().await,
+                        Err(panic) => Err(panic),
+                    };
+                    if !matches!(observed, Ok(Ok(()))) {
+                        observation_failed = true;
+                        self.cancel.cancel();
+                    }
+                }
                 if entry.mode == ToolExecutionMode::Exclusive {
                     exclusive = false;
                 }
@@ -351,7 +396,11 @@ impl ToolScheduleDriver {
                 }
             }
             if closed && pending.is_none() && commits.is_empty() && bodies.is_empty() {
-                return Ok(());
+                return if observation_failed {
+                    Err(Error::Adapter("tool commit observation failed".into()))
+                } else {
+                    Ok(())
+                };
             }
             tokio::select! {
                 _ = self.cancel.cancelled(), if !cancelled => (),

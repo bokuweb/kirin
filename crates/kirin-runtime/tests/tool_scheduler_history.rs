@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Debug)]
 struct Input {
     observe_settlement: bool,
+    observe_hooks: bool,
     checked: bool,
     valid: bool,
     replay: bool,
@@ -32,15 +33,19 @@ fn command() -> impl Strategy<Value = Command> {
     let input = (
         any::<bool>(),
         any::<bool>(),
+        any::<bool>(),
         prop_oneof![5 => Just(true), 1 => Just(false)],
         any::<bool>(),
     )
-        .prop_map(|(observe_settlement, checked, valid, replay)| Input {
-            observe_settlement,
-            checked,
-            valid,
-            replay,
-        });
+        .prop_map(
+            |(observe_settlement, observe_hooks, checked, valid, replay)| Input {
+                observe_settlement,
+                observe_hooks,
+                checked: checked || observe_hooks,
+                valid,
+                replay,
+            },
+        );
     prop_oneof![
         8 => prop::collection::vec(input, 1..6).prop_map(Command::Wave),
         3 => any::<bool>().prop_map(Command::Register),
@@ -171,6 +176,40 @@ fn matches_outcome(result: &Result<ToolResult>, outcome: Outcome) -> bool {
         _ => false,
     }
 }
+type Observations = Arc<Mutex<Vec<(&'static str, ToolCall)>>>;
+struct HistoryHook {
+    call: ToolCall,
+    expected: Outcome,
+    observations: Observations,
+}
+#[async_trait]
+impl ToolScheduleStart for HistoryHook {
+    async fn before_prepare(&self) -> Result<()> {
+        self.observations
+            .lock()
+            .unwrap()
+            .push(("start", self.call.clone()));
+        Ok(())
+    }
+}
+impl ToolScheduleCommit for HistoryHook {
+    fn after_settlement(
+        &self,
+        call: &ToolCall,
+        result: &Result<ToolResult>,
+    ) -> futures::future::BoxFuture<'static, Result<()>> {
+        assert_eq!(call, &self.call);
+        assert!(
+            matches_outcome(result, self.expected),
+            "unexpected observed settlement: {result:?}"
+        );
+        let (call, observations) = (call.clone(), self.observations.clone());
+        Box::pin(async move {
+            observations.lock().unwrap().push(("commit", call));
+            Ok(())
+        })
+    }
+}
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(96))]
     #[test]
@@ -187,6 +226,8 @@ async fn run(history: Vec<Command>, parallel: usize) {
         .unwrap();
     let registry = runtime.try_tool_registry(128).unwrap();
     let events = Events::default();
+    let observations = Observations::default();
+    let mut expected_hooks = vec![];
     let recorder = Arc::new(Recorder {
         events: events.clone(),
         active: AtomicUsize::new(0),
@@ -276,7 +317,21 @@ async fn run(history: Vec<Command>, parallel: usize) {
                     )
                     .unwrap();
                     let outcome = model.outcome(input);
-                    let admitted = if input.checked {
+                    let admitted = if input.observe_hooks {
+                        let hook = Arc::new(HistoryHook {
+                            call: call.clone(),
+                            expected: outcome,
+                            observations: observations.clone(),
+                        });
+                        queue
+                            .submit_checked_with_observers(
+                                spec(false),
+                                call.clone(),
+                                hook.clone(),
+                                hook,
+                            )
+                            .await
+                    } else if input.checked {
                         queue.submit_checked(spec(false), call.clone()).await
                     } else {
                         queue.submit(call.clone()).await
@@ -287,6 +342,9 @@ async fn run(history: Vec<Command>, parallel: usize) {
                             "step {step}: {command:?}, model {model:?}"
                         );
                         continue;
+                    }
+                    if input.observe_hooks {
+                        expected_hooks.push(call.clone());
                     }
                     tickets.push((admitted.unwrap(), outcome, input.observe_settlement));
                     if matches!(outcome, Outcome::Success | Outcome::Denied) {
@@ -312,6 +370,19 @@ async fn run(history: Vec<Command>, parallel: usize) {
                     );
                 }
             }
+        }
+        for phase in ["start", "commit"] {
+            let actual: Vec<_> = observations
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(stage, _)| *stage == phase)
+                .map(|(_, call)| call.clone())
+                .collect();
+            assert_eq!(
+                actual, expected_hooks,
+                "step {step}: {command:?}, observation {phase}, model {model:?}"
+            );
         }
         {
             let observed = events.lock().unwrap();
