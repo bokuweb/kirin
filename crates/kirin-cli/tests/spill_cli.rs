@@ -143,3 +143,110 @@ async fn invalid_spill_settings_and_permissions_fail_before_mcp_startup() {
         );
     }
 }
+
+#[tokio::test]
+async fn startup_cleanup_is_nonblocking_joined_on_exit_and_can_be_disabled() {
+    use kirin_core::{Scope, ScopeData, ToolCall};
+    use kirin_spill::{LocalSpillStore, SpillRequest, SpillStore};
+    use std::{
+        fs::{File, FileTimes},
+        path::Path,
+        process::Stdio,
+        time::{Duration, UNIX_EPOCH},
+    };
+    let calls = Arc::new(tokio::sync::Semaphore::new(0));
+    let app = axum::Router::new().route(
+        "/chat",
+        axum::routing::post({
+            let calls = calls.clone();
+            move || {
+                let calls = calls.clone();
+                async move {
+                    calls.add_permits(1);
+                    axum::Json(json!({"choices":[{"message":{"content":"ok"}}]}))
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    for days in [None, Some(0), Some(1)] {
+        let root = dir.path().join(format!("spill-{days:?}"));
+        let store = LocalSpillStore::try_new(&root).unwrap();
+        let request = SpillRequest::try_new(
+            Scope::try_new(ScopeData {
+                principal: "p".into(),
+                tenant: "t".into(),
+                session: "old".into(),
+            })
+            .unwrap(),
+            ToolCall::try_call("c", "fetch", json!({})).unwrap(),
+            "old bytes".into(),
+        )
+        .unwrap();
+        let old = store.save_text(&request).await.unwrap();
+        File::open(old.locator())
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(UNIX_EPOCH))
+            .unwrap();
+        let fresh = store.save_text(&request).await.unwrap();
+        let mut spill = json!({"directory":root,"max_inline_bytes":640});
+        if let Some(days) = days {
+            spill["cleanup_period_days"] = json!(days);
+        }
+        let config = dir.path().join("config.json");
+        std::fs::write(&config,serde_json::to_vec(&json!({"host":{"principal":"p","tenant":"t","system":"Help"},"model":{"endpoint":format!("http://{address}/chat"),"model":"test"},"state_dir":dir.path().join(format!("state-{days:?}")),"include_default_skill_roots":false,"spill":spill})).unwrap()).unwrap();
+        let lock = File::open(&root).unwrap();
+        lock.lock().unwrap();
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .args(["task", "--config"])
+            .arg(&config)
+            .arg("hello")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        // Model dispatch proves startup did not wait on the blocked sweep.
+        tokio::time::timeout(Duration::from_secs(10), calls.acquire())
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+        if days != Some(0) {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(30), child.wait())
+                    .await
+                    .is_err()
+            );
+            assert!(Path::new(old.locator()).exists());
+        } else {
+            assert!(
+                tokio::time::timeout(Duration::from_secs(10), child.wait())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .success()
+            );
+        }
+        lock.unlock().unwrap();
+        let output = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(Path::new(old.locator()).exists(), days == Some(0));
+        assert_eq!(
+            std::fs::read_to_string(fresh.locator()).unwrap(),
+            "old bytes"
+        );
+        assert!(root.exists());
+    }
+    server.abort();
+}

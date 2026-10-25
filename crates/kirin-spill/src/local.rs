@@ -14,13 +14,14 @@ use std::{
 };
 
 /// A host-owned private root. Its parent and ancestors must be trusted by the
-/// host. Artifacts persist across adapter drop and restart; retention is a host
-/// responsibility. Creating this store never chmods an existing directory.
+/// host. Artifacts persist across adapter drop and restart. Hosts can explicitly
+/// sweep or register owned startup cleanup. Existing directories are never chmodded.
+#[derive(Clone)]
 pub struct LocalSpillStore {
-    root: PathBuf,
-    directory: Arc<File>,
+    pub(super) root: PathBuf,
+    pub(super) directory: Arc<File>,
 }
-const DIRECTORY: OFlags = OFlags::RDONLY
+pub(super) const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
@@ -59,10 +60,10 @@ impl LocalSpillStore {
         &self.root
     }
 }
-fn io(e: rustix::io::Errno) -> std::io::Error {
+pub(super) fn io(e: rustix::io::Errno) -> std::io::Error {
     e.into()
 }
-fn private_directory(file: &File) -> Result<()> {
+pub(super) fn private_directory(file: &File) -> Result<()> {
     let stat = sys::fstat(file).map_err(io)?;
     if sys::FileType::from_raw_mode(stat.st_mode) != sys::FileType::Directory
         || stat.st_uid != rustix::process::geteuid().as_raw()
@@ -74,7 +75,7 @@ fn private_directory(file: &File) -> Result<()> {
     }
     Ok(())
 }
-fn same(a: &File, b: &File) -> Result<()> {
+pub(super) fn same(a: &File, b: &File) -> Result<()> {
     let a = sys::fstat(a).map_err(io)?;
     let b = sys::fstat(b).map_err(io)?;
     if (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino) {
@@ -82,10 +83,20 @@ fn same(a: &File, b: &File) -> Result<()> {
     }
     Ok(())
 }
-fn save(root: &Path, directory: &File, request: &SpillRequest) -> Result<SpillRef> {
+/// A fresh open description per operation is essential: dup/Arc descriptors
+/// share flock ownership and would fail to serialize writers in one process.
+pub(super) fn locked_root(root: &Path, directory: &File) -> Result<File> {
     let current = File::from(sys::open(root, DIRECTORY, Mode::empty()).map_err(io)?);
     same(directory, &current)?;
-    private_directory(directory)?;
+    private_directory(&current)?;
+    sys::flock(&current, sys::FlockOperation::LockExclusive).map_err(io)?;
+    let named = File::from(sys::open(root, DIRECTORY, Mode::empty()).map_err(io)?);
+    same(&current, &named)?;
+    private_directory(&current)?;
+    Ok(current)
+}
+fn save(root: &Path, directory: &File, request: &SpillRequest) -> Result<SpillRef> {
+    let _lock = locked_root(root, directory)?;
     // Include tenant and principal; session identifiers alone are not global.
     let session = format!("session-{}", request.owner().key()?);
     match sys::mkdirat(directory, &session, Mode::RWXU) {
@@ -158,15 +169,7 @@ fn read(root: &Path, directory: &File, request: &SpillRead) -> Result<SpillPage>
         .ok_or_else(|| Error::Invalid("spill locator".into()))?;
     // Exact spelling excludes aliases, traversal, sibling scopes and other roots.
     let expected = root.join(&session).join(name);
-    let valid_name = name.get(..32).is_some_and(|n| {
-        n.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    }) && name.get(32..33) == Some("-")
-        && name.ends_with(".txt")
-        && name
-            .get(33..name.len().saturating_sub(4))
-            .is_some_and(kirin_core::valid_tool_name);
-    if expected.to_str() != Some(request.locator()) || !valid_name {
+    if expected.to_str() != Some(request.locator()) || !artifact_name(name) {
         return Err(Error::Invalid("spill locator scope".into()));
     }
     let current = File::from(sys::open(root, DIRECTORY, Mode::empty()).map_err(io)?);
@@ -242,6 +245,16 @@ fn read(root: &Path, directory: &File, request: &SpillRead) -> Result<SpillPage>
         request.offset(),
         total,
     )
+}
+pub(super) fn artifact_name(name: &str) -> bool {
+    name.get(..32).is_some_and(|n| {
+        n.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    }) && name.get(32..33) == Some("-")
+        && name.ends_with(".txt")
+        && name
+            .get(33..name.len().saturating_sub(4))
+            .is_some_and(kirin_core::valid_tool_name)
 }
 #[async_trait]
 impl SpillReader for LocalSpillStore {

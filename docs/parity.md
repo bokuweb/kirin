@@ -45,7 +45,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill invocation and portability | Paths and references are scoped to the package; opt-in direct prompt gestures with seventeen actual pre-step shared cases and independent 64-history filesystem PBT; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
 | Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition and immediate-directory catalog/search, configured or bundled 24-tap discovery with additional taps, per-search immutable tree reuse and optional checked SQLite discovery caching with shared pinned TTL fixtures and independent persisted-history PBT, provider routing, identifier deduplication and pinned sidecar/bucket labels with nine shared actual Hermes search cases and independent 64-history HTTP PBT; explicit branch/tag/default resolution, blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
 | Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; twenty-five shared stream fixtures against the pinned translator/replay/assembler plus real HTTP adapter; explicit max-token partial output without tool dispatch; reasoning-only completion with empty answer text; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Broader Chat/Messages streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
-| Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation; owned scoped native tool registration, inherited restriction intersections and exact disposal, three shared actual ToolRuntime histories with 18 ordered catalogs and 54 dispatch probes, independent 64-case stateful PBT, retained in-flight routing and real Engine/FileStore integration; owned monotonic guards and scoped around-dispatch middleware, actual ToolRuntime guard/wrapper histories, generated guard/route/filter/wrapper histories and durable denial/cache/verification coverage; owned asynchronous pre-execute decisions and scoped per-call approval, five shared actual-runtime histories with 25 probes, mixed pre-policy stateful PBT and durable pre-dispatch cancellation coverage; checked native JSON value/schema/render contracts, per-dispatch canonical identity and authored-result normalization, 15 shared actual-runtime cases/16 probes, 64 registration/replay histories and durable output-failure verification; scoped checked post decisions, 14 actual-runtime cases, 64 stateful visibility histories and durable post-failure verification; producer-authored contexts, 11 actual-runtime composition cases, checked FIFO persistence and 32 on-disk histories; body-owned deferred contexts, 18 actual-runtime cases, checked bounded appends, 64 command histories and 32 settlement races; dispatch-owned turn conclusion with 14 actual-runtime cases, eight actual-scheduler batches and 32 persisted command histories; opt-in text spill SDK adapter, full-text private Unix storage, Engine/FileStore reopen, 48 storage histories and 24 actual pinned retention-helper cases; scope-bound paged retrieval, checked CLI configuration, restart/foreign-session executable coverage and 48 mixed retrieval histories; bounded authorized literal artifact search with 48 mixed search histories | Complete execution context, rich context rendering, PTC, model-token/image spill and retention sweeps, and rich result handling compared end to end |
+| Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation; owned scoped native tool registration, inherited restriction intersections and exact disposal, three shared actual ToolRuntime histories with 18 ordered catalogs and 54 dispatch probes, independent 64-case stateful PBT, retained in-flight routing and real Engine/FileStore integration; owned monotonic guards and scoped around-dispatch middleware, actual ToolRuntime guard/wrapper histories, generated guard/route/filter/wrapper histories and durable denial/cache/verification coverage; owned asynchronous pre-execute decisions and scoped per-call approval, five shared actual-runtime histories with 25 probes, mixed pre-policy stateful PBT and durable pre-dispatch cancellation coverage; checked native JSON value/schema/render contracts, per-dispatch canonical identity and authored-result normalization, 15 shared actual-runtime cases/16 probes, 64 registration/replay histories and durable output-failure verification; scoped checked post decisions, 14 actual-runtime cases, 64 stateful visibility histories and durable post-failure verification; producer-authored contexts, 11 actual-runtime composition cases, checked FIFO persistence and 32 on-disk histories; body-owned deferred contexts, 18 actual-runtime cases, checked bounded appends, 64 command histories and 32 settlement races; dispatch-owned turn conclusion with 14 actual-runtime cases, eight actual-scheduler batches and 32 persisted command histories; opt-in text spill SDK adapter, full-text private Unix storage, Engine/FileStore reopen, 48 storage histories and 24 actual pinned retention-helper cases; scope-bound paged retrieval, checked CLI configuration, restart/foreign-session executable coverage and 48 mixed retrieval histories; bounded authorized literal artifact search with 48 mixed search histories; owned best-effort startup age retention, independent 48-history filesystem PBT and real CLI lock/disposal coverage | Complete execution context, rich context rendering, PTC, model-token/image spill, quotas, prior-default-root discovery and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export and paged immutable checkpoint history with a pinned upper cut; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, literal-phrase FTS5 search with ranked checkpoint-message hits and corpus-bound cursors, 14 session and 17 within-session shared actual upstream SQL/excerpt cases, independent stateful property tests and concurrent readers/writers; retained exact-generation live observations and a live-preferred metadata corpus with availability filters, immutable overlap checks, bounded scans and MCP wire/PBT coverage | Live search projections, additional immutable headers/parent filters, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
@@ -4085,3 +4085,72 @@ Validation for this increment: 28 spill tests and 29 CLI regression tests passed
 suite was not rerun.
 Workspace all-target Clippy with warnings denied, formatting and diff checks
 passed.
+
+
+### Owned startup age retention for private spill artifacts
+
+The pinned DeepSeek [local startup lifecycle](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/spill/spill-local/src/index.ts)
+and [cleanup implementation](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/spill/spill-local/src/cleanup.ts)
+start one best-effort sweep, use a strict modification-time cutoff, prune empty
+sessions and join the same sweep on disposal. Kirin now supplies these behaviors
+for its explicitly configured private Unix root. The CLI defaults to 30 days;
+`cleanup_period_days: 0` disables cleanup. Checked constructors and wire settings
+reject invalid periods, with a supported integer range of 0 through 4294967295.
+
+`SpillCleanup::try_new(days, now)` captures a checked cutoff. The public one-shot
+`LocalSpillStore::cleanup` returns counts without paths or payloads. Enabled
+cleanup requires a Tokio executor and returns a validation error outside one;
+disabled cleanup needs no executor and performs no I/O.
+`try_start_cleanup` registers a worker with `RuntimeScope`; setup never waits on
+filesystem work, and disposal joins that exact worker even after a cancelled
+waiter. Entry failures are contained and counted; startup filesystem failure is
+reported when the worker finishes without failing the command. The CLI creates
+its owner before opening spill storage and joins the worker even when later
+startup validation fails. SDK `LocalSpillOptions::try_open_in` registers the same lifecycle;
+`try_open` remains storage-only. Explicit owner disposal must precede executor
+shutdown.
+
+The sweep only visits exact 64-hex session directories and generated artifact
+names. It requires owned private directories, regular owned 0600 files and a
+single hard link. Descriptor-relative no-follow operations revalidate root,
+session and artifact identity before deletion. Root advisory locks serialize
+cooperating writes and sweeps across store instances/processes; fresh open file
+descriptions ensure same-process writers also serialize. Empty session pruning
+cannot race a cooperating save, which recreates a pruned session as needed. The
+configured root is never removed. Trusted parent ancestry and isolation from
+uncooperative same-user processes remain host responsibilities; this does not
+provide protection against such a process racing the last check and unlink.
+
+There are deliberate differences: DeepSeek uses 12-hex session names, permits a
+broader set of regular files inside its sessions, and discovers/prunes prior
+generated default temporary roots. Kirin retains its exact private namespace and
+requires an explicit stable root; it does not scan other temporary roots.
+Modification times are the retention clock, not access times or durable reference
+counts. Expiration can invalidate references retained by session history. There
+is no periodic sweep, disk quota or clock-restoration policy. Model-token/image
+budgets, PTC/run_code integration and inherited fork references remain open.
+This increment is source-informed implementation and native regression evidence,
+not a new shared upstream cleanup conformance claim.
+
+The cleanup state machine generates 48 shrinkable histories of up to 24 commands:
+save Unicode text, alter modification time, sweep at an explicit time, reopen,
+and change root permissions. After every command, an independent age model
+checks artifact existence, unchanged retained bytes and exact remaining session
+directories, including after rejected commands. Focused tests cover nanosecond
+cutoff boundaries, disabled cleanup with a replaced root, links/FIFOs/foreign
+entries, private permissions and best-effort startup failure. Separate controlled
+concurrency checks interleave independent writers with sweeps and prove owned
+shutdown waits after cancelling a disposal waiter. A real CLI child dispatches
+its model while cleanup is blocked on a root lock, waits at exit until that lock
+is released, preserves fresh artifacts, and tests default/disabled/one-day modes.
+The cleanup tests first failed on the missing public API before implementation.
+Additional regressions first reproduced an executor-free cleanup panic and a
+failed CLI startup returning before its accepted sweep finished; both paths now
+have explicit handling.
+
+Validation for this increment: all 342 `kirin-spill` and `kirin-cli` tests passed,
+including the 48 mixed cleanup histories and the existing retrieval/search,
+MCP, skills, streaming and durable-session regressions. The complete workspace
+test suite was not rerun.
+Cleanup-filtered regressions also passed after final lint fixes. Workspace
+all-target Clippy with warnings denied, formatting and diff checks passed.

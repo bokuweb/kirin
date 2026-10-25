@@ -5,7 +5,11 @@ use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 mod local;
 #[cfg(unix)]
+mod local_cleanup;
+#[cfg(unix)]
 pub use local::LocalSpillStore;
+mod cleanup;
+pub use cleanup::{SpillCleanup, SpillCleanupReport};
 mod toolbox;
 pub use toolbox::{SpillConfig, SpillToolbox};
 mod options;

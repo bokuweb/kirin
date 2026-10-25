@@ -2059,10 +2059,11 @@ The Unix local adapter requires a host-owned root with trusted parent directorie
 It creates private `0700` directories and exclusive `0600` artifacts, namespaces
 by the complete principal/tenant/session identity, rejects symlinks and checks
 directory identity around descriptor-relative writes. Artifacts survive adapter
-drop and restart. Hosts own cleanup, quotas and lifecycle. Bind the policy to
-the correct session and keep it off shared ancestor scopes. A standalone policy
-needs a host-supplied retrieval tool; `LocalSpillStore` implements `SpillReader`
-for authorized, bounded reads of its own artifacts.
+drop and restart until removed by retention or the host. Hosts own quotas and
+lifecycle. Bind the policy to the correct session and keep it off shared ancestor
+scopes. A standalone policy needs a host-supplied retrieval tool;
+`LocalSpillStore` implements `SpillReader` for authorized, bounded reads of its
+own artifacts.
 
 The policy currently supports text-only content up to 16 MiB, with inline budgets
 from 1 byte through 1 MiB. Budgets count text bytes, excluding JSON framing and
@@ -2081,7 +2082,8 @@ CLI commands (`run`, `task`, `serve`, `mcp`) can opt in with this configuration:
 {
   "spill": {
     "directory": "/trusted/existing-parent/kirin-spills",
-    "max_inline_bytes": 8192
+    "max_inline_bytes": 8192,
+    "cleanup_period_days": 30
   }
 }
 ```
@@ -2089,6 +2091,20 @@ CLI commands (`run`, `task`, `serve`, `mcp`) can opt in with this configuration:
 The parent must already exist; an existing spill root must be owned and `0700`.
 Invalid settings or root permissions fail startup before MCP connections. Spill
 settings require restart. Omit `spill` to keep the original tool behavior.
+
+Configured commands start one best-effort age sweep without waiting for it and
+join that exact worker during command shutdown, including failed startup.
+`cleanup_period_days` defaults
+to 30; 0 disables it. Values must be integers from 0 through 4294967295.
+The cutoff is captured at startup. Only owned `0600` regular artifacts with one
+link and exact generated names, inside private generated session directories,
+are eligible. Modification times strictly older than the cutoff expire; equal
+or future times remain. Empty sessions are pruned and recreated on later writes;
+the configured root remains. Expiration makes old retrieval locators unavailable,
+including references retained in session history. Filesystem failures are reported
+without failing the command. This is a startup sweep, not a periodic quota service.
+Cooperating writes and sweeps use a root advisory lock. Trusted ancestors and
+isolation from uncooperative processes with the same user identity remain required.
 
 The CLI binds a `SpillToolbox` to each invocation's complete host/session identity.
 It decorates the settled adapter result, preserving inner checked routing,
@@ -2121,12 +2137,18 @@ regular-expression search, case folding or Unicode normalization.
 SDK hosts can configure `kirin_cli::Runtime::try_with_spill(config)` before
 sharing it, using `SpillConfig::try_new(store, reader, max_inline_bytes)` or
 `LocalSpillOptions::try_new(directory, max_inline_bytes)?.try_open()?`.
+`try_open()` opens storage without scheduling cleanup; use `try_open_in(&owner)`
+with a `RuntimeScope` to own startup retention and explicitly dispose that scope
+before stopping its executor. `LocalSpillStore::cleanup(&SpillCleanup::try_new(days,
+now)?)` provides a one-shot report for hosts that schedule retention themselves.
+Enabled one-shot cleanup requires a Tokio runtime; outside one it returns a
+validation error. Disabled cleanup requires no runtime and performs no I/O.
 Alternatively, `config.try_toolbox(scope, tools)` composes a bound toolbox.
 Use `SpillPolicy` when spill must participate inside the native post-policy
 waterfall; the toolbox decorator operates after that adapter's finalizers.
 
-Model-token/image budgeting, PTC/run_code spill integration and automatic
-retention sweeps remain open. The [comparison ledger](docs/parity.md) describes the tested boundaries.
+Model-token/image budgeting, PTC/run_code spill integration, quotas and inherited
+fork references remain open. The [comparison ledger](docs/parity.md) describes the tested boundaries.
 
 ## Rust boundaries and persistence
 
@@ -2134,7 +2156,7 @@ retention sweeps remain open. The [comparison ledger](docs/parity.md) describes 
 | --- | --- |
 | `kirin-core` | Validated domain types, loop, policy, context, model/tool/store/skill/event traits |
 | `kirin-runtime` | Shared skills/resource topology and checked, bounded host registration owners |
-| `kirin-spill` | Opt-in text previews, private Unix artifacts, scope-authorized paged retrieval and CLI tool composition |
+| `kirin-spill` | Opt-in text previews, private Unix artifacts, owned startup retention, scope-authorized retrieval and CLI tool composition |
 | `kirin-store` | Memory store and atomic file revisions, CAS, per-session process locks and bounded read-only checkpoint queries |
 | `kirin-model` | Chat Completions HTTP adapter and wire validation |
 | `kirin-mcp` | Official Rust MCP SDK transports, allowlist, namespacing and routing |

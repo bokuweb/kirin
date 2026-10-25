@@ -40,56 +40,69 @@ impl CommandRuntime {
     ) -> Result<Self> {
         let source = ConfigFile::try_new(path)?;
         let loaded = source.load().await?;
-        let spill = loaded
-            .config
-            .spill
-            .as_ref()
-            .map(kirin_spill::LocalSpillOptions::try_open)
-            .transpose()?;
-        let cache = loaded
-            .config
-            .session_search_cache
-            .as_ref()
-            .map(kirin_search::PreparedSearchCache::try_new)
-            .transpose()?;
-        let store = Arc::new(FileStore::try_new(&loaded.config.state_dir)?);
-        let mut reader = FileStoreReader::try_new(&loaded.config.state_dir)?;
-        if let Some(cache) = &cache {
-            reader = reader.try_with_prepared_search(cache.clone())?;
+        let owner = Self::try_owner()?;
+        let result = async {
+            let spill = loaded
+                .config
+                .spill
+                .as_ref()
+                .map(|options| options.try_open_in(&owner))
+                .transpose()?;
+            let cache = loaded
+                .config
+                .session_search_cache
+                .as_ref()
+                .map(kirin_search::PreparedSearchCache::try_new)
+                .transpose()?;
+            let store = Arc::new(FileStore::try_new(&loaded.config.state_dir)?);
+            let mut reader = FileStoreReader::try_new(&loaded.config.state_dir)?;
+            if let Some(cache) = &cache {
+                reader = reader.try_with_prepared_search(cache.clone())?;
+            }
+            let skills = SkillHost::try_from_config(&loaded.config, watch_skills)?;
+            let tools = Arc::new(
+                ReloadableMcpTools::connect(loaded.mcp.clone(), CancellationToken::new()).await?,
+            );
+            tools.catalog().await?;
+            let watcher = watch_mcp
+                .then(|| McpWatcher::try_start(source, tools.clone(), &loaded))
+                .transpose()?;
+            let mut runtime = Runtime::try_new(
+                loaded.config.host,
+                Arc::new(loaded.model),
+                tools.clone(),
+                store,
+                Some(skills.source()),
+            )?;
+            if let Some(cache) = cache {
+                runtime = runtime.try_with_prepared_search(cache)?;
+            }
+            if let Some(spill) = spill {
+                runtime = runtime.try_with_spill(spill)?;
+            }
+            let mut host = Self::try_own(runtime, tools, skills, watcher, owner.clone()).await?;
+            host.sessions = Some(reader);
+            Ok(host)
         }
-        let skills = SkillHost::try_from_config(&loaded.config, watch_skills)?;
-        let tools = Arc::new(
-            ReloadableMcpTools::connect(loaded.mcp.clone(), CancellationToken::new()).await?,
-        );
-        tools.catalog().await?;
-        let watcher = watch_mcp
-            .then(|| McpWatcher::try_start(source, tools.clone(), &loaded))
-            .transpose()?;
-        let mut runtime = Runtime::try_new(
-            loaded.config.host,
-            Arc::new(loaded.model),
-            tools.clone(),
-            store,
-            Some(skills.source()),
-        )?;
-        if let Some(cache) = cache {
-            runtime = runtime.try_with_prepared_search(cache)?;
+        .await;
+        if result.is_err()
+            && let Err(error) = owner.dispose().await
+        {
+            eprintln!("kirin: startup cleanup failed: {error}");
         }
-        if let Some(spill) = spill {
-            runtime = runtime.try_with_spill(spill)?;
-        }
-        let mut host = Self::try_own(runtime, tools, skills, watcher).await?;
-        host.sessions = Some(reader);
-        Ok(host)
+        result
+    }
+    fn try_owner() -> Result<kirin_runtime::RuntimeScope> {
+        kirin_runtime::ScopedRuntime::try_new(1, 0)?
+            .try_scope(kirin_skills::SkillLayer::default(), 2)
     }
     async fn try_own(
         runtime: Runtime,
         tools: Arc<ReloadableMcpTools>,
         skills: SkillHost,
         watcher: Option<McpWatcher>,
+        owner: kirin_runtime::RuntimeScope,
     ) -> Result<Self> {
-        let owner = kirin_runtime::ScopedRuntime::try_new(1, 0)?
-            .try_scope(kirin_skills::SkillLayer::default(), 1)?;
         let runs = runtime.clone();
         owner
             .try_effect(move |setup| async move {

@@ -7,6 +7,67 @@ use std::{future::pending, time::Duration};
 use tokio::sync::Notify;
 
 struct Blocked(Notify, bool);
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_startup_joins_already_started_spill_cleanup() {
+    use kirin_spill::{LocalSpillStore, SpillRequest, SpillStore};
+    use std::fs::{File, FileTimes};
+    let dir = tempfile::tempdir().unwrap();
+    let spill = dir.path().join("spill");
+    let store = LocalSpillStore::try_new(&spill).unwrap();
+    let saved = store
+        .save_text(
+            &SpillRequest::try_new(
+                Scope::try_new(ScopeData {
+                    principal: "p".into(),
+                    tenant: "t".into(),
+                    session: "s".into(),
+                })
+                .unwrap(),
+                ToolCall::try_call("c", "fetch", serde_json::json!({})).unwrap(),
+                "expired output".into(),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    File::open(saved.locator())
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+        .unwrap();
+    let state = dir.path().join("state");
+    std::fs::write(&state, "not a directory").unwrap();
+    let config = dir.path().join("config.json");
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&serde_json::json!({
+            "host":{"principal":"p","tenant":"t","system":"Help"},
+            "model":{"endpoint":"http://127.0.0.1:1/chat","model":"test"},
+            "include_default_skill_roots":false,
+            "state_dir":state,
+            "spill":{"directory":spill,"max_inline_bytes":640}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let lock = File::open(&spill).unwrap();
+    lock.lock().unwrap();
+    let mut startup = Box::pin(CommandRuntime::try_new(config, false, false));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut startup)
+            .await
+            .is_err()
+    );
+    assert!(std::path::Path::new(saved.locator()).exists());
+    lock.unlock().unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), startup)
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert!(!std::path::Path::new(saved.locator()).exists());
+}
 #[async_trait]
 impl Model for Blocked {
     async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
@@ -68,9 +129,15 @@ async fn command_owner_closes_runs_watchers_and_sources_on_success_error_and_aba
             Some(source.clone()),
         )
         .unwrap();
-        let host = CommandRuntime::try_own(runtime.clone(), tools.clone(), skills, Some(watcher))
-            .await
-            .unwrap();
+        let host = CommandRuntime::try_own(
+            runtime.clone(),
+            tools.clone(),
+            skills,
+            Some(watcher),
+            CommandRuntime::try_owner().unwrap(),
+        )
+        .await
+        .unwrap();
         drop(
             runtime
                 .try_stream(
