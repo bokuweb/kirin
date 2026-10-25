@@ -90,6 +90,7 @@ struct Inner {
     active: Mutex<Active>,
     changes: tokio::sync::watch::Sender<()>,
     prepared_search: Option<kirin_search::PreparedSearchCache>,
+    spill: Option<kirin_spill::SpillConfig>,
 }
 #[derive(Default)]
 struct Active {
@@ -183,6 +184,7 @@ impl Runtime {
                 active: Mutex::new(Active::default()),
                 changes: tokio::sync::watch::channel(()).0,
                 prepared_search: None,
+                spill: None,
             }),
         }
     }
@@ -195,6 +197,14 @@ impl Runtime {
         let inner = Arc::get_mut(&mut self.inner)
             .ok_or_else(|| Error::Invalid("configure search before sharing runtime".into()))?;
         inner.prepared_search = Some(cache);
+        Ok(self)
+    }
+    /// Configure before sharing. Each invocation binds retrieval to the complete
+    /// host identity and session; the inner toolbox keeps its dynamic routing.
+    pub fn try_with_spill(mut self, spill: kirin_spill::SpillConfig) -> Result<Self> {
+        let inner = Arc::get_mut(&mut self.inner)
+            .ok_or_else(|| Error::Invalid("configure spill before sharing runtime".into()))?;
+        inner.spill = Some(spill);
         Ok(self)
     }
     fn scope(&self, session: String) -> Result<Scope> {
@@ -316,10 +326,19 @@ impl Runtime {
                     inner: &inner,
                     key: &registration.key,
                 };
+                let spill_tools = inner
+                    .spill
+                    .as_ref()
+                    .map(|config| config.try_toolbox(input.scope.clone(), adapters.tools.clone()))
+                    .transpose()?;
+                let tools: &dyn Toolbox = spill_tools
+                    .as_ref()
+                    .map(|t| t as &dyn Toolbox)
+                    .unwrap_or(adapters.tools.as_ref());
                 let engine = Engine::try_new_observed(
                     EngineOptions {
                         model: adapters.model.as_ref(),
-                        tools: adapters.tools.as_ref(),
+                        tools,
                         store: adapters.store(inner.store.as_ref()),
                         skills: adapters.skills.as_deref(),
                         events: events.as_ref(),

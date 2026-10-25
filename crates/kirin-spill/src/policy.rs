@@ -29,9 +29,7 @@ impl SpillPolicy {
         store: Arc<dyn SpillStore>,
         max_inline_bytes: usize,
     ) -> Result<Self> {
-        if !(1..=1_048_576).contains(&max_inline_bytes) {
-            return Err(Error::Invalid("spill inline byte budget".into()));
-        }
+        check_budget(max_inline_bytes)?;
         Ok(Self {
             owner,
             store,
@@ -42,6 +40,22 @@ impl SpillPolicy {
     /// Recoverable backend/reference/notice failures, without payload details.
     pub fn failure_count(&self) -> u64 {
         self.failures.load(Ordering::Relaxed)
+    }
+    pub(crate) async fn preview(
+        &self,
+        call: &ToolCall,
+        content: &[serde_json::Value],
+    ) -> Option<String> {
+        match AssertUnwindSafe(self.bound(call, content))
+            .catch_unwind()
+            .await
+        {
+            Ok(Ok(text)) => text,
+            Ok(Err(_)) | Err(_) => {
+                self.failures.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+        }
     }
     async fn bound(
         &self,
@@ -162,22 +176,25 @@ impl ToolPostPolicy for SpillPolicy {
         {
             return Ok(decision);
         }
-        match AssertUnwindSafe(self.bound(
-            call,
-            decision.replacement_content().unwrap_or(&result.content),
-        ))
-        .catch_unwind()
-        .await
+        match self
+            .preview(
+                call,
+                decision.replacement_content().unwrap_or(&result.content),
+            )
+            .await
         {
-            Ok(Ok(Some(text))) => {
+            Some(text) => {
                 ToolPostDecision::try_accept(Some(vec![json!({"type":"text","text":text})]), None)?
                     .try_with_contexts(decision.additional_contexts().to_vec())
             }
-            Ok(Ok(None)) => Ok(decision),
-            Ok(Err(_)) | Err(_) => {
-                self.failures.fetch_add(1, Ordering::Relaxed);
-                Ok(decision)
-            }
+            None => Ok(decision),
         }
     }
+}
+
+pub(crate) fn check_budget(bytes: usize) -> Result<()> {
+    if !(1..=1_048_576).contains(&bytes) {
+        return Err(Error::Invalid("spill inline byte budget".into()));
+    }
+    Ok(())
 }

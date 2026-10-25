@@ -137,6 +137,8 @@ struct ConfigData {
     state_dir: PathBuf,
     #[serde(default)]
     session_search_cache: Option<PathBuf>,
+    #[serde(default)]
+    spill: Option<kirin_spill::LocalSpillOptions>,
 }
 fn default_skill_roots() -> bool {
     true

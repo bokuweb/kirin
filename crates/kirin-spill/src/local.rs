@@ -1,11 +1,13 @@
 //! Descriptor-relative writes with checked tool names and hashed scope identities.
-use crate::{SpillRef, SpillRequest, SpillStore};
+use crate::{
+    MAX_SPILL_BYTES, SpillPage, SpillRead, SpillReader, SpillRef, SpillRequest, SpillStore,
+};
 use async_trait::async_trait;
 use kirin_core::{Error, Result};
 use rustix::fs::{self as sys, AtFlags, Mode, OFlags};
 use std::{
     fs::{self, File},
-    io::Write,
+    io::{Read, Seek, SeekFrom, Write},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -128,7 +130,7 @@ fn save(root: &Path, directory: &File, request: &SpillRequest) -> Result<SpillRe
                 .expect("checked root")
                 .into(),
             request.content().len(),
-            "Use read with offset/limit, or grep this path to search within it.".into(),
+            "Use spill_read with locator, offset and limit (UTF-8 bytes) to retrieve pages.".into(),
         )
     })();
     if result.is_err() {
@@ -144,5 +146,110 @@ impl SpillStore for LocalSpillStore {
         tokio::task::spawn_blocking(move || save(&root, &directory, &request))
             .await
             .map_err(|_| Error::Adapter("spill worker failed".into()))?
+    }
+}
+
+fn read(root: &Path, directory: &File, request: &SpillRead) -> Result<SpillPage> {
+    let session = format!("session-{}", request.owner().key()?);
+    let locator = Path::new(request.locator());
+    let name = locator
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| Error::Invalid("spill locator".into()))?;
+    // Exact spelling excludes aliases, traversal, sibling scopes and other roots.
+    let expected = root.join(&session).join(name);
+    let valid_name = name.get(..32).is_some_and(|n| {
+        n.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    }) && name.get(32..33) == Some("-")
+        && name.ends_with(".txt")
+        && name
+            .get(33..name.len().saturating_sub(4))
+            .is_some_and(kirin_core::valid_tool_name);
+    if expected.to_str() != Some(request.locator()) || !valid_name {
+        return Err(Error::Invalid("spill locator scope".into()));
+    }
+    let current = File::from(sys::open(root, DIRECTORY, Mode::empty()).map_err(io)?);
+    same(directory, &current)?;
+    private_directory(directory)?;
+    let session_fd =
+        File::from(sys::openat(directory, &session, DIRECTORY, Mode::empty()).map_err(io)?);
+    private_directory(&session_fd)?;
+    // NONBLOCK prevents a replaced FIFO from hanging before fstat can reject it.
+    let mut file = File::from(
+        sys::openat(
+            &session_fd,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map_err(io)?,
+    );
+    let stat = sys::fstat(&file).map_err(io)?;
+    if sys::FileType::from_raw_mode(stat.st_mode) != sys::FileType::RegularFile
+        || stat.st_uid != rustix::process::geteuid().as_raw()
+        || stat.st_mode & 0o7777 != 0o600
+        || stat.st_nlink != 1
+        || stat.st_size < 0
+        || stat.st_size as u64 > MAX_SPILL_BYTES as u64
+    {
+        return Err(Error::Invalid(
+            "spill artifact must be a private regular file".into(),
+        ));
+    }
+    let total = stat.st_size as usize;
+    if request.offset() > total {
+        return Err(Error::Invalid("spill read offset".into()));
+    }
+    file.seek(SeekFrom::Start(request.offset() as u64))?;
+    let length = request.limit().min(total - request.offset());
+    let mut bytes = vec![0; length];
+    file.read_exact(&mut bytes)?;
+    let valid = match std::str::from_utf8(&bytes) {
+        Ok(_) => length,
+        Err(e) if e.error_len().is_none() && length < total - request.offset() => e.valid_up_to(),
+        Err(_) => return Err(Error::Integrity),
+    };
+    bytes.truncate(valid);
+    let after = sys::fstat(&file).map_err(io)?;
+    if stat.st_size != after.st_size
+        || stat.st_mtime != after.st_mtime
+        || stat.st_ctime != after.st_ctime
+        || stat.st_mtime_nsec != after.st_mtime_nsec
+        || stat.st_ctime_nsec != after.st_ctime_nsec
+    {
+        return Err(Error::Integrity);
+    }
+    let current = File::from(sys::open(root, DIRECTORY, Mode::empty()).map_err(io)?);
+    same(directory, &current)?;
+    private_directory(&current)?;
+    let current =
+        File::from(sys::openat(directory, &session, DIRECTORY, Mode::empty()).map_err(io)?);
+    same(&session_fd, &current)?;
+    private_directory(&current)?;
+    let current = File::from(
+        sys::openat(
+            &session_fd,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map_err(io)?,
+    );
+    same(&file, &current)?;
+    SpillPage::try_new(
+        String::from_utf8(bytes).map_err(|_| Error::Integrity)?,
+        request.offset(),
+        total,
+    )
+}
+#[async_trait]
+impl SpillReader for LocalSpillStore {
+    async fn read_text(&self, request: &SpillRead) -> Result<SpillPage> {
+        let (root, directory, request) =
+            (self.root.clone(), self.directory.clone(), request.clone());
+        tokio::task::spawn_blocking(move || read(&root, &directory, &request))
+            .await
+            .map_err(|_| Error::Adapter("spill read worker failed".into()))?
     }
 }

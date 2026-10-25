@@ -1211,6 +1211,7 @@ dependencies = [
  "kirin-skill-shell",
  "kirin-skill-store",
  "kirin-skills",
+ "kirin-spill",
  "kirin-store",
  "proptest",
  "reqwest",

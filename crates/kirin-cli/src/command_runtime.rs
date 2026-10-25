@@ -40,6 +40,12 @@ impl CommandRuntime {
     ) -> Result<Self> {
         let source = ConfigFile::try_new(path)?;
         let loaded = source.load().await?;
+        let spill = loaded
+            .config
+            .spill
+            .as_ref()
+            .map(kirin_spill::LocalSpillOptions::try_open)
+            .transpose()?;
         let cache = loaded
             .config
             .session_search_cache
@@ -68,6 +74,9 @@ impl CommandRuntime {
         )?;
         if let Some(cache) = cache {
             runtime = runtime.try_with_prepared_search(cache)?;
+        }
+        if let Some(spill) = spill {
+            runtime = runtime.try_with_spill(spill)?;
         }
         let mut host = Self::try_own(runtime, tools, skills, watcher).await?;
         host.sessions = Some(reader);

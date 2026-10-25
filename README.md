@@ -2059,9 +2059,10 @@ The Unix local adapter requires a host-owned root with trusted parent directorie
 It creates private `0700` directories and exclusive `0600` artifacts, namespaces
 by the complete principal/tenant/session identity, rejects symlinks and checks
 directory identity around descriptor-relative writes. Artifacts survive adapter
-drop and restart. Hosts provide authorized `read`/`grep` tools for retrieval and
-own cleanup, quotas and lifecycle; a path is not an authorization grant. Bind the
-policy to the correct session and keep it off shared ancestor scopes.
+drop and restart. Hosts own cleanup, quotas and lifecycle. Bind the policy to
+the correct session and keep it off shared ancestor scopes. A standalone policy
+needs a host-supplied retrieval tool; `LocalSpillStore` implements `SpillReader`
+for authorized, bounded reads of its own artifacts.
 
 The policy currently supports text-only content up to 16 MiB, with inline budgets
 from 1 byte through 1 MiB. Budgets count text bytes, excluding JSON framing and
@@ -2073,8 +2074,42 @@ can leave an unreferenced artifact for host cleanup. The policy awaits storage;
 dropping its future can leave an already dispatched blocking write running.
 Host finalizers can still change presentation after post policies settle.
 
-This is an opt-in SDK adapter. CLI configuration, model-token/image budgeting,
-PTC/run_code spill integration and automatic retention sweeps remain open. The
+CLI commands (`run`, `task`, `serve`, `mcp`) can opt in with this configuration:
+
+```json
+{
+  "spill": {
+    "directory": "/trusted/existing-parent/kirin-spills",
+    "max_inline_bytes": 8192
+  }
+}
+```
+
+The parent must already exist; an existing spill root must be owned and `0700`.
+Invalid settings or root permissions fail startup before MCP connections. Spill
+settings require restart. Omit `spill` to keep the original tool behavior.
+
+The CLI binds a `SpillToolbox` to each invocation's complete host/session identity.
+It decorates the settled adapter result, preserving inner checked routing,
+instructions, cache epochs and control visibility. It adds a reserved
+`spill_read` tool and rejects name collisions. Retrieval accepts the exact saved
+`locator`, a byte `offset` (default 0) and `limit` (default 4096, range 4–65536).
+It returns JSON text with `text`, `offset`, `next_offset` and `total_bytes`;
+continue at `next_offset` until it equals `total_bytes`. UTF-8 characters remain
+whole, and read results bypass spill. Foreign principals, tenants or sessions,
+path aliases, symlinks, hardlinks and non-private/non-regular artifacts fail.
+This authorizes retrieval of artifacts for the bound session, not arbitrary file
+access. Parent trust and process isolation remain host responsibilities.
+
+SDK hosts can configure `kirin_cli::Runtime::try_with_spill(config)` before
+sharing it, using `SpillConfig::try_new(store, reader, max_inline_bytes)` or
+`LocalSpillOptions::try_new(directory, max_inline_bytes)?.try_open()?`.
+Alternatively, `config.try_toolbox(scope, tools)` composes a bound toolbox.
+Use `SpillPolicy` when spill must participate inside the native post-policy
+waterfall; the toolbox decorator operates after that adapter's finalizers.
+
+Model-token/image budgeting, authorized search within artifacts, PTC/run_code
+spill integration and automatic retention sweeps remain open. The
 [comparison ledger](docs/parity.md) describes the tested boundaries.
 
 ## Rust boundaries and persistence
@@ -2083,7 +2118,7 @@ PTC/run_code spill integration and automatic retention sweeps remain open. The
 | --- | --- |
 | `kirin-core` | Validated domain types, loop, policy, context, model/tool/store/skill/event traits |
 | `kirin-runtime` | Shared skills/resource topology and checked, bounded host registration owners |
-| `kirin-spill` | Opt-in text result previews, checked artifact references and private Unix local storage |
+| `kirin-spill` | Opt-in text previews, private Unix artifacts, scope-authorized paged retrieval and CLI tool composition |
 | `kirin-store` | Memory store and atomic file revisions, CAS, per-session process locks and bounded read-only checkpoint queries |
 | `kirin-model` | Chat Completions HTTP adapter and wire validation |
 | `kirin-mcp` | Official Rust MCP SDK transports, allowlist, namespacing and routing |

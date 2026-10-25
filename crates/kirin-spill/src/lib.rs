@@ -6,6 +6,12 @@ use serde::{Deserialize, Serialize};
 mod local;
 #[cfg(unix)]
 pub use local::LocalSpillStore;
+mod toolbox;
+pub use toolbox::{SpillConfig, SpillToolbox};
+mod options;
+pub use options::LocalSpillOptions;
+mod retrieval;
+pub use retrieval::{SpillPage, SpillRead, SpillReader};
 mod policy;
 pub use policy::{SpillPolicy, TextRetention};
 

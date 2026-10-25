@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+kirin-spill = { path = "../kirin-spill" }
 kirin-core = { path = "../kirin-core" }
 kirin-search = { path = "../kirin-search" }
 kirin-runtime = { path = "../kirin-runtime" }
