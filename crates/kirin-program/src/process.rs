@@ -222,12 +222,17 @@ impl Session {
 pub(super) async fn run(
     process: &ProcessConfig,
     code: &str,
-    timeout: Duration,
+    options: &ProgramRunOptions,
     view: ScopedToolbox,
     parent: Option<&ToolRunContext>,
     cancel: CancellationToken,
 ) -> Result<ProgramReport> {
     let limits = &process.limits.data;
+    let timeout = options
+        .timeout()
+        .map_or(process.limits.default_timeout(), |timeout| {
+            timeout.capped_at(process.limits.maximum_timeout())
+        });
     let specs = match process.interpreter {
         Interpreter::Python => view.try_python_sdk()?.definitions().to_vec(),
         Interpreter::TypeScript => view
@@ -308,7 +313,11 @@ pub(super) async fn run(
         ],
     };
     let mut child = Command::new(&process.executable)
-        .current_dir(&process.working_directory)
+        .current_dir(
+            options
+                .working_directory()
+                .unwrap_or(&process.working_directory),
+        )
         .env_clear()
         .envs(startup_environment)
         .args(arguments)

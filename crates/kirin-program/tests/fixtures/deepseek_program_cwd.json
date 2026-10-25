@@ -1,0 +1,12 @@
+[
+  {"name":"omitted uses workspace", "accepted":true, "selected":0},
+  {"name":"first absolute override", "cwd":"$ONE", "accepted":true, "selected":1},
+  {"name":"second absolute override", "cwd":"$TWO", "accepted":true, "selected":2},
+  {"name":"absolute dot segment", "cwd":"$ONE/.", "accepted":true, "selected":1},
+  {"name":"absolute parent segment", "cwd":"$ONE/../日本語 space 2", "accepted":true, "selected":2},
+  {"name":"trailing slash", "cwd":"$ONE/", "accepted":true, "selected":1},
+  {"name":"empty is rejected", "cwd":"", "accepted":false},
+  {"name":"relative child is rejected", "cwd":"日本語 space 1", "accepted":false},
+  {"name":"relative current is rejected", "cwd":".", "accepted":false},
+  {"name":"relative parent is rejected", "cwd":"../日本語 space 2", "accepted":false}
+]

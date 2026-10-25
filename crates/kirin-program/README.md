@@ -60,15 +60,17 @@ on the selected interpreter. Source requests are nonblank, NUL-free and at most
 Construction captures and resolves the host's current directory. To select a
 different directory, call `process.try_with_working_directory(absolute_path)?`
 before mounting or running it. This checks that the path is an existing directory
-and resolves symlinks; `working_directory()` exposes the resolved path. Every run
-starts there, including relative file access and subprocesses launched by the
-program. Concurrent evaluators can use different directories without changing the
-Rust host's current directory. A program's `os.chdir` affects only that run. If
+and resolves symlinks; `working_directory()` exposes the resolved default. Runs
+without a per-call override start there, including relative file access and
+subprocesses launched by the program. Concurrent evaluators can use different
+directories without changing the Rust host's current directory. A program's
+`os.chdir` affects only that run. If
 the configured directory is later removed, interpreter startup fails instead of
 falling back to the host directory. Recreating the same resolved path makes it
 available again; directory identity is not held by an open handle. Native tools
 keep their own execution contexts, and this setting grants no additional access.
-The model cannot override the directory through `run_code` arguments.
+The model can select a per-call directory through the checked `run_code.cwd`
+argument described below.
 
 Programs start with an empty environment. Native interpreter startup retains only
 `PATH`, `PATHEXT`, `SYSTEMROOT`, `WINDIR`, `TEMP` and `TMP` from the host, matching
@@ -174,7 +176,17 @@ guards and policies; they do not each launch an engine approval workflow.
 Direct `Toolbox::execute` does not perform engine approval or verification.
 
 `run_code` requires nonblank `code` and `description`, accepts an optional
-`timeoutMs`, rejects extra arguments, and gives each invocation a fresh interpreter.
+`timeoutMs` and `cwd`, rejects extra arguments, and gives each invocation a fresh
+interpreter.
+`cwd` must name an absolute existing directory. It is canonicalized before
+execution; relative, missing and file paths fail before launching the interpreter.
+Omission uses the host-selected directory. Overrides affect this invocation and
+its descendants; subsequent or concurrent runs keep their own selection. Native
+tool contexts and filesystem permissions remain host-controlled. This is a cwd
+selection, not a sandbox. Native callers use `ProgramRunOptions::try_new` with
+`ProgramRunOptionsData { working_directory, timeout }` and `run_with_options` on
+either process type. Checked fields are private; later filesystem removal can
+still cause launch failure.
 The timeout must be a positive finite number; fractional milliseconds are allowed.
 `ProgramLimits::try_new_with_max_timeout(data, maximum)` checks the default
 `data.timeout` and a separate deployment maximum together: both must be positive,

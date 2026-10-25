@@ -54,6 +54,7 @@ impl ProgramToolbox {
                 "properties":{
                     "code":{"type":"string","minLength":1,"pattern":"\\S","maxLength":1_048_576},
                     "description":{"type":"string","minLength":1,"pattern":"\\S","maxLength":1024},
+                    "cwd":{"type":"string","minLength":1,"maxLength":4096,"description":"Optional absolute existing working directory for this execution only. Omission uses the host-selected directory. This does not change filesystem authority or native tool contexts."},
                     "timeoutMs":{"type":"number","exclusiveMinimum":0,"description":format!(
                         "Positive elapsed-time budget in milliseconds, including nested tool and policy waits. Default: {} ms. Deployment maximum: {} ms. Larger requests are capped. Zero does not disable the deadline.",
                         process.limits.default_timeout().as_secs_f64() * 1000.0,
@@ -145,7 +146,7 @@ impl Toolbox for ProgramToolbox {
             ),
         };
         let text = format!(
-            "{text}\nRelative paths use the host-selected working directory. The environment contains only host-selected variables; ambient host variables are not inherited. Output includes status, stdout, stderr and output_truncated. These static declarations are guidance, not code to execute."
+            "{text}\nRelative paths use the host-selected working directory unless cwd supplies an absolute existing directory for this execution. The override does not persist into later calls or change native tool contexts or filesystem authority. The environment contains only host-selected variables; ambient host variables are not inherited. Output includes status, stdout, stderr and output_truncated. These static declarations are guidance, not code to execute."
         );
         if text.len() > 200_000 {
             return Err(Error::Invalid("program tool instructions too large".into()));
@@ -243,13 +244,23 @@ impl ToolValueExecutor for Body {
                 )
             })
             .transpose()?;
-        let budget = timeout.map_or(self.process.limits.default_timeout(), |timeout| {
-            timeout.capped_at(self.process.limits.maximum_timeout())
-        });
+        let options = ProgramRunOptions::try_new(ProgramRunOptionsData {
+            working_directory: call
+                .arguments
+                .get("cwd")
+                .map(|value| {
+                    value
+                        .as_str()
+                        .map(PathBuf::from)
+                        .ok_or_else(|| Error::Invalid("program working directory".into()))
+                })
+                .transpose()?,
+            timeout,
+        })?;
         let report = process::run(
             &self.process,
             program.code(),
-            budget,
+            &options,
             self.view.clone(),
             Some(context),
             cancel.clone(),

@@ -290,7 +290,7 @@ fn scope() -> Scope {
 }
 async fn run(
     tools: &dyn Toolbox,
-    model: &Script,
+    model: &dyn Model,
     store: &MemoryStore,
     input: RunInput,
 ) -> RunResult {
@@ -307,6 +307,209 @@ async fn run(
     .run(input, CancellationToken::new())
     .await
     .unwrap()
+}
+
+struct DirectoryModel {
+    call: ToolCall,
+    expected: PathBuf,
+    requests: AtomicUsize,
+}
+#[async_trait]
+impl Model for DirectoryModel {
+    async fn complete(&self, request: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+        let first = self.requests.fetch_add(1, Ordering::SeqCst) == 0;
+        if !first {
+            let result = request
+                .messages
+                .iter()
+                .find_map(|message| match message {
+                    Message::Tool {
+                        call_id, result, ..
+                    } if call_id == &self.call.id => Some(result),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(!result.is_error);
+            let actual: String = serde_json::from_str(
+                result.value.as_ref().unwrap()["stdout"]
+                    .as_str()
+                    .unwrap()
+                    .trim(),
+            )
+            .unwrap();
+            assert_eq!(PathBuf::from(actual), self.expected);
+        }
+        ModelResponse::try_new(ModelResponseData {
+            calls: if first {
+                vec![self.call.clone()]
+            } else {
+                vec![]
+            },
+            text: if first { String::new() } else { "done".into() },
+            ..Default::default()
+        })
+    }
+}
+struct DirectoryFixture(PathBuf);
+impl Drop for DirectoryFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+#[tokio::test]
+async fn model_directory_override_is_persisted_verified_and_invalid_paths_have_no_effects() {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let fixture = DirectoryFixture(std::env::temp_dir().join(format!(
+        "kirin-model-cwd-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    )));
+    std::fs::create_dir(&fixture.0).unwrap();
+    let root = fixture.0.canonicalize().unwrap();
+    let default = root.join("default");
+    let selected = root.join("日本語 selected");
+    std::fs::create_dir(&default).unwrap();
+    std::fs::create_dir(&selected).unwrap();
+    let file = root.join("file");
+    std::fs::write(&file, "file").unwrap();
+    let host = std::env::current_dir().unwrap();
+    for ts in [false, true] {
+        let s = Setup::new();
+        let tools: Box<dyn Toolbox> = if ts {
+            let process = TypeScriptProcess::try_new(
+                std::env::var_os("KIRIN_TEST_NODE")
+                    .expect("KIRIN_TEST_NODE required")
+                    .into(),
+                ProgramLimits::try_new(ProgramLimitsData {
+                    timeout: Duration::from_secs(10),
+                    output_bytes: 8192,
+                    calls: 16,
+                    parallel: 2,
+                    queue_capacity: 4,
+                })
+                .unwrap(),
+            )
+            .unwrap()
+            .try_with_working_directory(default.clone())
+            .unwrap();
+            Box::new(
+                TypeScriptToolbox::try_new(
+                    process,
+                    s.view.clone(),
+                    policy(false),
+                    s.observer.clone(),
+                )
+                .unwrap(),
+            )
+        } else {
+            Box::new(
+                PythonToolbox::try_new(
+                    process()
+                        .try_with_working_directory(default.clone())
+                        .unwrap(),
+                    s.view.clone(),
+                    policy(false),
+                    s.observer.clone(),
+                )
+                .unwrap(),
+            )
+        };
+        let code = if ts {
+            "await tools.child({}); console.log(JSON.stringify(process.cwd()));"
+        } else {
+            "import os, json\nawait tools.child({})\nprint(json.dumps(os.getcwd()))"
+        };
+        let schema = tools
+            .catalog()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|tool| tool.name == "run_code")
+            .unwrap();
+        assert_eq!(schema.input_schema["properties"]["cwd"]["type"], "string");
+        let mut data = call(code).into_data();
+        data.arguments["cwd"] = json!(selected);
+        data.arguments["timeoutMs"] = json!(f64::MAX);
+        let model = DirectoryModel {
+            call: ToolCall::try_new(data).unwrap(),
+            expected: selected.clone(),
+            requests: AtomicUsize::new(0),
+        };
+        let store = MemoryStore::default();
+        let result = run(
+            tools.as_ref(),
+            &model,
+            &store,
+            RunInput::try_prompt(scope(), "inspect directory").unwrap(),
+        )
+        .await;
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(model.requests.load(Ordering::SeqCst), 2);
+        assert_eq!(s.child.0.load(Ordering::SeqCst), 1);
+        assert_eq!(s.verifier.0.load(Ordering::SeqCst), 1);
+        assert_eq!(s.observer.runs.lock().unwrap().len(), 1);
+        let checkpoint = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        let persisted = checkpoint
+            .messages
+            .iter()
+            .find_map(|message| match message {
+                Message::Tool {
+                    call_id, result, ..
+                } if call_id == "outer" => Some(result),
+                _ => None,
+            })
+            .unwrap();
+        assert!(!persisted.is_error);
+        let persisted_cwd: String = serde_json::from_str(
+            persisted.value.as_ref().unwrap()["stdout"]
+                .as_str()
+                .unwrap()
+                .trim(),
+        )
+        .unwrap();
+        assert_eq!(PathBuf::from(persisted_cwd), selected);
+        for invalid in [
+            json!(""),
+            json!("."),
+            json!("../selected"),
+            json!(root.join("missing")),
+            json!(file),
+            Value::Null,
+            json!(1),
+            json!([]),
+        ] {
+            let mut data = call(code).into_data();
+            data.arguments["cwd"] = invalid.clone();
+            let result = tools
+                .execute(&ToolCall::try_new(data).unwrap(), CancellationToken::new())
+                .await;
+            assert!(
+                match result {
+                    Err(_) => true,
+                    Ok(result) => result.is_error,
+                },
+                "backend {ts}: {invalid}"
+            );
+            assert_eq!(s.child.0.load(Ordering::SeqCst), 1);
+            assert_eq!(s.observer.runs.lock().unwrap().len(), 1);
+        }
+        let result = tools
+            .execute(&call(code), CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!result.is_error);
+        let actual: String = serde_json::from_str(
+            result.value.as_ref().unwrap()["stdout"]
+                .as_str()
+                .unwrap()
+                .trim(),
+        )
+        .unwrap();
+        assert_eq!(PathBuf::from(actual), default);
+        assert_eq!(s.child.0.load(Ordering::SeqCst), 2);
+        assert_eq!(s.observer.runs.lock().unwrap().len(), 2);
+        assert_eq!(std::env::current_dir().unwrap(), host);
+    }
 }
 #[tokio::test]
 async fn model_uses_python_sdk_and_curated_output_with_verified_effects() {

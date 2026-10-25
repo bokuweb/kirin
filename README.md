@@ -1861,8 +1861,9 @@ and ordered dispatch outcomes, including checked failure presentations and
 contexts from started calls cancelled during cleanup.
 Construction captures the host's current directory. Hosts can select a different
 absolute existing directory with `try_with_working_directory(path)?`; each run
-starts in its resolved path without changing the Rust host's directory. A removed
-directory fails startup instead of falling back to an ambient location.
+without an override starts in its resolved path without changing the Rust host's
+directory. A removed directory fails startup instead of falling back to an ambient
+location.
 Programs receive an empty environment by default. Hosts can explicitly select
 checked variables with `try_with_environment(map)?`; the selection is installed
 after interpreter startup and reused for every run. Ambient credentials and
@@ -1880,7 +1881,14 @@ per-call elapsed-time budget, capped at the host's checked maximum.
 `ProgramLimits::try_new_with_max_timeout` checks a separate default and maximum;
 `try_new` uses the same timeout for both. An override can extend the default
 without changing subsequent calls. Native hosts can use
-`ProgramTimeout::try_from_millis` with `run_with_timeout`. Nested queue,
+`ProgramTimeout::try_from_millis` with `run_with_timeout`. Optional `cwd` selects
+an absolute existing directory for one invocation, including descendants, without
+changing later or concurrent calls. Paths are canonicalized before execution;
+relative, missing and file paths are rejected before interpreter launch. Native
+callers combine cwd and timeout through `ProgramRunOptions::try_new` and either
+process's `run_with_options`. Filesystem changes after validation can still make
+launch fail. The override changes neither native tool contexts nor filesystem
+permissions. Nested queue,
 policy and tool waits count toward the deadline; accepted cleanup still drains.
 Engine approval and mutation
 verification still apply to the outer call. The host must select isolation and

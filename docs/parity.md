@@ -5221,8 +5221,9 @@ images/contexts, returned values, turn conclusion, read-back and failed observer
 value suppression. These process tests do not establish persistent interpreter
 recovery or arbitrary concurrency equivalence.
 
-Persistent interpreters, sandbox/service integration, model-selected per-run
-working directories and automatic CLI installation remain comparison work.
+Persistent interpreters, sandbox/service integration and automatic CLI
+installation remain comparison work. Per-run working directories are covered
+by the subsequent increment below.
 
 Verification: the final program/store suite passed all 91 tests with CPython
 3.9.6 and Node.js 24.19.0, including compile-fail documentation tests. The
@@ -5231,3 +5232,53 @@ its four-test MCP target then passed with that example included. All 16 pinned
 JSON reference cases passed. Workspace all-target Clippy with warnings denied,
 formatting and whitespace checks passed. Other workspace test suites and the
 full upstream Node PTC runtime were not rerun for this increment.
+
+### Per-invocation program working directories
+
+The same pinned DeepSeek [Node provider](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/ptc-runtime/ptc-runtime-node/src/index.ts)
+selects `request.cwd` or its sandbox policy's workspace root, rejecting relative
+paths before subprocess launch. Kirin now accepts optional `run_code.cwd` for
+both Python and TypeScript. Native hosts use private `ProgramRunOptions` instances
+constructed by `try_new(ProgramRunOptionsData)` and either process's
+`run_with_options`. Directory and checked timeout overrides compose without
+mutating process configuration; omitted choices retain the host defaults and the
+host maximum still caps every timeout. Existing `run` and `run_with_timeout`
+delegate through this path.
+
+Kirin additionally requires the directory to exist and canonicalizes symlinks at
+construction. Invalid paths fail before interpreter launch or child dispatch.
+Subsequent filesystem changes can still fail launch or change path targets; this
+API provides no filesystem containment. The selected cwd applies to the
+interpreter and descendants, without changing native tool contexts, runtime scope,
+skill lookup context or permissions. Each invocation has a fresh process, so a
+program's `chdir` cannot mutate another invocation's configured cwd.
+
+`scripts/check_program_cwd_reference.mjs` verifies the exact pinned source SHA-256
+`6249fae82fefd0c6862a09a5ef098cfd693b67ce9505e8d79cb59a0f4de4984f` and
+extracts its unchanged `resolve` method. Ten shared fixtures cover omission,
+absolute paths, dot/parent segments, trailing slash, Unicode/spaces and relative
+rejections. Accepted selections are passed to actual Node subprocesses; Rust tests
+use the same fixtures through actual Python and TypeScript processes. This runner
+supplies a host policy stub and disables the independent timeout branch. It does
+not exercise the full upstream provider, sandbox, lifecycle or policy authority.
+
+An independent state machine generates 16 shrinkable histories of up to eight
+directory selections, program-local `chdir`, removals, restorations and invalid
+paths. It checks real cwd, relative file contents and descendant cwd against a
+separate existence/default model after each operation for both backends. An
+omitted-options probe after every step checks default retention. This sequential
+property does not prove concurrency equivalence. A separate simultaneous-run
+example checks distinct overrides and host cwd retention. Additional tests cover
+symlink retargeting after validation, removal before launch and a combined cwd/
+timeout override capped by the host. Engine/MemoryStore examples for each backend
+check model-visible and persisted cwd, native dispatch, read-back verification and
+observer recording; invalid model arguments produce no child or observer effects,
+and a subsequent omitted cwd returns to the host default. The initial options
+tests failed to compile before the checked type and execution API were added.
+
+Verification: all 99 program/program-store tests passed with CPython 3.9.6 and
+Node.js 24.19.0, including compile-fail documentation tests. The CPython 3.12.14
+matrix passed the same 99 tests and an additional 56 `kirin-store` tests. All ten
+hash-pinned cwd reference cases passed. Workspace all-target Clippy with warnings
+denied, formatting and whitespace checks passed. Other workspace test suites and
+the full upstream provider were not rerun for this increment.

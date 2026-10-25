@@ -102,6 +102,40 @@ impl ProgramTimeout {
         Duration::from_secs_f64((self.0 / 1000.0).min(limit.as_secs_f64())).min(limit)
     }
 }
+/// Unvalidated per-invocation choices. Omitted values use the host configuration.
+pub struct ProgramRunOptionsData {
+    pub working_directory: Option<PathBuf>,
+    pub timeout: Option<ProgramTimeout>,
+}
+/// Checked immutable choices for one invocation. An explicit directory must be
+/// absolute and exist; symlinks are resolved before constructing this value.
+/// This selects the interpreter's cwd, without changing filesystem authority or
+/// native tool contexts. Filesystem changes after validation may still fail launch.
+/// ```compile_fail
+/// use kirin_program::ProgramRunOptions;
+/// let options = ProgramRunOptions { working_directory: None, timeout: None };
+/// ```
+pub struct ProgramRunOptions {
+    working_directory: Option<PathBuf>,
+    timeout: Option<ProgramTimeout>,
+}
+impl ProgramRunOptions {
+    pub fn try_new(data: ProgramRunOptionsData) -> Result<Self> {
+        Ok(Self {
+            working_directory: data
+                .working_directory
+                .map(resolve_working_directory)
+                .transpose()?,
+            timeout: data.timeout,
+        })
+    }
+    pub fn working_directory(&self) -> Option<&std::path::Path> {
+        self.working_directory.as_deref()
+    }
+    pub fn timeout(&self) -> Option<&ProgramTimeout> {
+        self.timeout.as_ref()
+    }
+}
 /// A bounded source request. Syntax is checked by the selected interpreter at
 /// execution; a syntax error produces a failed report without tool dispatch.
 /// ```compile_fail
@@ -284,10 +318,12 @@ macro_rules! process_adapter {
                 parent: Option<&ToolRunContext>,
                 cancel: CancellationToken,
             ) -> Result<ProgramReport> {
-                process::run(
-                    &self.config,
-                    program.code(),
-                    self.config.limits.default_timeout(),
+                self.run_with_options(
+                    program,
+                    &ProgramRunOptions::try_new(ProgramRunOptionsData {
+                        working_directory: None,
+                        timeout: None,
+                    })?,
                     view,
                     parent,
                     cancel,
@@ -304,15 +340,30 @@ macro_rules! process_adapter {
                 parent: Option<&ToolRunContext>,
                 cancel: CancellationToken,
             ) -> Result<ProgramReport> {
-                process::run(
-                    &self.config,
-                    program.code(),
-                    timeout.capped_at(self.config.limits.maximum_timeout()),
+                self.run_with_options(
+                    program,
+                    &ProgramRunOptions::try_new(ProgramRunOptionsData {
+                        working_directory: None,
+                        timeout: Some(*timeout),
+                    })?,
                     view,
                     parent,
                     cancel,
                 )
                 .await
+            }
+            /// Execute with checked per-call cwd and timeout overrides. Neither
+            /// choice changes the configured defaults or another concurrent run.
+            /// The timeout is capped at the checked host maximum.
+            pub async fn run_with_options(
+                &self,
+                program: &$program,
+                options: &ProgramRunOptions,
+                view: ScopedToolbox,
+                parent: Option<&ToolRunContext>,
+                cancel: CancellationToken,
+            ) -> Result<ProgramReport> {
+                process::run(&self.config, program.code(), options, view, parent, cancel).await
             }
         }
     };
