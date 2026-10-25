@@ -56,6 +56,8 @@ macro_rules! validated_type {
         }
     };
 }
+mod tool_failure;
+pub use tool_failure::*;
 mod tool_result;
 pub use tool_result::*;
 mod tool_context;
@@ -105,6 +107,9 @@ pub enum Error {
     /// Policy rejected the call before dispatch; no external effect occurred.
     #[error("tool denied: {0}")]
     ToolDenied(ToolDenial),
+    /// Checked model-facing failure with the original dispatch/retry authority.
+    #[error("{0}")]
+    ToolPresented(Box<ToolFailurePresentation>),
 }
 pub type Result<T> = std::result::Result<T, Error>;
 pub fn digest(bytes: impl AsRef<[u8]>) -> String {

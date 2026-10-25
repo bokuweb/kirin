@@ -1,0 +1,258 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "cases": [
+    {
+      "name": "success",
+      "input_error": false,
+      "error": false,
+      "text": "final:success",
+      "contexts": 0,
+      "value": 3,
+      "meta": {
+        "view": "integer"
+      },
+      "input_text": "3"
+    },
+    {
+      "name": "body_error",
+      "input_error": true,
+      "error": true,
+      "text": "final:error",
+      "contexts": 0,
+      "body": "error"
+    },
+    {
+      "name": "body_panic",
+      "input_error": true,
+      "error": true,
+      "text": "final:error",
+      "contexts": 0,
+      "body": "panic"
+    },
+    {
+      "name": "body_invalid",
+      "input_error": true,
+      "error": true,
+      "text": "final:error",
+      "contexts": 0,
+      "body": "invalid"
+    },
+    {
+      "name": "body_cancel",
+      "input_error": true,
+      "error": true,
+      "text": "final:error",
+      "contexts": 0,
+      "body": "cancel"
+    },
+    {
+      "name": "conclusion",
+      "input_error": false,
+      "error": false,
+      "text": "final:success",
+      "contexts": 0,
+      "value": 3,
+      "meta": {
+        "view": "integer"
+      },
+      "body": "conclude",
+      "concludes": true
+    },
+    {
+      "name": "deferred",
+      "input_error": false,
+      "error": false,
+      "text": "final:success",
+      "contexts": 1,
+      "value": 3,
+      "meta": {
+        "view": "integer"
+      },
+      "body": "defer"
+    },
+    {
+      "name": "wrapper_passthrough",
+      "input_error": false,
+      "error": false,
+      "text": "final:success",
+      "contexts": 0,
+      "value": 3,
+      "meta": {
+        "view": "integer"
+      },
+      "wrapper": "pass"
+    },
+    {
+      "name": "wrapper_value",
+      "input_error": false,
+      "error": false,
+      "text": "final:success",
+      "contexts": 0,
+      "value": 7,
+      "meta": {
+        "view": "integer"
+      },
+      "wrapper": "replace",
+      "input_text": "7"
+    },
+    {
+      "name": "wrapper_throw",
+      "input_error": true,
+      "error": true,
+      "text": "final:error",
+      "contexts": 0,
+      "wrapper": "throw"
+    },
+    {
+      "name": "deferred_wrapper_throw",
+      "input_error": true,
+      "error": true,
+      "text": "final:error",
+      "contexts": 0,
+      "body": "defer",
+      "wrapper": "throw"
+    },
+    {
+      "name": "post_content",
+      "input_error": false,
+      "error": false,
+      "text": "final:success",
+      "contexts": 0,
+      "value": 3,
+      "meta": {
+        "view": "integer"
+      },
+      "post": "content",
+      "input_text": "reviewed"
+    },
+    {
+      "name": "post_value",
+      "input_error": false,
+      "error": false,
+      "text": "final:success",
+      "contexts": 0,
+      "value": 9,
+      "meta": {
+        "view": "integer"
+      },
+      "post": "value",
+      "input_text": "9"
+    },
+    {
+      "name": "post_block",
+      "input_error": true,
+      "error": true,
+      "text": "final:error",
+      "contexts": 0,
+      "post": "block",
+      "input_text": "blocked"
+    },
+    {
+      "name": "post_throw",
+      "input_error": true,
+      "error": true,
+      "text": "final:error",
+      "contexts": 0,
+      "post": "throw"
+    },
+    {
+      "name": "pre_deny",
+      "input_error": true,
+      "error": true,
+      "text": "final:error",
+      "contexts": 0,
+      "pre": "deny"
+    },
+    {
+      "name": "pre_cancel",
+      "input_error": true,
+      "error": true,
+      "text": "final:error",
+      "contexts": 0,
+      "pre": "cancel"
+    },
+    {
+      "name": "pre_throw",
+      "input_error": true,
+      "error": true,
+      "text": "final:error",
+      "contexts": 0,
+      "pre": "throw"
+    },
+    {
+      "name": "preaborted",
+      "input_error": true,
+      "error": true,
+      "text": "final:error",
+      "contexts": 0,
+      "preaborted": true
+    },
+    {
+      "name": "no_replacement",
+      "input_error": false,
+      "error": false,
+      "text": "3",
+      "contexts": 0,
+      "value": 3,
+      "meta": {
+        "view": "integer"
+      },
+      "finalizer": "none"
+    },
+    {
+      "name": "empty_replacement",
+      "input_error": false,
+      "error": false,
+      "text": "",
+      "contexts": 0,
+      "value": 3,
+      "meta": {
+        "view": "integer"
+      },
+      "finalizer": "empty"
+    },
+    {
+      "name": "finalizer_throw",
+      "input_error": false,
+      "error": true,
+      "text": null,
+      "contexts": 0,
+      "finalizer": "throw"
+    },
+    {
+      "name": "finalizer_panic",
+      "input_error": false,
+      "error": true,
+      "text": null,
+      "contexts": 0,
+      "finalizer": "panic"
+    },
+    {
+      "name": "error_finalizer_throw",
+      "input_error": true,
+      "error": true,
+      "text": null,
+      "contexts": 0,
+      "body": "error",
+      "finalizer": "throw"
+    },
+    {
+      "name": "conclusion_finalizer_throw",
+      "input_error": false,
+      "error": true,
+      "text": null,
+      "contexts": 0,
+      "body": "conclude",
+      "finalizer": "throw"
+    },
+    {
+      "name": "deferred_finalizer_throw",
+      "input_error": false,
+      "error": true,
+      "text": null,
+      "contexts": 0,
+      "body": "defer",
+      "finalizer": "throw"
+    }
+  ]
+}

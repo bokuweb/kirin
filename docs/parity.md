@@ -3494,3 +3494,72 @@ projection/finalization, PTC/run_code and spill) remains acceptance work. Rust's
 verification and local suspension behavior are host-specific extensions. Sequential
 FileStore histories do not establish concurrent linearizability, and expiring a
 control handle cannot guarantee that a detached external effect stopped.
+
+
+## Definition-owned final content transforms
+
+The pinned [ToolRuntime `finalizeContent`](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/tools/src/index.ts)
+captures a synchronous tool-owned callback at execution creation and calls it once
+on the complete normalized outcome after post policies, including pipeline errors
+that bypass post policies. Returning undefined preserves content. Replacements
+preserve every other registry-owned field. A thrown callback produces an error
+without invoking the callback again.
+
+Kirin's [`ToolOutput::finalize_content`](../crates/kirin-runtime/src/tool_output.rs)
+implements this boundary for visible native routes, direct native execution and
+checked execution. The immutable admitted route retains its callback across
+registration replacement and disposal. Results entering finalization already
+include deferred contexts and authoritative turn control. None returns the
+original result unchanged; replacement changes only content and clears the Rust
+`model_text` projection. Errors, panics and invalid replacement blocks produce
+`tool content finalization failed`, clearing success data and control.
+
+The [26-case shared fixture](../crates/kirin-runtime/tests/fixtures/deepseek_tool_finalization.json)
+executes through both Rust and the actual SHA-256-verified ToolRuntime/Cordis
+graph, with the previously recorded commit and TypeScript 6.0.3:
+
+```sh
+node --experimental-vm-modules scripts/check_tool_finalization_reference.mjs \
+  /path/to/pinned/reference /path/to/typescript/lib/typescript.js
+```
+
+The [runner](../scripts/check_tool_finalization_reference.mjs) checks single
+invocation, input success/failure and selected pre-finalization content, canonical
+values, metadata, contexts, final content and turn control. Cases cover body
+failure/panic/invalid output/cancellation, wrappers, post replacement/block/failure,
+pre deny/cancel/failure, precancellation, empty/no replacement, and finalizer
+failure. Private error text is deliberately not compared. Upstream accepts some
+JSON content shapes and argument shapes that Rust rejects; invalid block and
+argument validation are additional Rust tests, not claimed shared parity.
+
+Rust preserves its typed error contract: a changed model-facing failure is carried
+by checked [`ToolFailurePresentation`](../crates/kirin-core/src/types/tool_failure.rs),
+which requires an error result and retains the original cause. Engine uses that
+cause for read retries and mutation accounting before persisting the presentation.
+The wrapper guard also examines the original cause, so a presented no-dispatch
+claim cannot erase a body invocation. No replacement preserves existing typed
+errors. Hidden/unknown routes have no native finalizer. A dropped unfinished
+future does not claim a settled result or call finalization.
+
+[Runtime tests](../crates/kirin-runtime/tests/tool_finalization.rs) additionally
+cover direct/checked paths, invalid content, stale definitions, captured callbacks
+across in-flight replacement, dropped futures and forged presented denials. A
+64-history command PBT uses an independent registration model to check exact
+callback counts through registration, disposal, execution and cancellation.
+[Core integration tests](../crates/kirin-core/tests/tool_failure_presentation.rs)
+exercise denied/stale/cancelled mutations, unknown mutation outcomes and transient
+read retries against MemoryStore and FileStore, including reopen.
+
+Validation for this change: 114 Rust tests across the nine related runtime and
+six core integration suites passed, including the new 64-history PBT. The actual
+pinned ToolRuntime passed all 26 shared fixture cases. Workspace all-target Clippy
+with warnings denied, formatting and diff checks also passed. This is focused
+regression coverage; the complete workspace test suite was not rerun for this
+change.
+
+This closes final content transformation for the implemented native pipeline.
+The separate before-post `projectContent` hook, full execution identity/services,
+post-policy handling of pre-dispatch errors, PTC/run_code and result spill remain
+acceptance work. In particular, Rust still returns typed errors for pre-dispatch
+rejection instead of feeding them through post policies. MCP, skills and broader
+Hermes distribution/runtime acceptance retain their previously documented gaps.

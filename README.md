@@ -1577,6 +1577,16 @@ render text contexts as user content; unsupported rich blocks return an explicit
 adapter error. Host adapters can inspect their original checked representation.
 Session search indexes visible text blocks and excludes producer metadata.
 
+Native output adapters can override `ToolOutput::finalize_content` to replace
+model-facing blocks once after post policies, including failures that bypass
+those policies. The admitted definition retains its finalizer across registration
+replacement or disposal. Returning `None` preserves the checked result; replacing
+content clears `model_text` and preserves values, metadata, contexts and turn
+control. A panic, adapter error or invalid block becomes a redacted checked
+failure. Typed dispatch errors retain their original cause through
+`ToolFailurePresentation`, so content changes cannot erase mutation verification
+or disable read retries. Before-post content projection remains separate work.
+
 Native bodies can call `ToolRunContext::defer_context(checked_context)` inside
 `ToolValueExecutor::execute_in_context`. Accepted calls form one FIFO across
 clones and repeated wrapper delegation. Settlement prepends this FIFO to authored

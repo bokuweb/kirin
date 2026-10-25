@@ -122,12 +122,10 @@ impl ToolNext<'_> {
                         )
                         .await
                 };
-                if matches!(
-                    result,
-                    Err(Error::ToolDenied(_)
-                        | Error::ToolDefinitionChanged
-                        | Error::ToolCancelledBeforeDispatch)
-                ) {
+                if result
+                    .as_ref()
+                    .is_err_and(|error| error.guarantees_no_tool_dispatch())
+                {
                     self.state.possible_effects.fetch_sub(1, Ordering::SeqCst);
                 }
                 if self.state.route.output.is_some()
@@ -153,6 +151,9 @@ pub(super) async fn dispatch(
     middleware: &[Arc<dyn ToolMiddleware>],
 ) -> Result<ToolResult> {
     if middleware.is_empty() {
+        if let Some(output) = &route.output {
+            return output.execute_dispatch(call, cancel).await;
+        }
         return route
             .backend
             .execute_checked(&route.definition, call, cancel)
@@ -182,12 +183,10 @@ pub(super) async fn dispatch(
         .await
         .unwrap_or_else(|_| Err(Error::Adapter("tool middleware failed".into())));
     let result = if state.possible_effects.load(Ordering::SeqCst) > 0
-        && matches!(
-            result,
-            Err(Error::ToolDenied(_)
-                | Error::ToolDefinitionChanged
-                | Error::ToolCancelledBeforeDispatch)
-        ) {
+        && result
+            .as_ref()
+            .is_err_and(|error| error.guarantees_no_tool_dispatch())
+    {
         // These variants promise no external effects. A wrapper cannot erase
         // an already admitted mutation/verification by returning any of them.
         Err(Error::Adapter(

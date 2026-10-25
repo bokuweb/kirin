@@ -47,6 +47,7 @@ impl SkillProviderFailure {
             Error::Cancelled | Error::ToolCancelledBeforeDispatch => Self::Cancelled,
             Error::ToolDefinitionChanged => Self::ToolDefinitionChanged,
             Error::ToolDenied(_) => Self::ToolDenied,
+            Error::ToolPresented(presentation) => Self::from_error(presentation.cause()),
         }
     }
 }

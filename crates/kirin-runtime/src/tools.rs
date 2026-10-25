@@ -537,44 +537,19 @@ impl Toolbox for ScopedToolbox {
         call: &ToolCall,
         cancel: CancellationToken,
     ) -> Result<ToolResult> {
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        if call.name != expected.name {
-            return Err(Error::ToolDefinitionChanged);
-        }
-        validate_arguments(expected, &call.arguments)?;
-        let expected = canonical_tool_definition(expected.clone())?;
-        let Snapshot {
-            routes,
-            guards,
-            middleware,
-            pre_policies,
-            post_policies,
-            ..
-        } = self.snapshot()?;
-        let route = routes
-            .into_iter()
-            .find(|r| r.tool.definition == expected)
-            .ok_or(Error::ToolDefinitionChanged)?;
-        tool_pre_policy::prepare(
-            call,
-            &self.path,
-            cancel.clone(),
-            &pre_policies,
-            self.registry.inner.approval.as_deref(),
-        )
-        .await?;
-        check_guards(&guards, call)?;
-        drop(guards);
-        if cancel.is_cancelled() {
-            return Err(Error::ToolCancelledBeforeDispatch);
-        }
-        let result =
-            tool_middleware::dispatch(&route.tool, call, cancel.clone(), &middleware).await?;
-        tool_post_policy::finish(&route.tool, call, result, cancel, &post_policies).await
+        self.execute_snapshot(Some(expected), call, cancel).await
     }
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+        self.execute_snapshot(None, call, cancel).await
+    }
+}
+impl ScopedToolbox {
+    async fn execute_snapshot(
+        &self,
+        expected: Option<&ToolSpec>,
+        call: &ToolCall,
+        cancel: CancellationToken,
+    ) -> Result<ToolResult> {
         let Snapshot {
             routes,
             guards,
@@ -583,32 +558,53 @@ impl Toolbox for ScopedToolbox {
             post_policies,
             ..
         } = self.snapshot()?;
+        // Capture the visible route and its finalizer before validation/policies.
+        // No lookup after an await may select a replacement definition.
         let route = routes
             .into_iter()
-            .find(|r| r.tool.definition.name == call.name)
-            .ok_or(Error::ToolDefinitionChanged)?;
-        validate_arguments(&route.tool.definition, &call.arguments)?;
-        // Retain this exact route; never perform a second registry lookup after
-        // an await, which could silently select a replacement adapter.
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
+            .find(|r| r.tool.definition.name == call.name);
+        let output = route.as_ref().and_then(|r| r.tool.output.clone());
+        let result = async {
+            if expected.is_some() && cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let route = route.ok_or(Error::ToolDefinitionChanged)?;
+            if let Some(expected) = expected {
+                if call.name != expected.name {
+                    return Err(Error::ToolDefinitionChanged);
+                }
+                validate_arguments(expected, &call.arguments)?;
+                if canonical_tool_definition(expected.clone())? != route.tool.definition {
+                    return Err(Error::ToolDefinitionChanged);
+                }
+            } else {
+                validate_arguments(&route.tool.definition, &call.arguments)?;
+            }
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            tool_pre_policy::prepare(
+                call,
+                &self.path,
+                cancel.clone(),
+                &pre_policies,
+                self.registry.inner.approval.as_deref(),
+            )
+            .await?;
+            check_guards(&guards, call)?;
+            drop(guards);
+            if cancel.is_cancelled() {
+                return Err(Error::ToolCancelledBeforeDispatch);
+            }
+            let result =
+                tool_middleware::dispatch(&route.tool, call, cancel.clone(), &middleware).await?;
+            tool_post_policy::finish(&route.tool, call, result, cancel, &post_policies).await
         }
-        tool_pre_policy::prepare(
-            call,
-            &self.path,
-            cancel.clone(),
-            &pre_policies,
-            self.registry.inner.approval.as_deref(),
-        )
-        .await?;
-        check_guards(&guards, call)?;
-        drop(guards);
-        if cancel.is_cancelled() {
-            return Err(Error::ToolCancelledBeforeDispatch);
+        .await;
+        match output {
+            Some(output) => output.finalize(call, result),
+            None => result,
         }
-        let result =
-            tool_middleware::dispatch(&route.tool, call, cancel.clone(), &middleware).await?;
-        tool_post_policy::finish(&route.tool, call, result, cancel, &post_policies).await
     }
 }
 

@@ -2,8 +2,8 @@
 use async_trait::async_trait;
 use futures::FutureExt;
 use kirin_core::{
-    Error, Result, ToolCall, ToolContext, ToolResult, ToolResultData, ToolSpec, Toolbox,
-    canonical_tool_definition, validate_arguments, validate_output,
+    Error, Result, ToolCall, ToolContext, ToolFailurePresentation, ToolResult, ToolResultData,
+    ToolSpec, Toolbox, canonical_tool_definition, validate_arguments, validate_output,
 };
 use serde_json::Value;
 use std::{
@@ -110,6 +110,18 @@ impl Drop for ToolRunGuard {
 /// failure, including when a middleware-authored success is normalized.
 pub trait ToolOutput: Send + Sync {
     fn render(&self, arguments: &Value, value: &Value) -> Result<ToolPresentation>;
+    /// Last-mile content transform, called once after post-policy, including
+    /// normalized failures that bypass post-policy. The captured definition owns
+    /// this callback. None preserves the result; replacement clears model_text.
+    /// Other fields and dispatch authority remain registry-owned. Failures and
+    /// panics produce a redacted error without invoking this callback again.
+    fn finalize_content(
+        &self,
+        _call: &ToolCall,
+        _result: &ToolResult,
+    ) -> Result<Option<Vec<Value>>> {
+        Ok(None)
+    }
 }
 /// Checked presentation; neither content nor metadata can replace canonical data.
 #[derive(Debug, Clone)]
@@ -200,6 +212,66 @@ impl NativeTool {
     }
 }
 impl NativeTool {
+    pub(super) fn finalize(
+        &self,
+        call: &ToolCall,
+        outcome: Result<ToolResult>,
+    ) -> Result<ToolResult> {
+        let candidate = match &outcome {
+            Ok(result) => result.clone(),
+            Err(Error::ToolPresented(presentation)) => presentation.result().clone(),
+            Err(error) => ToolResult::error(match error.tool_cause() {
+                Error::ToolDenied(reason) => format!("TOOL_DENIED: {reason}"),
+                Error::ToolDefinitionChanged => {
+                    "TOOL_DEFINITION_CHANGED: request a new call using the current definition"
+                        .into()
+                }
+                Error::Cancelled | Error::ToolCancelledBeforeDispatch => "CANCELLED".into(),
+                _ if self.definition.policy.read_only() => "TOOL_TRANSPORT_ERROR".into(),
+                _ => "TOOL_OUTCOME_UNKNOWN: verify external state".into(),
+            }),
+        };
+        let replacement = catch_unwind(AssertUnwindSafe(|| {
+            self.output
+                .finalize_content(call, &candidate)?
+                .map(|content| {
+                    ToolResult::try_new(ToolResultData {
+                        content,
+                        model_text: None,
+                        ..candidate.to_data()
+                    })
+                })
+                .transpose()
+        }));
+        let result = match replacement {
+            Ok(Ok(None)) => return outcome,
+            Ok(Ok(Some(result))) => result,
+            _ => ToolResult::error("tool content finalization failed"),
+        };
+        match outcome {
+            Ok(_) => Ok(result),
+            Err(error) => Err(Error::ToolPresented(Box::new(
+                ToolFailurePresentation::try_new(error, result)?,
+            ))),
+        }
+    }
+    pub(super) async fn execute_dispatch(
+        &self,
+        call: &ToolCall,
+        cancel: CancellationToken,
+    ) -> Result<ToolResult> {
+        if call.name != self.definition.name {
+            return Err(Error::ToolDefinitionChanged);
+        }
+        validate_arguments(&self.definition, &call.arguments)?;
+        if cancel.is_cancelled() {
+            return Err(Error::ToolCancelledBeforeDispatch);
+        }
+        let context = ToolRunContext::try_new(call, cancel.clone())?;
+        let _guard = context.guard();
+        let result = self.execute_in_context(call, cancel, &context).await;
+        context.finish_contexts(result)
+    }
     pub(super) async fn execute_in_context(
         &self,
         call: &ToolCall,
@@ -258,17 +330,23 @@ impl Toolbox for NativeTool {
             Err(Error::ToolDefinitionChanged)
         }
     }
+    async fn execute_checked(
+        &self,
+        expected: &ToolSpec,
+        call: &ToolCall,
+        cancel: CancellationToken,
+    ) -> Result<ToolResult> {
+        let result = if cancel.is_cancelled() {
+            Err(Error::Cancelled)
+        } else if expected != &self.definition {
+            Err(Error::ToolDefinitionChanged)
+        } else {
+            self.execute_dispatch(call, cancel).await
+        };
+        self.finalize(call, result)
+    }
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
-        if call.name != self.definition.name {
-            return Err(Error::ToolDefinitionChanged);
-        }
-        validate_arguments(&self.definition, &call.arguments)?;
-        if cancel.is_cancelled() {
-            return Err(Error::ToolCancelledBeforeDispatch);
-        }
-        let context = ToolRunContext::try_new(call, cancel.clone())?;
-        let _guard = context.guard();
-        let result = self.execute_in_context(call, cancel, &context).await;
-        context.finish_contexts(result)
+        let result = self.execute_dispatch(call, cancel).await;
+        self.finalize(call, result)
     }
 }

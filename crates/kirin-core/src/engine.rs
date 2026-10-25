@@ -1163,14 +1163,16 @@ impl Engine<'_> {
             self.commit(s).await?; // No dispatch is allowed if this fails.
             self.emit(s, "tool_started", Some(&call.name));
             let result = self.execute(s, spec, &call, cancel).await;
-            let operational_failure = result.as_ref().is_err_and(|error| {
-                !matches!(
-                    error,
-                    Error::ToolDenied(_)
-                        | Error::ToolDefinitionChanged
-                        | Error::ToolCancelledBeforeDispatch
-                )
-            });
+            let operational_failure = result
+                .as_ref()
+                .is_err_and(|error| !error.guarantees_no_tool_dispatch());
+            let (result, presentation) = match result {
+                Ok(result) => (Ok(result), None),
+                Err(error) => {
+                    let (cause, presentation) = error.into_tool_parts();
+                    (Err(cause), presentation)
+                }
+            };
             let result = match result {
                 Ok(r) => r,
                 Err(Error::ToolDefinitionChanged) => {
@@ -1208,7 +1210,7 @@ impl Engine<'_> {
                     "TOOL_OUTCOME_UNKNOWN: verify external state"
                 }),
             };
-            let result = self.bound_result(result);
+            let result = self.bound_result(presentation.unwrap_or(result));
             if result.is_error {
                 s.consecutive_errors += 1;
                 *s.exact_errors.entry(fp.clone()).or_default() += 1;
@@ -1379,7 +1381,11 @@ impl Engine<'_> {
                     .unwrap_or(Err(Error::Transient))
             };
             match result {
-                Err(Error::Transient) if attempt < attempts && Instant::now() < s.work_deadline => {
+                Err(error)
+                    if matches!(error.tool_cause(), Error::Transient)
+                        && attempt < attempts
+                        && Instant::now() < s.work_deadline =>
+                {
                     s.progress.retries += 1;
                     self.retry_pause(attempt, s.work_deadline, cancel).await?;
                 }
