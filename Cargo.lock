@@ -1405,6 +1405,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "kirin-spill"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "getrandom 0.4.3",
+ "kirin-core",
+ "kirin-runtime",
+ "kirin-skills",
+ "kirin-store",
+ "proptest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "kirin-store"
 version = "0.1.0"
 dependencies = [

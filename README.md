@@ -2036,12 +2036,54 @@ constructor inside a Tokio runtime; outside one it returns a validation error.
 `Runtime::invoke_with_events` instead accepts an `Arc<dyn EventSink>` and returns
 the final result. Custom sinks must avoid blocking the runtime.
 
+## Tool result spill
+
+Rust hosts can opt into `kirin-spill` when tool text is too large to keep inline.
+Register `SpillPolicy` first on a session-owned runtime scope, before other post
+policies. It awaits their decisions, stores the full ordered text, and replaces
+the displayed text with a UTF-8 head/tail preview and retrieval notice. Native JSON
+values, structured content, metadata, additional contexts and turn control remain
+intact. A later block or canonical value replacement takes precedence.
+
+```rust,ignore
+let store = Arc::new(kirin_spill::LocalSpillStore::try_new(private_root)?);
+let spill = Arc::new(kirin_spill::SpillPolicy::try_new(
+    session_identity, // checked kirin_core::Scope for this session
+    store,
+    8192, // UTF-8 text bytes, including the retrieval notice
+)?);
+session_scope.after_tools(&registry, spill.clone())?;
+```
+
+The Unix local adapter requires a host-owned root with trusted parent directories.
+It creates private `0700` directories and exclusive `0600` artifacts, namespaces
+by the complete principal/tenant/session identity, rejects symlinks and checks
+directory identity around descriptor-relative writes. Artifacts survive adapter
+drop and restart. Hosts provide authorized `read`/`grep` tools for retrieval and
+own cleanup, quotas and lifecycle; a path is not an authorization grant. Bind the
+policy to the correct session and keep it off shared ancestor scopes.
+
+The policy currently supports text-only content up to 16 MiB, with inline budgets
+from 1 byte through 1 MiB. Budgets count text bytes, excluding JSON framing and
+canonical values. Unsupported blocks, oversized input, tiny budgets and `read` or
+`spill_read` calls pass through. Backend errors, unwinding panics, mismatched byte
+counts and notices that cannot fit also preserve the original decision;
+`failure_count()` records these failures without payload details. A notice failure
+can leave an unreferenced artifact for host cleanup. The policy awaits storage;
+dropping its future can leave an already dispatched blocking write running.
+Host finalizers can still change presentation after post policies settle.
+
+This is an opt-in SDK adapter. CLI configuration, model-token/image budgeting,
+PTC/run_code spill integration and automatic retention sweeps remain open. The
+[comparison ledger](docs/parity.md) describes the tested boundaries.
+
 ## Rust boundaries and persistence
 
 | Crate | Responsibility |
 | --- | --- |
 | `kirin-core` | Validated domain types, loop, policy, context, model/tool/store/skill/event traits |
 | `kirin-runtime` | Shared skills/resource topology and checked, bounded host registration owners |
+| `kirin-spill` | Opt-in text result previews, checked artifact references and private Unix local storage |
 | `kirin-store` | Memory store and atomic file revisions, CAS, per-session process locks and bounded read-only checkpoint queries |
 | `kirin-model` | Chat Completions HTTP adapter and wire validation |
 | `kirin-mcp` | Official Rust MCP SDK transports, allowlist, namespacing and routing |
