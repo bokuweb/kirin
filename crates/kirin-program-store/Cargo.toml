@@ -1,0 +1,24 @@
+[package]
+name = "kirin-program-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kirin-core = { path = "../kirin-core" }
+kirin-program = { path = "../kirin-program" }
+async-trait.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+kirin-runtime = { path = "../kirin-runtime" }
+kirin-skills = { path = "../kirin-skills" }
+tokio-util.workspace = true
+proptest.workspace = true
+tempfile.workspace = true

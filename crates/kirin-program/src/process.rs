@@ -85,6 +85,9 @@ struct Session {
     pending: FuturesUnordered<BoxFuture<'static, Settled>>,
     settled: Vec<Settled>,
     submitted: usize,
+    journal: Option<std::sync::Arc<dyn ProgramRunJournal>>,
+    log_work: FuturesUnordered<BoxFuture<'static, Result<()>>>,
+    journal_failed: bool,
 }
 struct Io {
     stdin: ChildStdin,
@@ -98,7 +101,7 @@ struct Bindings<'a> {
     prefix: &'a str,
 }
 impl Session {
-    fn settle(&mut self, settled: Settled) -> Value {
+    fn settle(&mut self, settled: Settled) -> Result<Value> {
         let response = match &settled.1.result {
             Ok(result) if !result.is_error => match &result.value {
                 Some(value) => json!({"id":settled.0,"ok":true,"value":value}),
@@ -112,8 +115,28 @@ impl Session {
             }),
             Err(error) => json!({"id":settled.0,"ok":false,"error":error.to_string()}),
         };
+        let record = self
+            .journal
+            .as_ref()
+            .map(|_| ProgramDispatchRecord::capture(settled.0, &settled.1));
         self.settled.push(settled);
-        response
+        if let Some(record) = record {
+            let record = record.map_err(|_| self.log_error())?;
+            let journal = self.journal.as_ref().expect("captured journal").clone();
+            self.log_work
+                .push(async move { journal.append(&record).await }.boxed());
+        }
+        Ok(response)
+    }
+    fn log_error(&mut self) -> Error {
+        self.journal_failed = true;
+        Error::Adapter("program dispatch journal failed".into())
+    }
+    async fn log_one(&mut self) -> Result<()> {
+        if let Some(Err(_)) = self.log_work.next().await {
+            return Err(self.log_error());
+        }
+        Ok(())
     }
     async fn evaluate(
         &mut self,
@@ -133,8 +156,17 @@ impl Session {
         loop {
             tokio::select! {
                 settled = self.pending.next(), if !self.pending.is_empty() => {
-                    let response = self.settle(settled.expect("nonempty pending"));
+                    let response = self.settle(settled.expect("nonempty pending"))?;
                     send(&mut io.stdin, &response).await?;
+                    // Deliver the binding before slow storage. Once the cap is
+                    // reached, stop consuming new call frames until one write
+                    // completes. Futures remain owned by Session on cancellation.
+                    while self.log_work.len() >= limits.parallel {
+                        self.log_one().await?;
+                    }
+                }
+                logged = self.log_work.next(), if !self.log_work.is_empty() => {
+                    if let Some(Err(_)) = logged { return Err(self.log_error()); }
                 }
                 event = io.frames.next() => match event? {
                     Event::Call {id, name, arguments} => {
@@ -221,6 +253,20 @@ pub(super) async fn run(
             dispatches: vec![],
         });
     }
+    let journal = if let Some(journal) = &process.journal {
+        let context = ProgramJournalContext::try_new(ProgramJournalContextData {
+            root_call_id: parent.map(|p| p.execution().root_call_id().to_owned()),
+            parent: parent.map(|p| p.execution().call().clone()),
+        })?;
+        Some(
+            journal
+                .open(&context)
+                .await
+                .map_err(|_| Error::Adapter("program dispatch journal unavailable".into()))?,
+        )
+    } else {
+        None
+    };
     let mut child = Command::new(&process.executable)
         .args(["-I", "-u", "-c", include_str!("python.py")])
         .stdin(Stdio::piped())
@@ -244,6 +290,9 @@ pub(super) async fn run(
             pending: FuturesUnordered::new(),
             settled: vec![],
             submitted: 0,
+            journal: journal.clone(),
+            log_work: FuturesUnordered::new(),
+            journal_failed: false,
         };
         let bindings = Bindings {
             definitions: &definitions,
@@ -269,7 +318,15 @@ pub(super) async fn run(
             status = ProgramStatus::Failed(format!("Python process cleanup: {error}"));
         }
         while let Some(settled) = session.pending.next().await {
-            session.settle(settled);
+            if session.settle(settled).is_err() {
+                session.journal_failed = true;
+            }
+            while session.log_work.len() >= limits.parallel {
+                let _ = session.log_one().await;
+            }
+        }
+        while !session.log_work.is_empty() {
+            let _ = session.log_one().await;
         }
         // A child may emit stderr immediately before its done frame. Read the
         // remaining pipe after reaping it. A descendant holding the pipe open
@@ -295,20 +352,35 @@ pub(super) async fn run(
             stderr.truncate(end);
             status = ProgramStatus::Failed("Python output limit exceeded".into());
         }
-        ProgramReport {
-            status,
-            stdout: session.stdout,
-            stderr,
-            dispatches: session
-                .settled
-                .into_iter()
-                .map(|(_, dispatch)| dispatch)
-                .collect(),
+        if session.journal_failed {
+            status = ProgramStatus::Failed("program dispatch journal failed".into());
         }
+        (
+            ProgramReport {
+                status,
+                stdout: session.stdout,
+                stderr,
+                dispatches: session
+                    .settled
+                    .into_iter()
+                    .map(|(_, dispatch)| dispatch)
+                    .collect(),
+            },
+            session.journal_failed,
+        )
     };
-    let (driven, mut report) = tokio::join!(driver.run(), evaluation);
+    let (driven, (mut report, journal_failed)) = tokio::join!(driver.run(), evaluation);
     if let Err(error) = driven {
         report.status = ProgramStatus::Failed(format!("tool scheduler: {error}"));
+    }
+    if !journal_failed
+        && let Some(journal) = journal
+        && journal
+            .finish((&report.status).into(), report.dispatches.len())
+            .await
+            .is_err()
+    {
+        report.status = ProgramStatus::Failed("program dispatch journal failed".into());
     }
     Ok(report)
 }

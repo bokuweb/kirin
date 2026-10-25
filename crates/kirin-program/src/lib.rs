@@ -8,8 +8,10 @@ use kirin_core::{Error, Result, ToolCall, ToolResult};
 use kirin_runtime::{ScopedToolbox, ToolRunContext};
 use std::{path::PathBuf, time::Duration};
 use tokio_util::sync::CancellationToken;
+mod journal;
 mod process;
 mod tool;
+pub use journal::*;
 pub use tool::{ProgramObserver, PythonToolbox};
 
 /// Unvalidated host configuration. Use `ProgramLimits::try_new` before execution.
@@ -108,6 +110,7 @@ impl ProgramReport {
 pub struct PythonProcess {
     executable: PathBuf,
     limits: ProgramLimits,
+    journal: Option<std::sync::Arc<dyn ProgramDispatchJournal>>,
 }
 impl PythonProcess {
     pub fn try_new(executable: PathBuf, limits: ProgramLimits) -> Result<Self> {
@@ -116,7 +119,22 @@ impl PythonProcess {
                 "absolute Python executable file required".into(),
             ));
         }
-        Ok(Self { executable, limits })
+        Ok(Self {
+            executable,
+            limits,
+            journal: None,
+        })
+    }
+    /// Opt into bounded incremental host recording. Logging failures fail the
+    /// program without discarding accepted native cleanup or final observations.
+    pub fn try_new_with_journal(
+        executable: PathBuf,
+        limits: ProgramLimits,
+        journal: std::sync::Arc<dyn ProgramDispatchJournal>,
+    ) -> Result<Self> {
+        let mut process = Self::try_new(executable, limits)?;
+        process.journal = Some(journal);
+        Ok(process)
     }
     /// Capture one visible SDK, evaluate and drain accepted nested calls.
     /// Cancellation and deadlines kill/reap the interpreter, cancel queued work

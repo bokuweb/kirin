@@ -1746,7 +1746,7 @@ and successful `concludes_turn` with `conclude_turn`. Nested runtime calls commi
 through the outer result; they do not independently create Engine checkpoints,
 verification obligations or model-requested calls. The composite's declared
 policy and verification must cover all nested effects. This is native composition;
-PTC/run_code evaluation, SDK code execution and durable child-dispatch logs remain
+TypeScript PTC/run_code evaluation and write-ahead child-dispatch events remain
 comparison work, along with service handles.
 
 Hosts that need separate scheduling stages can call
@@ -1768,7 +1768,7 @@ this same path immediately. A host may overlap body futures and serialize
 preparation/finish itself or use `ToolScheduleDriver` below. Dropping stages does
 not run asynchronous finalization. Cancellation while a prepared call waits skips its body and wrappers
 and still receives post-policy. This stage API supplies a scheduling building
-block; TypeScript evaluation and durable dispatch logs remain open. An optional
+block; TypeScript evaluation and write-ahead dispatch events remain open. An optional
 Python evaluator is described below.
 
 `ToolScheduleDriver::try_new(view, max_parallel, capacity, cancel)` validates
@@ -1809,7 +1809,7 @@ preserves the parent's root ID/opaque token and derives cancellation from its
 actual body signal. Cancelling this queue never cancels its parent or siblings.
 The host must drain before its composite body returns, explicitly forward child
 contexts/conclusion and cover nested effects in its declared policy. This queue
-is in memory: persistent child dispatch logs and log backpressure remain open.
+is in memory; optional persistent settlement logs and log backpressure are described below.
 The optional Python adapter below supplies program evaluation, checked bindings
 and a model-facing composition for hosts that explicitly mount it.
 
@@ -1847,6 +1847,15 @@ as tool errors and cannot conclude the turn. Engine approval and mutation
 verification still apply to the outer call. The host must select isolation and
 a policy covering all process and nested effects: this process has host OS
 permissions and is not a sandbox. The CLI does not install it automatically.
+Hosts can opt into incremental settlement logging with
+`PythonProcess::try_new_with_journal` and the `ProgramDispatchJournal` adapter.
+Bindings return before slow writes; pending writes are bounded by `parallel`
+and drain before final settlement. The separate
+[`kirin-program-store`](crates/kirin-program-store/README.md) adapter commits
+private run/child records to SQLite and reloads checked snapshots after restart.
+Failed writes fail the program without discarding accepted cleanup or the final
+host report. This records settlements, not admission/start events: a crash may
+leave an incomplete run or an unrecorded effect. Records never replay effects.
 See [the adapter contract](crates/kirin-program/README.md) for validation,
 resource limits, tests and remaining integration responsibilities.
 
@@ -1877,8 +1886,8 @@ prompt starts a new turn, and a completed request never ends a later turn again.
 Verification readbacks do not forward turn control. Terminal reads bypass the
 result cache. Both CLI modes treat `ToolConcluded` as a successful exit.
 
-Rich context rendering, nested execution contexts and PTC/run_code remain
-comparison work; text spill support is described above.
+TypeScript evaluation, persistent interpreters and sandbox/service integration
+remain comparison work; text spill support is described above.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`
@@ -2310,6 +2319,7 @@ fork references remain open. The [comparison ledger](docs/parity.md) describes t
 | `kirin-runtime` | Shared skills/resource topology and checked, bounded host registration owners |
 | `kirin-tool-sdk` | Checked immutable TypeScript and Python tool declarations |
 | `kirin-program` | Opt-in host Python processes, checked bindings, model-facing composition, bounded I/O and drained cleanup |
+| `kirin-program-store` | Private SQLite settlement journals with checked reload, idempotent writes and bounded run history |
 | `kirin-spill` | Opt-in text previews, private Unix artifacts, owned startup retention, scope-authorized retrieval and CLI tool composition |
 | `kirin-store` | Memory store and atomic file revisions, CAS, per-session process locks and bounded read-only checkpoint queries |
 | `kirin-model` | Chat Completions HTTP adapter and wire validation |

@@ -41,6 +41,181 @@ fn runner(timeout: Duration, output_bytes: usize) -> PythonProcess {
     )
     .unwrap()
 }
+
+struct Journal {
+    log: Arc<JournalLog>,
+    fail_open: bool,
+}
+struct JournalLog {
+    gate: tokio::sync::Semaphore,
+    entered: mpsc::UnboundedSender<usize>,
+    records: Mutex<Vec<usize>>,
+    finishes: Mutex<Vec<(ProgramJournalStatus, usize)>>,
+    fail_append: bool,
+    fail_finish: std::sync::atomic::AtomicBool,
+}
+#[async_trait]
+impl ProgramDispatchJournal for Journal {
+    async fn open(&self, context: &ProgramJournalContext) -> Result<Arc<dyn ProgramRunJournal>> {
+        assert!(context.data().parent.is_none());
+        if self.fail_open {
+            return Err(Error::Adapter("PRIVATE OPEN FAILURE".into()));
+        }
+        Ok(self.log.clone())
+    }
+}
+#[async_trait]
+impl ProgramRunJournal for JournalLog {
+    async fn append(&self, record: &ProgramDispatchRecord) -> Result<()> {
+        self.entered.send(record.data().sequence).unwrap();
+        self.gate.acquire().await.unwrap().forget();
+        if self.fail_append {
+            return Err(Error::Adapter("PRIVATE APPEND FAILURE".into()));
+        }
+        self.records.lock().unwrap().push(record.data().sequence);
+        Ok(())
+    }
+    async fn finish(&self, status: ProgramJournalStatus, count: usize) -> Result<()> {
+        if self.fail_finish.load(Ordering::SeqCst) {
+            return Err(Error::Adapter("PRIVATE FINISH FAILURE".into()));
+        }
+        self.finishes.lock().unwrap().push((status, count));
+        Ok(())
+    }
+}
+fn journal_runner(journal: Arc<Journal>, parallel: usize) -> PythonProcess {
+    PythonProcess::try_new_with_journal(
+        python(),
+        ProgramLimits::try_new(ProgramLimitsData {
+            timeout: Duration::from_secs(5),
+            output_bytes: 8192,
+            calls: 8,
+            parallel,
+            queue_capacity: 8,
+        })
+        .unwrap(),
+        journal,
+    )
+    .unwrap()
+}
+fn journal(fail_open: bool, fail_append: bool) -> (Arc<Journal>, mpsc::UnboundedReceiver<usize>) {
+    let (entered, receiver) = mpsc::unbounded_channel();
+    (
+        Arc::new(Journal {
+            fail_open,
+            log: Arc::new(JournalLog {
+                gate: tokio::sync::Semaphore::new(0),
+                entered,
+                records: Mutex::new(vec![]),
+                finishes: Mutex::new(vec![]),
+                fail_append,
+                fail_finish: std::sync::atomic::AtomicBool::new(false),
+            }),
+        }),
+        receiver,
+    )
+}
+#[tokio::test]
+async fn journal_open_failure_prevents_effects_and_redacts_its_private_cause() {
+    let setup = Setup::new();
+    let (journal, _entered) = journal(true, false);
+    let result = journal_runner(journal, 1)
+        .run(
+            &PythonProgram::try_new("await tools.counter({'delta':1})".into()).unwrap(),
+            setup.view.clone(),
+            None,
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(
+        matches!(result, Err(Error::Adapter(ref text)) if text == "program dispatch journal unavailable")
+    );
+    assert_eq!(setup.counter.0.load(Ordering::SeqCst), 0);
+}
+#[tokio::test]
+async fn journal_backpressure_releases_bindings_but_bounds_writes_and_drains_on_cancel() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let setup = Setup::new();
+        let (journal, mut entered) = journal(false, false);
+        let process = journal_runner(journal.clone(), 2);
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let view = setup.view.clone();
+        let task = tokio::spawn(async move {
+            process.run(&PythonProgram::try_new(
+                "await tools.counter({'delta':1})\nawait tools.counter({'delta':1})\nawait tools.counter({'delta':1})".into()
+            ).unwrap(), view, None, token).await.unwrap()
+        });
+        assert_eq!(entered.recv().await, Some(1));
+        // The first binding returned while its write remains blocked, allowing
+        // the second native call. Reaching the cap stops the third admission.
+        assert_eq!(entered.recv().await, Some(2));
+        assert_eq!(setup.counter.0.load(Ordering::SeqCst), 2);
+        cancel.cancel();
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished());
+        assert!(journal.log.finishes.lock().unwrap().is_empty());
+        journal.log.gate.add_permits(2);
+        let report = task.await.unwrap();
+        assert_eq!(report.status(), &ProgramStatus::Cancelled);
+        assert_eq!(report.dispatches().len(), 2);
+        assert_eq!(setup.counter.0.load(Ordering::SeqCst), 2);
+        let mut records = journal.log.records.lock().unwrap().clone();
+        records.sort();
+        assert_eq!(records, vec![1,2]);
+        assert_eq!(*journal.log.finishes.lock().unwrap(), vec![(ProgramJournalStatus::Cancelled, 2)]);
+    }).await.unwrap();
+}
+#[tokio::test]
+async fn journal_append_failure_stops_new_calls_and_leaves_the_log_open() {
+    let setup = Setup::new();
+    let (journal, _entered) = journal(false, true);
+    journal.log.gate.add_permits(8);
+    let report = journal_runner(journal.clone(), 1)
+        .run(
+            &PythonProgram::try_new(
+                "await tools.counter({'delta':1})\nawait tools.counter({'delta':1})".into(),
+            )
+            .unwrap(),
+            setup.view.clone(),
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        report.status(),
+        &ProgramStatus::Failed("program dispatch journal failed".into())
+    );
+    assert_eq!(report.dispatches().len(), 1);
+    assert_eq!(setup.counter.0.load(Ordering::SeqCst), 1);
+    assert!(journal.log.finishes.lock().unwrap().is_empty());
+}
+#[tokio::test]
+async fn journal_finish_failure_keeps_settled_effects_and_redacts_the_private_cause() {
+    let setup = Setup::new();
+    let (journal, _entered) = journal(false, false);
+    journal.log.gate.add_permits(8);
+    journal.log.fail_finish.store(true, Ordering::SeqCst);
+    let report = journal_runner(journal.clone(), 1)
+        .run(
+            &PythonProgram::try_new("print(await tools.counter({'delta':1}))".into()).unwrap(),
+            setup.view.clone(),
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        report.status(),
+        &ProgramStatus::Failed("program dispatch journal failed".into())
+    );
+    assert_eq!(report.stdout(), "1\n");
+    assert_eq!(report.dispatches().len(), 1);
+    assert!(report.dispatches()[0].result().is_ok());
+    assert_eq!(*journal.log.records.lock().unwrap(), vec![1]);
+    assert_eq!(setup.counter.0.load(Ordering::SeqCst), 1);
+}
 struct Counter(AtomicI64);
 #[async_trait]
 impl ToolValueExecutor for Counter {

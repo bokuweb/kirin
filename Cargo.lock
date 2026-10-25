@@ -1297,6 +1297,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "kirin-program-store"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "kirin-core",
+ "kirin-program",
+ "kirin-runtime",
+ "kirin-skills",
+ "proptest",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "kirin-runtime"
 version = "0.1.0"
 dependencies = [

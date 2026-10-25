@@ -4743,3 +4743,72 @@ three compile-fail construction examples passed with CPython 3.9.6 and 3.12.15.
 Workspace all-target Clippy with warnings denied, formatting and whitespace
 checks passed. Other workspace test suites and upstream runners were not rerun
 for this increment.
+
+### Incremental program settlement journals and bounded append work
+
+The pinned DeepSeek PTC source at revision
+`687f282e8625c6b8d11ff58211a90524be2e4317`,
+`packages/core/tools/src/ptc.ts` (SHA-256
+`6f7fbc75413f53196fbf5c7d78884939cb12905b2a5f09741d03d632b84d7ab4`),
+was rechecked locally. Its binding delivery precedes asynchronous dispatch-event
+append work, and its ordered driver waits when that work exceeds a configured
+cap. Those mechanics informed the optional `ProgramDispatchJournal` boundary.
+No upstream runner was executed for this increment.
+
+`PythonProcess::try_new_with_journal` opens a distinct run before interpreter
+startup and records checked child settlements during execution. Bindings are
+sent before awaiting the append. Outstanding append futures are capped at
+`parallel`; reaching that cap stops consuming further call frames/settlements
+until a write completes. Already admitted native work can continue through the
+independent driver; this is not an upstream-equivalent driver commit barrier.
+Cancellation, deadlines and failures retain ownership of accepted write futures
+and drain them alongside native cleanup. Final status is written only after
+both the driver and the append pool drain. Capture/append failure leaves the
+run open, returns a generic program failure, and retains the final raw report
+for the existing observer. Storage opening and cleanup require cooperative
+adapters and are not bounded by the interpreter execution timeout.
+
+The separate `kirin-program-store` crate supplies private file-backed SQLite
+storage, FULL-synchronized commits, blocking-worker I/O, distinct run IDs across
+restart, idempotent record retries and transactional conflict rejection.
+Open records may have gaps; terminal runs require exactly a dense 1..=N history.
+Checked reload verifies schemas, digests, serialized identities, count/status
+relations and bounded sizes. Domain instances have private fields and fallible
+constructors; deserialization validates raw `*Data` values. Limits are 4096
+records, 16 MiB per record/context and 64 MiB serialized data per run. New Unix
+files are 0600; existing permissive files and symlinks are rejected. The host
+owns directory trust, other-platform ACLs, retention and backup.
+
+These records contain raw private values and failure causes; they are not
+model-history messages. A terminal program record does not complete the
+observer, verifier or enclosing agent turn. Admission/start events, write-ahead
+effect recording, automatic replay, spill shaping, TypeScript execution,
+persistent interpreters, OS sandbox/escalation integration and automatic CLI
+installation remain open. A crash or dropped future can leave an open run or
+an external effect that was never durably recorded. Such runs are observations,
+never permission to replay effects automatically.
+
+Tests first demonstrated failure without the process hook and without the
+SQLite adapter. Controlled process tests block append work to verify binding
+release, the append cap and cancellation drain; separate tests cover generic
+open/append/finish failures with retained settlements. A real interpreter test
+holds the second native call open, reads the first durable settlement through
+an independent connection, then reopens the terminal history. SQLite tests
+cover conflicting connection races, exact retries, incomplete/terminal restart,
+private causes/presentations, file modes, symlinks and corrupted data rejection.
+The independent stateful property runs 48 shrinkable histories of up to 40
+append, finish and reopen commands, including invalid bounds and conflicting
+retries. After every step it compares results and the real file-backed snapshot
+against a map/status model. Separate race tests cover concurrent writers; the
+sequential property does not prove general concurrent correctness.
+
+The SQLite terminal-state constraint also rejects partially NULL status/count
+pairs at write time, in addition to checked reload. A regression test first
+demonstrated SQLite accepting the incomplete pair before the constraint fix.
+
+Verification: 43 distinct process, model-tool, journal and compile-fail tests
+passed. The process/model suites and live SQLite integration ran with CPython
+3.9.6 and 3.12.15; the final SQLite suite was rerun after tightening the terminal
+constraint. Workspace all-target Clippy with warnings denied, formatting and
+whitespace checks passed. Other workspace test suites and upstream runners
+were not rerun for this increment.
