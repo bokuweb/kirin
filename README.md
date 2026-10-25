@@ -1861,6 +1861,10 @@ Construction captures the host's current directory. Hosts can select a different
 absolute existing directory with `try_with_working_directory(path)?`; each run
 starts in its resolved path without changing the Rust host's directory. A removed
 directory fails startup instead of falling back to an ambient location.
+Programs receive an empty environment by default. Hosts can explicitly select
+checked variables with `try_with_environment(map)?`; the selection is installed
+after interpreter startup and reused for every run. Ambient credentials and
+runtime options are not inherited. Native tool contexts are unchanged.
 `PythonToolbox::try_new(process, view, mutation_policy, observer)` exposes
 `run_code` and the policy's read-back tool to the model. It supplies Python SDK
 guidance, forwards child contexts/images and successful conclusion requests,

@@ -54,6 +54,22 @@ available again; directory identity is not held by an open handle. Native tools
 keep their own execution contexts, and this setting grants no additional access.
 The model cannot override the directory through `run_code` arguments.
 
+Programs start with an empty environment. Native interpreter startup retains only
+`PATH`, `PATHEXT`, `SYSTEMROOT`, `WINDIR`, `TEMP` and `TMP` from the host, matching
+names without ASCII case sensitivity. The bootstrap removes these and any
+interpreter-created locale variables before user code runs. To expose selected
+variables, use `process.try_with_environment(BTreeMap::from([(name, value)]))?`.
+The checked selection replaces the entire program environment, is available via
+`environment()`, and is installed after interpreter startup. It cannot configure
+the interpreter's startup loader or module search. Names must be nonempty and
+contain neither NUL nor `=`; values cannot contain NUL. ASCII case aliases are
+rejected. Limits are 128 entries and 64 KiB of UTF-8 name/value bytes, counting an
+`=` and terminating NUL for each entry. Validation errors omit values.
+Program changes to `os.environ` affect that run and its descendants; subsequent
+runs start from the checked selection. Descendants inherit the program's current
+environment and may apply their own startup defaults. Native tools retain their
+host execution contexts. No environment override is exposed in `run_code`.
+
 `ProgramLimits::try_new` accepts a positive execution deadline up to one hour,
 combined stdout/stderr up to 16 MiB, 1–4096 calls, 1–32 parallel bodies, and
 queue capacity from the parallel limit through 4096. Protocol frames are limited
@@ -101,7 +117,7 @@ their cleanup. Dropping the Rust future kills the process and drops the driver,
 but cannot await native cleanup. A descendant retaining stderr cannot extend
 pipe draining indefinitely; that drain is bounded separately to 100 ms.
 
-This is a host process with the host's filesystem, environment and network
+This is a host process with the host's filesystem and network
 permissions. Python `-I` changes module search configuration; it is not an OS
 sandbox. The adapter does not confine subprocesses or kill arbitrary descendants,
 limit interpreter memory, negotiate sandbox escalation, or request approval.

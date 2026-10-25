@@ -1,0 +1,8 @@
+[
+  {"name":"empty","ambient":{},"startup":{}},
+  {"name":"credentials-and-runtime-options","ambient":{"KIRIN_AMBIENT_CREDENTIAL":"fixture-only","API_TOKEN":"fixture-only","NODE_OPTIONS":"--inspect","PYTHONSTARTUP":"/nonexistent/startup.py"},"startup":{}},
+  {"name":"native-startup-paths","ambient":{"PATH":"/tool/bin","PATHEXT":".EXE","SYSTEMROOT":"C:\\Windows","WINDIR":"C:\\Windows","TEMP":"/tmp","TMP":"/tmp","HOME":"/home/fixture"},"startup":{"PATH":"/tool/bin","PATHEXT":".EXE","SYSTEMROOT":"C:\\Windows","WINDIR":"C:\\Windows","TEMP":"/tmp","TMP":"/tmp"}},
+  {"name":"case-insensitive-startup-names","ambient":{"pAtH":"/tool/bin","Temp":"/tmp","TMPDIR":"/tmp","KIRIN_MARKER":""},"startup":{"pAtH":"/tool/bin","Temp":"/tmp"}},
+  {"name":"ordinary-object-and-unicode-keys","ambient":{"__proto__":"ordinary","constructor":"ordinary","toString":"ordinary","X_日本語":"値"},"startup":{}},
+  {"name":"empty-values","ambient":{"PATH":"","SECRET":""},"startup":{"PATH":""}}
+]

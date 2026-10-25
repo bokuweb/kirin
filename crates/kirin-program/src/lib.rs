@@ -6,7 +6,11 @@
 //! cleanup, resource limits and integration responsibilities.
 use kirin_core::{Error, Result, ToolCall, ToolResult};
 use kirin_runtime::{ScopedToolbox, ToolRunContext};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    time::Duration,
+};
 use tokio_util::sync::CancellationToken;
 mod journal;
 mod process;
@@ -162,6 +166,7 @@ impl ProgramReport {
 pub struct PythonProcess {
     executable: PathBuf,
     working_directory: PathBuf,
+    environment: BTreeMap<String, String>,
     limits: ProgramLimits,
     journal: Option<std::sync::Arc<dyn ProgramDispatchJournal>>,
 }
@@ -175,6 +180,7 @@ impl PythonProcess {
         Ok(Self {
             executable,
             working_directory: resolve_working_directory(std::env::current_dir()?)?,
+            environment: BTreeMap::new(),
             limits,
             journal: None,
         })
@@ -189,6 +195,19 @@ impl PythonProcess {
     /// Absolute directory captured at construction or explicit configuration.
     pub fn working_directory(&self) -> &std::path::Path {
         &self.working_directory
+    }
+    /// Replace the program-visible environment; host variables are never inherited.
+    /// At most 128 entries and 64 KiB of UTF-8 name/value data, including '=' and
+    /// NUL terminators. Empty/NUL/'=' names, NUL values and ASCII case aliases fail.
+    /// Variables are installed after isolated interpreter startup, before user code.
+    pub fn try_with_environment(mut self, environment: BTreeMap<String, String>) -> Result<Self> {
+        validate_environment(&environment)?;
+        self.environment = environment;
+        Ok(self)
+    }
+    /// Explicit host-selected variables, never the ambient host environment.
+    pub fn environment(&self) -> &BTreeMap<String, String> {
+        &self.environment
     }
     /// Opt into bounded incremental host recording. Logging failures fail the
     /// program without discarding accepted native cleanup or final observations.
@@ -264,4 +283,28 @@ fn resolve_working_directory(directory: PathBuf) -> Result<PathBuf> {
         ));
     }
     Ok(directory)
+}
+
+fn validate_environment(environment: &BTreeMap<String, String>) -> Result<()> {
+    let mut names = BTreeSet::new();
+    let mut bytes = 0usize;
+    if environment.len() > 128 {
+        return Err(Error::Invalid("Python program environment".into()));
+    }
+    for (name, value) in environment {
+        bytes = bytes
+            .saturating_add(name.len())
+            .saturating_add(value.len())
+            .saturating_add(2);
+        if name.is_empty()
+            || name.contains(['\0', '='])
+            || value.contains('\0')
+            || !names.insert(name.to_ascii_uppercase())
+            || bytes > 65_536
+        {
+            // Do not include configured values in validation errors.
+            return Err(Error::Invalid("Python program environment".into()));
+        }
+    }
+    Ok(())
 }

@@ -270,8 +270,20 @@ pub(super) async fn run(
         .as_ref()
         .map_or_else(CancellationToken::new, |log| log.failed.clone());
     let deadline = tokio::time::Instant::now() + timeout;
+    // Keep only native startup paths, matching the reference PTC bootstrap.
+    // The Python bootstrap clears these before exposing the checked selection.
+    let startup_environment = std::env::vars_os().filter(|(name, _)| {
+        name.to_str().is_some_and(|name| {
+            matches!(
+                name.to_ascii_uppercase().as_str(),
+                "PATH" | "PATHEXT" | "SYSTEMROOT" | "WINDIR" | "TEMP" | "TMP"
+            )
+        })
+    });
     let mut child = Command::new(&process.executable)
         .current_dir(&process.working_directory)
+        .env_clear()
+        .envs(startup_environment)
         .args(["-I", "-u", "-c", include_str!("python.py")])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -286,7 +298,7 @@ pub(super) async fn run(
         },
         stderr: child.stderr.take().expect("piped stderr"),
     };
-    let start = json!({"code": program.code(), "names": definitions.keys().collect::<Vec<_>>()});
+    let start = json!({"code": program.code(), "names": definitions.keys().collect::<Vec<_>>(), "environment": process.environment});
     let evaluation = async {
         let mut session = Session {
             stdout: String::new(),

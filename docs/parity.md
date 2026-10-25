@@ -5119,3 +5119,48 @@ and compile-fail documentation tests, passed with both CPython 3.9.6 and 3.12.14
 Workspace all-target Clippy with warnings denied, formatting and whitespace checks
 passed. Other workspace test suites and the upstream Node runtime were not rerun
 for this increment.
+
+### Isolated program environments
+
+The pinned DeepSeek Node PTC
+[`environment.ts`](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/ptc-runtime/ptc-runtime-node/src/environment.ts)
+retains six native startup path variables and replaces the program-visible
+environment with an empty object. Kirin previously inherited the Rust host's
+environment. A real-process regression first reproduced 108 inherited variables
+and a controlled credential reaching a Python descendant.
+
+Python launches now clear inherited variables before interpreter startup, retaining
+only `PATH`, `PATHEXT`, `SYSTEMROOT`, `WINDIR`, `TEMP` and `TMP` (ASCII case
+insensitive). The bootstrap then clears those and any interpreter-created locale
+variables before installing exactly the host-selected map. The default map is
+empty. `try_with_environment` checks names, values, ASCII case aliases, a 128-entry
+limit and a 64 KiB UTF-8 budget before constructing the configured instance.
+The explicit map is a Kirin extension installed after interpreter startup; it
+cannot configure startup loaders or module search. Program mutations affect that
+program and its descendants, while a later run starts from the checked selection.
+Native tool contexts remain host-controlled. The model has no environment override.
+
+Six shared fixtures exercise credentials/runtime options, startup paths, mixed
+case, Unicode names, object-property names and empty values. The hash-pinned
+`scripts/check_program_environment_reference.mjs` executes the actual upstream
+helper against those fixtures, checking retained native paths and the empty
+program-facing object. Rust tests use the same ambient maps in separate processes
+and check the empty Python map and credential exclusion from descendants. A Unix
+interpreter wrapper also rejects a host marker before Python starts. This is not
+full Node PTC runtime conformance or Windows runtime validation.
+
+Separate examples check explicit Unicode/empty/locale values, subprocess
+inheritance, repeat execution and concurrent evaluators. A property generates 24
+shrinkable histories of up to 12 commands, mixing replacement, removal, clearing,
+invalid configuration and program-local mutation. After each command it launches
+real Python and compares its exact environment to an independent map model,
+including preservation after rejected configuration and reset after mutation.
+The Rust host environment is also checked unchanged. These process tests do not
+claim durable agent-store recovery, sandboxing or arbitrary concurrency equivalence.
+
+Verification: all 72 program/store tests, including compile-fail documentation
+tests, passed with both CPython 3.9.6 and 3.12.14. The ignored child-process helper
+was explicitly invoked by its parent for all six shared fixtures in each suite.
+All six hash-pinned reference cases passed. Workspace all-target Clippy with
+warnings denied, formatting and whitespace checks passed. Other workspace test
+suites and the full upstream Node PTC runtime were not rerun for this increment.

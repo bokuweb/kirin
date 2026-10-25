@@ -124,7 +124,7 @@ impl Toolbox for PythonToolbox {
         // in their system instructions. Scoped registries reserve run_code, so
         // this adapter must be supplied separately to the engine.
         let text = format!(
-            "Python execution: run_code takes code and a short description. Use top-level await tools.name(args), or tools[\"name\"](args). Catch ToolCallError to recover from a failed binding. Print curated output; expressions and child values are not automatically displayed. Each call starts a fresh interpreter. Output includes status, stdout, stderr and output_truncated. These static declarations are guidance, not code to execute:\n{}",
+            "Python execution: run_code takes code and a short description. Use top-level await tools.name(args), or tools[\"name\"](args). Catch ToolCallError to recover from a failed binding. Print curated output; expressions and child values are not automatically displayed. Each call starts a fresh interpreter. Relative paths use the host-selected working directory. The environment contains only host-selected variables; ambient host variables are not inherited. Output includes status, stdout, stderr and output_truncated. These static declarations are guidance, not code to execute:\n{}",
             sdk.render(),
         );
         if text.len() > 200_000 {

@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 import math
+import os
 import sys
 import threading
 import traceback
@@ -69,6 +70,10 @@ class _Output:
 
 
 async def _main(start):
+    # Interpreter startup may synthesize locale variables. Expose exactly the
+    # checked host selection, including an empty map, before evaluating user code.
+    os.environ.clear()
+    os.environ.update(start["environment"])
     loop = asyncio.get_running_loop()
     pending = {}
     sequence = 0
