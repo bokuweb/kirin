@@ -19,6 +19,8 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+kirin-mcp = { path = "../kirin-mcp" }
 kirin-skills = { path = "../kirin-skills" }
 kirin-store = { path = "../kirin-store" }
 proptest.workspace = true
+rmcp.workspace = true

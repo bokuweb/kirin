@@ -14,6 +14,11 @@ Configured MCP servers also expose `list_mcp_resources`,
 `server`; reading requires a `uri`. Omit `cursor` to collect list pages or pass a
 returned `nextCursor` unchanged to fetch one page. Resources load only on request.
 Binary payloads stay in canonical results; model prompts receive descriptions.
+All three resource operations expose their raw JSON as `ToolResult.value`, so
+Python program bindings can consume it directly. Resource results no longer use
+the legacy `structured_content` field (`structuredContent` in JSON); `data()` and
+model projections are unchanged.
+Canonical values also enforce the core's maximum JSON depth of 64.
 Lists and reads bypass result caches. Adapter limits are 64 pages, 2048 list items
 and 2 MB per result; the host's tool-result budget can impose a lower limit.
 Server instructions are literal, labeled guidance subordinate to host policy,

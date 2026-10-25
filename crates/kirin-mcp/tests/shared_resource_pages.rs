@@ -184,7 +184,7 @@ async fn check(scenario: &Scenario, mode: &str) {
         .unwrap();
         match &scenario.expected {
             Some(expected) => assert_eq!(
-                result.unwrap().structured_content.as_ref(),
+                result.unwrap().value.as_ref(),
                 Some(expected),
                 "{} over {mode}",
                 scenario.name

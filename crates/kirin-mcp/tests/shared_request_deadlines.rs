@@ -335,7 +335,8 @@ async fn check(scenario: &Scenario, transport: Transport) {
         assert!(subsequent.structured_content.is_none());
         json!({"content":subsequent.content})
     } else {
-        subsequent.structured_content.clone().unwrap()
+        assert!(subsequent.structured_content.is_none());
+        subsequent.value.clone().unwrap()
     };
     assert_eq!(canonical, scenario.expected_result);
     hub.close().await;

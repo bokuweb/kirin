@@ -69,6 +69,14 @@ An absent value is an error; presentation text is never substituted. Native
 failures, policy rejection and error results raise `ToolCallError` and can be
 caught to continue. Exceeding process, wire, output or call limits ends the run.
 
+Scoped MCP resource bindings return raw JSON through that same canonical value:
+`list_mcp_resources`, `list_mcp_resource_templates` and `read_mcp_resource` can be
+awaited directly from Python. Resource blobs remain available to the program;
+their model projection contains descriptions. Only explicitly printed output is
+included in the outer result, so programs should print a summary when the raw
+payload should stay private. Hosts mount the resource view in their scoped tool
+registry and retain its registration handles, as with other native bindings.
+
 `asyncio.gather` can overlap calls when the host has registered a trusted
 concurrency classifier. Unclassified calls remain exclusive. The existing queue
 orders preparation and finalization and commits results in submission order.
@@ -214,6 +222,16 @@ counter, not a persistent repository. Separate controlled interleavings verify
 actual `asyncio.gather`, reverse body settlement, ordered post policies, changed
 definitions, parent metadata and cancellation cleanup. They do not constitute a
 general concurrency proof.
+
+MCP resource integration tests use a negotiated duplex MCP connection and real
+Python processes for all three operations, pagination, text and binary JSON,
+result serialization and model projection. An Engine/`MemoryStore` example checks
+host-only raw observations, curated model history and fresh outer mutation
+verification. An independent property runs 24 shrinkable histories of up to 12
+registration, replacement, removal, private-server read and invalid-input commands.
+After every command it checks the selected provider and exact request trace;
+provider failure never falls back to an ancestor. This property uses in-memory
+providers and registrations, not durable storage or the upstream Python backend.
 
 The model adapter additionally runs 24 shrinkable histories of up to 12 calls,
 mixing successful calls, program failures, observer failures, recovered/unhandled

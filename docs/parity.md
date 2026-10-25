@@ -35,7 +35,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Area | Current evidence | Remaining acceptance work |
 | --- | --- | --- |
 | MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI; explicit validated whole-configuration replacement with atomic publication, failure preservation and independent 96-history HTTP PBT; per-server differential updates with an additional independent 96-history HTTP PBT; opt-in CLI polling with independent 48-history file/wire PBT and nested stdio executable test; per-server required/optional/background startup with independent 64-history HTTP PBT and initial-crash stdio recovery; 32 shared legacy stdio/Streamable HTTP deadline/cancellation wire scenarios against the pinned SDK; ten shared legacy/modern stdio recovery histories, 24 shared HTTP startup recovery histories, sixteen established HTTP failure histories, 92 SSE response resumption/cancellation/concurrent histories, including GET rejection/exhaustion, server retry timing, backoff cancellation/disposal, session fallback, RPC errors, cursorless resumed streams, ignored-event IDs and shared retry preferences across completed responses, eight standalone notification reconnect/exhaustion histories and nine shared disposable stdio and thirty shared HTTP negotiation scenarios through the actual pinned DeepSeek supervisor and SDK; admitted per-server protocol selection in library and CLI with watched reload and a native HTTP negotiation matrix | Further resumed-stream control/error, concurrent retry preference updates and additional notification error/disconnect interleavings; HTTP 404 recovery, strict GET content-type validation and terminal call-settlement timing differ (see README) |
-| MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection; exact resource/template page and aggregate item boundaries; interrupted HTTP pagination fails without replay across sessions; 24 shared legacy stdio/Streamable HTTP resource deadline/cancellation scenarios against the actual pinned SDK; host-bound global/ancestor/child resource providers with sibling isolation, exact-registration disposal, cache epochs and accepted-request retention; independent 64-history scoped registry PBT; ten shared resource mapping/projection fixtures; exclusive host parent-binding capability, atomic cycle rejection and live descendant inheritance with independent 96-history graph PBT and three shared upstream parent/merge histories; seven shared histories through actual hash-pinned Cordis, ToolRuntime, SystemPrompt, McpResourceRuntime and server-context registration, including real scope disposal and an accepted read during reparenting; shared skills/resource topology with three actual runtime histories and independent 64-history joint PBT | Shared pagination timing, remaining read/disconnect interleavings and agent/programmatic-tool integration |
+| MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection; exact resource/template page and aggregate item boundaries; interrupted HTTP pagination fails without replay across sessions; 24 shared legacy stdio/Streamable HTTP resource deadline/cancellation scenarios against the actual pinned SDK; host-bound global/ancestor/child resource providers with sibling isolation, exact-registration disposal, cache epochs and accepted-request retention; independent 64-history scoped registry PBT; ten shared resource mapping/projection fixtures; exclusive host parent-binding capability, atomic cycle rejection and live descendant inheritance with independent 96-history graph PBT and three shared upstream parent/merge histories; seven shared histories through actual hash-pinned Cordis, ToolRuntime, SystemPrompt, McpResourceRuntime and server-context registration, including real scope disposal and an accepted read during reparenting; shared skills/resource topology with three actual runtime histories and independent 64-history joint PBT; canonical resource JSON through the real Python bridge, negotiated duplex pagination and Engine/MemoryStore curated history, independent 24-history registration/Python PBT | Shared pagination timing, remaining read/disconnect interleavings and upstream agent/programmatic-tool runtime comparison |
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; independent resource/template pagination graph PBT; independent 96-history tool graph/publication PBT with exact request and execution traces; inclusive page/item/UTF-8 cursor/aggregate byte boundaries; malformed pages and dropped second-page refreshes never publish a partial generation; failed recovery discovery preserves the last complete snapshot; eight shared tool-generation scenarios executed against pinned DeepSeek `syncTools`; 36 shared resource/template pagination scenarios over stdio/JSON HTTP/SSE HTTP against the actual SDK, including first-page metadata and repeated failures; 48 shared tool-pagination histories through actual `syncTools` and SDK over all three transports with legacy/modern negotiation, repeated refresh, cache bypass and last-complete catalog/call retention | Shared pagination timing and notification/disconnect interleavings |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh; whole-configuration replacement publishes new guidance and removes retired guidance; 190 byte-exact actual-runtime MCP prompt snapshots across seven histories, per-server body visibility, literal text and UTF-16 server-name/body ordering; 66 shared exact-body cases cover ECMAScript trailing whitespace, attribution and UTF-8 admission boundaries before tool discovery; all 140 shared HTTP histories check scoped instruction publication, withdrawal, descendant inheritance, parent/sibling isolation and registration disposal through actual prompt assembly | Placement among non-MCP prompt sections; concurrent ancestry/recovery interleavings within scoped prompt assembly |
 | MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery; reload cancellation/drop cannot publish late, queued replacements serialize, accepted tool/resource requests retain their original hub after replacement/close; 32 shared legacy stdio/Streamable HTTP deadline/cancellation cases check exact requests, cancellation IDs, subsequent results and connection/session reuse; ten actual upstream supervisor/SDK stdio recovery histories, 24 HTTP startup recovery histories, sixteen established HTTP failure histories, 92 SSE response histories and eight standalone notification histories check discovery barriers, outage bounds, exact resume cursors, response correlation and disposal; stdio also checks process exclusion | Interactive protocol outcomes and broader shared conformance; no blanket claim of support for every MCP extension |
@@ -5024,3 +5024,55 @@ Verification: all 60 program/store tests, including integration and compile-fail
 documentation tests, passed with both CPython 3.9.6 and 3.12.15. Workspace
 all-target Clippy with warnings denied, formatting and whitespace checks passed.
 Other workspace test suites and upstream runners were not rerun for this increment.
+
+### Canonical MCP resource values in programmatic tools
+
+The pinned DeepSeek resource tool source at revision
+`687f282e8625c6b8d11ff58211a90524be2e4317`,
+[`tools.ts`](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/mcp/mcp-resources/src/tools.ts),
+returns raw JSON from all three operations and separately renders its model
+presentation. Kirin's resource adapter had stored raw JSON only in legacy
+`structured_content`; the Python binding requires a canonical `value` and therefore
+reported that the resource tool had no canonical JSON value. The shared resource
+fixture test first reproduced this omission before the implementation change.
+
+Resource results now populate checked `ToolResult.value` instead of
+`structured_content`. This changes their serialized envelope from `structuredContent`
+to `value`; consumers reading that legacy field must use `value` or `data()`.
+`data()`, attributed model text and binary redaction are unchanged. Canonical JSON
+validation applies before result
+construction, including its depth limit of 64, and results never contain both
+representations. Generic MCP tool results keep their existing contract. All ten
+shared resource fixtures now also check canonical value presence and checked
+serialization round trips.
+
+A new native integration suite runs the three scoped resource tools through a
+negotiated duplex MCP connection, current scoped tool registry, scheduler and real
+Python process. It checks automatic two-page listing, templates, Unicode text,
+program-visible binary values and model-safe resource presentation. An Engine
+example uses `MemoryStore` to check host-only raw observations, curated outer
+output in model messages/checkpoints and fresh outer mutation verification.
+Programs can explicitly print raw values, so curated output is the program's
+responsibility rather than a general information-flow guarantee.
+
+An independent property generates 24 shrinkable histories of up to 12 commands:
+child provider installation/replacement, repeated removal, reads of visible or
+sibling-private servers and schema-invalid input. Its small model keeps only the
+current child identity/failure flag and predicts ancestor restoration, isolation
+and no fallback on failure. After every command the test reads through the public
+scoped view and compares canonical values and the exact accumulated provider trace.
+Python reads also check recoverable binding errors. This property uses in-memory
+providers/registrations; the separate wire example and MemoryStore engine test do
+not claim durable restart coverage or arbitrary concurrency equivalence.
+
+The hash-pinned reference runner again passed all ten shared mapping/projection
+fixtures. It executes the actual tool/render functions with controlled callbacks,
+not the upstream Python/PTC execution backend. Broader upstream agent/programmatic
+runtime comparison and resource transport timing remain open.
+
+Verification: 93 MCP tests passed (25 resource tests and 68 shared wire cases).
+All 63 program/store tests, including integration and compile-fail documentation
+tests, passed with both CPython 3.9.6 and 3.12.14. All ten hash-pinned reference
+fixtures passed. Workspace all-target Clippy with warnings denied, formatting and
+whitespace checks passed. Other workspace test suites and the upstream Python/PTC
+runtime were not rerun for this increment.

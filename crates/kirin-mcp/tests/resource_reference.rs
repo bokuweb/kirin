@@ -89,6 +89,20 @@ async fn shared_reference_mapping_and_projection_cross_the_scoped_wire_adapter()
         .unwrap();
         let result = view.execute(&call, CancellationToken::new()).await.unwrap();
         assert_eq!(result.data(), case["response"], "{}", case["name"]);
+        assert_eq!(
+            result.value.as_ref(),
+            Some(&case["response"]),
+            "{}",
+            case["name"]
+        );
+        assert!(result.structured_content.is_none());
+        assert_eq!(
+            serde_json::from_value::<kirin_core::ToolResult>(
+                serde_json::to_value(&result).unwrap()
+            )
+            .unwrap(),
+            result
+        );
         let text = result.model_text.as_deref().unwrap();
         let prefix = "MCP server: docs\n";
         assert!(text.starts_with(prefix));
