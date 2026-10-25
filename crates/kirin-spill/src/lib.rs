@@ -12,6 +12,8 @@ mod options;
 pub use options::LocalSpillOptions;
 mod retrieval;
 pub use retrieval::{SpillPage, SpillRead, SpillReader};
+mod search;
+pub use search::{SpillMatch, SpillSearch, SpillSearchPage};
 mod policy;
 pub use policy::{SpillPolicy, TextRetention};
 

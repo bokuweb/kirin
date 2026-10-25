@@ -1,4 +1,5 @@
-use crate::{SpillPage, SpillPolicy, SpillRead, SpillReader, SpillStore};
+use crate::search::validate_page;
+use crate::{SpillPolicy, SpillRead, SpillReader, SpillSearch, SpillStore};
 use async_trait::async_trait;
 use kirin_core::{
     Error, HarnessControl, Result, Scope, ToolCall, ToolPolicy, ToolResult, ToolSpec, ToolSpecData,
@@ -36,10 +37,11 @@ impl SpillConfig {
             inner,
             reader: self.reader.clone(),
             read_spec: read_spec()?,
+            search_spec: search_spec()?,
         })
     }
 }
-/// Bounds the final adapter result and supplies a scope-authorized spill_read.
+/// Bounds the final adapter result and supplies scope-authorized read/search tools.
 /// Inner checked routing, admission, cache epochs and control visibility survive.
 /// This adapter is outside native post policies/finalizers; use SpillPolicy when
 /// a host needs spill to participate in that waterfall instead.
@@ -49,6 +51,7 @@ pub struct SpillToolbox {
     policy: SpillPolicy,
     reader: Arc<dyn SpillReader>,
     read_spec: ToolSpec,
+    search_spec: ToolSpec,
 }
 impl SpillToolbox {
     pub fn failure_count(&self) -> u64 {
@@ -60,7 +63,9 @@ impl SpillToolbox {
         result: ToolResult,
         cancel: CancellationToken,
     ) -> Result<ToolResult> {
-        if cancel.is_cancelled() || matches!(call.name.as_str(), "read" | "spill_read") {
+        if cancel.is_cancelled()
+            || matches!(call.name.as_str(), "read" | "spill_read" | "spill_search")
+        {
             return Ok(result);
         }
         let Some(text) = self.policy.preview(call, &result.content).await else {
@@ -84,12 +89,51 @@ impl SpillToolbox {
         validate_page(&request, &page)?;
         Ok(ToolResult::text(serde_json::to_string(&page)?))
     }
-}
-fn validate_page(request: &SpillRead, page: &SpillPage) -> Result<()> {
-    if page.offset() != request.offset() || page.text().len() > request.limit() {
-        return Err(Error::Integrity);
+    async fn search(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+        let request = search_request(&self.owner, call)?;
+        let page = tokio::select! {
+            biased;
+            _=cancel.cancelled()=>return Err(Error::Cancelled),
+            page=request.search(self.reader.as_ref())=>page?,
+        };
+        Ok(ToolResult::text(serde_json::to_string(&page)?))
     }
-    Ok(())
+}
+fn search_request(owner: &Scope, call: &ToolCall) -> Result<SpillSearch> {
+    let args: SearchArgs = serde_json::from_value(call.arguments.clone())?;
+    SpillSearch::try_new(
+        owner.clone(),
+        args.locator,
+        args.query,
+        args.offset,
+        args.limit,
+    )
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchArgs {
+    locator: String,
+    query: String,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default = "search_limit")]
+    limit: usize,
+}
+fn search_limit() -> usize {
+    65536
+}
+fn search_spec() -> Result<ToolSpec> {
+    ToolSpec::try_new(ToolSpecData {
+        name: "spill_search".into(),
+        description: "Find the first case-sensitive literal match in one saved-result window belonging to this session. Use the exact locator and a nonempty query of at most 1024 UTF-8 bytes. Limit defaults to 65536 bytes and must be at least query byte length + 3. Continue at next_offset, even after a match, until it equals total_bytes. hit contains absolute UTF-8 start/end byte offsets (end exclusive), or null; use spill_read around a match for text. Overlapping matches are supported.".into(),
+        input_schema: json!({"type":"object","additionalProperties":false,"required":["locator","query"],"properties":{
+            "locator":{"type":"string","minLength":1,"maxLength":8192},
+            "query":{"type":"string","minLength":1,"maxLength":1024},
+            "offset":{"type":"integer","minimum":0,"maximum":crate::MAX_SPILL_BYTES},
+            "limit":{"type":"integer","minimum":4,"maximum":65536}
+        }}),
+        output_schema: None, policy: ToolPolicy::ReadOnly{poll:true},local:false,
+    })
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,7 +160,10 @@ fn read_spec() -> Result<ToolSpec> {
 #[async_trait]
 impl Toolbox for SpillToolbox {
     fn check_call(&self, call: &ToolCall) -> Result<()> {
-        if call.name == "spill_read" {
+        if call.name == "spill_search" {
+            search_request(&self.owner, call)?;
+            Ok(())
+        } else if call.name == "spill_read" {
             let args: ReadArgs = serde_json::from_value(call.arguments.clone())?;
             SpillRead::try_new(self.owner.clone(), args.locator, args.offset, args.limit)?;
             Ok(())
@@ -135,16 +182,25 @@ impl Toolbox for SpillToolbox {
     }
     async fn catalog(&self) -> Result<Vec<ToolSpec>> {
         let mut catalog = self.inner.catalog().await?;
-        if catalog.iter().any(|s| s.name == "spill_read") {
-            return Err(Error::Invalid("spill_read tool name collision".into()));
+        if catalog
+            .iter()
+            .any(|s| matches!(s.name.as_str(), "spill_read" | "spill_search"))
+        {
+            return Err(Error::Invalid("spill retrieval tool name collision".into()));
         }
         catalog.push(self.read_spec.clone());
+        catalog.push(self.search_spec.clone());
         kirin_core::canonical_catalog(catalog)
     }
     async fn check_definition(&self, expected: &ToolSpec) -> Result<()> {
-        if expected.name == "spill_read" {
+        if matches!(expected.name.as_str(), "spill_read" | "spill_search") {
             self.catalog().await?;
-            if expected != &self.read_spec {
+            let current = if expected.name == "spill_read" {
+                &self.read_spec
+            } else {
+                &self.search_spec
+            };
+            if expected != current {
                 return Err(Error::ToolDefinitionChanged);
             }
             Ok(())
@@ -164,11 +220,15 @@ impl Toolbox for SpillToolbox {
         if expected.name != call.name {
             return Err(Error::ToolDefinitionChanged);
         }
-        if call.name == "spill_read" {
+        if matches!(call.name.as_str(), "spill_read" | "spill_search") {
             kirin_core::validate_arguments(expected, &call.arguments)?;
             self.check_definition(expected).await?;
             self.check_call(call)?;
-            self.read(call, cancel).await
+            if call.name == "spill_read" {
+                self.read(call, cancel).await
+            } else {
+                self.search(call, cancel).await
+            }
         } else {
             let result = self
                 .inner

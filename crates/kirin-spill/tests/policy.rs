@@ -165,6 +165,12 @@ async fn safe_fallback_for_unsupported_content_readers_small_budgets_and_storage
             false,
         ),
         (
+            "spill_search",
+            256,
+            vec![json!({"type":"text","text":text})],
+            false,
+        ),
+        (
             "fetch",
             256,
             vec![

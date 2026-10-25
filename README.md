@@ -2066,9 +2066,10 @@ for authorized, bounded reads of its own artifacts.
 
 The policy currently supports text-only content up to 16 MiB, with inline budgets
 from 1 byte through 1 MiB. Budgets count text bytes, excluding JSON framing and
-canonical values. Unsupported blocks, oversized input, tiny budgets and `read` or
-`spill_read` calls pass through. Backend errors, unwinding panics, mismatched byte
-counts and notices that cannot fit also preserve the original decision;
+canonical values. Unsupported blocks, oversized input, tiny budgets and `read`,
+`spill_read` or `spill_search` calls pass through. Backend errors, unwinding
+panics, mismatched byte counts and notices that cannot fit also preserve the
+original decision;
 `failure_count()` records these failures without payload details. A notice failure
 can leave an unreferenced artifact for host cleanup. The policy awaits storage;
 dropping its future can leave an already dispatched blocking write running.
@@ -2091,15 +2092,31 @@ settings require restart. Omit `spill` to keep the original tool behavior.
 
 The CLI binds a `SpillToolbox` to each invocation's complete host/session identity.
 It decorates the settled adapter result, preserving inner checked routing,
-instructions, cache epochs and control visibility. It adds a reserved
-`spill_read` tool and rejects name collisions. Retrieval accepts the exact saved
-`locator`, a byte `offset` (default 0) and `limit` (default 4096, range 4–65536).
+instructions, cache epochs and control visibility. It reserves
+`spill_read` and `spill_search` and rejects name collisions. Retrieval accepts
+the exact saved `locator`, a byte `offset` (default 0) and `limit` (default 4096,
+range 4–65536).
 It returns JSON text with `text`, `offset`, `next_offset` and `total_bytes`;
 continue at `next_offset` until it equals `total_bytes`. UTF-8 characters remain
 whole, and read results bypass spill. Foreign principals, tenants or sessions,
 path aliases, symlinks, hardlinks and non-private/non-regular artifacts fail.
 This authorizes retrieval of artifacts for the bound session, not arbitrary file
 access. Parent trust and process isolation remain host responsibilities.
+
+`spill_search` searches a saved artifact for a case-sensitive literal `query`
+(1–1024 UTF-8 bytes). It accepts the same exact `locator` and byte `offset`, with
+`limit` defaulting to 65536 bytes. The limit must be at least the query byte
+length plus 3 and at most 65536. Each call reads one bounded window and returns
+JSON with `hit` (a `{ "start": ..., "end": ... }` byte range or `null`),
+`offset`, `next_offset` and `total_bytes`. End offsets are exclusive. Continue at
+`next_offset`, including after a hit, until it equals `total_bytes`; a null hit
+only establishes absence in the scanned window. The cursor retains enough
+overlap to find boundary-spanning and overlapping matches. Use `spill_read`
+around a hit to retrieve its text. Search has the same session authorization,
+file checks and uncached read policy, and its small results bypass spill.
+Search cursors assume the artifact remains unchanged between calls; they are
+not a snapshot or content-version token. There is no directory enumeration,
+regular-expression search, case folding or Unicode normalization.
 
 SDK hosts can configure `kirin_cli::Runtime::try_with_spill(config)` before
 sharing it, using `SpillConfig::try_new(store, reader, max_inline_bytes)` or
@@ -2108,9 +2125,8 @@ Alternatively, `config.try_toolbox(scope, tools)` composes a bound toolbox.
 Use `SpillPolicy` when spill must participate inside the native post-policy
 waterfall; the toolbox decorator operates after that adapter's finalizers.
 
-Model-token/image budgeting, authorized search within artifacts, PTC/run_code
-spill integration and automatic retention sweeps remain open. The
-[comparison ledger](docs/parity.md) describes the tested boundaries.
+Model-token/image budgeting, PTC/run_code spill integration and automatic
+retention sweeps remain open. The [comparison ledger](docs/parity.md) describes the tested boundaries.
 
 ## Rust boundaries and persistence
 

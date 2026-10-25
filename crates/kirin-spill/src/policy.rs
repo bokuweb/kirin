@@ -171,7 +171,7 @@ impl ToolPostPolicy for SpillPolicy {
         let decision = next.run().await?;
         if decision.is_blocked()
             || decision.replacement_value().is_some()
-            || matches!(call.name.as_str(), "read" | "spill_read")
+            || matches!(call.name.as_str(), "read" | "spill_read" | "spill_search")
             || cancel.is_cancelled()
         {
             return Ok(decision);

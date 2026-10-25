@@ -7,7 +7,7 @@ use std::sync::{
 };
 
 #[tokio::test]
-async fn executable_spills_mcp_text_reads_after_restart_and_denies_foreign_session() {
+async fn executable_spills_mcp_text_searches_reads_after_restart_and_denies_foreign_session() {
     let step = Arc::new(AtomicUsize::new(0));
     let saved = Arc::new(Mutex::new(None::<String>));
     let app=axum::Router::new()
@@ -18,6 +18,7 @@ async fn executable_spills_mcp_text_reads_after_restart_and_denies_foreign_sessi
             let step=step.clone();let saved=saved.clone();async move{
                 let n=step.fetch_add(1,Ordering::SeqCst);
                 assert!(request["tools"].as_array().unwrap().iter().any(|t|t["function"]["name"]=="spill_read"));
+                assert!(request["tools"].as_array().unwrap().iter().any(|t|t["function"]["name"]=="spill_search"));
                 let last=request["messages"].as_array().unwrap().iter().rev().find(|m|m["role"]=="tool");
                 let call=match n {
                     0=>Some(("nested__kirin_run",json!({"session":"inner","prompt":"large"}))),
@@ -27,16 +28,24 @@ async fn executable_spills_mcp_text_reads_after_restart_and_denies_foreign_sessi
                         assert!(preview.len()<=640);assert!(!preview.contains("MIDDLE_MARKER"));
                         let locator=preview.split("Full formatted result stored at: ").nth(1).unwrap().split(". Use spill_read").next().unwrap().to_owned();
                         *saved.lock().unwrap()=Some(locator.clone());
-                        Some(("spill_read",json!({"locator":locator,"limit":65536})))
+                        Some(("spill_search",json!({"locator":locator,"query":"MIDDLE_MARKER"})))
                     },
-                    3|5=>Some(("spill_read",json!({"locator":saved.lock().unwrap().clone().unwrap(),"limit":65536}))),
-                    2|4=>{
+                    4|7=>Some(("spill_search",json!({"locator":saved.lock().unwrap().clone().unwrap(),"query":"MIDDLE_MARKER"}))),
+                    2|5=>{
+                        let result:Value=serde_json::from_str(last.unwrap()["content"].as_str().unwrap()).unwrap();
+                        let page:Value=serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+                        let start=page["hit"]["start"].as_u64().unwrap();
+                        assert!(start>0);assert_eq!(page["hit"]["end"],start+"MIDDLE_MARKER".len() as u64);
+                        assert!(page["next_offset"].as_u64().unwrap()<page["total_bytes"].as_u64().unwrap());
+                        Some(("spill_read",json!({"locator":saved.lock().unwrap().clone().unwrap(),"offset":start,"limit":64})))
+                    },
+                    3|6=>{
                         let result:Value=serde_json::from_str(last.unwrap()["content"].as_str().unwrap()).unwrap();
                         let page:Value=serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
                         assert!(page["text"].as_str().unwrap().contains("MIDDLE_MARKER"));
-                        assert_eq!(page["next_offset"],page["total_bytes"]);None
+                        assert!(page["next_offset"].as_u64().unwrap()<page["total_bytes"].as_u64().unwrap());None
                     },
-                    6=>{
+                    8=>{
                         let result:Value=serde_json::from_str(last.unwrap()["content"].as_str().unwrap()).unwrap();
                         assert_eq!(result["isError"],true);assert!(!result.to_string().contains("MIDDLE_MARKER"));None
                     },
@@ -85,7 +94,7 @@ async fn executable_spills_mcp_text_reads_after_restart_and_denies_foreign_sessi
         let run: RunResult = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(run.output, "retrieved");
     }
-    assert_eq!(step.load(Ordering::SeqCst), 7);
+    assert_eq!(step.load(Ordering::SeqCst), 9);
     let locator = saved.lock().unwrap().clone().unwrap();
     assert!(
         std::fs::read_to_string(locator)
