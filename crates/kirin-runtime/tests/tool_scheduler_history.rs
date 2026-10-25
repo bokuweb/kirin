@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug)]
 struct Input {
+    observe_settlement: bool,
     checked: bool,
     valid: bool,
     replay: bool,
@@ -30,10 +31,12 @@ enum Command {
 fn command() -> impl Strategy<Value = Command> {
     let input = (
         any::<bool>(),
+        any::<bool>(),
         prop_oneof![5 => Just(true), 1 => Just(false)],
         any::<bool>(),
     )
-        .prop_map(|(checked, valid, replay)| Input {
+        .prop_map(|(observe_settlement, checked, valid, replay)| Input {
+            observe_settlement,
             checked,
             valid,
             replay,
@@ -285,7 +288,7 @@ async fn run(history: Vec<Command>, parallel: usize) {
                         );
                         continue;
                     }
-                    tickets.push((admitted.unwrap(), outcome));
+                    tickets.push((admitted.unwrap(), outcome, input.observe_settlement));
                     if matches!(outcome, Outcome::Success | Outcome::Denied) {
                         expected.push(("pre", call.clone(), model.revision));
                         if outcome == Outcome::Success {
@@ -297,8 +300,12 @@ async fn run(history: Vec<Command>, parallel: usize) {
                         expected.push(("final", call, model.revision));
                     }
                 }
-                for (ticket, outcome) in tickets {
-                    let result = ticket.result().await;
+                for (ticket, outcome, observe_settlement) in tickets {
+                    let result = if observe_settlement {
+                        ticket.settled_result().await
+                    } else {
+                        ticket.result().await
+                    };
                     assert!(
                         matches_outcome(&result, outcome),
                         "step {step}: {command:?}: expected {outcome:?}, got {result:?}, model {model:?}"

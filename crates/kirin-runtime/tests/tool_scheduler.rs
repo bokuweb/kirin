@@ -34,6 +34,13 @@ impl ToolValueExecutor for Probe {
         run: &ToolRunContext,
     ) -> Result<Value> {
         self.runs.lock().unwrap().push(run.clone());
+        if call.arguments["context"] == true {
+            run.defer_context(ToolContext::try_new(ToolContextData {
+                id: format!("context-{}", call.id),
+                content: vec![json!({"type":"text","text":"accepted work"})],
+                source: json!({"kind":"test"}),
+            })?)?;
+        }
         self.execute(call, cancel).await
     }
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<Value> {
@@ -461,6 +468,71 @@ async fn classification_and_admission_use_the_same_registration_snapshot() {
         second.result().await.unwrap();
         drop(queue);
         driver.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn host_settlement_survives_late_cancel_while_ordinary_results_remain_cancelled() {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        for observe in [false, true] {
+            let mut s = Setup::new();
+            s.register(Arc::new(|_: &ToolCall| true));
+            let (driver, queue) =
+                ToolScheduleDriver::try_new(s.view.clone(), 1, 1, CancellationToken::new())
+                    .unwrap();
+            let ticket = queue.submit(call(0)).await.unwrap();
+            let driver = tokio::spawn(driver.run());
+            s.until("body:0").await;
+            s.probe.body[0].notify_one();
+            s.until("post:0").await;
+            s.probe.post[0].notify_one();
+            // A new admission proves the first result committed and released capacity.
+            let next = queue.submit(call(1)).await.unwrap();
+            s.probe.post[1].notify_one();
+            queue.cancel();
+            drop(queue);
+            if observe {
+                let result = ticket.settled_result().await.unwrap();
+                assert_eq!(result.value, Some(json!(7)));
+            } else {
+                assert!(matches!(ticket.result().await, Err(Error::Cancelled)));
+            }
+            drop(next);
+            driver.await.unwrap().unwrap();
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn host_settlement_preserves_cancelled_context_after_ordered_cleanup() {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut s = Setup::new();
+        s.register(Arc::new(|_: &ToolCall| true));
+        let (driver, queue) =
+            ToolScheduleDriver::try_new(s.view.clone(), 1, 2, CancellationToken::new()).unwrap();
+        let request = ToolCall::try_call("0", "probe", json!({"n":0,"context":true})).unwrap();
+        let ticket = queue.submit(request).await.unwrap();
+        let pending = queue.submit(call(1)).await.unwrap();
+        let driver = tokio::spawn(driver.run());
+        s.until("body:0").await;
+        queue.cancel();
+        s.until("post:0").await;
+        assert!(!driver.is_finished());
+        assert!(matches!(
+            pending.settled_result().await,
+            Err(Error::Cancelled)
+        ));
+        s.probe.post[0].notify_one();
+        let result = ticket.settled_result().await.unwrap();
+        assert!(result.is_error && result.value.is_none() && !result.concludes_turn);
+        assert_eq!(result.additional_contexts.len(), 1);
+        assert_eq!(result.additional_contexts[0].id, "context-0");
+        driver.await.unwrap().unwrap();
+        assert_eq!(s.events(), reference_events("cancel"));
     })
     .await
     .unwrap();

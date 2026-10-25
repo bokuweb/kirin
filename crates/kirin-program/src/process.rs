@@ -107,6 +107,9 @@ impl Session {
                 }
             },
             Ok(result) => json!({"id":settled.0,"ok":false,"error":result.text_content()}),
+            Err(Error::ToolPresented(presentation)) => json!({
+                "id":settled.0,"ok":false,"error":presentation.result().text_content()
+            }),
             Err(error) => json!({"id":settled.0,"ok":false,"error":error.to_string()}),
         };
         self.settled.push(settled);
@@ -142,7 +145,7 @@ impl Session {
                         let call = ToolCall::try_call(&format!("{prefix}:{id}"), &name, arguments)?;
                         let ticket = handle.submit_checked(expected.clone(), call.clone()).await?;
                         self.submitted = id;
-                        self.pending.push(async move { (id, ProgramDispatch { call, result: ticket.result().await }) }.boxed());
+                        self.pending.push(async move { (id, ProgramDispatch { call, result: ticket.settled_result().await }) }.boxed());
                     }
                     Event::Output {text} => {
                         if self.stdout.len() + self.stderr.len() + text.len() > limits.output_bytes {

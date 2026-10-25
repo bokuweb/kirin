@@ -534,6 +534,74 @@ async fn model_output_is_utf8_bounded_independently_of_host_capture() {
 }
 
 #[derive(Default)]
+struct PresentedFailure(AtomicUsize);
+#[async_trait]
+impl Toolbox for PresentedFailure {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        Ok(vec![ToolSpec::try_read(
+            "failed",
+            json!({"type":"object"}),
+        )?])
+    }
+    async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+        let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+        let context = ToolContext::try_new(ToolContextData {
+            id: format!("failed-{n}"),
+            content: vec![json!({"type":"text","text":"recoverable context"})],
+            source: json!({"kind":"test-failure"}),
+        })?;
+        Err(Error::ToolPresented(Box::new(
+            ToolFailurePresentation::try_new(
+                Error::Adapter("private transport cause".into()),
+                ToolResult::error("safe child failure").try_with_contexts(vec![context])?,
+            )?,
+        )))
+    }
+}
+fn register_failure(s: &Setup) -> Arc<PresentedFailure> {
+    let backend = Arc::new(PresentedFailure::default());
+    s._owner
+        .register_tool(
+            &s.registry,
+            ToolSpec::try_read("failed", json!({"type":"object"})).unwrap(),
+            backend.clone(),
+        )
+        .unwrap();
+    backend
+}
+#[tokio::test]
+async fn presented_child_failure_keeps_context_without_exposing_its_private_cause() {
+    let s = Setup::new();
+    register_failure(&s);
+    for recover in [false, true] {
+        let code = if recover {
+            "try:\n await tools.failed({})\nexcept ToolCallError as error:\n print(str(error))"
+        } else {
+            "await tools.failed({})"
+        };
+        let result = s
+            .tools(false)
+            .execute(&call(code), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.is_error, !recover);
+        assert!(!result.concludes_turn);
+        assert_eq!(result.additional_contexts.len(), 1);
+        assert_eq!(
+            result.additional_contexts[0].id,
+            if recover { "failed-2" } else { "failed-1" }
+        );
+        assert!(!result.text_content().contains("private transport cause"));
+        assert!(result.text_content().contains("safe child failure"));
+        let recorded = s.observer.runs.lock().unwrap();
+        assert_eq!(
+            recorded.last().unwrap().1[0]["error"],
+            "adapter: private transport cause"
+        );
+    }
+}
+
+#[derive(Default)]
 struct CancellingChild {
     started: Notify,
     cleaning: Notify,
@@ -542,6 +610,19 @@ struct CancellingChild {
 }
 #[async_trait]
 impl ToolValueExecutor for CancellingChild {
+    async fn execute_in_context(
+        &self,
+        call: &ToolCall,
+        cancel: CancellationToken,
+        context: &ToolRunContext,
+    ) -> Result<Value> {
+        context.defer_context(ToolContext::try_new(ToolContextData {
+            id: "cancelled-child".into(),
+            content: vec![json!({"type":"text","text":"started before cancellation"})],
+            source: json!({"kind":"test-cancellation"}),
+        })?)?;
+        self.execute(call, cancel).await
+    }
     async fn execute(&self, _: &ToolCall, cancel: CancellationToken) -> Result<Value> {
         self.started.notify_one();
         cancel.cancelled().await;
@@ -577,7 +658,7 @@ async fn parent_cancellation_drains_before_recording_and_keeps_completed_context
     let task = tokio::spawn(async move {
         tools
             .execute(
-                &call("await tools.child({})\nawait tools.wait({})"),
+                &call("await tools.child({'finish':True})\nawait tools.wait({})"),
                 call_cancel,
             )
             .await
@@ -598,15 +679,16 @@ async fn parent_cancellation_drains_before_recording_and_keeps_completed_context
         .unwrap()
         .unwrap();
     assert!(result.is_error && !result.concludes_turn && result.value.is_none());
-    assert_eq!(result.additional_contexts.len(), 1);
+    assert_eq!(result.additional_contexts.len(), 2);
     assert_eq!(result.additional_contexts[0].id, "child-1");
+    assert_eq!(result.additional_contexts[1].id, "cancelled-child");
     assert!(child.finished.load(Ordering::SeqCst));
     assert!(s.observer.cancelled.load(Ordering::SeqCst));
     let recorded = s.observer.runs.lock().unwrap();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].1.len(), 2);
     assert_eq!(recorded[0].1[0]["secret"], "RAW_CHILD_VALUE");
-    assert!(recorded[0].1[1].get("error").is_some());
+    assert!(recorded[0].1[1].to_string().contains("cancelled"));
 }
 
 #[derive(Clone, Debug)]
@@ -615,6 +697,9 @@ enum Command {
         fail_program: bool,
         fail_observer: bool,
     },
+    PresentedFailure {
+        recover: bool,
+    },
     Invalid,
 }
 proptest! {
@@ -622,18 +707,35 @@ proptest! {
     #[test]
     fn model_adapter_history(commands in prop::collection::vec(prop_oneof![
         4 => (any::<bool>(), any::<bool>()).prop_map(|(fail_program,fail_observer)| Command::Invoke{fail_program,fail_observer}),
+        2 => any::<bool>().prop_map(|recover| Command::PresentedFailure { recover }),
         1 => Just(Command::Invalid),
     ], 1..=12)) {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let s = Setup::new();
+            let failing = register_failure(&s);
             let tools = s.tools(false);
             let mut expected_calls=0;
+            let mut expected_failures=0;
             for (step, command) in commands.iter().enumerate() {
                 match command {
                     Command::Invalid => {
                         let invalid=ToolCall::try_call("invalid","run_code",json!({"code":"await tools.child({})","description":""})).unwrap();
                         assert!(tools.execute(&invalid,CancellationToken::new()).await.is_err(), "{step}: {command:?}");
                     },
+                    Command::PresentedFailure { recover } => {
+                        expected_failures+=1;
+                        s.observer.fail.store(false,Ordering::SeqCst);
+                        let code=if *recover {
+                            "try:\n await tools.failed({})\nexcept ToolCallError as error:\n print(str(error))"
+                        } else { "await tools.failed({})" };
+                        let actual=tools.execute(&call(code),CancellationToken::new()).await.unwrap();
+                        assert_eq!(actual.is_error,!recover,"{step}: {command:?}");
+                        assert!(!actual.concludes_turn,"{step}: {command:?}");
+                        assert_eq!(actual.additional_contexts.len(),1,"{step}: {command:?}");
+                        assert_eq!(actual.additional_contexts[0].id,format!("failed-{expected_failures}"),"{step}: {command:?}");
+                        assert!(actual.text_content().contains("safe child failure"),"{step}: {command:?}");
+                        assert!(!actual.text_content().contains("private transport cause"),"{step}: {command:?}");
+                    }
                     Command::Invoke{fail_program,fail_observer} => {
                         expected_calls+=1;
                         s.observer.fail.store(*fail_observer,Ordering::SeqCst);
@@ -649,7 +751,8 @@ proptest! {
                     }
                 }
                 assert_eq!(s.child.0.load(Ordering::SeqCst),expected_calls,"{step}: {command:?}");
-                assert_eq!(s.observer.runs.lock().unwrap().len(),expected_calls,"{step}: {command:?}");
+                assert_eq!(failing.0.load(Ordering::SeqCst),expected_failures,"{step}: {command:?}");
+                assert_eq!(s.observer.runs.lock().unwrap().len(),expected_calls+expected_failures,"{step}: {command:?}");
             }
         });
     }

@@ -39,6 +39,15 @@ pub struct ToolScheduleTicket {
     cancel: CancellationToken,
 }
 impl ToolScheduleTicket {
+    /// Host-only observation of the committed, post-policy/finalizer outcome.
+    /// Later queue cancellation does not replace this outcome. It can contain
+    /// context from a cancelled body; it does not undo cancellation applied by
+    /// the tool pipeline, recover raw body values or imply successful effects.
+    /// Queued calls abandoned before admission still return `Cancelled`.
+    /// Program bindings must independently stop delivery when their run ends.
+    pub async fn settled_result(self) -> Result<ToolResult> {
+        self.reply.await.map_err(|_| Error::Cancelled)?
+    }
     pub async fn result(self) -> Result<ToolResult> {
         let result = self.reply.await.map_err(|_| Error::Cancelled)?;
         if self.cancel.is_cancelled() {
@@ -214,11 +223,9 @@ impl ToolScheduleDriver {
                     Parked::Rejected(error) => Err(error),
                     Parked::Running(_) => unreachable!("checked phase"),
                 };
-                let _ = entry.request.reply.send(if self.cancel.is_cancelled() {
-                    Err(Error::Cancelled)
-                } else {
-                    result
-                });
+                // Keep the normalized settlement for host observation. The
+                // ordinary ticket result still checks cancellation on delivery.
+                let _ = entry.request.reply.send(result);
                 if entry.mode == ToolExecutionMode::Exclusive {
                     exclusive = false;
                 }

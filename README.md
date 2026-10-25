@@ -1768,12 +1768,17 @@ this same path immediately. A host may overlap body futures and serialize
 preparation/finish itself or use `ToolScheduleDriver` below. Dropping stages does
 not run asynchronous finalization. Cancellation while a prepared call waits skips its body and wrappers
 and still receives post-policy. This stage API supplies a scheduling building
-block; the PTC program evaluator and durable dispatch logs remain open.
+block; TypeScript evaluation and durable dispatch logs remain open. An optional
+Python evaluator is described below.
 
 `ToolScheduleDriver::try_new(view, max_parallel, capacity, cancel)` validates
 limits before returning an owned driver and a cloneable `ToolScheduleHandle`.
 Run the driver in an owned task; `submit` and `submit_checked` return consuming
-`ToolScheduleTicket`s whose `result()` waits for the complete pipeline. The driver
+`ToolScheduleTicket`s whose `result()` waits for the complete pipeline and rejects
+on queue cancellation. Host recorders can instead consume `settled_result()` to
+retain the final post-policy/finalizer outcome despite later cancellation.
+It preserves cancellation contexts without recovering suppressed body values;
+abandoned queued calls still return cancellation. The driver
 serializes admission and commit in one lane, overlaps only dispatch bodies up to
 `max_parallel`, and commits in accepted-send order even when bodies settle in
 reverse order. A settled body releases its pool slot before its ordered commit.
@@ -1831,7 +1836,8 @@ with top-level `await`, `tools` and `ToolCallError`. Calls use one captured SDK
 and the live checked queue; independent safe calls can overlap through
 `asyncio.gather`. Deadlines and cancellation kill/reap the interpreter and await
 started Rust tool cleanup and finalizers. Reports retain curated printed output
-and ordered dispatch outcomes.
+and ordered dispatch outcomes, including checked failure presentations and
+contexts from started calls cancelled during cleanup.
 `PythonToolbox::try_new(process, view, mutation_policy, observer)` exposes
 `run_code` and the policy's read-back tool to the model. It supplies Python SDK
 guidance, forwards child contexts/images and successful conclusion requests,

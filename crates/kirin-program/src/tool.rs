@@ -215,7 +215,12 @@ impl ToolValueExecutor for Body {
         // All accepted child calls have already settled at this point.
         let recorded = self.observer.record(call, &report, cancel).await.is_ok();
         for dispatch in report.dispatches() {
-            if let Ok(result) = dispatch.result() {
+            let result = match dispatch.result() {
+                Ok(result) => Some(result),
+                Err(Error::ToolPresented(presentation)) => Some(presentation.result()),
+                Err(_) => None,
+            };
+            if let Some(result) = result {
                 if !result.is_error {
                     let images = result
                         .content

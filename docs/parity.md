@@ -4688,3 +4688,58 @@ and three compile-fail construction examples were checked with CPython 3.9 and
 3.12. Workspace all-target Clippy with warnings denied, formatting and whitespace
 checks passed. Other workspace test suites and upstream runners were not rerun
 for this increment; the pinned PTC source hash above was verified locally.
+
+### Program settlement observation and checked child failures
+
+The native queue now separates host observation from ordinary result delivery.
+`ToolScheduleTicket::settled_result` returns the committed, normalized
+post-policy/finalizer outcome even when the queue is cancelled later.
+`result` still checks cancellation at delivery. Calls abandoned before admission
+still produce cancellation, and the host path never recovers raw values already
+suppressed by the tool pipeline. Private ticket fields and consuming accessors
+keep the existing construction and ownership contract.
+
+Python dispatch reports use the host path and retain contexts from started
+children that finish cancellation cleanup. Interpreter cancellation/deadlines
+still stop evaluation and kill/reap the process; drained settlements do not
+resume a finished program. A completed, concluding child cannot conclude a
+cancelled outer run.
+
+Checked `Error::ToolPresented` failures now forward their public presentation's
+additional contexts. Python's `ToolCallError` receives the public text, while
+the required host observer retains the original cause. Other adapter errors
+keep their existing binding contract. Recovered and unhandled presented failures
+both retain their checked contexts; error presentations cannot contribute a
+successful child conclusion.
+
+The pinned DeepSeek Harness PTC source referenced above finalizes and forwards
+child contexts before checking whether binding result delivery must stop.
+Its SHA-256 was rechecked locally for this increment. This comparison covers
+settlement/forwarding behavior; it does not establish upstream runner parity or
+add durable dispatch logs, backpressure or interpreter isolation.
+
+Test-first regressions failed on discarded cancellation contexts and checked
+failure contexts before the implementation changed. Controlled queue examples
+cover cancellation after commit, ordinary cancellation delivery, queued
+abandonment and blocked cleanup. The program example holds cleanup open and
+verifies that recording waits, then receives both the completed child's context
+and the cancelled child's context, without an outer success or conclusion.
+Another example verifies safe public error text and retained private host cause.
+
+The queue property runs 96 shrinkable histories of up to 60 operations, mixing
+registration, disposal, guard changes, cancellation, restart and waves of calls
+with ordinary/host tickets against an independent state model. The program
+property runs 24 shrinkable histories of up to 12 operations, now including
+recovered and unhandled presented child failures. Independent counters predict
+native effects and host records after every operation, alongside context order,
+error and conclusion assertions. The persistence boundary is in-memory native
+registrations/state and host observations with real Python process I/O;
+sequential properties do not prove concurrent histories. No new failing seed
+was found after the fixes.
+
+Verification: 337 distinct tests passed across `kirin-core`, `kirin-runtime`,
+`kirin-tool-sdk` and `kirin-program`. All 24 program process/model tests and
+three compile-fail construction examples passed with CPython 3.9.6 and 3.12.15.
+Workspace all-target Clippy with warnings denied, formatting and whitespace
+checks passed. Other workspace test suites and upstream runners were not rerun
+for this increment.

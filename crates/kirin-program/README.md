@@ -113,8 +113,11 @@ timed-out program returns a tool error with the bounded summary and accepted
 child contexts, without a successful canonical value or conclusion. Parent
 cancellation follows the native runtime's cancellation contract: it may replace
 the summary with a cancellation result, or return `Err` when no context survives.
-Completed child contexts already retained in the report can still be forwarded;
-the cancelled queue does not retain outcomes for calls still awaiting commit.
+The report consumes the queue's host settlement path: post-policy/finalizer
+outcomes survive a later queue cancellation, including contexts from started
+calls that settle during cleanup. Unstarted, abandoned requests still have
+cancellation outcomes. The tool pipeline can suppress a cancelled native value;
+the report does not recover values suppressed by that pipeline.
 Printing a value explicitly can disclose it; raw child values are never added
 to model history automatically.
 
@@ -131,7 +134,11 @@ Successful children's image content blocks are deferred in separate contexts,
 followed by their additional contexts, in submission order. Only image blocks
 are copied from content; adjacent raw text is not implicitly disclosed. Images
 must already satisfy Kirin's attachment-backed content contract. Additional
-contexts from error results are also forwarded. Aggregate context bounds still
+contexts from error results, including checked `Error::ToolPresented` failure
+presentations, are also forwarded. Python receives that presentation's text as
+`ToolCallError`; its private original cause remains in the host report and is
+not substituted for the public text. Other adapter errors retain their existing
+binding error contract. Aggregate context bounds still
 apply. Successful child conclusion requests propagate only when the whole
 program and recording complete successfully. The lower-level `PythonProcess`
 API leaves presentation and context/conclusion forwarding to its caller.
@@ -153,16 +160,22 @@ definitions, parent metadata and cancellation cleanup. They do not constitute a
 general concurrency proof.
 
 The model adapter additionally runs 24 shrinkable histories of up to 12 calls,
-mixing successful calls, program failures, observer failures and invalid input.
-After every operation an independent counter predicts child effects and host
-records, alongside error/conclusion flags and ordered contexts. This boundary
+mixing successful calls, program failures, observer failures, recovered/unhandled
+presented child failures and invalid input. After every operation independent
+counters predict successful/failed child effects and host records, alongside
+error/conclusion flags and ordered contexts. This boundary
 uses real Python with in-memory native state and observations. Separate engine
 examples use `MemoryStore` to check collapsed admission, curated model history,
 approval and mutation verification. Examples also exercise image forwarding,
 context-limit recording, reserved-name rejection and UTF-8 output truncation.
 A controlled cancellation test holds a started child's cleanup open, confirms
 recording waits for it, and then checks completed child contexts and the host
-report survive settlement. Calls awaiting commit retain cancellation outcomes.
+report survive settlement, including the started child's cancellation context.
+Separate queue tests cover late cancellation after commit, ordinary result
+cancellation, queued abandonment and ordered cleanup. The queue property runs
+96 histories of up to 60 register/dispose/guard/cancel/restart/wave operations,
+using both ordinary and host settlement tickets against the same independent
+state model. These tests use in-memory registrations and observations.
 
 Run with an explicitly selected interpreter:
 
