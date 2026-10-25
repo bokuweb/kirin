@@ -1804,8 +1804,9 @@ preserves the parent's root ID/opaque token and derives cancellation from its
 actual body signal. Cancelling this queue never cancels its parent or siblings.
 The host must drain before its composite body returns, explicitly forward child
 contexts/conclusion and cover nested effects in its declared policy. This queue
-is in memory: program evaluation, Python runtime bindings, collapsed model
-admission, persistent child dispatch logs and log backpressure remain open.
+is in memory: collapsed model admission, persistent child dispatch logs and log
+backpressure remain open. The optional Python process adapter below supplies
+program evaluation and checked bindings for hosts that explicitly mount it.
 
 `kirin-tool-sdk` projects checked tool definitions into TypeScript and Python
 SDK declarations with argument and canonical return types.
@@ -1823,6 +1824,18 @@ render as `unknown` (TypeScript) or `Any` (Python). See the
 reference checks. This API does not install an evaluator or enable program-only
 model admission. Hosts must only mount these
 instructions alongside compatible bindings and execution semantics.
+
+`kirin-program` supplies an opt-in `PythonProcess::try_new(executable, limits)`
+adapter. A `PythonProgram::try_new(source)` request runs in a fresh interpreter
+with top-level `await`, `tools` and `ToolCallError`. Calls use one captured SDK
+and the live checked queue; independent safe calls can overlap through
+`asyncio.gather`. Deadlines and cancellation kill/reap the interpreter and await
+started Rust tool cleanup and finalizers. Reports retain curated printed output
+and ordered dispatch outcomes. The host must explicitly select isolation and
+forward child context/conclusion and verification: this process has host OS
+permissions and is not a sandbox. The CLI does not install it automatically.
+See [the adapter contract](crates/kirin-program/README.md) for validation,
+resource limits, tests and remaining integration responsibilities.
 
 Native bodies can call `ToolRunContext::defer_context(checked_context)` inside
 `ToolValueExecutor::execute_in_context`. Accepted calls form one FIFO across
@@ -2282,6 +2295,8 @@ fork references remain open. The [comparison ledger](docs/parity.md) describes t
 | --- | --- |
 | `kirin-core` | Validated domain types, loop, policy, context, model/tool/store/skill/event traits |
 | `kirin-runtime` | Shared skills/resource topology and checked, bounded host registration owners |
+| `kirin-tool-sdk` | Checked immutable TypeScript and Python tool declarations |
+| `kirin-program` | Opt-in host Python processes, checked tool bindings, bounded I/O and drained native cleanup |
 | `kirin-spill` | Opt-in text previews, private Unix artifacts, owned startup retention, scope-authorized retrieval and CLI tool composition |
 | `kirin-store` | Memory store and atomic file revisions, CAS, per-session process locks and bounded read-only checkpoint queries |
 | `kirin-model` | Chat Completions HTTP adapter and wire validation |

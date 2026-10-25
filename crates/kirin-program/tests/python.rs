@@ -1,0 +1,677 @@
+use async_trait::async_trait;
+use kirin_core::*;
+use kirin_program::*;
+use kirin_runtime::*;
+use kirin_skills::SkillLayer;
+use proptest::prelude::*;
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicI64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::{Notify, mpsc};
+use tokio_util::sync::CancellationToken;
+
+fn python() -> PathBuf {
+    std::env::var_os("KIRIN_TEST_PYTHON")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            ["/usr/bin/python3", "/usr/local/bin/python3"]
+                .into_iter()
+                .map(PathBuf::from)
+                .find(|p| p.is_file())
+                .expect("Python 3 required")
+        })
+}
+fn runner(timeout: Duration, output_bytes: usize) -> PythonProcess {
+    PythonProcess::try_new(
+        python(),
+        ProgramLimits::try_new(ProgramLimitsData {
+            timeout,
+            output_bytes,
+            calls: 128,
+            parallel: 3,
+            queue_capacity: 3,
+        })
+        .unwrap(),
+    )
+    .unwrap()
+}
+struct Counter(AtomicI64);
+#[async_trait]
+impl ToolValueExecutor for Counter {
+    async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<Value> {
+        Ok(json!(
+            self.0
+                .fetch_add(call.arguments["delta"].as_i64().unwrap(), Ordering::SeqCst)
+                + call.arguments["delta"].as_i64().unwrap()
+        ))
+    }
+}
+struct JsonOutput;
+impl ToolOutput for JsonOutput {
+    fn render(&self, value: &Value, _: &Value) -> Result<ToolPresentation> {
+        ToolPresentation::try_new(
+            vec![json!({"type":"text","text":value.to_string()})],
+            None,
+            None,
+        )
+    }
+}
+fn spec(name: &str) -> ToolSpec {
+    let mut data = ToolSpec::try_read(
+        name,
+        json!({
+            "type":"object", "additionalProperties":false, "required":["delta"],
+            "properties":{"delta":{"type":"integer", "minimum":-9,"maximum":9}}
+        }),
+    )
+    .unwrap()
+    .into_data();
+    data.output_schema = Some(json!({"type":"integer"}));
+    ToolSpec::try_new(data).unwrap()
+}
+struct Setup {
+    _runtime: ScopedRuntime,
+    owner: RuntimeScope,
+    registry: ScopedToolRegistry,
+    view: ScopedToolbox,
+    counter: Arc<Counter>,
+    _registration: ScopeRegistration,
+}
+impl Setup {
+    fn new() -> Self {
+        let runtime = ScopedRuntime::try_new(16, 16).unwrap();
+        let owner = runtime
+            .try_scope(SkillLayer::try_new(vec![]).unwrap(), 16)
+            .unwrap();
+        let registry = runtime.try_tool_registry(16).unwrap();
+        let counter = Arc::new(Counter(AtomicI64::new(0)));
+        let registration = owner
+            .register_value_tool(
+                &registry,
+                NativeTool::try_new(spec("counter"), counter.clone(), Arc::new(JsonOutput))
+                    .unwrap(),
+            )
+            .unwrap();
+        let view = registry.view(&owner).unwrap();
+        Self {
+            _runtime: runtime,
+            owner,
+            registry,
+            view,
+            counter,
+            _registration: registration,
+        }
+    }
+}
+#[test]
+fn constructors_reject_invalid_inputs() {
+    for code in ["", "  \n", "print('\0')"] {
+        assert!(PythonProgram::try_new(code.into()).is_err());
+    }
+    for (ms, output, calls, parallel, capacity) in [
+        (0, 1, 1, 1, 1),
+        (3_600_001, 1, 1, 1, 1),
+        (1, 0, 1, 1, 1),
+        (1, 16 * 1024 * 1024 + 1, 1, 1, 1),
+        (1, 1, 0, 1, 1),
+        (1, 1, 4097, 1, 1),
+        (1, 1, 1, 0, 1),
+        (1, 1, 1, 33, 33),
+        (1, 1, 1, 2, 1),
+        (1, 1, 1, 1, 4097),
+    ] {
+        assert!(
+            ProgramLimits::try_new(ProgramLimitsData {
+                timeout: Duration::from_millis(ms),
+                output_bytes: output,
+                calls,
+                parallel,
+                queue_capacity: capacity,
+            })
+            .is_err()
+        );
+    }
+    assert!(PythonProgram::try_new("x".repeat(1024 * 1024 + 1)).is_err());
+    let valid = || {
+        ProgramLimits::try_new(ProgramLimitsData {
+            timeout: Duration::from_secs(1),
+            output_bytes: 1,
+            calls: 1,
+            parallel: 1,
+            queue_capacity: 1,
+        })
+        .unwrap()
+    };
+    assert!(PythonProcess::try_new(PathBuf::from("python3"), valid()).is_err());
+    assert!(PythonProcess::try_new(std::env::temp_dir(), valid()).is_err());
+}
+#[tokio::test]
+async fn real_program_calls_canonical_values_and_catches_validation_failures() {
+    let setup = Setup::new();
+    let extra = setup
+        .owner
+        .register_value_tool(
+            &setup.registry,
+            NativeTool::try_new(spec("my-tool"), setup.counter.clone(), Arc::new(JsonOutput))
+                .unwrap(),
+        )
+        .unwrap();
+    let code = r#"
+print(await tools.counter({"delta": 3}))
+print(await tools["my-tool"]({"delta": -1}))
+try:
+    await tools.counter({"delta": 100})
+except ToolCallError as error:
+    print(error.toolName)
+print(await tools.counter({"delta": 0}))
+"#;
+    let result = runner(Duration::from_secs(5), 4096)
+        .run(
+            &PythonProgram::try_new(code.into()).unwrap(),
+            setup.view,
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.status(), &ProgramStatus::Completed);
+    assert_eq!(result.stdout(), "3\n2\ncounter\n2\n");
+    assert_eq!(result.dispatches().len(), 4);
+    assert_eq!(setup.counter.0.load(Ordering::SeqCst), 2);
+    assert!(result.dispatches()[2].result().is_err());
+    drop(extra);
+}
+#[tokio::test]
+async fn rejects_lossy_python_arguments_before_any_dispatch() {
+    let setup = Setup::new();
+    let code = r#"
+for args in ({1: "bad"}, {"delta": float("nan")}, {"delta": (1, 2)}, {"delta": 2**100}, None, 1, True, []):
+    try:
+        await tools.counter(args)
+    except ToolCallError as error:
+        print(error.toolName)
+print(await tools.counter({"delta": 1}))
+"#;
+    let result = runner(Duration::from_secs(5), 4096)
+        .run(
+            &PythonProgram::try_new(code.into()).unwrap(),
+            setup.view,
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.status(), &ProgramStatus::Completed);
+    assert_eq!(result.stdout(), format!("{}1\n", "counter\n".repeat(8)));
+    assert_eq!(result.dispatches().len(), 1);
+}
+struct Legacy(Vec<ToolSpec>);
+#[async_trait]
+impl Toolbox for Legacy {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        Ok(self.0.clone())
+    }
+    async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+        match call.name.as_str() {
+            "legacy_error" => Ok(ToolResult::error("canonical failure")),
+            "legacy_none" => Ok(ToolResult::text("presentation is not a JSON value")),
+            _ => {
+                let mut result = ToolResult::text("presentation").into_data();
+                result.value = Some(Value::Null);
+                ToolResult::try_new(result)
+            }
+        }
+    }
+}
+#[tokio::test]
+async fn canonical_null_absence_and_error_results_remain_distinct() {
+    let setup = Setup::new();
+    let definitions: Vec<_> = ["legacy_error", "legacy_none", "legacy_null"]
+        .into_iter()
+        .map(|name| {
+            let mut data = spec(name).into_data();
+            data.output_schema = None;
+            ToolSpec::try_new(data).unwrap()
+        })
+        .collect();
+    let backend = Arc::new(Legacy(definitions.clone()));
+    for definition in definitions {
+        setup
+            .owner
+            .register_tool(&setup.registry, definition, backend.clone())
+            .unwrap();
+    }
+    let code = "for name in ('legacy_error', 'legacy_none', 'legacy_null'):\n    try:\n        print(await tools[name]({'delta':0}))\n    except ToolCallError as error:\n        print(error.toolName, str(error))";
+    let report = runner(Duration::from_secs(5), 4096)
+        .run(
+            &PythonProgram::try_new(code.into()).unwrap(),
+            setup.view,
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.status(), &ProgramStatus::Completed);
+    assert_eq!(
+        report.stdout(),
+        "legacy_error canonical failure\nlegacy_none tool has no canonical JSON value\nNone\n"
+    );
+    assert!(report.dispatches()[0].result().unwrap().is_error);
+    assert_eq!(report.dispatches()[1].result().unwrap().value, None);
+    assert_eq!(
+        report.dispatches()[2].result().unwrap().value,
+        Some(Value::Null)
+    );
+}
+#[tokio::test]
+async fn call_limit_and_pre_cancel_do_not_dispatch_extra_work() {
+    let setup = Setup::new();
+    let process = PythonProcess::try_new(
+        python(),
+        ProgramLimits::try_new(ProgramLimitsData {
+            timeout: Duration::from_secs(5),
+            output_bytes: 4096,
+            calls: 2,
+            parallel: 1,
+            queue_capacity: 1,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let program = PythonProgram::try_new(
+        "for n in range(3):\n    print(await tools.counter({'delta':1}))".into(),
+    )
+    .unwrap();
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let report = process
+        .run(&program, setup.view.clone(), None, cancelled)
+        .await
+        .unwrap();
+    assert_eq!(report.status(), &ProgramStatus::Cancelled);
+    assert!(report.dispatches().is_empty());
+    assert_eq!(setup.counter.0.load(Ordering::SeqCst), 0);
+    let report = process
+        .run(&program, setup.view, None, CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(
+        matches!(report.status(), ProgramStatus::Failed(error) if error.contains("tool call limit"))
+    );
+    assert_eq!(report.stdout(), "1\n2\n");
+    assert_eq!(report.dispatches().len(), 2);
+    assert_eq!(setup.counter.0.load(Ordering::SeqCst), 2);
+}
+#[tokio::test]
+async fn syntax_failure_process_exit_output_limit_and_busy_loop_timeout() {
+    for (code, timeout, output, expected) in [
+        ("await (", Duration::from_secs(5), 4096, "failed"),
+        (
+            "import os; os._exit(0)",
+            Duration::from_secs(5),
+            4096,
+            "failed",
+        ),
+        ("print('x' * 5000)", Duration::from_secs(5), 100, "failed"),
+        (
+            "import sys; sys.stderr.write('x' * 5000)",
+            Duration::from_secs(5),
+            100,
+            "failed",
+        ),
+        (
+            "while True: pass",
+            Duration::from_millis(250),
+            4096,
+            "timeout",
+        ),
+    ] {
+        let setup = Setup::new();
+        let result = runner(timeout, output)
+            .run(
+                &PythonProgram::try_new(code.into()).unwrap(),
+                setup.view,
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                (expected, result.status()),
+                ("failed", ProgramStatus::Failed(_)) | ("timeout", ProgramStatus::TimedOut)
+            ),
+            "{result:?}"
+        );
+        assert!(result.stdout().len() <= output);
+    }
+}
+
+#[tokio::test]
+async fn stderr_and_unicode_output_are_retained_and_bounded() {
+    let setup = Setup::new();
+    let program =
+        PythonProgram::try_new("import sys; print('日本語'); sys.stderr.write('診断')".into())
+            .unwrap();
+    let result = runner(Duration::from_secs(5), 100)
+        .run(&program, setup.view, None, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.status(), &ProgramStatus::Completed);
+    assert_eq!(result.stdout(), "日本語\n");
+    assert_eq!(result.stderr(), "診断");
+}
+
+struct Gate {
+    events: mpsc::UnboundedSender<String>,
+    body: Vec<Notify>,
+    post: Vec<Notify>,
+    cleanup: Notify,
+    contexts: Mutex<Vec<ToolRunContext>>,
+}
+impl Gate {
+    fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<String>) {
+        let (events, rx) = mpsc::unbounded_channel();
+        (
+            Arc::new(Self {
+                events,
+                body: (0..3).map(|_| Notify::new()).collect(),
+                post: (0..3).map(|_| Notify::new()).collect(),
+                cleanup: Notify::new(),
+                contexts: Mutex::new(vec![]),
+            }),
+            rx,
+        )
+    }
+    fn emit(&self, stage: &str, index: usize) {
+        self.events.send(format!("{stage}:{index}")).unwrap();
+    }
+}
+#[async_trait]
+impl ToolValueExecutor for Gate {
+    async fn execute_in_context(
+        &self,
+        call: &ToolCall,
+        cancel: CancellationToken,
+        run: &ToolRunContext,
+    ) -> Result<Value> {
+        self.contexts.lock().unwrap().push(run.clone());
+        self.execute(call, cancel).await
+    }
+    async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<Value> {
+        let index = call.arguments["delta"].as_u64().unwrap() as usize;
+        self.emit("body", index);
+        tokio::select! {
+            _ = self.body[index].notified() => (),
+            _ = cancel.cancelled() => {
+                self.emit("cleanup", index);
+                self.cleanup.notified().await;
+            }
+        }
+        self.emit("done", index);
+        Ok(json!(index))
+    }
+}
+impl ToolConcurrency for Gate {
+    fn is_concurrency_safe(&self, _: &ToolCall) -> bool {
+        true
+    }
+}
+#[async_trait]
+impl ToolPostPolicy for Gate {
+    async fn decide(
+        &self,
+        call: &ToolCall,
+        _: &ToolResult,
+        _: CancellationToken,
+        next: ToolPostNext<'_>,
+    ) -> Result<ToolPostDecision> {
+        if call.name == "slow" {
+            let index = call.arguments["delta"].as_u64().unwrap() as usize;
+            self.emit("post", index);
+            self.post[index].notified().await;
+        }
+        next.run().await
+    }
+}
+async fn event(rx: &mut mpsc::UnboundedReceiver<String>, expected: &str) {
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(expected)
+    );
+}
+fn register_gate(setup: &Setup, gate: Arc<Gate>) -> (ScopeRegistration, ScopeRegistration) {
+    let body = setup
+        .owner
+        .register_value_tool_with_concurrency(
+            &setup.registry,
+            NativeTool::try_new(spec("slow"), gate.clone(), Arc::new(JsonOutput)).unwrap(),
+            gate.clone(),
+        )
+        .unwrap();
+    let post = setup.owner.after_tools(&setup.registry, gate).unwrap();
+    (body, post)
+}
+#[tokio::test]
+async fn actual_gather_overlaps_bodies_and_commits_post_policies_in_order() {
+    let setup = Setup::new();
+    let (gate, mut rx) = Gate::new();
+    let _registrations = register_gate(&setup, gate.clone());
+    let task = tokio::spawn(async move {
+        runner(Duration::from_secs(10), 4096).run(&PythonProgram::try_new(
+            "import asyncio\nprint(await asyncio.gather(*(tools.slow({'delta': n}) for n in range(3))))".into()).unwrap(),
+            setup.view, None, CancellationToken::new()).await.unwrap()
+    });
+    for n in 0..3 {
+        event(&mut rx, &format!("body:{n}")).await;
+    }
+    for n in (0..3).rev() {
+        gate.body[n].notify_one();
+        event(&mut rx, &format!("done:{n}")).await;
+    }
+    for n in 0..3 {
+        event(&mut rx, &format!("post:{n}")).await;
+        assert!(!task.is_finished());
+        gate.post[n].notify_one();
+    }
+    let report = task.await.unwrap();
+    assert_eq!(report.status(), &ProgramStatus::Completed);
+    assert_eq!(report.stdout(), "[0, 1, 2]\n");
+    assert_eq!(report.dispatches().len(), 3);
+}
+#[tokio::test]
+async fn captured_bindings_reject_a_changed_live_definition() {
+    let setup = Setup::new();
+    let (gate, mut rx) = Gate::new();
+    let _registrations = register_gate(&setup, gate.clone());
+    let view = setup.view.clone();
+    let task = tokio::spawn(async move {
+        runner(Duration::from_secs(10), 4096).run(&PythonProgram::try_new(
+            "await tools.slow({'delta': 0})\ntry:\n    await tools.counter({'delta': 1})\nexcept ToolCallError as error:\n    print(error.toolName, str(error))".into()).unwrap(),
+            view, None, CancellationToken::new()).await.unwrap()
+    });
+    event(&mut rx, "body:0").await;
+    let mut changed = spec("counter").into_data();
+    changed.description = "replacement".into();
+    setup._registration.dispose().unwrap();
+    let _replacement = setup
+        .owner
+        .register_value_tool(
+            &setup.registry,
+            NativeTool::try_new(
+                ToolSpec::try_new(changed).unwrap(),
+                setup.counter.clone(),
+                Arc::new(JsonOutput),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    gate.body[0].notify_one();
+    event(&mut rx, "done:0").await;
+    event(&mut rx, "post:0").await;
+    gate.post[0].notify_one();
+    let report = task.await.unwrap();
+    assert_eq!(report.status(), &ProgramStatus::Completed);
+    assert!(
+        report
+            .stdout()
+            .contains("counter tool definition changed before dispatch")
+    );
+    assert_eq!(setup.counter.0.load(Ordering::SeqCst), 0);
+    assert!(matches!(
+        report.dispatches()[1].result(),
+        Err(Error::ToolDefinitionChanged)
+    ));
+}
+
+struct NestedProgram {
+    view: ScopedToolbox,
+    parent: Mutex<Option<ToolRunContext>>,
+    report: Mutex<Option<ProgramReport>>,
+}
+#[async_trait]
+impl ToolValueExecutor for NestedProgram {
+    async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<Value> {
+        Err(Error::Adapter("execution context required".into()))
+    }
+    async fn execute_in_context(
+        &self,
+        _: &ToolCall,
+        cancel: CancellationToken,
+        run: &ToolRunContext,
+    ) -> Result<Value> {
+        *self.parent.lock().unwrap() = Some(run.clone());
+        let report = runner(Duration::from_secs(10), 4096)
+            .run(
+                &PythonProgram::try_new("print(await tools.slow({'delta': 0}))".into()).unwrap(),
+                self.view.clone(),
+                Some(run),
+                cancel,
+            )
+            .await?;
+        *self.report.lock().unwrap() = Some(report);
+        Ok(json!(null))
+    }
+}
+#[tokio::test]
+async fn parent_cancellation_waits_for_child_cleanup_and_post_policy() {
+    let setup = Setup::new();
+    let (gate, mut rx) = Gate::new();
+    let _registrations = register_gate(&setup, gate.clone());
+    let nested = Arc::new(NestedProgram {
+        view: setup.view.clone(),
+        parent: Mutex::new(None),
+        report: Mutex::new(None),
+    });
+    let _outer = setup
+        .owner
+        .register_value_tool(
+            &setup.registry,
+            NativeTool::try_new(spec("outer"), nested.clone(), Arc::new(JsonOutput)).unwrap(),
+        )
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let call_cancel = cancel.clone();
+    let task = tokio::spawn(async move {
+        setup
+            .view
+            .execute(
+                &ToolCall::try_call(&"o".repeat(256), "outer", json!({"delta": 0})).unwrap(),
+                call_cancel,
+            )
+            .await
+    });
+    event(&mut rx, "body:0").await;
+    {
+        let contexts = gate.contexts.lock().unwrap();
+        let parent = nested.parent.lock().unwrap();
+        assert_eq!(contexts[0].execution().root_call_id(), "o".repeat(256));
+        assert_eq!(
+            contexts[0].execution().parent(),
+            Some(parent.as_ref().unwrap().execution().token())
+        );
+    }
+    cancel.cancel();
+    event(&mut rx, "cleanup:0").await;
+    assert!(!task.is_finished());
+    gate.cleanup.notify_one();
+    event(&mut rx, "done:0").await;
+    event(&mut rx, "post:0").await;
+    assert!(!task.is_finished());
+    gate.post[0].notify_one();
+    let _ = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap();
+    let report = nested.report.lock().unwrap();
+    assert_eq!(report.as_ref().unwrap().status(), &ProgramStatus::Cancelled);
+    assert_eq!(report.as_ref().unwrap().dispatches().len(), 1);
+}
+
+#[derive(Debug, Clone)]
+enum Operation {
+    Add(i64),
+    Invalid,
+    Lossy,
+    NonObject,
+    Undeclared,
+}
+fn operation() -> impl Strategy<Value = Operation> {
+    prop_oneof![4 => (-9..=9i64).prop_map(Operation::Add),
+        1 => Just(Operation::Invalid), 1 => Just(Operation::Lossy),
+        1 => Just(Operation::NonObject), 1 => Just(Operation::Undeclared)]
+}
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+    #[test]
+    fn real_python_operation_histories(operations in prop::collection::vec(operation(), 1..=24)) {
+        let mut state = 0i64;
+        let mut expected = String::new();
+        let mut code = String::new();
+        let mut dispatches = 0;
+        let mut outcomes = Vec::new();
+        for op in &operations {
+            let (expression, success, admitted) = match op {
+                Operation::Add(delta) => {
+                    state += delta;
+                    (format!("tools.counter({{\"delta\": {delta}}})"), true, true)
+                }
+                Operation::Invalid => ("tools.counter({\"delta\": 100})".into(), false, true),
+                Operation::Lossy => ("tools.counter({\"delta\": (1, 2)})".into(), false, false),
+                Operation::NonObject => ("tools.counter(None)".into(), false, false),
+                Operation::Undeclared => ("tools.missing({})".into(), false, false),
+            };
+            code.push_str(&format!("try:\n    await {expression}\n    print('ok')\nexcept ToolCallError:\n    print('error')\nprint(await tools.counter({{\"delta\": 0}}))\n"));
+            expected.push_str(if success { "ok\n" } else { "error\n" });
+            expected.push_str(&format!("{state}\n"));
+            dispatches += usize::from(admitted) + 1;
+            if admitted { outcomes.push(if success { Some(state) } else { None }); }
+            outcomes.push(Some(state));
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let setup = Setup::new();
+        let report = runtime.block_on(runner(Duration::from_secs(5), 16384).run(
+            &PythonProgram::try_new(code).unwrap(), setup.view, None, CancellationToken::new())).unwrap();
+        prop_assert_eq!(report.status(), &ProgramStatus::Completed, "{:?}", operations);
+        // The program observes and prints state after EVERY operation, including
+        // rejection. The independent model only tracks an integer and outcomes.
+        prop_assert_eq!(report.stdout(), expected, "{:?}", operations);
+        prop_assert_eq!(report.dispatches().len(), dispatches);
+        for (index, (dispatch, outcome)) in report.dispatches().iter().zip(outcomes).enumerate() {
+            match outcome {
+                Some(value) => prop_assert_eq!(dispatch.result().unwrap().value.as_ref(), Some(&json!(value)), "dispatch {}", index),
+                None => prop_assert!(matches!(dispatch.result(), Err(Error::Invalid(_))), "dispatch {}: {:?}", index, dispatch.result()),
+            }
+        }
+        prop_assert_eq!(setup.counter.0.load(Ordering::SeqCst), state);
+    }
+}

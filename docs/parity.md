@@ -4560,10 +4560,10 @@ languages over 96 histories of up to 60 register/dispose/restrict/capture/dispat
 operations. Every step checks both current projections, every prior immutable
 capture, exact dispatch errors and body call counts. This is an in-memory
 visibility and dispatch property, without persistence or concurrent mutation.
-The generated bindings gap is reduced; Python execution and runtime bindings,
-program-only model admission, persistent child logs/backpressure and sandbox or
-service integration remain open. A host must supply compatible execution and
-checked live dispatch before exposing either language's instructions.
+At that increment the generated bindings gap was reduced; Python execution and
+runtime bindings, program-only model admission, persistent child logs/backpressure
+and sandbox or service integration remained open. A host must supply compatible
+execution and checked live dispatch before exposing either language's instructions.
 
 The focused runtime/SDK suite passed 168 tests (including two compile-fail
 doctests), and 20 related CLI integration tests passed. Both actual-reference
@@ -4571,3 +4571,52 @@ runners passed, including strict TypeScript checks and the selected CPython
 parse/compile checks.
 Workspace all-target Clippy with warnings denied, formatting and whitespace
 checks also passed. Other workspace test suites were not rerun.
+
+## Opt-in Python process evaluation and bindings
+
+`kirin-program` now evaluates actual Python source requests and connects
+`tools.name(args)` / `tools["name"](args)` to the Rust scoped queue. This advances
+the execution/bindings gap left by the SDK projection above. The API captures
+one current SDK, uses checked live dispatch for every call, returns canonical
+values, and exposes `ToolCallError.toolName`. Static stubs are not executed.
+Printed output is curated; raw child tool results stay in an ordered host report.
+
+The API validates immutable source requests, executable configuration and limits
+through `try_new`. A fresh host-selected interpreter is killed/reaped at every
+settlement. Started native callbacks and their ordered post policies drain before
+return, while queued requests are abandoned. A nested run preserves parent/root
+metadata and downward cancellation. Bounds cover calls, queue capacity, protocol
+frames and combined stdout/stderr, plus the execution deadline. Native cleanup
+is cooperative. Argument normalization rejects lossy Python values before
+dispatch; the safe-integer bound is an explicitly conservative boundary.
+
+This adapter implements the published Python SDK call contract with real process
+tests; it has not been compared against an upstream Python execution backend.
+The independent property runs 48 shrinkable histories with up to 24 operations,
+including valid and no-op adds/reads, schema failures, non-object and lossy values,
+and undeclared names. Each step compares output/state, canonical results and
+rejection categories against a small integer model. This is an in-memory native tool boundary through
+real Python process I/O, without persistence. Separate controlled interleavings
+exercise actual `asyncio.gather`, reverse body completion, ordered finalization,
+captured-definition replacement and parent cancellation cleanup. Additional
+examples check maximum-length parent IDs, explicit null versus absence, legacy
+error results, syntax/exit failures, stdout/stderr limits, call limits and a
+noncooperative Python busy loop. Non-object arguments raise a catchable binding
+error without creating an invalid Rust call. Child IDs stay bounded independently
+of parent ID length; execution contexts preserve parent/root correlation.
+
+Remaining gaps include TypeScript evaluation, persistent interpreter state,
+program-only model admission, durable child dispatch logs/backpressure, sandbox
+and approval coordination, context/image/conclusion presentation, and CLI/service
+installation. The Python process runs with host OS permissions and does not
+confine descendants or memory. The host must choose isolation and cover nested
+effects in outer policy/verification; the adapter does not automatically grant
+model code access. See [the full contract](../crates/kirin-program/README.md).
+
+Verification: 181 tests across `kirin-program`, `kirin-runtime` and
+`kirin-tool-sdk`, plus 20 related CLI integration tests, passed. The new crate's
+11 process/constructor tests and two compile-fail examples also passed with
+CPython 3.9 and 3.12. Workspace all-target Clippy with warnings denied, formatting
+and whitespace checks passed. Other workspace test suites and upstream reference
+runners were not rerun for this increment; previously captured SDK fixtures were
+checked by the Rust tests above.
