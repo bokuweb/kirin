@@ -16,8 +16,11 @@ pub(super) enum SkillsCommand {
     /// Search 1–32 configured GitHub taps; include an outcome for each tap.
     SearchTaps {
         /// JSON array of validated revision selectors and optional bucket labels (128 KB max).
+        #[arg(long, required_unless_present = "default_taps")]
+        taps: Option<PathBuf>,
+        /// Include the 24 bundled directories before any configured taps (32 total max).
         #[arg(long)]
-        taps: PathBuf,
+        default_taps: bool,
         /// Restrict repositories by their known provider label before network I/O.
         #[arg(long)]
         provider: Option<String>,
@@ -134,24 +137,33 @@ impl SkillsCommand {
         let value = match self {
             Self::SearchTaps {
                 taps,
+                default_taps,
                 provider,
                 query,
                 limit,
             } => {
                 let query = SkillQuery::try_new(query, limit)?;
-                let mut bytes = Vec::new();
-                tokio::fs::File::open(taps)
-                    .await?
-                    .take(128_001)
-                    .read_to_end(&mut bytes)
-                    .await?;
-                if bytes.len() > 128_000 {
-                    return Err(kirin_core::Error::Invalid(
-                        "GitHub tap configuration size".into(),
-                    ));
-                }
-                let taps: Vec<GitHubTap> = serde_json::from_slice(&bytes)?;
-                let request = GitHubSearch::try_new(taps, query, provider)?;
+                let taps: Vec<GitHubTap> = if let Some(path) = taps {
+                    let mut bytes = Vec::new();
+                    tokio::fs::File::open(path)
+                        .await?
+                        .take(128_001)
+                        .read_to_end(&mut bytes)
+                        .await?;
+                    if bytes.len() > 128_000 {
+                        return Err(kirin_core::Error::Invalid(
+                            "GitHub tap configuration size".into(),
+                        ));
+                    }
+                    serde_json::from_slice(&bytes)?
+                } else {
+                    Vec::new()
+                };
+                let request = if default_taps {
+                    GitHubSearch::try_with_defaults(taps, query, provider)?
+                } else {
+                    GitHubSearch::try_new(taps, query, provider)?
+                };
                 let source = github_source()?;
                 let report = tokio::select! {
                     biased;
@@ -324,6 +336,27 @@ mod tests {
     struct FetchArgs {
         #[command(subcommand)]
         command: SkillsCommand,
+    }
+
+    #[test]
+    fn tap_search_requires_configured_or_bundled_taps_and_allows_both() {
+        assert!(FetchArgs::try_parse_from(["skills", "search-taps"]).is_err());
+        for (selectors, expected_defaults, expected_file) in [
+            (vec!["--taps", "taps.json"], false, true),
+            (vec!["--default-taps"], true, false),
+            (vec!["--default-taps", "--taps", "taps.json"], true, true),
+        ] {
+            let mut args = vec!["skills", "search-taps"];
+            args.extend(selectors);
+            let SkillsCommand::SearchTaps {
+                taps, default_taps, ..
+            } = FetchArgs::try_parse_from(args).unwrap().command
+            else {
+                panic!("wrong command");
+            };
+            assert_eq!(default_taps, expected_defaults);
+            assert_eq!(taps.is_some(), expected_file);
+        }
     }
 
     #[test]

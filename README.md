@@ -1321,6 +1321,8 @@ Search several explicitly configured repositories with a JSON tap array:
 ```sh
 kirin skills search-taps --taps taps.json --query research --limit 20
 kirin skills search-taps --taps taps.json --provider OpenAI
+kirin skills search-taps --default-taps --provider OpenAI
+kirin skills search-taps --default-taps --taps extra-taps.json --query research
 ```
 
 A tap can use `kind: "commit"` with a validated immutable address containing
@@ -1329,10 +1331,20 @@ branch. Configuration permits 1–32 taps and at most 128 KB; category labels an
 provider inputs permit at most 128 bytes without control characters. Categories
 must be nonblank. Configuration is validated before reading API credentials.
 
+`--default-taps` selects 24 bundled directories from the pinned Hermes catalog
+(see [parity evidence](docs/parity.md#bundled-github-taps-and-shared-immutable-trees)).
+They cover OpenAI, Anthropic, HuggingFace, NVIDIA, gstack and two science repositories.
+When combined with `--taps`, defaults come first and the file supplies up to eight
+additional taps. An empty extra array is accepted with defaults. Without
+`--default-taps`, the file remains the complete explicit list. One selection is
+required; neither mode installs or executes skills.
+
 Search preserves tap order, matches metadata, deduplicates by repository/path,
 then applies the global limit. The first matching observation wins, including its
 commit and category; identical names at different paths remain distinct. Successful
-reference resolutions and catalogs are reused within one search. All reads share
+reference resolutions, immutable repository trees and directory catalogs are reused
+within one search. Each directory still validates its own scope and metadata; caches
+are discarded after the search, so later calls resolve fresh heads. All reads share
 one deadline; cancellation or deadline failure prints no report.
 
 `--provider` trims spaces and ignores case, using fixed repository mappings for
@@ -1352,8 +1364,10 @@ are not included in the text query.
 or `failed`. Failed taps contribute no entries; the command can succeed with a
 partial or empty result, so clients must inspect observations. Server error bodies
 and credentials are excluded. The single-repository `search` command still rejects
-the whole operation on a catalog failure. Bundled default taps, category query
-filters and cross-command catalog caching remain work.
+the whole operation on a catalog failure. Cross-command catalog caching and
+additional registries remain work. Category labels are display metadata in the
+inspected upstream GitHub/unified search and CLI browse paths; those paths do not
+provide a category search filter.
 
 ### GitHub skill acquisition
 

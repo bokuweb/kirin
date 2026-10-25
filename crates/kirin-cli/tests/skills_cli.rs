@@ -637,3 +637,67 @@ fn executable_tap_search_reports_all_provider_skips_without_network() {
         "skipped_provider"
     );
 }
+
+#[test]
+fn executable_default_taps_and_optional_extras_report_provider_skips_without_network() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("extras.json");
+    for count in [0, 1, 8] {
+        fs::write(&config, serde_json::to_vec(&vec![json!({"revision":{"kind":"reference","address":{"repository":"extra/repo","path":"skills","reference":null}},"bucket":"extra"});count]).unwrap()).unwrap();
+        for supplied in [false, true] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kirin"));
+            command.env_remove("KIRIN_GITHUB_TOKEN").args([
+                "skills",
+                "search-taps",
+                "--default-taps",
+                "--provider",
+                "unknown",
+            ]);
+            if supplied {
+                command.args(["--taps", config.to_str().unwrap()]);
+            }
+            let result = command.output().unwrap();
+            assert!(result.status.success(), "{result:?}");
+            let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(report["entries"], json!([]));
+            let observations = report["observations"].as_array().unwrap();
+            assert_eq!(observations.len(), 24 + if supplied { count } else { 0 });
+            assert!(
+                observations
+                    .iter()
+                    .all(|o| o["outcome"]["status"] == "skipped_provider")
+            );
+            assert_eq!(
+                observations[0]["tap"]["revision"]["address"]["repository"],
+                "openai/skills"
+            );
+            if supplied && count > 0 {
+                assert_eq!(observations[24]["tap"]["bucket"], "extra");
+            }
+        }
+    }
+}
+
+#[test]
+fn executable_default_taps_reject_excess_extras_before_credentials() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("extras.json");
+    fs::write(&config,serde_json::to_vec(&vec![json!({"revision":{"kind":"reference","address":{"repository":"extra/repo","path":"skills","reference":null}}});9]).unwrap()).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_kirin"))
+        .env("KIRIN_GITHUB_TOKEN", "invalid\ncredential")
+        .args([
+            "skills",
+            "search-taps",
+            "--default-taps",
+            "--taps",
+            config.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("tap search configuration"),
+        "{result:?}"
+    );
+}

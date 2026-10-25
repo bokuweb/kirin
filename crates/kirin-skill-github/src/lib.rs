@@ -1,5 +1,6 @@
 //! Bounded GitHub acquisition. No installation, code execution or trust verdict.
 mod catalog;
+mod default_taps;
 mod groupings;
 mod refs;
 mod taps;

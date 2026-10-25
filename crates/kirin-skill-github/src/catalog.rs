@@ -195,6 +195,10 @@ impl GitHubSource {
         }
     }
     pub(super) async fn catalog_inner(&self, address: &GitHubSkill) -> Result<GitHubCatalog> {
+        let tree = self.catalog_tree(address).await?;
+        self.catalog_from_tree(address, &tree).await
+    }
+    pub(super) async fn catalog_tree(&self, address: &GitHubSkill) -> Result<Tree> {
         let tree: Tree = serde_json::from_slice(
             &self
                 .get(
@@ -210,6 +214,13 @@ impl GitHubSource {
         if tree.truncated || !sha(&tree.sha) || tree.tree.len() > 20_000 {
             return Err(Error::Integrity);
         }
+        Ok(tree)
+    }
+    pub(super) async fn catalog_from_tree(
+        &self,
+        address: &GitHubSkill,
+        tree: &Tree,
+    ) -> Result<GitHubCatalog> {
         let prefix = if address.path().is_empty() {
             String::new()
         } else {

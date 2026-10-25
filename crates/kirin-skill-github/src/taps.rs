@@ -160,6 +160,7 @@ impl GitHubSource {
     }
     async fn search_taps_inner(&self, request: &GitHubSearch) -> Result<GitHubSearchReport> {
         let mut revisions: BTreeMap<(String, Option<String>), String> = BTreeMap::new();
+        let mut trees = BTreeMap::new();
         let mut catalogs = BTreeMap::new();
         let mut seen = BTreeSet::new();
         let mut entries = Vec::new();
@@ -200,7 +201,15 @@ impl GitHubSource {
                 if let std::collections::btree_map::Entry::Vacant(slot) =
                     catalogs.entry(key.clone())
                 {
-                    let catalog = self.catalog_inner(&address).await?;
+                    let tree_key = (address.repository().to_owned(), address.commit().to_owned());
+                    if let std::collections::btree_map::Entry::Vacant(slot) =
+                        trees.entry(tree_key.clone())
+                    {
+                        slot.insert(self.catalog_tree(&address).await?);
+                    }
+                    // Share only validated tree headers. Each directory still checks its
+                    // own scope, ancestor modes, metadata budgets and blob integrity.
+                    let catalog = self.catalog_from_tree(&address, &trees[&tree_key]).await?;
                     slot.insert(catalog);
                 }
                 Ok::<_, Error>((address, key))

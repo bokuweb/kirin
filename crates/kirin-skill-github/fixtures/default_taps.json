@@ -1,0 +1,116 @@
+[
+  {
+    "repo": "openai/skills",
+    "path": "skills/.curated/"
+  },
+  {
+    "repo": "openai/skills",
+    "path": "skills/.system/"
+  },
+  {
+    "repo": "anthropics/skills",
+    "path": "skills/"
+  },
+  {
+    "repo": "huggingface/skills",
+    "path": "skills/"
+  },
+  {
+    "repo": "NVIDIA/skills",
+    "path": "skills/"
+  },
+  {
+    "repo": "garrytan/gstack",
+    "path": ""
+  },
+  {
+    "repo": "K-Dense-AI/scientific-agent-skills",
+    "path": "skills/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/biology/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/chemistry/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/cloud-compute/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/coding/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/data-engineering/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/databases/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/document-parsing/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/llm-tools/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/ml-inference/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/ml-training/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/other/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/physics/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/quantum/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/research/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/scholar-evaluation/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/visualization/",
+    "bucket": "science"
+  },
+  {
+    "repo": "synthetic-sciences/openscience",
+    "path": "backend/cli/skills/writing/",
+    "bucket": "science"
+  }
+]

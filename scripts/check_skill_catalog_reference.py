@@ -39,8 +39,16 @@ def main():
     selected += [node for node in github.body if isinstance(node, ast.FunctionDef) and node.name in github_functions]
     source_class = next(node for node in github.body if isinstance(node, ast.ClassDef) and node.name == "GitHubSource")
     source_class.bases = []
-    source_class.body = [node for node in source_class.body if isinstance(node, ast.FunctionDef) and node.name in {"search", "inspect", "_list_skills_in_repo", "_parse_skillsh_groupings"}]
-    if len(selected) != 9 or len(source_class.body) != 4:
+    methods = {"__init__", "search", "inspect", "_list_skills_in_repo", "_parse_skillsh_groupings"}
+    source_class.body = [
+        node for node in source_class.body
+        if (isinstance(node, ast.FunctionDef) and node.name in methods)
+        or (isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "DEFAULT_TAPS"
+            for target in node.targets
+        ))
+    ]
+    if len(selected) != 9 or len(source_class.body) != 6:
         raise ValueError("pinned catalog definitions are missing")
     selected.append(source_class)
     providers = ast.literal_eval(next(
@@ -62,7 +70,14 @@ def main():
     children = [row["path"][len(scope) + 1:] for row in cases["skills"] if row["path"].startswith(scope + "/") and "/" not in row["path"][len(scope) + 1:]]
     # A directory without SKILL.md and a plain file exercise actual inspection/filtering.
     entries = [{"type": "dir", "name": child} for child in children] + [{"type": "dir", "name": "deep"}, {"type": "file", "name": "README.md"}]
-    source = namespace["GitHubSource"]()
+    source = namespace["GitHubSource"](None)
+    default_taps = json.loads(fixture.with_name("default_taps.json").read_text())
+    assert len(default_taps) == 24 and source.taps == default_taps
+    extra = [{"repo": "extra/repo", "path": "skills/", "bucket": "custom"}]
+    with_extra = namespace["GitHubSource"](None, extra_taps=extra)
+    assert with_extra.taps == default_taps + extra
+    assert source.taps == default_taps  # Additional taps do not mutate the defaults.
+    print("Pinned Hermes defaults: 24 ordered taps and default-plus-extra construction passed")
     source.taps = [{"repo": "owner/repo", "path": scope}]
     source._github_get = lambda url: types.SimpleNamespace(status_code=200, json=lambda: entries)
     source._get_skillsh_groupings = lambda _: {}

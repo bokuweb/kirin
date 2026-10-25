@@ -449,3 +449,6 @@ fn sidecar_shapes_and_label_bounds_are_checked_without_exposing_invalid_categori
     assert!(bytes.len() < 128_000);
     assert!(crate::groupings::parse(&bytes).is_err());
 }
+
+#[path = "default_taps_tests.rs"]
+mod defaults;
