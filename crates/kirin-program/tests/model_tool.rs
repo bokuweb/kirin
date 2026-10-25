@@ -22,10 +22,7 @@ fn process() -> PythonProcess {
     process_with_output(8192)
 }
 fn process_with_output(output_bytes: usize) -> PythonProcess {
-    PythonProcess::try_new(
-        std::env::var_os("KIRIN_TEST_PYTHON")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/usr/bin/python3")),
+    process_with_limits(
         ProgramLimits::try_new(ProgramLimitsData {
             timeout: Duration::from_secs(5),
             output_bytes,
@@ -34,6 +31,14 @@ fn process_with_output(output_bytes: usize) -> PythonProcess {
             queue_capacity: 4,
         })
         .unwrap(),
+    )
+}
+fn process_with_limits(limits: ProgramLimits) -> PythonProcess {
+    PythonProcess::try_new(
+        std::env::var_os("KIRIN_TEST_PYTHON")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/usr/bin/python3")),
+        limits,
     )
     .unwrap()
 }
@@ -705,6 +710,44 @@ async fn draining_program(timeout: bool) {
 }
 
 #[tokio::test]
+async fn the_catalog_advertises_distinct_checked_default_and_maximum() {
+    let s = Setup::new();
+    let tools = PythonToolbox::try_new(
+        process_with_limits(
+            ProgramLimits::try_new_with_max_timeout(
+                ProgramLimitsData {
+                    timeout: Duration::from_millis(13),
+                    output_bytes: 8192,
+                    calls: 16,
+                    parallel: 2,
+                    queue_capacity: 4,
+                },
+                Duration::from_secs(5),
+            )
+            .unwrap(),
+        ),
+        s.view.clone(),
+        policy(false),
+        s.observer.clone(),
+    )
+    .unwrap();
+    let definition = tools
+        .catalog()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name == "run_code")
+        .unwrap();
+    let timeout = &definition.input_schema["properties"]["timeoutMs"];
+    let description = timeout["description"].as_str().unwrap();
+    assert!(description.contains("Default: 13 ms"));
+    assert!(description.contains("Deployment maximum: 5000 ms"));
+    // Oversized requests are valid inputs whose execution budget is capped.
+    assert!(timeout.get("maximum").is_none());
+    assert!(s.observer.runs.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn per_call_timeout_is_advertised_and_validation_is_atomic() {
     let s = Setup::new();
     let tools = s.tools(false);
@@ -761,11 +804,13 @@ enum Command {
     Invoke {
         fail_program: bool,
         fail_observer: bool,
+        budget: f64,
     },
     PresentedFailure {
         recover: bool,
     },
     Timeout,
+    DefaultTimeout,
     InvalidTimeout(Value),
     Invalid,
 }
@@ -773,26 +818,35 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
     #[test]
     fn model_adapter_history(commands in prop::collection::vec(prop_oneof![
-        4 => (any::<bool>(), any::<bool>()).prop_map(|(fail_program,fail_observer)| Command::Invoke{fail_program,fail_observer}),
+        4 => (any::<bool>(), any::<bool>(), prop::sample::select(vec![5000.5, f64::MAX])).prop_map(|(fail_program,fail_observer,budget)| Command::Invoke{fail_program,fail_observer,budget}),
         2 => any::<bool>().prop_map(|recover| Command::PresentedFailure { recover }),
         1 => Just(Command::Timeout),
+        1 => Just(Command::DefaultTimeout),
         1 => prop::sample::select(vec![json!(0), json!(-1), json!("1"), Value::Null]).prop_map(Command::InvalidTimeout),
         1 => Just(Command::Invalid),
     ], 1..=12)) {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let s = Setup::new();
             let failing = register_failure(&s);
-            let tools = s.tools(false);
+            let tools = PythonToolbox::try_new(
+                process_with_limits(ProgramLimits::try_new_with_max_timeout(
+                    ProgramLimitsData { timeout:Duration::from_nanos(1),output_bytes:8192,calls:16,parallel:2,queue_capacity:4 },
+                    Duration::from_secs(5),
+                ).unwrap()),
+                s.view.clone(), policy(false), s.observer.clone(),
+            ).unwrap();
             let mut expected_calls=0;
             let mut expected_failures=0;
             let mut expected_timeouts=0;
             for (step, command) in commands.iter().enumerate() {
                 match command {
-                    Command::Timeout => {
+                    Command::Timeout | Command::DefaultTimeout => {
                         expected_timeouts+=1;
                         s.observer.fail.store(false,Ordering::SeqCst);
                         let mut data=call("await tools.child({'finish':True})").into_data();
-                        data.arguments["timeoutMs"]=json!(f64::MIN_POSITIVE);
+                        if matches!(command,Command::Timeout) {
+                            data.arguments["timeoutMs"]=json!(f64::MIN_POSITIVE);
+                        }
                         let actual=tools.execute(&ToolCall::try_new(data).unwrap(),CancellationToken::new()).await.unwrap();
                         assert!(actual.is_error && !actual.concludes_turn && actual.value.is_none(),"{step}: {command:?}");
                         assert!(actual.additional_contexts.is_empty(),"{step}: {command:?}");
@@ -814,7 +868,9 @@ proptest! {
                         let code=if *recover {
                             "try:\n await tools.failed({})\nexcept ToolCallError as error:\n print(str(error))"
                         } else { "await tools.failed({})" };
-                        let actual=tools.execute(&call(code),CancellationToken::new()).await.unwrap();
+                        let mut data=call(code).into_data();
+                        data.arguments["timeoutMs"]=json!(5000);
+                        let actual=tools.execute(&ToolCall::try_new(data).unwrap(),CancellationToken::new()).await.unwrap();
                         assert_eq!(actual.is_error,!recover,"{step}: {command:?}");
                         assert!(!actual.concludes_turn,"{step}: {command:?}");
                         assert_eq!(actual.additional_contexts.len(),1,"{step}: {command:?}");
@@ -822,12 +878,14 @@ proptest! {
                         assert!(actual.text_content().contains("safe child failure"),"{step}: {command:?}");
                         assert!(!actual.text_content().contains("private transport cause"),"{step}: {command:?}");
                     }
-                    Command::Invoke{fail_program,fail_observer} => {
+                    Command::Invoke{fail_program,fail_observer,budget} => {
                         expected_calls+=1;
                         s.observer.fail.store(*fail_observer,Ordering::SeqCst);
                         let suffix=if *fail_program { "\nraise ValueError('failure')" } else { "" };
                         let code=format!("await tools.child({{'finish':True}})\nprint('curated'){suffix}");
-                        let actual=tools.execute(&call(&code),CancellationToken::new()).await.unwrap();
+                        let mut data=call(&code).into_data();
+                        data.arguments["timeoutMs"]=json!(budget);
+                        let actual=tools.execute(&ToolCall::try_new(data).unwrap(),CancellationToken::new()).await.unwrap();
                         let failed=*fail_program || *fail_observer;
                         assert_eq!(actual.is_error,failed,"{step}: {command:?}");
                         assert_eq!(actual.concludes_turn,!failed,"{step}: {command:?}");

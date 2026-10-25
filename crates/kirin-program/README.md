@@ -16,13 +16,16 @@ use std::{path::PathBuf, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 async fn evaluate(view: ScopedToolbox, cancel: CancellationToken) -> Result<ProgramReport> {
-    let limits = ProgramLimits::try_new(ProgramLimitsData {
-        timeout: Duration::from_secs(30),
-        output_bytes: 64 * 1024,
-        calls: 128,
-        parallel: 4,
-        queue_capacity: 32,
-    })?;
+    let limits = ProgramLimits::try_new_with_max_timeout(
+        ProgramLimitsData {
+            timeout: Duration::from_secs(30),
+            output_bytes: 64 * 1024,
+            calls: 128,
+            parallel: 4,
+            queue_capacity: 32,
+        },
+        Duration::from_secs(120),
+    )?;
     let process = PythonProcess::try_new(PathBuf::from("/usr/bin/python3"), limits)?;
     let program = PythonProgram::try_new(
         "print(await tools.search({'query': 'example'}))".to_owned(),
@@ -107,8 +110,13 @@ Direct `Toolbox::execute` does not perform engine approval or verification.
 `run_code` requires nonblank `code` and `description`, accepts an optional
 `timeoutMs`, rejects extra arguments, and gives each invocation a fresh interpreter.
 The timeout must be a positive finite number; fractional milliseconds are allowed.
-The checked `ProgramLimits` timeout is both the default and deployment maximum,
-advertised in the tool schema. Larger requests are capped before duration
+`ProgramLimits::try_new_with_max_timeout(data, maximum)` checks the default
+`data.timeout` and a separate deployment maximum together: both must be positive,
+the default cannot exceed the maximum, and the maximum cannot exceed one hour.
+`try_new(data)` uses `data.timeout` for both. The immutable `default_timeout()`
+and `maximum_timeout()` getters expose the checked values, and the tool schema
+advertises both. A per-call override can extend the default up to the maximum
+without changing later calls' default. Larger requests are capped before duration
 conversion, including very large finite numbers. Zero never disables the deadline;
 positive sub-nanosecond requests can expire immediately. Native hosts use
 `ProgramTimeout::try_from_millis` and `PythonProcess::run_with_timeout` for the same
@@ -209,7 +217,9 @@ general concurrency proof.
 
 The model adapter additionally runs 24 shrinkable histories of up to 12 calls,
 mixing successful calls, program failures, observer failures, recovered/unhandled
-presented child failures, immediate timeouts and invalid input/timeout values.
+presented child failures, default/immediate timeouts and invalid input/timeout values.
+The configured default is one nanosecond with a five-second maximum; valid
+fractional and huge overrides allow effects, while omitted/immediate budgets do not.
 After every operation independent counters predict successful/failed child effects
 and host records, alongside
 error/conclusion flags and ordered contexts. This boundary
@@ -224,6 +234,9 @@ Another deadline test holds an accepted journal append past expiration, then
 checks the successful effect appears once and terminal recording awaits the write.
 Constructor/schema examples reject invalid budgets without dispatch or observation,
 and real busy loops exercise fractional, sub-nanosecond and host-capped deadlines.
+Separate host-limit examples reject inverted/zero/oversized configurations and
+check both getters. A native sequence alternates default expiration and successful
+extended calls on the same process, verifying overrides do not persist.
 Separate queue tests cover late cancellation after commit, ordinary result
 cancellation, queued abandonment and ordered cleanup. The queue property runs
 96 histories of up to 60 register/dispose/guard/cancel/restart/wave operations,

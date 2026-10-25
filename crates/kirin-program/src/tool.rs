@@ -53,8 +53,9 @@ impl PythonToolbox {
                     "code":{"type":"string","minLength":1,"pattern":"\\S","maxLength":1_048_576},
                     "description":{"type":"string","minLength":1,"pattern":"\\S","maxLength":1024},
                     "timeoutMs":{"type":"number","exclusiveMinimum":0,"description":format!(
-                        "Positive elapsed-time budget in milliseconds, including nested tool and policy waits. Default and deployment maximum: {} ms. Larger requests are capped. Zero does not disable the deadline.",
-                        process.limits.0.timeout.as_secs_f64() * 1000.0
+                        "Positive elapsed-time budget in milliseconds, including nested tool and policy waits. Default: {} ms. Deployment maximum: {} ms. Larger requests are capped. Zero does not disable the deadline.",
+                        process.limits.default_timeout().as_secs_f64() * 1000.0,
+                        process.limits.maximum_timeout().as_secs_f64() * 1000.0
                     )}
                 }
             }),

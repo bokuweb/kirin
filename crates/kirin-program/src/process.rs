@@ -212,7 +212,7 @@ pub(super) async fn run(
     parent: Option<&ToolRunContext>,
     cancel: CancellationToken,
 ) -> Result<ProgramReport> {
-    let limits = &process.limits.0;
+    let limits = &process.limits.data;
     let sdk = view.try_python_sdk()?;
     let definitions: BTreeMap<_, _> = sdk
         .definitions()

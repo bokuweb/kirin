@@ -17,6 +17,8 @@ pub use tool::{ProgramObserver, PythonToolbox};
 
 /// Unvalidated host configuration. Use `ProgramLimits::try_new` before execution.
 pub struct ProgramLimitsData {
+    /// Default elapsed-time budget. `try_new` also uses it as the maximum;
+    /// `try_new_with_max_timeout` accepts a separate checked host maximum.
     pub timeout: Duration,
     pub output_bytes: usize,
     pub calls: usize,
@@ -26,16 +28,31 @@ pub struct ProgramLimitsData {
 /// Immutable execution limits, checked before creating any process or queue.
 /// ```compile_fail
 /// use kirin_program::{ProgramLimits, ProgramLimitsData};
-/// let limits = ProgramLimits(ProgramLimitsData {
-///     timeout: std::time::Duration::ZERO, output_bytes: 0,
-///     calls: 0, parallel: 0, queue_capacity: 0,
-/// });
+/// let limits = ProgramLimits {
+///     data: ProgramLimitsData {
+///         timeout: std::time::Duration::ZERO, output_bytes: 0,
+///         calls: 0, parallel: 0, queue_capacity: 0,
+///     },
+///     maximum_timeout: std::time::Duration::ZERO,
+/// };
 /// ```
-pub struct ProgramLimits(ProgramLimitsData);
+pub struct ProgramLimits {
+    data: ProgramLimitsData,
+    maximum_timeout: Duration,
+}
 impl ProgramLimits {
+    /// Use the same checked timeout as both default and deployment maximum.
     pub fn try_new(data: ProgramLimitsData) -> Result<Self> {
+        let maximum = data.timeout;
+        Self::try_new_with_max_timeout(data, maximum)
+    }
+    /// Check the default and maximum together before constructing any limits.
+    /// Both are positive, the default cannot exceed the maximum, and the host
+    /// maximum cannot exceed one hour. Per-call overrides never mutate either.
+    pub fn try_new_with_max_timeout(data: ProgramLimitsData, maximum: Duration) -> Result<Self> {
         if data.timeout.is_zero()
-            || data.timeout > Duration::from_secs(3600)
+            || data.timeout > maximum
+            || maximum > Duration::from_secs(3600)
             || !(1..=16 * 1024 * 1024).contains(&data.output_bytes)
             || !(1..=4096).contains(&data.calls)
             || !(1..=32).contains(&data.parallel)
@@ -43,7 +60,16 @@ impl ProgramLimits {
         {
             return Err(Error::Invalid("program limits".into()));
         }
-        Ok(Self(data))
+        Ok(Self {
+            data,
+            maximum_timeout: maximum,
+        })
+    }
+    pub fn default_timeout(&self) -> Duration {
+        self.data.timeout
+    }
+    pub fn maximum_timeout(&self) -> Duration {
+        self.maximum_timeout
     }
 }
 /// A positive finite per-invocation budget in milliseconds. The process caps it
@@ -178,7 +204,15 @@ impl PythonProcess {
         parent: Option<&ToolRunContext>,
         cancel: CancellationToken,
     ) -> Result<ProgramReport> {
-        process::run(self, program, self.limits.0.timeout, view, parent, cancel).await
+        process::run(
+            self,
+            program,
+            self.limits.default_timeout(),
+            view,
+            parent,
+            cancel,
+        )
+        .await
     }
     /// Override this invocation's elapsed-time budget, capped by the host limit.
     /// It covers interpreter startup communication, queue, policy and tool waits.
@@ -195,7 +229,7 @@ impl PythonProcess {
         process::run(
             self,
             program,
-            timeout.capped_at(self.limits.0.timeout),
+            timeout.capped_at(self.limits.maximum_timeout()),
             view,
             parent,
             cancel,

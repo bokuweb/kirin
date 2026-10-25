@@ -4982,3 +4982,45 @@ Verification: all 57 program/store tests, including integration and compile-fail
 documentation tests, passed with both CPython 3.9.6 and 3.12.15. Workspace
 all-target Clippy with warnings denied, formatting and whitespace checks passed.
 Other workspace test suites and upstream runners were not rerun for this increment.
+
+### Separate default and maximum program budgets
+
+The same pinned DeepSeek PTC tool source at revision
+`687f282e8625c6b8d11ff58211a90524be2e4317` reads distinct
+`runtime.timeout.defaultMs` and `runtime.timeout.maxMs` when describing `timeoutMs`.
+This increment closes the host-configuration gap recorded above. Kirin now exposes
+`ProgramLimits::try_new_with_max_timeout(data, maximum)`, checking
+`0 < data.timeout <= maximum <= one hour` and existing resource limits before
+constructing the immutable instance. `ProgramLimits::try_new(data)` retains the
+same value for both. Private fields and compile-fail coverage prevent unchecked
+construction; getters expose both checked durations.
+
+Omitting the call override uses the default. An explicit positive finite override
+can extend that default up to the maximum and never changes subsequent calls.
+Both native `run_with_timeout` and model-facing `run_code` use the same checked
+maximum, and the tool schema describes the default and maximum independently.
+Oversized requests remain valid inputs and are capped before duration conversion.
+The deadline, accepted cleanup, journal and observation contracts are unchanged.
+
+The new public constructor test failed to compile before implementation.
+Examples cover invalid/inverted/zero/oversized configurations, one-nanosecond and
+one-hour boundaries, legacy construction and distinct catalog descriptions. A
+real Python sequence alternates omitted and extended overrides on one process;
+only extended runs produce effects, and later omitted calls still expire.
+The independent model adapter property uses a one-nanosecond default and a
+five-second maximum in 24 shrinkable histories of up to 12 commands. It mixes
+omitted/default timeouts, immediate overrides, huge/fractional valid overrides,
+invalid input, child failure, program failure and observer failure. Effect counts,
+ordered contexts, result flags and host records are checked after every command.
+This property uses in-memory native state and observations; separate SQLite
+properties and controlled races cover persistence. No arbitrary concurrency proof
+or upstream runtime timing equivalence is claimed.
+
+The comparison remains source-based for this reference boundary. Timeout escalation
+guidance, OS sandbox integration, TypeScript execution, persistent interpreters and
+automatic CLI installation remain separate comparison work.
+
+Verification: all 60 program/store tests, including integration and compile-fail
+documentation tests, passed with both CPython 3.9.6 and 3.12.15. Workspace
+all-target Clippy with warnings denied, formatting and whitespace checks passed.
+Other workspace test suites and upstream runners were not rerun for this increment.

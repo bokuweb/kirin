@@ -1858,8 +1858,11 @@ guidance, forwards child contexts/images and successful conclusion requests,
 and records raw child results through a mandatory host-only `ProgramObserver`.
 The model receives bounded printed output; failed programs retain that output
 as tool errors and cannot conclude the turn. Optional `timeoutMs` sets a positive
-per-call elapsed-time budget, capped at the host's checked timeout. Native hosts
-can use `ProgramTimeout::try_from_millis` with `run_with_timeout`. Nested queue,
+per-call elapsed-time budget, capped at the host's checked maximum.
+`ProgramLimits::try_new_with_max_timeout` checks a separate default and maximum;
+`try_new` uses the same timeout for both. An override can extend the default
+without changing subsequent calls. Native hosts can use
+`ProgramTimeout::try_from_millis` with `run_with_timeout`. Nested queue,
 policy and tool waits count toward the deadline; accepted cleanup still drains.
 Engine approval and mutation
 verification still apply to the outer call. The host must select isolation and

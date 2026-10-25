@@ -642,6 +642,58 @@ async fn call_limit_and_pre_cancel_do_not_dispatch_extra_work() {
     assert_eq!(setup.counter.0.load(Ordering::SeqCst), 2);
 }
 #[tokio::test]
+async fn a_larger_override_does_not_replace_the_checked_default() {
+    let setup = Setup::new();
+    let process = PythonProcess::try_new(
+        python(),
+        ProgramLimits::try_new_with_max_timeout(
+            ProgramLimitsData {
+                timeout: Duration::from_nanos(1),
+                output_bytes: 4096,
+                calls: 4,
+                parallel: 1,
+                queue_capacity: 4,
+            },
+            Duration::from_secs(5),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let program = PythonProgram::try_new("print(await tools.counter({'delta':1}))".into()).unwrap();
+    for requested in [None, Some(f64::MAX), None, Some(5000.5), None] {
+        let report = match requested {
+            Some(ms) => {
+                process
+                    .run_with_timeout(
+                        &program,
+                        &ProgramTimeout::try_from_millis(ms).unwrap(),
+                        setup.view.clone(),
+                        None,
+                        CancellationToken::new(),
+                    )
+                    .await
+            }
+            None => {
+                process
+                    .run(&program, setup.view.clone(), None, CancellationToken::new())
+                    .await
+            }
+        }
+        .unwrap();
+        assert_eq!(
+            report.status(),
+            &if requested.is_some() {
+                ProgramStatus::Completed
+            } else {
+                ProgramStatus::TimedOut
+            }
+        );
+        assert_eq!(report.dispatches().len(), usize::from(requested.is_some()));
+    }
+    assert_eq!(setup.counter.0.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn per_run_timeouts_are_checked_and_capped_by_the_host() {
     for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert!(ProgramTimeout::try_from_millis(invalid).is_err());
