@@ -20,6 +20,8 @@ mod search;
 pub use search::{SpillMatch, SpillSearch, SpillSearchPage};
 mod policy;
 pub use policy::{SpillPolicy, TextRetention};
+mod tokens;
+pub use tokens::{TokenTextRetention, estimate_text_tokens};
 
 pub const MAX_SPILL_BYTES: usize = 16 * 1024 * 1024;
 

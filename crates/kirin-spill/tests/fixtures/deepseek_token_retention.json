@@ -1,0 +1,515 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "sources": {
+    "estimate": {
+      "path": "packages/llm/token-meter/src/estimate.ts",
+      "sha256": "30ecc576a77aa3a65fb8173c551e13d7651ddba2d7bbd907845a003f17ee189d"
+    },
+    "retention": {
+      "path": "packages/spill/spill-policy/src/retention.ts",
+      "sha256": "d5bdb2d450d368361703aa7277ccb91507e9123284f6a3a960303691cd8debf1"
+    }
+  },
+  "pricing": "ceil(UTF-16 units / 4) + 4 per text block; no exact tokenizer or image pricing",
+  "cases": [
+    {
+      "name": "ascii-0",
+      "blocks": [
+        "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+      ],
+      "budget": 0,
+      "estimated_tokens": 37,
+      "head": [],
+      "tail": [],
+      "omitted_bytes": 130
+    },
+    {
+      "name": "ascii-8",
+      "blocks": [
+        "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+      ],
+      "budget": 8,
+      "estimated_tokens": 37,
+      "head": [],
+      "tail": [],
+      "omitted_bytes": 130
+    },
+    {
+      "name": "ascii-9",
+      "blocks": [
+        "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+      ],
+      "budget": 9,
+      "estimated_tokens": 37,
+      "head": [
+        "abcd"
+      ],
+      "tail": [],
+      "omitted_bytes": 126
+    },
+    {
+      "name": "ascii-10",
+      "blocks": [
+        "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+      ],
+      "budget": 10,
+      "estimated_tokens": 37,
+      "head": [
+        "abcd"
+      ],
+      "tail": [
+        "wxyz"
+      ],
+      "omitted_bytes": 122
+    },
+    {
+      "name": "ascii-15",
+      "blocks": [
+        "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+      ],
+      "budget": 15,
+      "estimated_tokens": 37,
+      "head": [
+        "abcdefghijklmnop"
+      ],
+      "tail": [
+        "opqrstuvwxyz"
+      ],
+      "omitted_bytes": 102
+    },
+    {
+      "name": "ascii-25",
+      "blocks": [
+        "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+      ],
+      "budget": 25,
+      "estimated_tokens": 37,
+      "head": [
+        "abcdefghijklmnopqrstuvwxyzabcdefghij"
+      ],
+      "tail": [
+        "uvwxyzabcdefghijklmnopqrstuvwxyz"
+      ],
+      "omitted_bytes": 62
+    },
+    {
+      "name": "ascii-50",
+      "blocks": [
+        "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+      ],
+      "budget": 50,
+      "estimated_tokens": 37,
+      "head": [
+        "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdef"
+      ],
+      "tail": [
+        "ghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+      ],
+      "omitted_bytes": 0
+    },
+    {
+      "name": "ascii-75",
+      "blocks": [
+        "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+      ],
+      "budget": 75,
+      "estimated_tokens": 37,
+      "head": [
+        "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+      ],
+      "tail": [],
+      "omitted_bytes": 0
+    },
+    {
+      "name": "unicode-0",
+      "blocks": [
+        "日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd"
+      ],
+      "budget": 0,
+      "estimated_tokens": 31,
+      "head": [],
+      "tail": [],
+      "omitted_bytes": 204
+    },
+    {
+      "name": "unicode-8",
+      "blocks": [
+        "日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd"
+      ],
+      "budget": 8,
+      "estimated_tokens": 31,
+      "head": [],
+      "tail": [],
+      "omitted_bytes": 204
+    },
+    {
+      "name": "unicode-9",
+      "blocks": [
+        "日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd"
+      ],
+      "budget": 9,
+      "estimated_tokens": 31,
+      "head": [
+        "日本語"
+      ],
+      "tail": [],
+      "omitted_bytes": 195
+    },
+    {
+      "name": "unicode-10",
+      "blocks": [
+        "日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd"
+      ],
+      "budget": 10,
+      "estimated_tokens": 31,
+      "head": [
+        "日本語"
+      ],
+      "tail": [
+        "abcd"
+      ],
+      "omitted_bytes": 191
+    },
+    {
+      "name": "unicode-15",
+      "blocks": [
+        "日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd"
+      ],
+      "budget": 15,
+      "estimated_tokens": 31,
+      "head": [
+        "日本語🦀abcd日本語🦀ab"
+      ],
+      "tail": [
+        "bcd日本語🦀abcd"
+      ],
+      "omitted_bytes": 152
+    },
+    {
+      "name": "unicode-25",
+      "blocks": [
+        "日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd"
+      ],
+      "budget": 25,
+      "estimated_tokens": 31,
+      "head": [
+        "日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd"
+      ],
+      "tail": [
+        "abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd"
+      ],
+      "omitted_bytes": 81
+    },
+    {
+      "name": "unicode-50",
+      "blocks": [
+        "日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd"
+      ],
+      "budget": 50,
+      "estimated_tokens": 31,
+      "head": [
+        "日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語"
+      ],
+      "tail": [
+        "🦀abcd日本語🦀abcd日本語🦀abcd"
+      ],
+      "omitted_bytes": 0
+    },
+    {
+      "name": "unicode-75",
+      "blocks": [
+        "日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd"
+      ],
+      "budget": 75,
+      "estimated_tokens": 31,
+      "head": [
+        "日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd日本語🦀abcd"
+      ],
+      "tail": [],
+      "omitted_bytes": 0
+    },
+    {
+      "name": "fragmented-0",
+      "blocks": [
+        "",
+        "abc",
+        "🦀日本🦀日本🦀日本🦀日本🦀日本",
+        "tailtailtailtailtailtailtailtailtailtail",
+        ""
+      ],
+      "budget": 0,
+      "estimated_tokens": 36,
+      "head": [],
+      "tail": [],
+      "omitted_bytes": 93
+    },
+    {
+      "name": "fragmented-8",
+      "blocks": [
+        "",
+        "abc",
+        "🦀日本🦀日本🦀日本🦀日本🦀日本",
+        "tailtailtailtailtailtailtailtailtailtail",
+        ""
+      ],
+      "budget": 8,
+      "estimated_tokens": 36,
+      "head": [
+        ""
+      ],
+      "tail": [
+        ""
+      ],
+      "omitted_bytes": 93
+    },
+    {
+      "name": "fragmented-9",
+      "blocks": [
+        "",
+        "abc",
+        "🦀日本🦀日本🦀日本🦀日本🦀日本",
+        "tailtailtailtailtailtailtailtailtailtail",
+        ""
+      ],
+      "budget": 9,
+      "estimated_tokens": 36,
+      "head": [
+        ""
+      ],
+      "tail": [
+        ""
+      ],
+      "omitted_bytes": 93
+    },
+    {
+      "name": "fragmented-10",
+      "blocks": [
+        "",
+        "abc",
+        "🦀日本🦀日本🦀日本🦀日本🦀日本",
+        "tailtailtailtailtailtailtailtailtailtail",
+        ""
+      ],
+      "budget": 10,
+      "estimated_tokens": 36,
+      "head": [
+        ""
+      ],
+      "tail": [
+        ""
+      ],
+      "omitted_bytes": 93
+    },
+    {
+      "name": "fragmented-15",
+      "blocks": [
+        "",
+        "abc",
+        "🦀日本🦀日本🦀日本🦀日本🦀日本",
+        "tailtailtailtailtailtailtailtailtailtail",
+        ""
+      ],
+      "budget": 15,
+      "estimated_tokens": 36,
+      "head": [
+        ""
+      ],
+      "tail": [
+        ""
+      ],
+      "omitted_bytes": 93
+    },
+    {
+      "name": "fragmented-25",
+      "blocks": [
+        "",
+        "abc",
+        "🦀日本🦀日本🦀日本🦀日本🦀日本",
+        "tailtailtailtailtailtailtailtailtailtail",
+        ""
+      ],
+      "budget": 25,
+      "estimated_tokens": 36,
+      "head": [
+        "",
+        "abc"
+      ],
+      "tail": [
+        "tailtailtailtail",
+        ""
+      ],
+      "omitted_bytes": 74
+    },
+    {
+      "name": "fragmented-50",
+      "blocks": [
+        "",
+        "abc",
+        "🦀日本🦀日本🦀日本🦀日本🦀日本",
+        "tailtailtailtailtailtailtailtailtailtail",
+        ""
+      ],
+      "budget": 50,
+      "estimated_tokens": 36,
+      "head": [
+        "",
+        "abc",
+        "🦀日本🦀日本🦀日本🦀日本🦀日本",
+        "tailtailtail"
+      ],
+      "tail": [
+        "tailtailtailtailtailtailtail",
+        ""
+      ],
+      "omitted_bytes": 0
+    },
+    {
+      "name": "fragmented-75",
+      "blocks": [
+        "",
+        "abc",
+        "🦀日本🦀日本🦀日本🦀日本🦀日本",
+        "tailtailtailtailtailtailtailtailtailtail",
+        ""
+      ],
+      "budget": 75,
+      "estimated_tokens": 36,
+      "head": [
+        "",
+        "abc",
+        "🦀日本🦀日本🦀日本🦀日本🦀日本",
+        "tailtailtailtailtailtailtailtailtailtail",
+        ""
+      ],
+      "tail": [],
+      "omitted_bytes": 0
+    },
+    {
+      "name": "mixed-0",
+      "blocks": [
+        "headheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadhead",
+        "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀",
+        "tailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtail"
+      ],
+      "budget": 0,
+      "estimated_tokens": 62,
+      "head": [],
+      "tail": [],
+      "omitted_bytes": 240
+    },
+    {
+      "name": "mixed-8",
+      "blocks": [
+        "headheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadhead",
+        "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀",
+        "tailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtail"
+      ],
+      "budget": 8,
+      "estimated_tokens": 62,
+      "head": [],
+      "tail": [],
+      "omitted_bytes": 240
+    },
+    {
+      "name": "mixed-9",
+      "blocks": [
+        "headheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadhead",
+        "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀",
+        "tailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtail"
+      ],
+      "budget": 9,
+      "estimated_tokens": 62,
+      "head": [
+        "head"
+      ],
+      "tail": [],
+      "omitted_bytes": 236
+    },
+    {
+      "name": "mixed-10",
+      "blocks": [
+        "headheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadhead",
+        "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀",
+        "tailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtail"
+      ],
+      "budget": 10,
+      "estimated_tokens": 62,
+      "head": [
+        "head"
+      ],
+      "tail": [
+        "tail"
+      ],
+      "omitted_bytes": 232
+    },
+    {
+      "name": "mixed-15",
+      "blocks": [
+        "headheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadhead",
+        "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀",
+        "tailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtail"
+      ],
+      "budget": 15,
+      "estimated_tokens": 62,
+      "head": [
+        "headheadheadhead"
+      ],
+      "tail": [
+        "tailtailtail"
+      ],
+      "omitted_bytes": 212
+    },
+    {
+      "name": "mixed-25",
+      "blocks": [
+        "headheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadhead",
+        "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀",
+        "tailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtail"
+      ],
+      "budget": 25,
+      "estimated_tokens": 62,
+      "head": [
+        "headheadheadheadheadheadheadheadhead"
+      ],
+      "tail": [
+        "tailtailtailtailtailtailtailtail"
+      ],
+      "omitted_bytes": 172
+    },
+    {
+      "name": "mixed-50",
+      "blocks": [
+        "headheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadhead",
+        "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀",
+        "tailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtail"
+      ],
+      "budget": 50,
+      "estimated_tokens": 62,
+      "head": [
+        "headheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadhead"
+      ],
+      "tail": [
+        "tailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtail"
+      ],
+      "omitted_bytes": 80
+    },
+    {
+      "name": "mixed-75",
+      "blocks": [
+        "headheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadhead",
+        "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀",
+        "tailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtail"
+      ],
+      "budget": 75,
+      "estimated_tokens": 62,
+      "head": [
+        "headheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadheadhead",
+        "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀"
+      ],
+      "tail": [
+        "tailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtailtail"
+      ],
+      "omitted_bytes": 0
+    }
+  ]
+}

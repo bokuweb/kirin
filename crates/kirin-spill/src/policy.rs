@@ -1,4 +1,6 @@
-use crate::{MAX_SPILL_BYTES, SpillRef, SpillRequest, SpillStore};
+use crate::{
+    MAX_SPILL_BYTES, SpillRef, SpillRequest, SpillStore, TokenTextRetention, estimate_text_tokens,
+};
 use async_trait::async_trait;
 use futures::FutureExt;
 use kirin_core::{Error, Result, Scope, ToolCall, ToolResult};
@@ -13,15 +15,20 @@ use tokio_util::sync::CancellationToken;
 
 /// Opt-in post-policy for text-only results. Register before other post policies
 /// on a session-owned scope: it awaits their decisions before bounding content.
-/// Budgets count UTF-8 text bytes, including the notice (not model tokens or JSON
-/// framing). Images and other blocks are preserved unchanged. Read tools bypass
+/// Byte budgets or fixed-density token estimates include the notice. These are
+/// not exact model token counts. Images and other blocks pass through. Read tools bypass
 /// this policy to avoid an endless spill/read loop. Host finalizers may further
 /// replace presentation after post policies have settled.
 pub struct SpillPolicy {
     owner: Scope,
     store: Arc<dyn SpillStore>,
-    max_inline_bytes: usize,
+    budget: Budget,
     failures: AtomicU64,
+}
+#[derive(Clone, Copy)]
+pub(crate) enum Budget {
+    Bytes(usize),
+    Tokens(u64),
 }
 impl SpillPolicy {
     pub fn try_new(
@@ -33,7 +40,20 @@ impl SpillPolicy {
         Ok(Self {
             owner,
             store,
-            max_inline_bytes,
+            budget: Budget::Bytes(max_inline_bytes),
+            failures: AtomicU64::new(0),
+        })
+    }
+    pub fn try_new_tokens(
+        owner: Scope,
+        store: Arc<dyn SpillStore>,
+        max_inline_tokens: u64,
+    ) -> Result<Self> {
+        crate::tokens::check_tokens(max_inline_tokens)?;
+        Ok(Self {
+            owner,
+            store,
+            budget: Budget::Tokens(max_inline_tokens),
             failures: AtomicU64::new(0),
         })
     }
@@ -75,7 +95,21 @@ impl SpillPolicy {
                 return Ok(None);
             }
         }
-        if length <= self.max_inline_bytes || self.max_inline_bytes < 64 {
+        let max_inline_bytes = match self.budget {
+            Budget::Bytes(cap) if length <= cap || cap < 64 => return Ok(None),
+            Budget::Bytes(cap) => Some(cap),
+            Budget::Tokens(cap) => {
+                let price: u64 = content
+                    .iter()
+                    .map(|b| estimate_text_tokens(b["text"].as_str().expect("checked text")))
+                    .sum();
+                if price <= cap {
+                    return Ok(None);
+                }
+                None
+            }
+        };
+        if content.is_empty() {
             return Ok(None);
         }
         let text: String = content
@@ -87,14 +121,23 @@ impl SpillPolicy {
         if saved.bytes() != length {
             return Err(Error::Integrity);
         }
+        let Some(max_inline_bytes) = max_inline_bytes else {
+            let Budget::Tokens(cap) = self.budget else {
+                unreachable!("checked budget")
+            };
+            let blocks: Vec<String> = content
+                .iter()
+                .map(|b| b["text"].as_str().expect("checked text").into())
+                .collect();
+            return token_preview(&blocks, length, &saved, cap).map(Some);
+        };
         let worst = notice(length, &saved);
-        if worst.len() > self.max_inline_bytes {
+        if worst.len() > max_inline_bytes {
             return Err(Error::Invalid("spill notice exceeds budget".into()));
         }
         let preview = TextRetention::try_new(
             request.content(),
-            self.max_inline_bytes
-                .saturating_sub(worst.len() + GAP.len() + 2),
+            max_inline_bytes.saturating_sub(worst.len() + GAP.len() + 2),
         )?;
         let footer = notice(preview.omitted_bytes(), &saved);
         if preview.head().is_empty() && preview.tail().is_empty() {
@@ -106,6 +149,28 @@ impl SpillPolicy {
             preview.tail()
         )))
     }
+}
+fn token_preview(blocks: &[String], length: usize, saved: &SpillRef, cap: u64) -> Result<String> {
+    let worst = notice(length, saved);
+    if estimate_text_tokens(&worst) > cap {
+        return Err(Error::Invalid("spill notice exceeds token budget".into()));
+    }
+    let reserved = estimate_text_tokens(GAP) + estimate_text_tokens(&format!("\n\n{worst}"));
+    let preview = TokenTextRetention::try_new(blocks, cap.saturating_sub(reserved))?;
+    let footer = notice(preview.omitted_bytes(), saved);
+    let text = if preview.head().is_empty() && preview.tail().is_empty() {
+        footer
+    } else {
+        format!(
+            "{}{GAP}{}\n\n{footer}",
+            preview.head().concat(),
+            preview.tail().concat()
+        )
+    };
+    if estimate_text_tokens(&text) > cap {
+        return Err(Error::Integrity);
+    }
+    Ok(text)
 }
 const GAP: &str = "\n\n[...]\n\n";
 fn notice(bytes: usize, saved: &SpillRef) -> String {

@@ -1,7 +1,7 @@
 {
   "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
   "source": "packages/spill/spill-policy/src/retention.ts",
-  "sha256": "92c8e5966acb3ec8bfd26ff340d831c802f520962d5c2e749af7e3d61c4436f8",
+  "sha256": "d5bdb2d450d368361703aa7277ccb91507e9123284f6a3a960303691cd8debf1",
   "pricing": "UTF-8 text bytes; no model token/image pricing",
   "cases": [
     {

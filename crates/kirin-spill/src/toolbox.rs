@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 pub struct SpillConfig {
     store: Arc<dyn SpillStore>,
     reader: Arc<dyn SpillReader>,
-    max_inline_bytes: usize,
+    budget: crate::policy::Budget,
 }
 impl SpillConfig {
     pub fn try_new(
@@ -27,12 +27,31 @@ impl SpillConfig {
         Ok(Self {
             store,
             reader,
-            max_inline_bytes,
+            budget: crate::policy::Budget::Bytes(max_inline_bytes),
+        })
+    }
+    pub fn try_new_tokens(
+        store: Arc<dyn SpillStore>,
+        reader: Arc<dyn SpillReader>,
+        max_inline_tokens: u64,
+    ) -> Result<Self> {
+        crate::tokens::check_tokens(max_inline_tokens)?;
+        Ok(Self {
+            store,
+            reader,
+            budget: crate::policy::Budget::Tokens(max_inline_tokens),
         })
     }
     pub fn try_toolbox(&self, owner: Scope, inner: Arc<dyn Toolbox>) -> Result<SpillToolbox> {
         Ok(SpillToolbox {
-            policy: SpillPolicy::try_new(owner.clone(), self.store.clone(), self.max_inline_bytes)?,
+            policy: match self.budget {
+                crate::policy::Budget::Bytes(cap) => {
+                    SpillPolicy::try_new(owner.clone(), self.store.clone(), cap)?
+                }
+                crate::policy::Budget::Tokens(cap) => {
+                    SpillPolicy::try_new_tokens(owner.clone(), self.store.clone(), cap)?
+                }
+            },
             owner,
             inner,
             reader: self.reader.clone(),

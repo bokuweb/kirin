@@ -66,6 +66,15 @@ async fn dispatch_observed(
     cap: usize,
     decision: Option<ToolPostDecision>,
 ) -> (ToolResult, u64) {
+    let policy = SpillPolicy::try_new(scope(), store, cap).unwrap();
+    dispatch_policy(result, name, policy, decision).await
+}
+async fn dispatch_policy(
+    result: ToolResult,
+    name: &str,
+    policy: SpillPolicy,
+    decision: Option<ToolPostDecision>,
+) -> (ToolResult, u64) {
     let runtime = ScopedRuntime::try_new(1, 0).unwrap();
     let registry = runtime.try_tool_registry(8).unwrap();
     let owner = runtime
@@ -75,7 +84,7 @@ async fn dispatch_observed(
     owner
         .register_tool(&registry, spec, Arc::new(Body(result, name.into())))
         .unwrap();
-    let policy = Arc::new(SpillPolicy::try_new(scope(), store, cap).unwrap());
+    let policy = Arc::new(policy);
     owner.after_tools(&registry, policy.clone()).unwrap();
     if let Some(decision) = decision {
         owner
@@ -242,5 +251,101 @@ async fn respects_later_post_decisions_and_spills_error_results() {
 fn rejects_invalid_policy_budgets() {
     for cap in [0, 1_048_577, usize::MAX] {
         assert!(SpillPolicy::try_new(scope(), Arc::new(Memory::default()), cap).is_err());
+    }
+}
+
+#[tokio::test]
+async fn token_policy_bounds_settled_content_and_preserves_failed_or_bypassed_results() {
+    use kirin_spill::estimate_text_tokens;
+    for cap in [0, 5, 26, 27, 32, 60, 150] {
+        for name in ["fetch", "read", "spill_read", "spill_search"] {
+            let store = Arc::new(Memory::default());
+            let original = ToolResult::text("日本語🦀".repeat(500));
+            let policy = SpillPolicy::try_new_tokens(scope(), store.clone(), cap).unwrap();
+            let (result, failures) = dispatch_policy(original.clone(), name, policy, None).await;
+            if name != "fetch" || failures > 0 {
+                assert_eq!(result, original, "{name}/{cap}");
+            } else {
+                assert!(estimate_text_tokens(&result.text_content()) <= cap, "{cap}");
+                assert_eq!(*store.texts.lock().unwrap(), vec![original.text_content()]);
+                assert!(result.text_content().contains("artifact://saved"));
+            }
+            assert_eq!(
+                failures,
+                u64::from(name == "fetch" && cap < 27),
+                "{name}/{cap}"
+            );
+        }
+    }
+    for mode in ["error", "bytes", "notice", "panic"] {
+        let original = ToolResult::text("日本語🦀".repeat(500));
+        let policy = SpillPolicy::try_new_tokens(scope(), Arc::new(Broken(mode)), 100).unwrap();
+        let (result, failures) = dispatch_policy(original.clone(), "fetch", policy, None).await;
+        assert_eq!(result, original, "{mode}");
+        assert_eq!(failures, 1, "{mode}");
+    }
+    let store = Arc::new(Memory::default());
+    let policy = SpillPolicy::try_new_tokens(scope(), store.clone(), 100).unwrap();
+    let replacement = "reviewed 🦀".repeat(500);
+    let decision =
+        ToolPostDecision::try_accept(Some(vec![json!({"type":"text","text":replacement})]), None)
+            .unwrap();
+    let (result, failures) = dispatch_policy(
+        ToolResult::error("original".repeat(500)),
+        "fetch",
+        policy,
+        Some(decision),
+    )
+    .await;
+    assert_eq!(failures, 0);
+    assert_eq!(*store.texts.lock().unwrap(), vec![replacement]);
+    assert!(result.is_error);
+    assert!(estimate_text_tokens(&result.text_content()) <= 100);
+}
+
+#[tokio::test]
+async fn token_policy_counts_block_framing_and_respects_value_replacement_and_blocks() {
+    let store = Arc::new(Memory::default());
+    // Many tiny blocks exceed 100 tokens even though their merged text does not.
+    let original = ToolResult::try_new(ToolResultData {
+        content: (0..30).map(|_| json!({"type":"text","text":"a"})).collect(),
+        value: Some(json!({"canonical":true})),
+        meta: Some(json!({"keep":true})),
+        ..ToolResult::text("").into_data()
+    })
+    .unwrap();
+    let policy = SpillPolicy::try_new_tokens(scope(), store.clone(), 100).unwrap();
+    let (result, failures) = dispatch_policy(original.clone(), "fetch", policy, None).await;
+    assert_eq!(failures, 0);
+    assert_eq!(*store.texts.lock().unwrap(), vec!["a".repeat(30)]);
+    assert_eq!(result.value, original.value);
+    assert_eq!(result.meta, original.meta);
+    assert!(result.text_content().contains("artifact://saved"));
+
+    for decision in [
+        ToolPostDecision::try_block(vec![json!({"type":"text","text":"blocked"})]).unwrap(),
+        ToolPostDecision::try_accept(None, Some(json!({"replacement":true}))).unwrap(),
+    ] {
+        let store = Arc::new(Memory::default());
+        let policy = SpillPolicy::try_new_tokens(scope(), store.clone(), 0).unwrap();
+        let (_, failures) =
+            dispatch_policy(original.clone(), "fetch", policy, Some(decision)).await;
+        assert_eq!(failures, 0);
+        assert!(store.texts.lock().unwrap().is_empty());
+    }
+    for original in [
+        ToolResult::text("short"),
+        ToolResult::try_new(ToolResultData {
+            content: vec![json!({"type":"image","data":"opaque"})],
+            ..ToolResult::text("").into_data()
+        })
+        .unwrap(),
+    ] {
+        let store = Arc::new(Memory::default());
+        let policy = SpillPolicy::try_new_tokens(scope(), store.clone(), 100).unwrap();
+        let (result, failures) = dispatch_policy(original.clone(), "fetch", policy, None).await;
+        assert_eq!(result, original);
+        assert_eq!(failures, 0);
+        assert!(store.texts.lock().unwrap().is_empty());
     }
 }

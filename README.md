@@ -2065,9 +2065,16 @@ scopes. A standalone policy needs a host-supplied retrieval tool;
 `LocalSpillStore` implements `SpillReader` for authorized, bounded reads of its
 own artifacts.
 
-The policy currently supports text-only content up to 16 MiB, with inline budgets
-from 1 byte through 1 MiB. Budgets count text bytes, excluding JSON framing and
-canonical values. Unsupported blocks, oversized input, tiny budgets and `read`,
+The policy supports text-only content up to 16 MiB. `try_new` selects an inline
+budget from 1 byte through 1 MiB, counting text bytes rather than JSON framing or
+canonical values. `SpillPolicy::try_new_tokens` and `SpillConfig::try_new_tokens`
+select the fixed-density estimate used by the pinned DeepSeek meter: each text
+block costs `ceil(UTF-16 code units / 4) + 4`. This is a heuristic, not the current
+model's exact tokenizer. Token budgets include the retrieval notice, reserve gap
+and footer framing, preserve block order and whole Unicode scalars, and merge
+the retained text into one display block. Zero is a valid token budget; if a
+notice cannot fit, the original content remains visible and a failure is counted.
+Unsupported blocks, oversized input, tiny byte budgets and `read`,
 `spill_read` or `spill_search` calls pass through. Backend errors, unwinding
 panics, mismatched byte counts and notices that cannot fit also preserve the
 original decision;
@@ -2091,6 +2098,14 @@ CLI commands (`run`, `task`, `serve`, `mcp`) can opt in with this configuration:
 The parent must already exist; an existing spill root must be owned and `0700`.
 Invalid settings or root permissions fail startup before MCP connections. Spill
 settings require restart. Omit `spill` to keep the original tool behavior.
+
+To select token estimation, replace `"max_inline_bytes": 8192` with
+`"max_inline_tokens": 2048`. Exactly one budget is required. Token budgets must
+be integers from 0 through 9007199254740991; supplying both budgets, neither,
+negative or fractional values fails validation before storage or MCP startup.
+SDK `LocalSpillOptions::try_new_tokens(directory, cap)` selects the same mode.
+The `max_inline_bytes()` accessor now returns `Option<usize>`; it is `None` in
+token mode. `max_inline_tokens()` returns `Some(cap)` only in token mode.
 
 Configured commands start one best-effort age sweep without waiting for it and
 join that exact worker during command shutdown, including failed startup.
@@ -2147,7 +2162,7 @@ Alternatively, `config.try_toolbox(scope, tools)` composes a bound toolbox.
 Use `SpillPolicy` when spill must participate inside the native post-policy
 waterfall; the toolbox decorator operates after that adapter's finalizers.
 
-Model-token/image budgeting, PTC/run_code spill integration, quotas and inherited
+Image pricing/retention, PTC/run_code spill integration, quotas and inherited
 fork references remain open. The [comparison ledger](docs/parity.md) describes the tested boundaries.
 
 ## Rust boundaries and persistence

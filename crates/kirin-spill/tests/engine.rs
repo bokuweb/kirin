@@ -67,7 +67,7 @@ impl ToolPostPolicy for Post {
         decision.try_with_contexts(vec![context()])
     }
 }
-struct Script(bool);
+struct Script(bool, bool);
 #[async_trait]
 impl Model for Script {
     async fn complete(&self, request: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
@@ -91,7 +91,11 @@ impl Model for Script {
             if self.0 {
                 assert_eq!(result.text_content(), text(result.value.as_ref().unwrap()));
             } else {
-                assert!(result.text_content().len() <= 640);
+                if self.1 {
+                    assert!(kirin_spill::estimate_text_tokens(&result.text_content()) <= 200);
+                } else {
+                    assert!(result.text_content().len() <= 640);
+                }
                 assert!(
                     result
                         .text_content()
@@ -125,6 +129,13 @@ impl Model for Script {
 }
 #[tokio::test]
 async fn engine_retains_native_value_context_and_spill_across_durable_reopen() {
+    engine_spill_budget(false).await;
+}
+#[tokio::test]
+async fn engine_retains_native_value_context_and_token_spill_across_durable_reopen() {
+    engine_spill_budget(true).await;
+}
+async fn engine_spill_budget(tokens: bool) {
     for replacement in [false, true] {
         let temp = tempfile::tempdir().unwrap();
         let local = Arc::new(LocalSpillStore::try_new(temp.path().join("spill")).unwrap());
@@ -151,13 +162,17 @@ async fn engine_retains_native_value_context_and_spill_across_durable_reopen() {
                 .unwrap(),
             )
             .unwrap();
-        let policy = Arc::new(SpillPolicy::try_new(scope(), local.clone(), 640).unwrap());
+        let policy = Arc::new(if tokens {
+            SpillPolicy::try_new_tokens(scope(), local.clone(), 200).unwrap()
+        } else {
+            SpillPolicy::try_new(scope(), local.clone(), 640).unwrap()
+        });
         owner.after_tools(&registry, policy.clone()).unwrap();
         owner
             .after_tools(&registry, Arc::new(Post(replacement)))
             .unwrap();
         let view = registry.view(&owner).unwrap();
-        let script = Script(replacement);
+        let script = Script(replacement, tokens);
         let result = Engine::try_new(EngineOptions {
             model: &script,
             tools: &view,

@@ -11,7 +11,10 @@ pub struct LocalSpillOptions {
 #[serde(deny_unknown_fields)]
 struct Data {
     directory: PathBuf,
-    max_inline_bytes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_inline_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_inline_tokens: Option<u64>,
     #[serde(
         default = "default_cleanup_days",
         skip_serializing_if = "is_default_cleanup_days"
@@ -27,6 +30,17 @@ fn is_default_cleanup_days(days: &u32) -> bool {
 impl LocalSpillOptions {
     pub fn try_new(directory: PathBuf, max_inline_bytes: usize) -> Result<Self> {
         crate::policy::check_budget(max_inline_bytes)?;
+        Self::try_from_budget(directory, Some(max_inline_bytes), None)
+    }
+    pub fn try_new_tokens(directory: PathBuf, max_inline_tokens: u64) -> Result<Self> {
+        crate::tokens::check_tokens(max_inline_tokens)?;
+        Self::try_from_budget(directory, None, Some(max_inline_tokens))
+    }
+    fn try_from_budget(
+        directory: PathBuf,
+        max_inline_bytes: Option<usize>,
+        max_inline_tokens: Option<u64>,
+    ) -> Result<Self> {
         if directory.file_name().is_none()
             || directory
                 .to_str()
@@ -38,6 +52,7 @@ impl LocalSpillOptions {
             data: Data {
                 directory,
                 max_inline_bytes,
+                max_inline_tokens,
                 cleanup_period_days: default_cleanup_days(),
             },
         })
@@ -45,8 +60,13 @@ impl LocalSpillOptions {
     pub fn directory(&self) -> &Path {
         &self.data.directory
     }
-    pub fn max_inline_bytes(&self) -> usize {
+    /// Present only when the byte budget was selected.
+    pub fn max_inline_bytes(&self) -> Option<usize> {
         self.data.max_inline_bytes
+    }
+    /// Present only when the fixed-density token budget was selected.
+    pub fn max_inline_tokens(&self) -> Option<u64> {
+        self.data.max_inline_tokens
     }
     pub fn cleanup_period_days(&self) -> u32 {
         self.data.cleanup_period_days
@@ -67,7 +87,7 @@ impl LocalSpillOptions {
         if request.cutoff().is_some() {
             store.try_start_cleanup(owner, request)?;
         }
-        SpillConfig::try_new(store.clone(), store, self.max_inline_bytes())
+        self.config(store)
     }
     #[cfg(not(unix))]
     pub fn try_open_in(&self, _: &kirin_runtime::RuntimeScope) -> Result<SpillConfig> {
@@ -76,18 +96,32 @@ impl LocalSpillOptions {
     #[cfg(unix)]
     pub fn try_open(&self) -> Result<SpillConfig> {
         let store = std::sync::Arc::new(crate::LocalSpillStore::try_new(self.directory())?);
-        SpillConfig::try_new(store.clone(), store, self.max_inline_bytes())
+        self.config(store)
     }
     #[cfg(not(unix))]
     pub fn try_open(&self) -> Result<SpillConfig> {
         Err(Error::Invalid("local spill requires Unix".into()))
     }
+    #[cfg(unix)]
+    fn config(&self, store: std::sync::Arc<crate::LocalSpillStore>) -> Result<SpillConfig> {
+        match (self.max_inline_bytes(), self.max_inline_tokens()) {
+            (Some(cap), None) => SpillConfig::try_new(store.clone(), store, cap),
+            (None, Some(cap)) => SpillConfig::try_new_tokens(store.clone(), store, cap),
+            _ => Err(Error::Integrity),
+        }
+    }
 }
 impl TryFrom<Data> for LocalSpillOptions {
     type Error = Error;
     fn try_from(data: Data) -> Result<Self> {
-        Self::try_new(data.directory, data.max_inline_bytes)?
-            .try_with_cleanup_period_days(u64::from(data.cleanup_period_days))
+        let options = match (data.max_inline_bytes, data.max_inline_tokens) {
+            (Some(cap), None) => Self::try_new(data.directory, cap),
+            (None, Some(cap)) => Self::try_new_tokens(data.directory, cap),
+            _ => Err(Error::Invalid(
+                "select exactly one spill inline byte or token budget".into(),
+            )),
+        }?;
+        options.try_with_cleanup_period_days(u64::from(data.cleanup_period_days))
     }
 }
 impl From<LocalSpillOptions> for Data {

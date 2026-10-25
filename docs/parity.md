@@ -45,7 +45,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill invocation and portability | Paths and references are scoped to the package; opt-in direct prompt gestures with seventeen actual pre-step shared cases and independent 64-history filesystem PBT; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
 | Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition and immediate-directory catalog/search, configured or bundled 24-tap discovery with additional taps, per-search immutable tree reuse and optional checked SQLite discovery caching with shared pinned TTL fixtures and independent persisted-history PBT, provider routing, identifier deduplication and pinned sidecar/bucket labels with nine shared actual Hermes search cases and independent 64-history HTTP PBT; explicit branch/tag/default resolution, blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
 | Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; twenty-five shared stream fixtures against the pinned translator/replay/assembler plus real HTTP adapter; explicit max-token partial output without tool dispatch; reasoning-only completion with empty answer text; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Broader Chat/Messages streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
-| Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation; owned scoped native tool registration, inherited restriction intersections and exact disposal, three shared actual ToolRuntime histories with 18 ordered catalogs and 54 dispatch probes, independent 64-case stateful PBT, retained in-flight routing and real Engine/FileStore integration; owned monotonic guards and scoped around-dispatch middleware, actual ToolRuntime guard/wrapper histories, generated guard/route/filter/wrapper histories and durable denial/cache/verification coverage; owned asynchronous pre-execute decisions and scoped per-call approval, five shared actual-runtime histories with 25 probes, mixed pre-policy stateful PBT and durable pre-dispatch cancellation coverage; checked native JSON value/schema/render contracts, per-dispatch canonical identity and authored-result normalization, 15 shared actual-runtime cases/16 probes, 64 registration/replay histories and durable output-failure verification; scoped checked post decisions, 14 actual-runtime cases, 64 stateful visibility histories and durable post-failure verification; producer-authored contexts, 11 actual-runtime composition cases, checked FIFO persistence and 32 on-disk histories; body-owned deferred contexts, 18 actual-runtime cases, checked bounded appends, 64 command histories and 32 settlement races; dispatch-owned turn conclusion with 14 actual-runtime cases, eight actual-scheduler batches and 32 persisted command histories; opt-in text spill SDK adapter, full-text private Unix storage, Engine/FileStore reopen, 48 storage histories and 24 actual pinned retention-helper cases; scope-bound paged retrieval, checked CLI configuration, restart/foreign-session executable coverage and 48 mixed retrieval histories; bounded authorized literal artifact search with 48 mixed search histories; owned best-effort startup age retention, independent 48-history filesystem PBT and real CLI lock/disposal coverage | Complete execution context, rich context rendering, PTC, model-token/image spill, quotas, prior-default-root discovery and rich result handling compared end to end |
+| Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation; owned scoped native tool registration, inherited restriction intersections and exact disposal, three shared actual ToolRuntime histories with 18 ordered catalogs and 54 dispatch probes, independent 64-case stateful PBT, retained in-flight routing and real Engine/FileStore integration; owned monotonic guards and scoped around-dispatch middleware, actual ToolRuntime guard/wrapper histories, generated guard/route/filter/wrapper histories and durable denial/cache/verification coverage; owned asynchronous pre-execute decisions and scoped per-call approval, five shared actual-runtime histories with 25 probes, mixed pre-policy stateful PBT and durable pre-dispatch cancellation coverage; checked native JSON value/schema/render contracts, per-dispatch canonical identity and authored-result normalization, 15 shared actual-runtime cases/16 probes, 64 registration/replay histories and durable output-failure verification; scoped checked post decisions, 14 actual-runtime cases, 64 stateful visibility histories and durable post-failure verification; producer-authored contexts, 11 actual-runtime composition cases, checked FIFO persistence and 32 on-disk histories; body-owned deferred contexts, 18 actual-runtime cases, checked bounded appends, 64 command histories and 32 settlement races; dispatch-owned turn conclusion with 14 actual-runtime cases, eight actual-scheduler batches and 32 persisted command histories; opt-in text spill SDK adapter, full-text private Unix storage, Engine/FileStore reopen, 48 storage histories and 24 actual pinned retention-helper cases; scope-bound paged retrieval, checked CLI configuration, restart/foreign-session executable coverage and 48 mixed retrieval histories; bounded authorized literal artifact search with 48 mixed search histories; owned best-effort startup age retention, independent 48-history filesystem PBT and real CLI lock/disposal coverage; opt-in fixed-density text token budgets, 32 pinned retention/estimate cases, 256 pure retention properties and native/CLI restart coverage | Complete execution context, rich context rendering, PTC, image spill, quotas, prior-default-root discovery and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export and paged immutable checkpoint history with a pinned upper cut; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, literal-phrase FTS5 search with ranked checkpoint-message hits and corpus-bound cursors, 14 session and 17 within-session shared actual upstream SQL/excerpt cases, independent stateful property tests and concurrent readers/writers; retained exact-generation live observations and a live-preferred metadata corpus with availability filters, immutable overlap checks, bounded scans and MCP wire/PBT coverage | Live search projections, additional immutable headers/parent filters, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
 | Context | Pair-preserving pruning/compaction, reclaim gate, bounded summary fallback; canonical binary excluded from summary prompts | Reference context assembly, provider cache behavior and long-running conformance |
 | Host interfaces | CLI with flushed JSON Lines, authenticated JSON/SSE HTTP runtime, bounded Rust streaming/event APIs, MCP server; real HTTP authentication/admission/cancel/error tests, SDK history and queue-state PBT, disconnect-safe mutation/read-back ownership; request-scoped MCP progress with real duplex/stdio tests and independent 32-history request PBT; executable CLI live/broken-pipe/SIGINT tests; committed headless projection with bounded records, lossless final and nonzero unfinished exits; independent 32-history PBT for each JSON delivery mode; eleven shared upstream bounds fixtures; strict one-shot task admission with seven shared upstream fixtures, executable process-restart/stdin/rejection tests and independent 48-history FileStore admission PBT | Broader shared adoption and exceptional-error/exit conformance; composed presets and fork/subagent admission; complete MCP fragment delivery, ACP, interactive terminal and shared connection lifecycle comparison |
@@ -4154,3 +4154,68 @@ MCP, skills, streaming and durable-session regressions. The complete workspace
 test suite was not rerun.
 Cleanup-filtered regressions also passed after final lint fixes. Workspace
 all-target Clippy with warnings denied, formatting and diff checks passed.
+
+### Fixed-density token budgets for text spill
+
+The pinned DeepSeek [meter estimate](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/llm/token-meter/src/estimate.ts)
+prices each text block as `ceil(UTF-16 code units / 4) + 4`.
+Its [spill policy](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/spill/spill-policy/src/index.ts)
+reserves the retrieval notice and gap, then applies ordered head/tail retention
+to individual blocks before merging adjacent text. Kirin now provides that
+text-only estimate and retention path through `SpillPolicy::try_new_tokens`,
+`SpillConfig::try_new_tokens` and `LocalSpillOptions::try_new_tokens`.
+This is the pinned fixed-density heuristic, not an exact model tokenizer.
+
+The CLI accepts `max_inline_tokens` instead of `max_inline_bytes`. Exactly one
+budget is required; existing byte configurations and constructors retain their
+behavior. Token caps are checked integers from 0 through 9007199254740991.
+The options byte accessor now returns `Option<usize>`, with `None` in token mode;
+the new token accessor returns `Option<u64>`. Wire decoding, SDK construction
+and per-session composition all use checked admission. Zero requests retention
+but cannot fit a recovery notice, so the original result remains and a failure
+is counted. It does not disable spill. Unsupported content and read tools pass
+through; storage failures, panics, incorrect saved sizes or an oversized notice
+also retain the original result. The 16 MiB full-text safety bound still applies.
+
+`TokenTextRetention` preserves whole scalars, contiguous ordered ends and exact
+omitted UTF-8 bytes. Each side receives half the estimated content budget and
+pays for individual block framing; spare space stays unused. Preview output
+merges the retained text and includes the notice in its checked estimate.
+Native post-policy block/value precedence, canonical values, error flags,
+metadata, additional contexts and turn-control behavior remain intact.
+
+The [32-case fixture](../crates/kirin-spill/tests/fixtures/deepseek_token_retention.json)
+is produced by the actual pinned `retainContent` and `estimateContent` modules,
+including fragmented/empty blocks, ASCII, CJK, astral scalars and zero/boundary
+budgets. The [reference executor](../scripts/check_spill_token_reference.mjs)
+checks both source SHA-256 digests and executes their complete modules using
+TypeScript 6.0.3. It has no runtime stand-ins. Run it with:
+
+`node --experimental-vm-modules scripts/check_spill_token_reference.mjs /path/to/deepseek-source /path/to/typescript/lib/typescript.js`.
+
+The native retention property compares 256 generated block sequences and token
+budgets against a scalar-wise linear oracle with independent pricing. Policy
+tests exercise framing-sensitive tiny blocks, notice-only limits, read bypass,
+storage failures/panics, settled replacement content and block/value precedence.
+Engine/FileStore tests reopen canonical values, contexts and stored full text.
+An executable CLI test calls a nested MCP tool, retains Unicode beyond the byte
+mode's 640-byte cap under a 200-token estimate, retrieves/searches the artifact
+after restart and refuses another session. Invalid token configuration is
+rejected before spill/state storage and MCP child startup.
+
+These fixtures prove the pure text retention and estimate cases, not the entire
+upstream runtime or route-owned image behavior. Image pricing/recovery, PTC logs,
+quotas, prior-default-root discovery and inherited fork references remain open.
+
+The source audit also corrected the older byte fixture's retention-module SHA-256
+metadata to `d5bdb2d450d368361703aa7277ccb91507e9123284f6a3a960303691cd8debf1`,
+verified against freshly fetched raw source at the same pinned commit. All 24
+existing expected byte-retention outputs remain unchanged and match that module.
+
+Validation for this increment: all 351 `kirin-spill` and `kirin-cli` tests
+passed, including native Engine/FileStore, executable MCP/restart and the
+existing skills, streaming, cleanup and durable-session regressions. Both
+reference executors passed all 56 cases (24 byte and 32 token cases). The
+256-case retention property passed. Workspace all-target Clippy with warnings
+denied, formatting and diff checks passed. The complete workspace test suite
+was not rerun.

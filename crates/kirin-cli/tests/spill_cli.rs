@@ -8,6 +8,13 @@ use std::sync::{
 
 #[tokio::test]
 async fn executable_spills_mcp_text_searches_reads_after_restart_and_denies_foreign_session() {
+    executable_spill_budget(false).await;
+}
+#[tokio::test]
+async fn executable_token_budget_spills_mcp_text_and_retrieves_after_restart() {
+    executable_spill_budget(true).await;
+}
+async fn executable_spill_budget(tokens: bool) {
     let step = Arc::new(AtomicUsize::new(0));
     let saved = Arc::new(Mutex::new(None::<String>));
     let app=axum::Router::new()
@@ -25,7 +32,11 @@ async fn executable_spills_mcp_text_searches_reads_after_restart_and_denies_fore
                     1=>{
                         let result:Value=serde_json::from_str(last.unwrap()["content"].as_str().unwrap()).unwrap();
                         let preview=result["content"][0]["text"].as_str().unwrap();
-                        assert!(preview.len()<=640);assert!(!preview.contains("MIDDLE_MARKER"));
+                        if tokens {
+                            assert!(kirin_spill::estimate_text_tokens(preview)<=200);
+                            assert!(preview.len()>640, "token budget must retain Unicode beyond the byte-mode cap");
+                        } else { assert!(preview.len()<=640); }
+                        assert!(!preview.contains("MIDDLE_MARKER"));
                         let locator=preview.split("Full formatted result stored at: ").nth(1).unwrap().split(". Use spill_read").next().unwrap().to_owned();
                         *saved.lock().unwrap()=Some(locator.clone());
                         Some(("spill_search",json!({"locator":locator,"query":"MIDDLE_MARKER"})))
@@ -65,6 +76,13 @@ async fn executable_spills_mcp_text_searches_reads_after_restart_and_denies_fore
     let config = dir.path().join("config.json");
     std::fs::write(&nested,serde_json::to_vec(&json!({"host":{"principal":"p","tenant":"t","system":"Help"},"model":{"endpoint":format!("http://{address}/nested"),"model":"test"},"state_dir":dir.path().join("inner"),"include_default_skill_roots":false})).unwrap()).unwrap();
     std::fs::write(&config,serde_json::to_vec(&json!({"host":{"principal":"p","tenant":"t","system":"Help"},"model":{"endpoint":format!("http://{address}/chat"),"model":"test"},"state_dir":dir.path().join("state"),"include_default_skill_roots":false,"spill":{"directory":dir.path().join("spills"),"max_inline_bytes":640},"mcp":[{"transport":"stdio","name":"nested","command":env!("CARGO_BIN_EXE_kirin"),"args":["mcp","--config",nested],"tools":{"kirin_run":{"kind":"read_only","poll":true}}}]})).unwrap()).unwrap();
+    if tokens {
+        let mut data: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        let spill = data["spill"].as_object_mut().unwrap();
+        spill.remove("max_inline_bytes");
+        spill.insert("max_inline_tokens".into(), json!(200));
+        std::fs::write(&config, serde_json::to_vec(&data).unwrap()).unwrap();
+    }
     for session in ["s", "s", "foreign"] {
         let input = dir.path().join("input.json");
         std::fs::write(
@@ -102,6 +120,45 @@ async fn executable_spills_mcp_text_searches_reads_after_restart_and_denies_fore
             .contains("MIDDLE_MARKER")
     );
     server.abort();
+}
+
+#[tokio::test]
+async fn invalid_token_settings_fail_before_storage_or_mcp_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("spills");
+    let marker = dir.path().join("mcp-started");
+    let config = dir.path().join("config.json");
+    for budget in [
+        json!({}),
+        json!({"max_inline_tokens":-1}),
+        json!({"max_inline_tokens":1.5}),
+        json!({"max_inline_tokens":9007199254740992u64}),
+        json!({"max_inline_tokens":100,"max_inline_bytes":640}),
+    ] {
+        let mut spill = budget;
+        spill["directory"] = json!(root);
+        let data = json!({"host":{"principal":"p","tenant":"t","system":"Help"},
+            "model":{"endpoint":"http://127.0.0.1:1/chat","model":"test"},
+            "state_dir":dir.path().join("state"),"include_default_skill_roots":false,"spill":spill,
+            "mcp":[{"transport":"stdio","name":"probe","command":"/usr/bin/touch","args":[marker],"tools":{}}]});
+        std::fs::write(&config, serde_json::to_vec(&data).unwrap()).unwrap();
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_kirin"))
+                .args(["task", "--config"])
+                .arg(&config)
+                .arg("hello")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!output.status.success());
+        assert!(!marker.exists());
+        assert!(!root.exists());
+        assert!(!dir.path().join("state").exists());
+    }
 }
 
 #[tokio::test]
