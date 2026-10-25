@@ -1,0 +1,362 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "cases": [
+    {
+      "name": "success",
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": false,
+      "error": false,
+      "value": 3,
+      "meta": {
+        "view": "integer"
+      },
+      "contexts": 0,
+      "text": "prepared:success",
+      "post_text": "prepared:success"
+    },
+    {
+      "name": "no replacement",
+      "project": "none",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": false,
+      "error": false,
+      "value": 3,
+      "meta": {
+        "view": "integer"
+      },
+      "contexts": 0,
+      "text": "3",
+      "post_text": "3"
+    },
+    {
+      "name": "empty replacement",
+      "project": "empty",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": false,
+      "error": false,
+      "value": 3,
+      "meta": {
+        "view": "integer"
+      },
+      "contexts": 0,
+      "text": "",
+      "post_text": ""
+    },
+    {
+      "name": "post content authoritative",
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": false,
+      "error": false,
+      "value": 3,
+      "meta": {
+        "view": "integer"
+      },
+      "contexts": 0,
+      "text": "reviewed",
+      "post_text": "prepared:success",
+      "post": "content"
+    },
+    {
+      "name": "post value rerenders once",
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": false,
+      "error": false,
+      "value": 9,
+      "meta": {
+        "view": "integer"
+      },
+      "contexts": 0,
+      "text": "9",
+      "post_text": "prepared:success",
+      "post": "value"
+    },
+    {
+      "name": "post block",
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": false,
+      "error": true,
+      "contexts": 0,
+      "text": "blocked",
+      "post_text": "prepared:success",
+      "post": "block"
+    },
+    {
+      "name": "body error",
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": true,
+      "error": true,
+      "contexts": 0,
+      "text": "prepared:error",
+      "post_text": "prepared:error",
+      "body": "error"
+    },
+    {
+      "name": "body panic",
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": true,
+      "error": true,
+      "contexts": 0,
+      "text": "prepared:error",
+      "post_text": "prepared:error",
+      "body": "panic"
+    },
+    {
+      "name": "body invalid",
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": true,
+      "error": true,
+      "contexts": 0,
+      "text": "prepared:error",
+      "post_text": "prepared:error",
+      "body": "invalid"
+    },
+    {
+      "name": "body cancel",
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": true,
+      "error": true,
+      "contexts": 0,
+      "text": "prepared:error",
+      "post_text": "prepared:error",
+      "body": "cancel"
+    },
+    {
+      "name": "pre deny",
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": true,
+      "error": true,
+      "contexts": 0,
+      "text": "prepared:error",
+      "post_text": "prepared:error",
+      "pre": "deny"
+    },
+    {
+      "name": "pre cancel",
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": true,
+      "error": true,
+      "contexts": 0,
+      "text": "prepared:error",
+      "post_text": "prepared:error",
+      "pre": "cancel"
+    },
+    {
+      "name": "pre exception",
+      "project": "replace",
+      "project_calls": 0,
+      "post_calls": 0,
+      "input_error": true,
+      "error": true,
+      "contexts": 0,
+      "text": null,
+      "post_text": null,
+      "pre": "throw"
+    },
+    {
+      "name": "wrapper exception",
+      "project": "replace",
+      "project_calls": 0,
+      "post_calls": 0,
+      "input_error": true,
+      "error": true,
+      "contexts": 0,
+      "text": null,
+      "post_text": null,
+      "wrapper": "throw"
+    },
+    {
+      "name": "preaborted",
+      "project": "replace",
+      "project_calls": 0,
+      "post_calls": 0,
+      "input_error": true,
+      "error": true,
+      "contexts": 0,
+      "text": null,
+      "post_text": null,
+      "preaborted": true
+    },
+    {
+      "name": "projection throw",
+      "project": "throw",
+      "project_calls": 1,
+      "post_calls": 0,
+      "input_error": false,
+      "error": true,
+      "contexts": 0,
+      "text": null,
+      "post_text": null
+    },
+    {
+      "name": "projection panic",
+      "project": "panic",
+      "project_calls": 1,
+      "post_calls": 0,
+      "input_error": false,
+      "error": true,
+      "contexts": 0,
+      "text": null,
+      "post_text": null
+    },
+    {
+      "name": "post exception",
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": false,
+      "error": true,
+      "contexts": 0,
+      "text": null,
+      "post_text": "prepared:success",
+      "post": "throw"
+    },
+    {
+      "name": "conclusion preserved",
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": false,
+      "error": false,
+      "value": 3,
+      "meta": {
+        "view": "integer"
+      },
+      "contexts": 0,
+      "text": "prepared:success",
+      "post_text": "prepared:success",
+      "body": "conclude",
+      "concludes": true
+    },
+    {
+      "name": "deferred context preserved",
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": false,
+      "error": false,
+      "value": 3,
+      "meta": {
+        "view": "integer"
+      },
+      "contexts": 1,
+      "text": "prepared:success",
+      "post_text": "prepared:success",
+      "body": "defer"
+    },
+    {
+      "name": "failed projection clears conclusion",
+      "project": "throw",
+      "project_calls": 1,
+      "post_calls": 0,
+      "input_error": false,
+      "error": true,
+      "contexts": 0,
+      "text": null,
+      "post_text": null,
+      "body": "conclude"
+    },
+    {
+      "name": "failed projection clears contexts",
+      "project": "throw",
+      "project_calls": 1,
+      "post_calls": 0,
+      "input_error": false,
+      "error": true,
+      "contexts": 0,
+      "text": null,
+      "post_text": null,
+      "body": "defer"
+    },
+    {
+      "name": "wrapper value normalized",
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": false,
+      "error": false,
+      "value": 7,
+      "meta": {
+        "view": "integer"
+      },
+      "contexts": 0,
+      "text": "prepared:success",
+      "post_text": "prepared:success",
+      "wrapper": "replace"
+    },
+    {
+      "name": "finalizer after post",
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": false,
+      "error": false,
+      "value": 3,
+      "meta": {
+        "view": "integer"
+      },
+      "contexts": 0,
+      "text": "final:success",
+      "post_text": "prepared:success",
+      "post": "content",
+      "finalizer": "replace"
+    },
+    {
+      "name": "finalizer after projection failure",
+      "project": "throw",
+      "project_calls": 1,
+      "post_calls": 0,
+      "input_error": false,
+      "error": true,
+      "contexts": 0,
+      "text": "final:error",
+      "post_text": null,
+      "finalizer": "replace"
+    },
+    {
+      "project": "replace",
+      "project_calls": 1,
+      "post_calls": 1,
+      "input_error": true,
+      "error": true,
+      "contexts": 0,
+      "text": "prepared:error",
+      "post_text": "prepared:error",
+      "name": "guard denial",
+      "guard": "deny"
+    },
+    {
+      "project": "replace",
+      "project_calls": 0,
+      "post_calls": 0,
+      "input_error": true,
+      "error": true,
+      "contexts": 0,
+      "text": null,
+      "post_text": null,
+      "name": "guard exception",
+      "guard": "throw"
+    }
+  ]
+}

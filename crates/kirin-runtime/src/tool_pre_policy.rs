@@ -160,15 +160,28 @@ impl ToolPreNext<'_> {
     }
 }
 
+/// A checked policy/guard decision enters post processing. A callback/approval
+/// exception bypasses it, even if the callback returned a typed denial error.
+pub(super) enum PreFailure {
+    Decision(Error),
+    Pipeline(Error),
+}
+impl PreFailure {
+    pub(super) fn into_error(self) -> Error {
+        match self {
+            Self::Decision(error) | Self::Pipeline(error) => error,
+        }
+    }
+}
 pub(super) async fn prepare(
     call: &ToolCall,
     scope: &ScopePath,
     cancel: CancellationToken,
     policies: &[Arc<dyn ToolPrePolicy>],
     approval: Option<&dyn ToolApproval>,
-) -> Result<()> {
+) -> std::result::Result<(), PreFailure> {
     if cancel.is_cancelled() {
-        return Err(Error::ToolCancelledBeforeDispatch);
+        return Err(PreFailure::Decision(Error::ToolCancelledBeforeDispatch));
     }
     let state = PreDispatch {
         call,
@@ -224,22 +237,26 @@ pub(super) async fn prepare(
             },
             decision => (decision, false),
         };
-        match decision {
-            _ if approval_cancelled && cancel.is_cancelled() => {
-                Err(Error::ToolCancelledBeforeDispatch)
-            }
-            ToolPreDecision::Allow => Ok(()),
-            ToolPreDecision::Deny(reason) => Err(Error::ToolDenied(reason)),
-            ToolPreDecision::Cancel => Err(Error::ToolCancelledBeforeDispatch),
-            ToolPreDecision::Ask(_) => Err(Error::Integrity),
-        }
+        Ok::<_, Error>((decision, approval_cancelled))
     };
     match AssertUnwindSafe(resolve).catch_unwind().await {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(error @ (Error::ToolDenied(_) | Error::ToolCancelledBeforeDispatch))) => Err(error),
-        _ => Err(Error::ToolDenied(denial(
-            "tool pre-execute policy failed".into(),
-        )?)),
+        Ok(Ok((decision, approval_cancelled))) => match decision {
+            _ if approval_cancelled && cancel.is_cancelled() => {
+                Err(PreFailure::Decision(Error::ToolCancelledBeforeDispatch))
+            }
+            ToolPreDecision::Allow => Ok(()),
+            ToolPreDecision::Deny(reason) => Err(PreFailure::Decision(Error::ToolDenied(reason))),
+            ToolPreDecision::Cancel => {
+                Err(PreFailure::Decision(Error::ToolCancelledBeforeDispatch))
+            }
+            ToolPreDecision::Ask(_) => Err(PreFailure::Pipeline(Error::Integrity)),
+        },
+        Ok(Err(error @ (Error::ToolDenied(_) | Error::ToolCancelledBeforeDispatch))) => {
+            Err(PreFailure::Pipeline(error))
+        }
+        _ => Err(PreFailure::Pipeline(Error::ToolDenied(
+            denial("tool pre-execute policy failed".into()).expect("static valid denial"),
+        ))),
     }
 }
 fn denial(reason: String) -> Result<ToolDenial> {

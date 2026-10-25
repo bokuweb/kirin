@@ -467,7 +467,7 @@ fn overlay(routes: &mut Vec<Route>, entry: &Stored) {
 impl Toolbox for ScopedToolbox {
     fn check_call(&self, call: &ToolCall) -> Result<()> {
         let snapshot = self.snapshot()?;
-        check_guards(&snapshot.guards, call)?;
+        check_guards(&snapshot.guards, call).map_err(tool_pre_policy::PreFailure::into_error)?;
         if let Some(route) = snapshot
             .routes
             .iter()
@@ -583,21 +583,61 @@ impl ScopedToolbox {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            tool_pre_policy::prepare(
+            match tool_pre_policy::prepare(
                 call,
                 &self.path,
                 cancel.clone(),
                 &pre_policies,
                 self.registry.inner.approval.as_deref(),
             )
-            .await?;
-            check_guards(&guards, call)?;
+            .await
+            {
+                Ok(()) => (),
+                Err(tool_pre_policy::PreFailure::Decision(error)) => {
+                    return tool_post_policy::finish(
+                        &route.tool,
+                        call,
+                        Err(error),
+                        cancel,
+                        &post_policies,
+                    )
+                    .await;
+                }
+                Err(tool_pre_policy::PreFailure::Pipeline(error)) => return Err(error),
+            }
+            match check_guards(&guards, call) {
+                Ok(()) => (),
+                Err(tool_pre_policy::PreFailure::Decision(error)) => {
+                    return tool_post_policy::finish(
+                        &route.tool,
+                        call,
+                        Err(error),
+                        cancel,
+                        &post_policies,
+                    )
+                    .await;
+                }
+                Err(tool_pre_policy::PreFailure::Pipeline(error)) => return Err(error),
+            }
             drop(guards);
             if cancel.is_cancelled() {
-                return Err(Error::ToolCancelledBeforeDispatch);
+                return tool_post_policy::finish(
+                    &route.tool,
+                    call,
+                    Err(Error::ToolCancelledBeforeDispatch),
+                    cancel,
+                    &post_policies,
+                )
+                .await;
             }
             let result =
-                tool_middleware::dispatch(&route.tool, call, cancel.clone(), &middleware).await?;
+                tool_middleware::dispatch(&route.tool, call, cancel.clone(), &middleware).await;
+            if result
+                .as_ref()
+                .is_err_and(|error| !matches!(error.tool_cause(), Error::Cancelled))
+            {
+                return result;
+            }
             tool_post_policy::finish(&route.tool, call, result, cancel, &post_policies).await
         }
         .await;
@@ -608,13 +648,20 @@ impl ScopedToolbox {
     }
 }
 
-fn check_guards(guards: &[Arc<dyn ToolGuard>], call: &ToolCall) -> Result<()> {
+fn check_guards(
+    guards: &[Arc<dyn ToolGuard>],
+    call: &ToolCall,
+) -> std::result::Result<(), tool_pre_policy::PreFailure> {
     for guard in guards {
-        let denial = catch_unwind(AssertUnwindSafe(|| guard.denial(call))).unwrap_or_else(|_| {
-            Some(ToolDenial::try_new("tool guard failed").expect("static valid reason"))
-        });
+        let denial = catch_unwind(AssertUnwindSafe(|| guard.denial(call))).map_err(|_| {
+            tool_pre_policy::PreFailure::Pipeline(Error::ToolDenied(
+                ToolDenial::try_new("tool guard failed").expect("static valid reason"),
+            ))
+        })?;
         if let Some(reason) = denial {
-            return Err(Error::ToolDenied(reason));
+            return Err(tool_pre_policy::PreFailure::Decision(Error::ToolDenied(
+                reason,
+            )));
         }
     }
     Ok(())

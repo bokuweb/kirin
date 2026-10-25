@@ -3563,3 +3563,72 @@ post-policy handling of pre-dispatch errors, PTC/run_code and result spill remai
 acceptance work. In particular, Rust still returns typed errors for pre-dispatch
 rejection instead of feeding them through post policies. MCP, skills and broader
 Hermes distribution/runtime acceptance retain their previously documented gaps.
+
+### Before-post native content projection and rejected-call post policies
+
+The same pinned ToolRuntime's `projectContent` stage now has a native host
+adapter counterpart, `ToolOutput::project_content`. It runs once on the captured,
+normalized outcome before the captured post-policy waterfall. Returning `None`
+preserves identity and the model projection; returning checked content changes
+only content and clears `model_text`. Canonical values, metadata, deferred
+contexts and authoritative turn control survive successful projection. A post
+content/value replacement remains authoritative and does not project again.
+
+Checked pre-policy and guard denials, approval cancellation and cancellation
+after admission now enter projection and post policies. Pre-policy/approval
+callback exceptions, guard panics, wrapper pipeline exceptions, invalid arguments,
+stale definitions and precancellation bypass these stages but still reach the
+captured finalizer. A projection error, panic or invalid block skips post policies,
+clears success data, contexts and turn control, and reaches finalization as a
+redacted checked failure. Direct native execution also settles cancellation after
+projection before finalization.
+
+Typed failures keep their original operational cause through projection and post
+replacement. A no-op accept preserves the original typed error; changed failure
+presentation uses checked `ToolFailurePresentation`. A callback returning a typed
+denial error is still a pipeline exception, distinct from a checked deny decision.
+This distinction prevents display changes from changing dispatch accounting.
+
+The [27-case shared fixture](../crates/kirin-runtime/tests/fixtures/deepseek_tool_projection.json)
+runs through both Rust and the actual SHA-256-verified ToolRuntime/Cordis source
+graph at `687f282e8625c6b8d11ff58211a90524be2e4317`, using TypeScript 6.0.3:
+
+```sh
+node --experimental-vm-modules scripts/check_tool_projection_reference.mjs \
+  /path/to/pinned/reference /path/to/typescript/lib/typescript.js
+```
+
+The [actual runner](../scripts/check_tool_projection_reference.mjs) and
+[Rust adapter](../crates/kirin-runtime/tests/tool_projection_reference.rs) check
+project/post/finalizer invocation counts, failure classification, content entering
+post policy, resulting content, canonical value/metadata, contexts and turn
+control. Cases include no/empty replacement, post content/value replacement,
+blocking, body errors/panics/invalid output/cancellation, pre and guard rejection
+versus exceptions, precancellation, wrapper replacement/failure, projection
+failure, context/conclusion preservation and clearing, and finalization order.
+Private exception strings are deliberately not compared.
+
+[Additional Rust tests](../crates/kirin-runtime/tests/tool_projection.rs) reject
+invalid content and cover direct/checked execution, stale definitions, argument
+validation, projection-triggered cancellation, captured callbacks across disposal
+and replacement, and dropped unfinished futures. A 64-history command PBT with
+up to 49 commands uses an independent stage model. It compares each registered
+callback's entire trace after every registration/replacement/removal, pre-policy
+change/removal, and direct/checked scoped call with cancellation or stale
+expectations. This is an in-process registry/lifecycle property, not a persistence
+or concurrency claim.
+
+Validation for this change: all 123 Rust tests in the eleven related runtime and
+six core integration suites passed. The strengthened projection PBT and its eight
+companion tests also passed a final rerun. The actual pinned ToolRuntime passed
+all 27 projection cases and all 26 existing finalization cases. Workspace
+all-target Clippy with warnings denied, formatting and diff checks passed. This
+is focused regression coverage; the complete workspace test suite was not rerun.
+
+This closes the before-post hook and the checked rejection/post-policy gap listed
+in the previous section. Rust retains its stricter checked-content contract and
+typed cancellation seam: a wrapper returning `Error::Cancelled` is a settled
+cancellation, whereas an ordinary wrapper adapter exception bypasses post policy.
+Full execution identity/services, PTC/run_code, result spill, richer context
+rendering and broader Hermes distribution/runtime acceptance remain comparison
+work, alongside the previously recorded MCP and skills boundaries.

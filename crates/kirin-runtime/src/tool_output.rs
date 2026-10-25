@@ -3,7 +3,8 @@ use async_trait::async_trait;
 use futures::FutureExt;
 use kirin_core::{
     Error, Result, ToolCall, ToolContext, ToolFailurePresentation, ToolResult, ToolResultData,
-    ToolSpec, Toolbox, canonical_tool_definition, validate_arguments, validate_output,
+    ToolResultIdentity, ToolSpec, Toolbox, canonical_tool_definition, validate_arguments,
+    validate_output,
 };
 use serde_json::Value;
 use std::{
@@ -110,6 +111,16 @@ impl Drop for ToolRunGuard {
 /// failure, including when a middleware-authored success is normalized.
 pub trait ToolOutput: Send + Sync {
     fn render(&self, arguments: &Value, value: &Value) -> Result<ToolPresentation>;
+    /// Prepare content once before post policies. Policy replacements remain
+    /// authoritative. Pipeline failures that bypass post policies skip this hook.
+    /// None preserves the result; replacement clears the model_text projection.
+    fn project_content(
+        &self,
+        _call: &ToolCall,
+        _result: &ToolResult,
+    ) -> Result<Option<Vec<Value>>> {
+        Ok(None)
+    }
     /// Last-mile content transform, called once after post-policy, including
     /// normalized failures that bypass post-policy. The captured definition owns
     /// this callback. None preserves the result; replacement clears model_text.
@@ -212,6 +223,42 @@ impl NativeTool {
     }
 }
 impl NativeTool {
+    pub(super) fn project(&self, call: &ToolCall, result: ToolResult) -> Result<ToolResult> {
+        match catch_unwind(AssertUnwindSafe(|| -> Result<ToolResult> {
+            match self.output.project_content(call, &result)? {
+                None => Ok(result),
+                Some(content) => ToolResult::try_new(ToolResultData {
+                    content,
+                    model_text: None,
+                    ..result.into_data()
+                }),
+            }
+        })) {
+            Ok(Ok(result)) => Ok(result),
+            _ => Err(Error::Adapter("tool content projection failed".into())),
+        }
+    }
+    fn project_dispatch(
+        &self,
+        call: &ToolCall,
+        outcome: Result<ToolResult>,
+        cancel: &CancellationToken,
+    ) -> Result<ToolResult> {
+        let (result, failure) = match outcome {
+            Ok(result) => (result, None),
+            Err(error) if matches!(error.tool_cause(), Error::Cancelled) => {
+                let result = failure_result(&error, self.definition.policy.read_only());
+                let identity = result.identity();
+                (result, Some((error, identity)))
+            }
+            error => return error,
+        };
+        let result = self
+            .project(call, result)
+            .unwrap_or_else(|_| projection_failure());
+        let result = super::tool_middleware::settle_cancellation(Ok(result), cancel)?;
+        restore_failure(failure, result)
+    }
     pub(super) fn finalize(
         &self,
         call: &ToolCall,
@@ -219,17 +266,7 @@ impl NativeTool {
     ) -> Result<ToolResult> {
         let candidate = match &outcome {
             Ok(result) => result.clone(),
-            Err(Error::ToolPresented(presentation)) => presentation.result().clone(),
-            Err(error) => ToolResult::error(match error.tool_cause() {
-                Error::ToolDenied(reason) => format!("TOOL_DENIED: {reason}"),
-                Error::ToolDefinitionChanged => {
-                    "TOOL_DEFINITION_CHANGED: request a new call using the current definition"
-                        .into()
-                }
-                Error::Cancelled | Error::ToolCancelledBeforeDispatch => "CANCELLED".into(),
-                _ if self.definition.policy.read_only() => "TOOL_TRANSPORT_ERROR".into(),
-                _ => "TOOL_OUTCOME_UNKNOWN: verify external state".into(),
-            }),
+            Err(error) => failure_result(error, self.definition.policy.read_only()),
         };
         let replacement = catch_unwind(AssertUnwindSafe(|| {
             self.output
@@ -341,12 +378,44 @@ impl Toolbox for NativeTool {
         } else if expected != &self.definition {
             Err(Error::ToolDefinitionChanged)
         } else {
-            self.execute_dispatch(call, cancel).await
+            let result = self.execute_dispatch(call, cancel.clone()).await;
+            self.project_dispatch(call, result, &cancel)
         };
         self.finalize(call, result)
     }
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
-        let result = self.execute_dispatch(call, cancel).await;
+        let result = self.execute_dispatch(call, cancel.clone()).await;
+        let result = self.project_dispatch(call, result, &cancel);
         self.finalize(call, result)
+    }
+}
+
+pub(super) fn projection_failure() -> ToolResult {
+    ToolResult::error("tool content projection failed")
+}
+pub(super) fn failure_result(error: &Error, read_only: bool) -> ToolResult {
+    if let Error::ToolPresented(presentation) = error {
+        return presentation.result().clone();
+    }
+    ToolResult::error(match error.tool_cause() {
+        Error::ToolDenied(reason) => format!("TOOL_DENIED: {reason}"),
+        Error::ToolDefinitionChanged => {
+            "TOOL_DEFINITION_CHANGED: request a new call using the current definition".into()
+        }
+        Error::Cancelled | Error::ToolCancelledBeforeDispatch => "CANCELLED".into(),
+        _ if read_only => "TOOL_TRANSPORT_ERROR".into(),
+        _ => "TOOL_OUTCOME_UNKNOWN: verify external state".into(),
+    })
+}
+pub(super) fn restore_failure(
+    failure: Option<(Error, ToolResultIdentity)>,
+    result: ToolResult,
+) -> Result<ToolResult> {
+    match failure {
+        None => Ok(result),
+        Some((error, identity)) if identity == result.identity() => Err(error),
+        Some((error, _)) => Err(Error::ToolPresented(Box::new(
+            ToolFailurePresentation::try_new(error, result)?,
+        ))),
     }
 }

@@ -1585,7 +1585,18 @@ content clears `model_text` and preserves values, metadata, contexts and turn
 control. A panic, adapter error or invalid block becomes a redacted checked
 failure. Typed dispatch errors retain their original cause through
 `ToolFailurePresentation`, so content changes cannot erase mutation verification
-or disable read retries. Before-post content projection remains separate work.
+or disable read retries.
+
+`ToolOutput::project_content` prepares model-facing content once before post
+policies. It receives the normalized body or wrapper result, including checked
+pre-policy/guard rejections and cancellation after admission. `None` preserves
+identity and `model_text`; replacement preserves canonical data, metadata, contexts
+and turn control while clearing `model_text`. Post-policy content or value
+replacement is authoritative and does not project again. Projection failure skips
+post policies, clears success data and control, and still reaches finalization.
+Pre-policy callback exceptions, wrapper pipeline failures, stale definitions and
+cancellation before admission bypass projection and post policies. Typed failure
+causes survive presentation changes.
 
 Native bodies can call `ToolRunContext::defer_context(checked_context)` inside
 `ToolValueExecutor::execute_in_context`. Accepted calls form one FIFO across
@@ -1614,8 +1625,8 @@ prompt starts a new turn, and a completed request never ends a later turn again.
 Verification readbacks do not forward turn control. Terminal reads bypass the
 result cache. Both CLI modes treat `ToolConcluded` as a successful exit.
 
-Rich context rendering, full execution contexts,
-projection/finalization hooks, PTC/run_code and result spill remain comparison work.
+Rich context rendering, full execution contexts, PTC/run_code and result spill
+remain comparison work.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`

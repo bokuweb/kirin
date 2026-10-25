@@ -234,6 +234,33 @@ impl ToolPostNext<'_> {
 pub(super) async fn finish(
     tool: &RegisteredTool,
     call: &ToolCall,
+    outcome: Result<ToolResult>,
+    cancel: CancellationToken,
+    policies: &[Arc<dyn ToolPostPolicy>],
+) -> Result<ToolResult> {
+    let (result, failure) = match outcome {
+        Ok(result) => (result, None),
+        Err(error) => {
+            let result =
+                super::tool_output::failure_result(&error, tool.definition.policy.read_only());
+            let identity = result.identity();
+            (result, Some((error, identity)))
+        }
+    };
+    let projected = match &tool.output {
+        Some(output) => output.project(call, result),
+        None => Ok(result),
+    };
+    let result = match projected {
+        Ok(result) => finish_result(tool, call, result, cancel, policies).await?,
+        Err(_) => super::tool_output::projection_failure(),
+    };
+    super::tool_output::restore_failure(failure, result)
+}
+
+async fn finish_result(
+    tool: &RegisteredTool,
+    call: &ToolCall,
     result: ToolResult,
     cancel: CancellationToken,
     policies: &[Arc<dyn ToolPostPolicy>],
