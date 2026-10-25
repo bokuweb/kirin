@@ -14,6 +14,110 @@ fn invoke(args: &[&str]) -> Output {
         .unwrap()
 }
 
+#[tokio::test]
+async fn executable_searches_share_a_checked_persistent_catalog_across_processes() {
+    use kirin_skill_github::{
+        CatalogCache, GitHubCatalog, GitHubCatalogEntry, GitHubSkill, GitHubSkillRef, GitHubSource,
+        GitHubTap,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("cache.sqlite");
+    let source = GitHubSource::try_new(None).unwrap();
+    let tap = GitHubTap::try_new_ref(
+        GitHubSkillRef::try_new("owner/repo", "skills", None).unwrap(),
+        None,
+    )
+    .unwrap();
+    let commit = "0".repeat(40);
+    let catalog = GitHubCatalog::try_new(
+        GitHubSkill::try_new("owner/repo", "skills", &commit).unwrap(),
+        vec![
+            GitHubCatalogEntry::try_new(
+                GitHubSkill::try_new("owner/repo", "skills/research", &commit).unwrap(),
+                "---\nname: research\ndescription: Research\n---\nInstructions",
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    let cache =
+        kirin_skill_cache::SqliteCatalogCache::try_new(&path, std::time::Duration::from_secs(3600))
+            .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    cache
+        .store(&source.catalog_cache_key(&tap).unwrap(), &catalog, now)
+        .await
+        .unwrap();
+    drop(cache);
+    let taps = directory.path().join("taps.json");
+    fs::write(&taps, serde_json::to_vec(&vec![tap]).unwrap()).unwrap();
+    for args in [
+        vec![
+            "skills",
+            "search",
+            "--repository",
+            "owner/repo",
+            "--path",
+            "skills",
+            "--default-branch",
+            "--cache",
+            path.to_str().unwrap(),
+        ],
+        vec![
+            "skills",
+            "search-taps",
+            "--taps",
+            taps.to_str().unwrap(),
+            "--cache",
+            path.to_str().unwrap(),
+        ],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .env_remove("KIRIN_GITHUB_TOKEN")
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("ALL_PROXY", "http://127.0.0.1:1")
+            .env("NO_PROXY", "")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["entries"][0]["address"]["commit"], commit);
+        assert_eq!(result["entries"][0]["name"], "research");
+    }
+}
+
+#[test]
+fn executable_invalid_search_never_creates_its_requested_cache() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("missing/cache.sqlite");
+    let output = Command::new(env!("CARGO_BIN_EXE_kirin"))
+        .env("KIRIN_GITHUB_TOKEN", "bad\ntoken")
+        .args([
+            "skills",
+            "search",
+            "--repository",
+            "owner/repo",
+            "--default-branch",
+            "--limit",
+            "0",
+            "--cache",
+            path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("skill catalog query or limit"));
+    assert!(!path.parent().unwrap().exists());
+}
+
 #[test]
 fn executable_skill_search_validates_inputs_before_network_or_credentials() {
     for (query, limit) in [("ok", "0"), ("ok", "101"), ("bad\nquery", "10")] {

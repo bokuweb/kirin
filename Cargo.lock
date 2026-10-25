@@ -1205,6 +1205,7 @@ dependencies = [
  "kirin-model",
  "kirin-runtime",
  "kirin-search",
+ "kirin-skill-cache",
  "kirin-skill-github",
  "kirin-skill-guard",
  "kirin-skill-shell",
@@ -1306,9 +1307,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "kirin-skill-cache"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "kirin-core",
+ "kirin-skill-github",
+ "proptest",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "kirin-skill-github"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "futures",
  "httpdate",

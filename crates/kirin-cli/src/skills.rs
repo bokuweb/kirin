@@ -28,6 +28,9 @@ pub(super) enum SkillsCommand {
         query: String,
         #[arg(long, default_value_t = 10)]
         limit: usize,
+        /// Optional SQLite discovery cache; entries expire after one hour.
+        #[arg(long)]
+        cache: Option<PathBuf>,
     },
     /// List/search immediate skill directories without installing or executing them.
     Search {
@@ -47,6 +50,9 @@ pub(super) enum SkillsCommand {
         /// Maximum matching entries (1–100); the entire bounded catalog is validated.
         #[arg(long, default_value_t = 10)]
         limit: usize,
+        /// Optional SQLite discovery cache; entries expire after one hour.
+        #[arg(long)]
+        cache: Option<PathBuf>,
     },
     /// Fetch a GitHub revision without installing or executing its contents.
     /// Optional API credential: KIRIN_GITHUB_TOKEN environment variable.
@@ -141,6 +147,7 @@ impl SkillsCommand {
                 provider,
                 query,
                 limit,
+                cache,
             } => {
                 let query = SkillQuery::try_new(query, limit)?;
                 let taps: Vec<GitHubTap> = if let Some(path) = taps {
@@ -164,7 +171,7 @@ impl SkillsCommand {
                 } else {
                     GitHubSearch::try_new(taps, query, provider)?
                 };
-                let source = github_source()?;
+                let source = github_search_source(cache)?;
                 let report = tokio::select! {
                     biased;
                     signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
@@ -180,6 +187,7 @@ impl SkillsCommand {
                 default_branch: _,
                 query,
                 limit,
+                cache,
             } => {
                 let query = SkillQuery::try_new(query, limit)?;
                 let address = commit
@@ -190,7 +198,7 @@ impl SkillsCommand {
                 } else {
                     None
                 };
-                let source = github_source()?;
+                let source = github_search_source(cache)?;
                 let read = async {
                     if let Some(address) = address {
                         source.catalog(&address, CancellationToken::new()).await
@@ -325,6 +333,19 @@ fn github_source() -> Result<GitHubSource> {
         Err(_) => return Err(kirin_core::Error::Invalid("GitHub token encoding".into())),
     };
     GitHubSource::try_new(token.as_deref())
+}
+
+fn github_search_source(cache: Option<PathBuf>) -> Result<GitHubSource> {
+    let source = github_source()?;
+    if let Some(path) = cache {
+        let cache = kirin_skill_cache::SqliteCatalogCache::try_new(
+            path,
+            std::time::Duration::from_secs(3600),
+        )?;
+        source.try_with_catalog_cache(std::sync::Arc::new(cache))
+    } else {
+        Ok(source)
+    }
 }
 
 #[cfg(test)]

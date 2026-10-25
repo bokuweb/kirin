@@ -1,0 +1,10 @@
+[
+  {"name":"fresh", "age":0, "encoding":"valid", "hermes_hit":true, "kirin_hit":true},
+  {"name":"before expiry", "age":3599, "encoding":"valid", "hermes_hit":true, "kirin_hit":true},
+  {"name":"inclusive expiry", "age":3600, "encoding":"valid", "hermes_hit":true, "kirin_hit":true},
+  {"name":"expired", "age":3601, "encoding":"valid", "hermes_hit":false, "kirin_hit":false},
+  {"name":"future observation", "age":-1, "encoding":"valid", "hermes_hit":true, "kirin_hit":false},
+  {"name":"malformed", "age":0, "encoding":"malformed", "hermes_hit":false, "kirin_hit":false},
+  {"name":"missing", "age":0, "encoding":"missing", "hermes_hit":false, "kirin_hit":false},
+  {"name":"UTF-8 BOM", "age":0, "encoding":"bom", "hermes_hit":true, "kirin_hit":true}
+]

@@ -43,7 +43,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests; four shared actual skill-tool histories with 31 model-origin loads, exact body-access traces, scoped winners, cwd isolation and loaded-policy revocation; explicit user commands through CLI, HTTP and MCP with rejection atomicity and independent 48-history filesystem-backed PBT; durable catalog publication with seven actual Session histories and independent 64-history filesystem PBT; host control visibility with three shared scoped histories, actual Rust Runtime admission and independent persisted history PBT; incomplete metadata publication with three actual Session histories, 18 pre-step decisions and independent 64-case FileStore PBT; validated partial-candidate loading with a shared 20-action actual registry/tool history, Engine/FileStore integration and independent 64-case persisted history PBT | Interactive terminal conformance; broader agent/session integration |
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT; ranked default discovery in library/CLI, independent 96-history six-source PBT and real executable precedence/isolation tests; automatic cwd-aware local filesystem provider with bounded project LRU, registration-owned observation, independent 96-history remount PBT and controlled cancellation/concurrency tests | Shared upstream watcher fixtures and non-macOS execution; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package; opt-in direct prompt gestures with seventeen actual pre-step shared cases and independent 64-history filesystem PBT; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
-| Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition and immediate-directory catalog/search, configured or bundled 24-tap discovery with additional taps and per-search immutable tree reuse, provider routing, identifier deduplication and pinned sidecar/bucket labels with nine shared actual Hermes search cases and independent 64-history HTTP PBT; explicit branch/tag/default resolution, blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries, cross-command catalog caching, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
+| Skill distribution | Ranked discovery; embedded/provider APIs; offline directory packaging, commit-pinned GitHub acquisition and immediate-directory catalog/search, configured or bundled 24-tap discovery with additional taps, per-search immutable tree reuse and optional checked SQLite discovery caching with shared pinned TTL fixtures and independent persisted-history PBT, provider routing, identifier deduplication and pinned sidecar/bucket labels with nine shared actual Hermes search cases and independent 64-history HTTP PBT; explicit branch/tag/default resolution, blob checks, bounded retries and shared rate-limit cooldowns, digest-approved install/update/removal, recorded origin/revision, immutable versions and process-locked revision CAS; bounded static scanner with 134 Hermes rules, 182 shared scans and 24 shared policy combinations; CLI scan/admission; read-only provenance-bound GitHub update checks with 12 shared Hermes decision cases and independent persisted history PBT | Additional remote registries, publisher authentication, scheduled update checks/installation, version garbage collection and shared upstream installation conformance |
 | Models | Chat Completions and Messages text/tool adapters; bounded SSE and attempt lifecycle events; ordered signed/opaque native replay with projection validation; cross-model/protocol semantic projection without consuming durable metadata; real HTTP/FileStore restart, model-switch and executable authentication tests; seven shared Messages history fixtures checked against the pinned serializer/replay validator; twenty-five shared stream fixtures against the pinned translator/replay/assembler plus real HTTP adapter; explicit max-token partial output without tool dispatch; reasoning-only completion with empty answer text; independent 96-history route-switch/reopen PBT, 64-history retry/cancel/resume PBT and 128-case framing PBT per protocol | Broader Chat/Messages streaming conformance, other provider replay formats, rich content, system/tool-history updates, durable timed records and broader token accounting |
 | Tool pipeline | Validated schemas/policy, approval binding, checkpoint-before-dispatch, fresh mutation verification, retries and budgets; current catalog/guidance on each step, read-cache invalidation on change and stale-definition dispatch guard; regression covers a change after the started checkpoint without a phantom verification obligation; owned scoped native tool registration, inherited restriction intersections and exact disposal, three shared actual ToolRuntime histories with 18 ordered catalogs and 54 dispatch probes, independent 64-case stateful PBT, retained in-flight routing and real Engine/FileStore integration; owned monotonic guards and scoped around-dispatch middleware, actual ToolRuntime guard/wrapper histories, generated guard/route/filter/wrapper histories and durable denial/cache/verification coverage; owned asynchronous pre-execute decisions and scoped per-call approval, five shared actual-runtime histories with 25 probes, mixed pre-policy stateful PBT and durable pre-dispatch cancellation coverage; checked native JSON value/schema/render contracts, per-dispatch canonical identity and authored-result normalization, 15 shared actual-runtime cases/16 probes, 64 registration/replay histories and durable output-failure verification; scoped checked post decisions, 14 actual-runtime cases, 64 stateful visibility histories and durable post-failure verification; producer-authored contexts, 11 actual-runtime composition cases, checked FIFO persistence and 32 on-disk histories; body-owned deferred contexts, 18 actual-runtime cases, checked bounded appends, 64 command histories and 32 settlement races; dispatch-owned turn conclusion with 14 actual-runtime cases, eight actual-scheduler batches and 32 persisted command histories | Complete execution context, rich context rendering, PTC, result spill and rich result handling compared end to end |
 | Persistence/session lifecycle | Immutable revisions, CAS, run lease, crash repair, strict task create/adopt with persisted cwd/system-profile identity, seven shared upstream admission fixtures; bounded read-only exact checkpoint queries/JSON export and paged immutable checkpoint history with a pinned upper cut; checked durable scope binding, scoped catalog with immutable creation times, newest/ID ordering, inclusive date filters and composite cursors; 15 shared upstream filter cases, literal-phrase FTS5 search with ranked checkpoint-message hits and corpus-bound cursors, 14 session and 17 within-session shared actual upstream SQL/excerpt cases, independent stateful property tests and concurrent readers/writers; retained exact-generation live observations and a live-preferred metadata corpus with availability filters, immutable overlap checks, bounded scans and MCP wire/PBT coverage | Live search projections, additional immutable headers/parent filters, complete event-log/attachment export, branching and broader reference session lifecycle conformance |
@@ -3833,5 +3833,74 @@ The previous category-filter work item was not supported by the inspected pinned
 [unified search](https://github.com/NousResearch/hermes-agent/blob/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734/tools/skills_hub_search.py) or
 [CLI search/browse paths](https://github.com/NousResearch/hermes-agent/blob/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734/hermes_cli/skills_hub.py): categories there are labels,
 not a search filter. No broader frontend category behavior or whole-harness parity
-is claimed. Remaining distribution work includes persistent catalog caching,
-additional registries, publisher authentication and broader installation conformance.
+is claimed. Persistent catalog caching was subsequently added as described below.
+Remaining distribution work includes additional registries, publisher
+authentication and broader installation conformance.
+
+### Optional persistent discovery cache
+
+`skills search` and `skills search-taps` now accept `--cache PATH`. A separate
+`kirin-skill-cache` crate implements the `CatalogCache` adapter with SQLite. The
+default remains a fresh remote observation with no implicit cache directory.
+The CLI lifetime is one hour, matching pinned Hermes
+[`INDEX_CACHE_TTL`, `_read_json_if_fresh`, `_read_index_cache` and `_write_index_cache`](https://github.com/NousResearch/hermes-agent/blob/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734/tools/skills_hub.py#L239-L270).
+Library construction permits 1–86,400 whole seconds and rejects invalid TTLs
+before filesystem effects. Database identity/version checks reject unrelated
+databases; SQLite transactions make writes atomic across independent connections.
+Successful stores retain at most 64 rows / 64 MiB of serialized metadata, with
+a 16 MiB per-value cap, evicting oldest observations first.
+
+Only address/name/description/tags/provider/category metadata is persisted.
+Restoration enters checked constructors again, including catalog membership,
+unique paths, provider derivation and label constraints. Keys include a versioned
+digest of endpoint, credential identity and the checked tap selector. They do not
+contain plaintext credentials. The full catalog is cached before query/limit
+selection and fallback buckets; a later query cannot inherit a truncated result.
+Provider exclusion happens before lookup. A warm reference can reuse its recorded
+commit until expiry without a head/tree/blob request. Within one multi-tap search,
+the first observation of a reference selects its commit for all its scopes;
+conflicting cached scope revisions are ignored. Fetches and update probes do not
+use the catalog cache, and discovery metadata grants no installation authority.
+
+Expired, malformed, future-dated or wrong-scope/commit rows are misses. Runtime
+cache read/write errors fall back to remote discovery; invalid CLI cache setup
+returns an error. Cache I/O shares discovery cancellation/deadlines. Blocking SQLite
+work runs outside the async executor; an already dispatched metadata write may
+finish after its caller is cancelled. This does not install or execute a skill.
+
+Hermes uses JSON files and modification times; Kirin uses explicit observation
+seconds and SQLite. Both accept the expiry second and UTF-8 BOM JSON. Hermes's
+helper accepts future modification times; Kirin deliberately treats future
+observations as misses. Authentication-separated keys, checked restoration,
+capacity limits and explicit opt-in are intentional differences. Omitting the
+flag requests fresh metadata without replacing an existing persistent cache.
+
+`scripts/check_skill_cache_reference.py` hash-verifies the pinned facade and
+executes its three unchanged cache helper ASTs, with a controlled clock/directory
+and actual temporary filesystem reads/writes. The shared eight-case fixture covers
+fresh/inclusive/expired/future times, malformed/missing JSON and a BOM; it explicitly
+records the future-time difference. This is helper-level evidence, not a run of
+the whole upstream application.
+
+The SQLite stateful PBT uses 48 shrinkable histories of up to 24 operations:
+store/overwrite, time advance or rewind, reopen, corrupt and repeated load. A small
+independent model holds version/time pairs and compares every key after every
+step, also rechecking retained immutable results. Separate examples cover byte/row
+eviction and simultaneous writers on two connections. Construction also checks
+the exact version-one schema and rejects altered constraints or added triggers,
+even when application/version identifiers match. GitHub tests use actual
+local HTTP plus a controlled cache adapter for reuse, expiry, corruption,
+credential/selector isolation, incompatible scope commits, failure fallback,
+provider skips, cancellation and deadlines. CLI executable tests seed a real
+SQLite cache, then read it from separate search/search-taps processes with outbound
+HTTP directed to an unavailable proxy. These boundaries are tested separately;
+the HTTP fixture is not a live GitHub/SQLite integration or a concurrency proof.
+
+Validation: all 76 GitHub adapter tests, seven SQLite cache tests, 26 CLI library
+tests, 23 CLI binary unit tests and 17 skill executable tests passed (149 tests
+across these suites), with one test thread. The checked-cache regressions and
+CLI flag test failed before implementation; the altered-schema regression also
+failed before the schema check was added. The pinned runners passed the 24 default
+taps, nine multi-tap cases, 22 catalog queries and eight cache helper cases.
+The complete workspace test suite was not rerun.
+Workspace all-target Clippy with warnings denied and formatting checks passed.

@@ -11,6 +11,9 @@ use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
+#[path = "cache_tests.rs"]
+mod cache_tests;
+
 fn blob(bytes: &[u8]) -> String {
     let mut hasher = Sha1::new();
     hasher.update(format!("blob {}\0", bytes.len()));
@@ -112,6 +115,8 @@ impl Fixture {
         Self {
             source: GitHubSource {
                 client,
+                catalog_cache: None,
+                credential_scope: kirin_core::digest(b"fixture credential"),
                 endpoint,
                 deadline: Duration::from_secs(3),
                 retry: crate::retry::RetryPolicy::try_new(Duration::from_millis(1)).unwrap(),

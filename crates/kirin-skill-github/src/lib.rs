@@ -1,5 +1,7 @@
 //! Bounded GitHub acquisition. No installation, code execution or trust verdict.
+mod cache;
 mod catalog;
+pub use cache::{CatalogCache, CatalogCacheKey};
 mod default_taps;
 mod groupings;
 mod refs;
@@ -133,6 +135,8 @@ pub struct GitHubSource {
     deadline: Duration,
     retry: retry::RetryPolicy,
     rate_limit: std::sync::Mutex<retry::RateLimit>,
+    catalog_cache: Option<std::sync::Arc<dyn CatalogCache>>,
+    credential_scope: String,
 }
 impl GitHubSource {
     pub fn try_new(token: Option<&str>) -> Result<Self> {
@@ -168,6 +172,8 @@ impl GitHubSource {
             .map_err(|_| Error::Adapter("GitHub client".into()))?;
         Ok(Self {
             client,
+            catalog_cache: None,
+            credential_scope: kirin_core::digest(&serde_json::to_vec(&token)?),
             endpoint: Url::parse("https://api.github.com/").map_err(|_| Error::Integrity)?,
             deadline: Duration::from_secs(120),
             retry: retry::RetryPolicy::try_new(Duration::from_secs(1))?,

@@ -1323,6 +1323,7 @@ kirin skills search-taps --taps taps.json --query research --limit 20
 kirin skills search-taps --taps taps.json --provider OpenAI
 kirin skills search-taps --default-taps --provider OpenAI
 kirin skills search-taps --default-taps --taps extra-taps.json --query research
+kirin skills search-taps --default-taps --cache ./catalog.sqlite --query research
 ```
 
 A tap can use `kind: "commit"` with a validated immutable address containing
@@ -1343,9 +1344,27 @@ Search preserves tap order, matches metadata, deduplicates by repository/path,
 then applies the global limit. The first matching observation wins, including its
 commit and category; identical names at different paths remain distinct. Successful
 reference resolutions, immutable repository trees and directory catalogs are reused
-within one search. Each directory still validates its own scope and metadata; caches
-are discarded after the search, so later calls resolve fresh heads. All reads share
-one deadline; cancellation or deadline failure prints no report.
+within one search. Each directory still validates its own scope and metadata.
+Without `--cache`, later calls resolve fresh heads. All reads share one deadline;
+cancellation or deadline failure prints no report.
+
+Both search commands accept `--cache PATH` for optional SQLite persistence with a
+one-hour lifetime, including the expiry second. Warm searches reuse complete
+catalog metadata across processes without reading the branch head, tree or blobs.
+Omit `--cache` to request fresh metadata. A cached reference therefore describes
+its recorded immutable commit until expiry; it does not promise the current head.
+Keys separate the API endpoint, credential identity and complete tap selector.
+Credentials and skill instruction bodies are not stored in this cache.
+
+The `kirin-skill-cache` adapter validates its path/database identity and TTL through
+`SqliteCatalogCache::try_new`, rejecting altered version-one schemas and added
+objects such as triggers; library TTLs permit 1–86,400 whole seconds.
+Checked catalog deserialization validates metadata, membership and immutable
+addresses again. Expired, future-dated, malformed or mismatched rows are misses;
+runtime read/write failures fall back to remote discovery. An invalid cache database
+or path fails explicit CLI setup. Transactions bound stored metadata to 64 catalogs
+and 64 MiB, with a 16 MiB per-catalog cap. Fetching, update checks, review and
+installation continue to use their existing adapters and checks.
 
 `--provider` trims spaces and ignores case, using fixed repository mappings for
 OpenAI, Anthropic, HuggingFace, NVIDIA, VoltAgent, gstack and MiniMax. Other provider
@@ -1364,8 +1383,8 @@ are not included in the text query.
 or `failed`. Failed taps contribute no entries; the command can succeed with a
 partial or empty result, so clients must inspect observations. Server error bodies
 and credentials are excluded. The single-repository `search` command still rejects
-the whole operation on a catalog failure. Cross-command catalog caching and
-additional registries remain work. Category labels are display metadata in the
+the whole operation on a catalog failure. Additional registries remain work.
+Category labels are display metadata in the
 inspected upstream GitHub/unified search and CLI browse paths; those paths do not
 provide a category search filter.
 

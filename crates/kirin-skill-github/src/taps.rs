@@ -47,6 +47,19 @@ impl GitHubTap {
     pub fn bucket(&self) -> Option<&str> {
         self.bucket.as_deref()
     }
+    pub(super) fn accepts_catalog(&self, catalog: &GitHubCatalog) -> bool {
+        let address = catalog.address();
+        match &self.revision {
+            Revision::Commit(selected) => {
+                selected.repository() == address.repository()
+                    && selected.path() == address.path()
+                    && selected.commit() == address.commit()
+            }
+            Revision::Reference(selected) => {
+                selected.repository() == address.repository() && selected.path() == address.path()
+            }
+        }
+    }
 }
 impl TryFrom<TapData> for GitHubTap {
     type Error = Error;
@@ -176,6 +189,7 @@ impl GitHubSource {
                 continue;
             }
             let read = async {
+                let mut cached = self.cached_catalog(tap).await;
                 let address = match &tap.revision {
                     Revision::Commit(address) => address.clone(),
                     Revision::Reference(reference) => {
@@ -184,11 +198,21 @@ impl GitHubSource {
                             reference.reference().map(str::to_owned),
                         );
                         let commit = if let Some(commit) = revisions.get(&key) {
+                            if cached
+                                .as_ref()
+                                .is_some_and(|c| c.address().commit() != commit)
+                            {
+                                cached = None;
+                            }
                             commit.clone()
                         } else {
-                            let address = self.resolve_inner(reference).await?;
-                            revisions.insert(key, address.commit().to_owned());
-                            address.commit().to_owned()
+                            let commit = if let Some(catalog) = &cached {
+                                catalog.address().commit().to_owned()
+                            } else {
+                                self.resolve_inner(reference).await?.commit().to_owned()
+                            };
+                            revisions.insert(key, commit.clone());
+                            commit
                         };
                         GitHubSkill::try_new(reference.repository(), reference.path(), commit)?
                     }
@@ -201,16 +225,22 @@ impl GitHubSource {
                 if let std::collections::btree_map::Entry::Vacant(slot) =
                     catalogs.entry(key.clone())
                 {
-                    let tree_key = (address.repository().to_owned(), address.commit().to_owned());
-                    if let std::collections::btree_map::Entry::Vacant(slot) =
-                        trees.entry(tree_key.clone())
-                    {
-                        slot.insert(self.catalog_tree(&address).await?);
+                    if let Some(catalog) = cached {
+                        slot.insert(catalog);
+                    } else {
+                        let tree_key =
+                            (address.repository().to_owned(), address.commit().to_owned());
+                        if let std::collections::btree_map::Entry::Vacant(slot) =
+                            trees.entry(tree_key.clone())
+                        {
+                            slot.insert(self.catalog_tree(&address).await?);
+                        }
+                        // Share only validated tree headers. Each directory still checks its
+                        // own scope, ancestor modes, metadata budgets and blob integrity.
+                        let catalog = self.catalog_from_tree(&address, &trees[&tree_key]).await?;
+                        self.cache_catalog(tap, &catalog).await;
+                        slot.insert(catalog);
                     }
-                    // Share only validated tree headers. Each directory still checks its
-                    // own scope, ancestor modes, metadata budgets and blob integrity.
-                    let catalog = self.catalog_from_tree(&address, &trees[&tree_key]).await?;
-                    slot.insert(catalog);
                 }
                 Ok::<_, Error>((address, key))
             }

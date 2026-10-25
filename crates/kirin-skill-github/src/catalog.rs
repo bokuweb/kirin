@@ -35,14 +35,49 @@ impl SkillQuery {
 }
 
 /// Checked SKILL.md metadata and the exact address to pass to `GitHubSource::fetch`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "CatalogEntryData")]
 pub struct GitHubCatalogEntry {
     address: GitHubSkill,
     name: String,
     description: String,
     tags: Vec<String>,
-    provider: Option<&'static str>,
+    provider: Option<String>,
     category: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogEntryData {
+    address: GitHubSkill,
+    name: String,
+    description: String,
+    tags: Vec<String>,
+    provider: Option<String>,
+    category: Option<String>,
+}
+impl TryFrom<CatalogEntryData> for GitHubCatalogEntry {
+    type Error = Error;
+    fn try_from(data: CatalogEntryData) -> Result<Self> {
+        // Reuse the admission grammar without treating cached metadata as instructions.
+        let header = serde_yaml::to_string(&serde_json::json!({
+            "name": data.name, "description": data.description, "tags": data.tags,
+        }))
+        .map_err(|_| Error::Integrity)?;
+        let mut entry = Self::try_new(
+            data.address,
+            &format!("---\n{header}---\nDiscovery metadata."),
+        )?;
+        if data.provider.as_deref() != entry.provider.as_deref()
+            || data
+                .category
+                .as_deref()
+                .is_some_and(|s| !super::taps::valid_label(s))
+        {
+            return Err(Error::Invalid("cached skill metadata".into()));
+        }
+        entry.category = data.category;
+        Ok(entry)
+    }
 }
 impl GitHubCatalogEntry {
     pub fn try_new(address: GitHubSkill, source: &str) -> Result<Self> {
@@ -83,7 +118,7 @@ impl GitHubCatalogEntry {
             return Err(Error::Invalid("skill catalog tags".into()));
         }
         Ok(Self {
-            provider: super::taps::provider_for(address.repository()),
+            provider: super::taps::provider_for(address.repository()).map(str::to_owned),
             category: None,
             address,
             name: skill.name().into(),
@@ -104,7 +139,7 @@ impl GitHubCatalogEntry {
         &self.tags
     }
     pub fn provider(&self) -> Option<&str> {
-        self.provider
+        self.provider.as_deref()
     }
     pub fn category(&self) -> Option<&str> {
         self.category.as_deref()
@@ -119,10 +154,23 @@ impl GitHubCatalogEntry {
 
 /// A complete observation of immediate child skills, in remote tree order.
 /// Construction checks that all entries belong to the same directory and commit.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "CatalogData")]
 pub struct GitHubCatalog {
     address: GitHubSkill,
     entries: Vec<GitHubCatalogEntry>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogData {
+    address: GitHubSkill,
+    entries: Vec<GitHubCatalogEntry>,
+}
+impl TryFrom<CatalogData> for GitHubCatalog {
+    type Error = Error;
+    fn try_from(data: CatalogData) -> Result<Self> {
+        Self::try_new(data.address, data.entries)
+    }
 }
 impl GitHubCatalog {
     pub fn try_new(address: GitHubSkill, entries: Vec<GitHubCatalogEntry>) -> Result<Self> {
@@ -170,10 +218,19 @@ impl GitHubSource {
         address: &GitHubSkill,
         cancel: CancellationToken,
     ) -> Result<GitHubCatalog> {
+        let tap = GitHubTap::try_new(address.clone(), None)?;
+        let read = async {
+            if let Some(catalog) = self.cached_catalog(&tap).await {
+                return Ok(catalog);
+            }
+            let catalog = self.catalog_inner(address).await?;
+            self.cache_catalog(&tap, &catalog).await;
+            Ok(catalog)
+        };
         tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(Error::Cancelled),
-            result = tokio::time::timeout(self.deadline, self.catalog_inner(address)) =>
+            result = tokio::time::timeout(self.deadline, read) =>
                 result.map_err(|_| Error::Adapter("GitHub catalog deadline exceeded".into()))?,
         }
     }
@@ -183,9 +240,15 @@ impl GitHubSource {
         request: &GitHubSkillRef,
         cancel: CancellationToken,
     ) -> Result<GitHubCatalog> {
+        let tap = GitHubTap::try_new_ref(request.clone(), None)?;
         let read = async {
+            if let Some(catalog) = self.cached_catalog(&tap).await {
+                return Ok(catalog);
+            }
             let address = self.resolve_inner(request).await?;
-            self.catalog_inner(&address).await
+            let catalog = self.catalog_inner(&address).await?;
+            self.cache_catalog(&tap, &catalog).await;
+            Ok(catalog)
         };
         tokio::select! {
             biased;
