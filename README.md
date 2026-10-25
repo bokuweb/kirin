@@ -1746,7 +1746,7 @@ and successful `concludes_turn` with `conclude_turn`. Nested runtime calls commi
 through the outer result; they do not independently create Engine checkpoints,
 verification obligations or model-requested calls. The composite's declared
 policy and verification must cover all nested effects. This is native composition;
-PTC/run_code scheduling, SDK code execution and durable child-dispatch logs remain
+PTC/run_code evaluation, SDK code execution and durable child-dispatch logs remain
 comparison work, along with service handles.
 
 Hosts that need separate scheduling stages can call
@@ -1765,11 +1765,47 @@ consume both remaining stages, even when `requires_dispatch()` is false.
 Dispatch runs wrappers and body; finish runs projection, applicable post-policies
 and the captured output finalizer. Standard and nested `execute` methods consume
 this same path immediately. A host may overlap body futures and serialize
-preparation/finish, but must supply its own queue, concurrency classification,
-ordering and cancellation drain. Dropping stages does not run asynchronous
-finalization. Cancellation while a prepared call waits skips its body and wrappers
+preparation/finish itself or use `ToolScheduleDriver` below. Dropping stages does
+not run asynchronous finalization. Cancellation while a prepared call waits skips its body and wrappers
 and still receives post-policy. This stage API supplies a scheduling building
-block; the PTC program evaluator, queue and durable dispatch logs remain open.
+block; the PTC program evaluator and durable dispatch logs remain open.
+
+`ToolScheduleDriver::try_new(view, max_parallel, capacity, cancel)` validates
+limits before returning an owned driver and a cloneable `ToolScheduleHandle`.
+Run the driver in an owned task; `submit` and `submit_checked` return consuming
+`ToolScheduleTicket`s whose `result()` waits for the complete pipeline. The driver
+serializes admission and commit in one lane, overlaps only dispatch bodies up to
+`max_parallel`, and commits in accepted-send order even when bodies settle in
+reverse order. A settled body releases its pool slot before its ordered commit.
+An exclusive call blocks later admission through its post-policy/finalization.
+
+Tools default to exclusive. Trusted hosts opt in with
+`register_tool_with_concurrency` or `register_value_tool_with_concurrency` and a
+synchronous, side-effect-free `ToolConcurrency` classifier. Read-only policy does
+not grant overlap. Missing/hidden routes, invalid arguments, absent classifiers
+and classifier panics all classify exclusively. Waiting calls are reclassified
+before admission; classification and admission use the same captured registration
+and policies, including when another thread replaces a route during classification.
+An already admitted route retains its captured body and output contract.
+
+The checked limits are 1–32 body tasks and `max_parallel`–4096 total outstanding
+admissions. Capacity covers queued, running and awaiting-commit requests, so
+submission waits until commit or abandonment releases a slot. This is an explicit
+memory bound stronger than the reference queue's body-pool bound. Dropping a
+ticket does not revoke accepted work. Drop all submission handles and await the
+driver to drain normally, or call `queue.cancel()` and still await the driver.
+Cancellation wakes blocked submitters, abandons unstarted requests and drains
+started bodies plus applicable post/finalization before the driver returns.
+Policies and bodies must cooperate with cancellation; aborting/dropping the
+driver aborts its Tokio tasks and cannot await asynchronous cleanup.
+
+`ToolScheduleDriver::try_nested(view, parent_context, max_parallel, capacity)`
+preserves the parent's root ID/opaque token and derives cancellation from its
+actual body signal. Cancelling this queue never cancels its parent or siblings.
+The host must drain before its composite body returns, explicitly forward child
+contexts/conclusion and cover nested effects in its declared policy. This queue
+is in memory: program evaluation, generated SDK bindings, collapsed model
+admission, persistent child dispatch logs and log backpressure remain open.
 
 Native bodies can call `ToolRunContext::defer_context(checked_context)` inside
 `ToolValueExecutor::execute_in_context`. Accepted calls form one FIFO across

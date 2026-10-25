@@ -6,6 +6,7 @@ mod tool_middleware;
 mod tool_output;
 mod tool_post_policy;
 mod tool_pre_policy;
+mod tool_scheduler;
 mod tool_stages;
 mod tools;
 mod values;
@@ -32,6 +33,9 @@ pub use tool_post_policy::{ToolPostDecision, ToolPostNext, ToolPostPolicy};
 pub use tool_pre_policy::{
     ToolApproval, ToolApprovalOutcome, ToolApprovalRequest, ToolPreDecision, ToolPreNext,
     ToolPrePolicy,
+};
+pub use tool_scheduler::{
+    ToolConcurrency, ToolExecutionMode, ToolScheduleDriver, ToolScheduleHandle, ToolScheduleTicket,
 };
 pub use tool_stages::{DispatchedTool, PreparedTool};
 pub use tools::{ScopedToolRegistry, ScopedToolbox, ToolGuard, ToolRestriction};

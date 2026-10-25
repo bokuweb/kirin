@@ -4412,3 +4412,73 @@ rerun after narrowing its observation lock before an await; it passed with the
 retained regression seed. The actual reference runner passed all 14 executions.
 Workspace all-target Clippy passed with warnings denied; formatting and diff
 checks passed. Other workspace test suites were not rerun for this increment.
+
+## Live ordered tool queue
+
+`ToolScheduleDriver` now drives the existing consuming preparation, dispatch and
+finish stages through a live submission handle. Its constructor checks 1–32
+parallel body tasks and a total admission capacity between that limit and 4096
+before returning either endpoint. Accepted-send order defines FIFO admission
+and commit. Preparation and finish share one lane; only dispatch futures overlap.
+Settled later bodies release pool slots while their outcomes wait behind the
+first unfinished commit. Exclusive calls retain their barrier through the entire
+post-policy and finalization pipeline. A dropped result ticket does not revoke
+accepted work.
+
+Trusted registrations can supply a synchronous, side-effect-free
+`ToolConcurrency` classifier. Missing, hidden, invalid-schema, unclassified and
+panicking registrations default to exclusive; read-only metadata does not grant
+concurrency. Every pending driver pass re-reads the visible registry. The chosen
+classification and admission share one captured route/policy snapshot, so a
+concurrent registration replacement cannot substitute an exclusive body into a
+parallel slot. A deterministic two-thread regression first failed against the
+separate classifier/admission snapshots, then passed after unifying the capture.
+Admitted callbacks stay owned through later replacement or disposal.
+
+Submission capacity covers queued, running and awaiting-commit admissions. This
+is a deliberate stronger memory bound than the reference body's pool limit;
+log-work backpressure has not been implemented. Cancellation wakes blocked
+submitters, abandons queued work before pre-policies/body, and waits for started
+body cleanup plus applicable post/finalization. A host must cancel and await the
+driver, or drop all handles and await its normal drain. Aborting or dropping the
+driver aborts owned Tokio tasks and cannot await asynchronous cleanup. Policies
+and bodies remain cooperatively cancellable. `try_nested` preserves root and
+parent tokens, derives the signal from the actual parent body and never cancels
+the parent when a child queue is cancelled. Composite policy coverage and
+contexts/conclusion forwarding remain explicit host responsibilities.
+
+`scripts/check_tool_scheduler_reference.mjs` runs the actual pinned
+[`run_code` bridge](https://github.com/deepseek-ai/DeepSeek-Harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/tools/src/ptc.ts)
+through the full hash-verified source graph. A controlled evaluator adapter calls
+the real supplied tool binding; it does not implement a replacement queue or
+evaluate a program. Rust and this runner assert the same checked-in event traces
+for reverse body settlement with ordered post-policy, queued reclassification
+with an exclusive post-policy barrier, and cancellation/cleanup drain. All three
+reference scenarios passed. The classifier/admission replacement regression is a
+Rust safety extension, not a claimed reference execution trace.
+
+An independent in-memory command model generates 96 histories of up to 60
+operations with body pool limits 1–3. Commands mix waves of 1–5 calls, registration
+replacement/disposal, guard toggles, cancellation and run restart. Checked and
+unchecked admission, valid/invalid arguments, changed definitions and repeated
+call IDs are included. After every operation it compares exact domain errors
+and precedence, each callback lane's order/count/arguments/captured definition,
+finalization token uniqueness, active-body bounds, current classification and
+catalog. Every wave is drained before the next generated operation; these are
+sequential lifecycle histories, not a concurrency proof or persistence test.
+Separate controlled interleavings cover body overlap and cap, reverse settlement,
+post-policy barriers, live route replacement, dropped tickets, admission
+backpressure, blocked submit cancellation, and parent/child cancellation drain.
+
+This closes the in-memory classifier, bounded queue and ordered driver gaps
+listed in the preceding staged-runtime increment. Program evaluation, generated
+SDK bindings, collapsed model admission, persistent dispatch events/log
+backpressure, session sandbox-mode coordination and service handles remain open.
+
+Validation: all 154 runtime tests and both compile-fail examples passed, followed
+by all nine queue tests after the final queue layout and ready-entry cleanup.
+The 96-history property test passed again after the final test-only lint cleanup.
+All six CLI nested-tool, guard and middleware integration tests passed, including
+their file-store reopen checks. The three actual-reference traces, workspace
+all-target Clippy with warnings denied, formatting and whitespace checks passed.
+Other workspace test suites were not rerun for this increment.

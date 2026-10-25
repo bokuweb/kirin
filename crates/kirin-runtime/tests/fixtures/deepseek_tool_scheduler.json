@@ -1,0 +1,8 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "cases": [
+    {"mode":"parallel","events":["pre:0","body:0","pre:1","body:1","done:1","done:0","post:0","committed:0","post:1","committed:1"]},
+    {"mode":"exclusive","events":["pre:0","body:0","done:0","post:0","committed:0","pre:1","body:1","done:1","post:1","committed:1","pre:2","body:2","done:2","post:2","committed:2"]},
+    {"mode":"cancel","events":["pre:0","body:0","cleanup:0","done:0","post:0","committed:0"]}
+  ]
+}

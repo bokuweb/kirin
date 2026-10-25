@@ -100,6 +100,24 @@ pub(super) struct RegisteredTool {
     pub(super) definition: ToolSpec,
     pub(super) backend: Arc<dyn Toolbox>,
     pub(super) output: Option<Arc<NativeTool>>,
+    pub(super) concurrency: Option<Arc<dyn super::ToolConcurrency>>,
+}
+pub(super) fn execution_mode(
+    route: Option<&RegisteredTool>,
+    call: &ToolCall,
+) -> super::ToolExecutionMode {
+    let parallel = route.is_some_and(|route| {
+        kirin_core::validate_arguments(&route.definition, &call.arguments).is_ok()
+            && route.concurrency.as_ref().is_some_and(|classifier| {
+                catch_unwind(AssertUnwindSafe(|| classifier.is_concurrency_safe(call)))
+                    .unwrap_or(false)
+            })
+    });
+    if parallel {
+        super::ToolExecutionMode::Parallel
+    } else {
+        super::ToolExecutionMode::Exclusive
+    }
 }
 enum Contribution {
     Tool(Arc<RegisteredTool>),
@@ -218,7 +236,18 @@ impl RuntimeScope {
         definition: ToolSpec,
         backend: Arc<dyn Toolbox>,
     ) -> Result<ScopeRegistration> {
-        self.register_tool_route(registry, definition, backend, None)
+        self.register_tool_route(registry, definition, backend, None, None)
+    }
+    /// Register a trusted, side-effect-free concurrency classifier. Missing,
+    /// hidden or throwing classifiers always schedule exclusively.
+    pub fn register_tool_with_concurrency(
+        &self,
+        registry: &ScopedToolRegistry,
+        definition: ToolSpec,
+        backend: Arc<dyn Toolbox>,
+        concurrency: Arc<dyn super::ToolConcurrency>,
+    ) -> Result<ScopeRegistration> {
+        self.register_tool_route(registry, definition, backend, None, Some(concurrency))
     }
     /// Register a native body with its immutable value validation/render contract.
     pub fn register_value_tool(
@@ -226,12 +255,31 @@ impl RuntimeScope {
         registry: &ScopedToolRegistry,
         tool: NativeTool,
     ) -> Result<ScopeRegistration> {
+        self.register_value_route(registry, tool, None)
+    }
+    /// Native registration with explicit trusted scheduling metadata. Read-only
+    /// policy alone does not imply concurrency safety.
+    pub fn register_value_tool_with_concurrency(
+        &self,
+        registry: &ScopedToolRegistry,
+        tool: NativeTool,
+        concurrency: Arc<dyn super::ToolConcurrency>,
+    ) -> Result<ScopeRegistration> {
+        self.register_value_route(registry, tool, Some(concurrency))
+    }
+    fn register_value_route(
+        &self,
+        registry: &ScopedToolRegistry,
+        tool: NativeTool,
+        concurrency: Option<Arc<dyn super::ToolConcurrency>>,
+    ) -> Result<ScopeRegistration> {
         let tool = Arc::new(tool);
         self.register_tool_route(
             registry,
             tool.definition().clone(),
             tool.clone(),
             Some(tool),
+            concurrency,
         )
     }
     fn register_tool_route(
@@ -240,6 +288,7 @@ impl RuntimeScope {
         definition: ToolSpec,
         backend: Arc<dyn Toolbox>,
         output: Option<Arc<NativeTool>>,
+        concurrency: Option<Arc<dyn super::ToolConcurrency>>,
     ) -> Result<ScopeRegistration> {
         let ticket = self.0.reserve()?;
         if definition.name == "run_code" || CONTROLS.iter().any(|c| c.name() == definition.name) {
@@ -252,6 +301,7 @@ impl RuntimeScope {
                 definition,
                 backend,
                 output,
+                concurrency,
             })),
         )?;
         ticket.publish(Entry::Value(receipt))
@@ -376,6 +426,21 @@ pub struct ScopedToolbox {
     cache: Arc<Mutex<Epoch>>,
 }
 impl ScopedToolbox {
+    /// Re-read the current visible route immediately before scheduling. This
+    /// observation grants no dispatch authority; checked admission still runs.
+    pub fn execution_mode(&self, call: &ToolCall) -> super::ToolExecutionMode {
+        self.snapshot()
+            .map_or(super::ToolExecutionMode::Exclusive, |snapshot| {
+                execution_mode(
+                    snapshot
+                        .routes
+                        .iter()
+                        .find(|r| r.tool.definition.name == call.name)
+                        .map(|route| route.tool.as_ref()),
+                    call,
+                )
+            })
+    }
     fn snapshot(&self) -> Result<Snapshot> {
         let topology = self.registry.inner.topology.read()?;
         let entries = self
@@ -667,6 +732,15 @@ impl ScopedToolbox {
         cancel: CancellationToken,
         parent: Option<&super::ToolExecution>,
     ) -> Result<super::PreparedTool> {
+        let capture = self.capture_snapshot(call, cancel, parent)?;
+        Ok(super::tool_stages::prepare(capture, expected).await)
+    }
+    pub(super) fn capture_snapshot(
+        &self,
+        call: &ToolCall,
+        cancel: CancellationToken,
+        parent: Option<&super::ToolExecution>,
+    ) -> Result<super::tool_stages::StageCapture> {
         let Snapshot {
             routes,
             guards,
@@ -685,20 +759,16 @@ impl ScopedToolbox {
             Some(&self.path),
             parent,
         )?;
-        Ok(super::tool_stages::prepare(
-            super::tool_stages::StageCapture {
-                execution,
-                cancel,
-                route,
-                path: self.path.clone(),
-                guards,
-                middleware,
-                pre_policies,
-                post_policies,
-                approval: self.registry.inner.approval.clone(),
-            },
-            expected,
-        )
-        .await)
+        Ok(super::tool_stages::StageCapture {
+            execution,
+            cancel,
+            route,
+            path: self.path.clone(),
+            guards,
+            middleware,
+            pre_policies,
+            post_policies,
+            approval: self.registry.inner.approval.clone(),
+        })
     }
 }
