@@ -11,9 +11,11 @@ workspace = true
 [dependencies]
 kirin-core = { path = "../kirin-core" }
 kirin-skill-store = { path = "../kirin-skill-store" }
+kirin-skills = { path = "../kirin-skills" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml.workspace = true
 sha1 = "0.10"
 httpdate = "1"
 tokio.workspace = true
@@ -24,4 +26,3 @@ futures.workspace = true
 axum.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
-kirin-skills = { path = "../kirin-skills" }

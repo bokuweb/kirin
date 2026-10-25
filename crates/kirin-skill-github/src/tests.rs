@@ -66,6 +66,7 @@ struct Data {
     head_status: Option<u16>,
     advance_head: bool,
     head_gate: Option<Arc<tokio::sync::Notify>>,
+    blob_gate: Option<Arc<tokio::sync::Notify>>,
 }
 struct Fixture {
     source: GitHubSource,
@@ -127,6 +128,12 @@ async fn handler(State(data): State<Arc<Mutex<Data>>>, request: Request<Body>) -
         .starts_with("/repos/owner/repo/commits")
     {
         data.lock().unwrap().head_gate.clone()
+    } else if request
+        .uri()
+        .path()
+        .starts_with("/repos/owner/repo/git/blobs/")
+    {
+        data.lock().unwrap().blob_gate.clone()
     } else {
         None
     };
@@ -735,5 +742,7 @@ async fn protocol_errors_do_not_echo_untrusted_success_response_values() {
     assert!(matches!(error, Error::Integrity));
 }
 
+#[path = "catalog_tests.rs"]
+mod catalog_tests;
 #[path = "refs_tests.rs"]
 mod refs_tests;

@@ -13,6 +13,30 @@ fn invoke(args: &[&str]) -> Output {
         .output()
         .unwrap()
 }
+
+#[test]
+fn executable_skill_search_validates_inputs_before_network_or_credentials() {
+    for (query, limit) in [("ok", "0"), ("ok", "101"), ("bad\nquery", "10")] {
+        let result = Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .env("KIRIN_GITHUB_TOKEN", "invalid\ncredential")
+            .args([
+                "skills",
+                "search",
+                "--repository",
+                "owner/repo",
+                "--default-branch",
+                "--query",
+                query,
+                "--limit",
+                limit,
+            ])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("skill catalog query or limit"));
+        assert!(result.stdout.is_empty());
+    }
+}
 fn document(version: u8) -> SkillPackage {
     SkillPackage::try_new(
         PackageSource::try_new("local", "publisher/research").unwrap(),

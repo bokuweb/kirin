@@ -1273,6 +1273,33 @@ the low-level store accepts explicit digest-approved packages independently, so
 library hosts must choose and apply their admission adapter before installation.
 See the crate's `LICENSE.hermes` for upstream attribution.
 
+### GitHub skill search
+
+List or search immediate child skills in an explicitly selected repository directory:
+
+```sh
+kirin skills search --repository owner/repository --path skills --default-branch
+kirin skills search --repository owner/repository --path skills --ref tags/v1.0.0 \
+  --query "data science" --limit 20
+```
+
+Choose exactly one of `--commit`, `--ref`, or `--default-branch`. The empty query
+lists entries; nonempty queries match a case-insensitive substring across name,
+description and space-joined tags. Results contain an `address` with repository,
+path and immutable commit: pass these fields to `skills fetch` to retrieve exactly
+the selected revision. Discovery does not install or execute a skill. Names can
+repeat at different paths. Hidden/underscore directories, deeper descendants and
+the selected directory's own `SKILL.md` are excluded.
+
+The entire bounded catalog is validated before results are printed, even with a
+small result limit. Limits are 256 skills, 24 KB per `SKILL.md`, 2 MB total skill
+text and a 20,000-entry / 8 MB tree. Invalid metadata, truncated trees, missing or
+corrupt blobs, cancellation and deadline failures return no partial results.
+Queries permit up to 1,024 bytes without control characters and limits of 1–100.
+The same fixed-origin credentials and retry policy as acquisition apply. Remote
+metadata grants no trust; use the review/scan/approval workflow before installation.
+Multi-repository/provider/category search and remote catalog caching remain work.
+
 ### GitHub skill acquisition
 
 Fetch a repository directory at a full lowercase commit SHA, then use the same

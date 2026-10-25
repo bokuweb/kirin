@@ -1,0 +1,210 @@
+{
+  "scope": "skills",
+  "skills": [
+    {
+      "path": "skills/research",
+      "source": "---\nname: research\ndescription: Research documents\ntags: [Writing, Legal]\n---\nInstructions"
+    },
+    {
+      "path": "skills/analyze",
+      "source": "---\nname: analyze\ndescription: 日本語 Analysis\ntags: [ignored]\nmetadata:\n  hermes:\n    tags: [Data, Science]\n---\nInstructions"
+    },
+    {
+      "path": "skills/automation",
+      "source": "---\nname: automation\ndescription: Search workflows\ntags: [Workflows]\n---\nInstructions"
+    },
+    {
+      "path": "skills/fallback",
+      "source": "---\nname: fallback\ndescription: Fallback metadata\ntags: [BackUp]\nmetadata:\n  hermes:\n    tags: []\n---\nInstructions"
+    },
+    {
+      "path": "skills/alias",
+      "source": "---\nname: research\ndescription: Other publisher\ntags: [Library]\n---\nInstructions"
+    },
+    {
+      "path": "skills/.hidden",
+      "source": "---\nname: hidden\ndescription: Research documents\ntags: [Writing]\n---\nInstructions"
+    },
+    {
+      "path": "skills/_private",
+      "source": "---\nname: private\ndescription: Private\n\n---\nInstructions"
+    },
+    {
+      "path": "skills/deep/nested",
+      "source": "---\nname: nested\ndescription: Research documents\n\n---\nInstructions"
+    },
+    {
+      "path": "other",
+      "source": "---\nname: other\ndescription: Research documents\n\n---\nInstructions"
+    },
+    {
+      "path": "skills",
+      "source": "---\nname: root\ndescription: Repository root skill\n\n---\nInstructions"
+    }
+  ],
+  "listed": [
+    "skills/research",
+    "skills/analyze",
+    "skills/automation",
+    "skills/fallback",
+    "skills/alias"
+  ],
+  "queries": [
+    {
+      "text": "",
+      "limit": 100,
+      "expected": [
+        "skills/research",
+        "skills/analyze",
+        "skills/automation",
+        "skills/fallback",
+        "skills/alias"
+      ]
+    },
+    {
+      "text": "",
+      "limit": 1,
+      "expected": [
+        "skills/research"
+      ]
+    },
+    {
+      "text": "",
+      "limit": 3,
+      "expected": [
+        "skills/research",
+        "skills/analyze",
+        "skills/automation"
+      ]
+    },
+    {
+      "text": "research",
+      "limit": 10,
+      "expected": [
+        "skills/research",
+        "skills/alias"
+      ]
+    },
+    {
+      "text": "RESEARCH",
+      "limit": 10,
+      "expected": [
+        "skills/research",
+        "skills/alias"
+      ]
+    },
+    {
+      "text": "writing legal",
+      "limit": 10,
+      "expected": [
+        "skills/research"
+      ]
+    },
+    {
+      "text": "documents writing",
+      "limit": 10,
+      "expected": [
+        "skills/research"
+      ]
+    },
+    {
+      "text": "research research",
+      "limit": 10,
+      "expected": [
+        "skills/research"
+      ]
+    },
+    {
+      "text": "日本語",
+      "limit": 10,
+      "expected": [
+        "skills/analyze"
+      ]
+    },
+    {
+      "text": "ANALYSIS data",
+      "limit": 10,
+      "expected": [
+        "skills/analyze"
+      ]
+    },
+    {
+      "text": "Data SCIENCE",
+      "limit": 10,
+      "expected": [
+        "skills/analyze"
+      ]
+    },
+    {
+      "text": "ignored",
+      "limit": 10,
+      "expected": []
+    },
+    {
+      "text": "backup",
+      "limit": 10,
+      "expected": [
+        "skills/fallback"
+      ]
+    },
+    {
+      "text": "metadata backup",
+      "limit": 10,
+      "expected": [
+        "skills/fallback"
+      ]
+    },
+    {
+      "text": "search workflows",
+      "limit": 10,
+      "expected": [
+        "skills/automation"
+      ]
+    },
+    {
+      "text": "workflows workflows",
+      "limit": 10,
+      "expected": [
+        "skills/automation"
+      ]
+    },
+    {
+      "text": "other publisher library",
+      "limit": 10,
+      "expected": [
+        "skills/alias"
+      ]
+    },
+    {
+      "text": "research",
+      "limit": 1,
+      "expected": [
+        "skills/research"
+      ]
+    },
+    {
+      "text": "Research documents",
+      "limit": 10,
+      "expected": [
+        "skills/research"
+      ]
+    },
+    {
+      "text": "missing",
+      "limit": 10,
+      "expected": []
+    },
+    {
+      "text": " root ",
+      "limit": 10,
+      "expected": []
+    },
+    {
+      "text": " library",
+      "limit": 10,
+      "expected": [
+        "skills/alias"
+      ]
+    }
+  ]
+}

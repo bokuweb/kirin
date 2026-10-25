@@ -1,5 +1,7 @@
 //! Bounded GitHub acquisition. No installation, code execution or trust verdict.
+mod catalog;
 mod refs;
+pub use catalog::{GitHubCatalog, GitHubCatalogEntry, SkillQuery};
 mod retry;
 pub use refs::GitHubSkillRef;
 mod updates;

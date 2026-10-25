@@ -1,7 +1,7 @@
 //! Managed package acquisition/review, independent of runtime/provider config.
 use clap::Subcommand;
 use kirin_core::{Result, digest};
-use kirin_skill_github::{GitHubSkill, GitHubSkillRef, GitHubSource};
+use kirin_skill_github::{GitHubSkill, GitHubSkillRef, GitHubSource, SkillQuery};
 use kirin_skill_guard::{SkillGuard, TrustLevel};
 use kirin_skill_store::{PackageSource, SkillPackage, SkillStore};
 use serde_json::json;
@@ -11,6 +11,25 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Subcommand)]
 pub(super) enum SkillsCommand {
+    /// List/search immediate skill directories without installing or executing them.
+    Search {
+        #[arg(long)]
+        repository: String,
+        #[arg(long, default_value = "")]
+        path: String,
+        #[arg(long, required_unless_present_any = ["reference", "default_branch"], conflicts_with_all = ["reference", "default_branch"])]
+        commit: Option<String>,
+        #[arg(long = "ref", conflicts_with = "default_branch")]
+        reference: Option<String>,
+        #[arg(long)]
+        default_branch: bool,
+        /// Case-insensitive substring in name, description and space-joined tags.
+        #[arg(long, default_value = "")]
+        query: String,
+        /// Maximum matching entries (1–100); the entire bounded catalog is validated.
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
     /// Fetch a GitHub revision without installing or executing its contents.
     /// Optional API credential: KIRIN_GITHUB_TOKEN environment variable.
     Fetch {
@@ -91,9 +110,50 @@ impl SkillsCommand {
         // when the raw package is valid. Keep the distributable encoding compact.
         let compact = matches!(
             &self,
-            Self::Pack { .. } | Self::Fetch { .. } | Self::CheckUpdates { .. }
+            Self::Pack { .. }
+                | Self::Fetch { .. }
+                | Self::Search { .. }
+                | Self::CheckUpdates { .. }
         );
         let value = match self {
+            Self::Search {
+                repository,
+                path,
+                commit,
+                reference,
+                default_branch: _,
+                query,
+                limit,
+            } => {
+                let query = SkillQuery::try_new(query, limit)?;
+                let address = commit
+                    .map(|commit| GitHubSkill::try_new(&repository, &path, commit))
+                    .transpose()?;
+                let request = if address.is_none() {
+                    Some(GitHubSkillRef::try_new(repository, path, reference)?)
+                } else {
+                    None
+                };
+                let source = github_source()?;
+                let read = async {
+                    if let Some(address) = address {
+                        source.catalog(&address, CancellationToken::new()).await
+                    } else {
+                        source
+                            .catalog_ref(
+                                request.as_ref().ok_or(kirin_core::Error::Integrity)?,
+                                CancellationToken::new(),
+                            )
+                            .await
+                    }
+                };
+                let catalog = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = read => result?,
+                };
+                json!({"address":catalog.address(), "entries":catalog.search(&query)})
+            }
             Self::Fetch {
                 repository,
                 path,
@@ -220,6 +280,44 @@ mod tests {
     struct FetchArgs {
         #[command(subcommand)]
         command: SkillsCommand,
+    }
+
+    #[test]
+    fn search_requires_exactly_one_revision_selector() {
+        for selectors in [
+            vec!["--commit", "0000000000000000000000000000000000000000"],
+            vec!["--ref", "heads/feature/research"],
+            vec!["--default-branch"],
+        ] {
+            let mut args = vec!["skills", "search", "--repository", "owner/repo"];
+            args.extend(selectors);
+            let SkillsCommand::Search { query, limit, .. } =
+                FetchArgs::try_parse_from(args).unwrap().command
+            else {
+                panic!("wrong command")
+            };
+            assert!(query.is_empty());
+            assert_eq!(limit, 10);
+        }
+        for selectors in [
+            vec![],
+            vec!["--ref", "main", "--default-branch"],
+            vec![
+                "--commit",
+                "0000000000000000000000000000000000000000",
+                "--ref",
+                "main",
+            ],
+            vec![
+                "--commit",
+                "0000000000000000000000000000000000000000",
+                "--default-branch",
+            ],
+        ] {
+            let mut args = vec!["skills", "search", "--repository", "owner/repo"];
+            args.extend(selectors);
+            assert!(FetchArgs::try_parse_from(args).is_err());
+        }
     }
 
     #[test]

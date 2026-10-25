@@ -113,7 +113,7 @@ impl GitHubSource {
                 result.map_err(|_| Error::Adapter("GitHub acquisition deadline exceeded".into()))?,
         }
     }
-    async fn resolve_inner(&self, request: &GitHubSkillRef) -> Result<GitHubSkill> {
+    pub(super) async fn resolve_inner(&self, request: &GitHubSkillRef) -> Result<GitHubSkill> {
         let commit = if let Some(reference) = request.reference() {
             let commit: Commit = serde_json::from_slice(
                 &self

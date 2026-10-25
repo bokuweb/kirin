@@ -82,6 +82,9 @@ impl ParsedSkill {
     pub fn name(&self) -> &str {
         &self.name
     }
+    pub fn description(&self) -> &str {
+        &self.description
+    }
     pub fn compatibility(&self) -> Option<&str> {
         self.compatibility.as_deref()
     }
