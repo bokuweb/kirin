@@ -45,6 +45,7 @@ pub struct ToolNext<'a> {
     cancel: CancellationToken,
 }
 struct Dispatch<'a> {
+    execution: &'a super::ToolExecution,
     route: &'a RegisteredTool,
     context: Option<super::ToolRunContext>,
     call: &'a ToolCall,
@@ -56,6 +57,9 @@ struct Dispatch<'a> {
     canonical: Mutex<Vec<ToolResultIdentity>>,
 }
 impl ToolNext<'_> {
+    pub fn execution(&self) -> &super::ToolExecution {
+        self.state.execution
+    }
     pub async fn run(&self) -> Result<ToolResult> {
         self.run_stage(self.cancel.child_token()).await
     }
@@ -146,13 +150,14 @@ impl ToolNext<'_> {
 
 pub(super) async fn dispatch(
     route: &RegisteredTool,
-    call: &ToolCall,
+    execution: &super::ToolExecution,
     cancel: CancellationToken,
     middleware: &[Arc<dyn ToolMiddleware>],
 ) -> Result<ToolResult> {
+    let call = execution.call();
     if middleware.is_empty() {
         if let Some(output) = &route.output {
-            return output.execute_dispatch(call, cancel).await;
+            return output.execute_dispatch(execution, cancel).await;
         }
         return route
             .backend
@@ -162,10 +167,11 @@ pub(super) async fn dispatch(
     let context = route
         .output
         .as_ref()
-        .map(|_| super::ToolRunContext::try_new(call, cancel.clone()))
+        .map(|_| super::ToolRunContext::try_new(execution, cancel.clone()))
         .transpose()?;
     let _guard = context.as_ref().map(super::ToolRunContext::guard);
     let state = Dispatch {
+        execution,
         context,
         route,
         call,

@@ -81,6 +81,11 @@ impl<'de> Deserialize<'de> for ToolRestriction {
 /// immutable. Panics fail closed. No guard can override an earlier rejection.
 pub trait ToolGuard: Send + Sync {
     fn denial(&self, call: &ToolCall) -> Option<ToolDenial>;
+    /// Execution-aware check. Cache admission also invokes this method, with
+    /// its own fresh observation token; it is not a tool execution.
+    fn denial_in_context(&self, execution: &super::ToolExecution) -> Option<ToolDenial> {
+        self.denial(execution.call())
+    }
 }
 impl<F> ToolGuard for F
 where
@@ -467,12 +472,18 @@ fn overlay(routes: &mut Vec<Route>, entry: &Stored) {
 impl Toolbox for ScopedToolbox {
     fn check_call(&self, call: &ToolCall) -> Result<()> {
         let snapshot = self.snapshot()?;
-        check_guards(&snapshot.guards, call).map_err(tool_pre_policy::PreFailure::into_error)?;
-        if let Some(route) = snapshot
+        let route = snapshot
             .routes
             .iter()
-            .find(|r| r.tool.definition.name == call.name)
-        {
+            .find(|r| r.tool.definition.name == call.name);
+        let execution = super::ToolExecution::try_new(
+            call,
+            route.map(|r| &r.tool.definition),
+            Some(&self.path),
+        )?;
+        check_execution_guards(&snapshot.guards, &execution)
+            .map_err(tool_pre_policy::PreFailure::into_error)?;
+        if let Some(route) = route {
             route.tool.backend.check_call(call)?;
         }
         Ok(())
@@ -564,6 +575,11 @@ impl ScopedToolbox {
             .into_iter()
             .find(|r| r.tool.definition.name == call.name);
         let output = route.as_ref().and_then(|r| r.tool.output.clone());
+        let execution = super::ToolExecution::try_new(
+            call,
+            route.as_ref().map(|r| &r.tool.definition),
+            Some(&self.path),
+        )?;
         let result = async {
             if expected.is_some() && cancel.is_cancelled() {
                 return Err(Error::Cancelled);
@@ -584,7 +600,7 @@ impl ScopedToolbox {
                 return Err(Error::Cancelled);
             }
             match tool_pre_policy::prepare(
-                call,
+                &execution,
                 &self.path,
                 cancel.clone(),
                 &pre_policies,
@@ -596,7 +612,7 @@ impl ScopedToolbox {
                 Err(tool_pre_policy::PreFailure::Decision(error)) => {
                     return tool_post_policy::finish(
                         &route.tool,
-                        call,
+                        &execution,
                         Err(error),
                         cancel,
                         &post_policies,
@@ -605,12 +621,12 @@ impl ScopedToolbox {
                 }
                 Err(tool_pre_policy::PreFailure::Pipeline(error)) => return Err(error),
             }
-            match check_guards(&guards, call) {
+            match check_execution_guards(&guards, &execution) {
                 Ok(()) => (),
                 Err(tool_pre_policy::PreFailure::Decision(error)) => {
                     return tool_post_policy::finish(
                         &route.tool,
-                        call,
+                        &execution,
                         Err(error),
                         cancel,
                         &post_policies,
@@ -623,7 +639,7 @@ impl ScopedToolbox {
             if cancel.is_cancelled() {
                 return tool_post_policy::finish(
                     &route.tool,
-                    call,
+                    &execution,
                     Err(Error::ToolCancelledBeforeDispatch),
                     cancel,
                     &post_policies,
@@ -631,33 +647,35 @@ impl ScopedToolbox {
                 .await;
             }
             let result =
-                tool_middleware::dispatch(&route.tool, call, cancel.clone(), &middleware).await;
+                tool_middleware::dispatch(&route.tool, &execution, cancel.clone(), &middleware)
+                    .await;
             if result
                 .as_ref()
                 .is_err_and(|error| !matches!(error.tool_cause(), Error::Cancelled))
             {
                 return result;
             }
-            tool_post_policy::finish(&route.tool, call, result, cancel, &post_policies).await
+            tool_post_policy::finish(&route.tool, &execution, result, cancel, &post_policies).await
         }
         .await;
         match output {
-            Some(output) => output.finalize(call, result),
+            Some(output) => output.finalize(&execution, result),
             None => result,
         }
     }
 }
 
-fn check_guards(
+fn check_execution_guards(
     guards: &[Arc<dyn ToolGuard>],
-    call: &ToolCall,
+    execution: &super::ToolExecution,
 ) -> std::result::Result<(), tool_pre_policy::PreFailure> {
     for guard in guards {
-        let denial = catch_unwind(AssertUnwindSafe(|| guard.denial(call))).map_err(|_| {
-            tool_pre_policy::PreFailure::Pipeline(Error::ToolDenied(
-                ToolDenial::try_new("tool guard failed").expect("static valid reason"),
-            ))
-        })?;
+        let denial = catch_unwind(AssertUnwindSafe(|| guard.denial_in_context(execution)))
+            .map_err(|_| {
+                tool_pre_policy::PreFailure::Pipeline(Error::ToolDenied(
+                    ToolDenial::try_new("tool guard failed").expect("static valid reason"),
+                ))
+            })?;
         if let Some(reason) = denial {
             return Err(tool_pre_policy::PreFailure::Decision(Error::ToolDenied(
                 reason,

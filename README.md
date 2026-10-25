@@ -1713,6 +1713,25 @@ Pre-policy callback exceptions, wrapper pipeline failures, stale definitions and
 cancellation before admission bypass projection and post policies. Typed failure
 causes survive presentation changes.
 
+Every admitted dispatch captures a checked, immutable `ToolExecution` before
+argument-schema checks and policies. `ToolRunContext::execution()`, policy and
+middleware `next.execution()`, and the optional `ToolOutput::project_execution`
+and `finalize_execution` hooks share that snapshot. It contains the call, the
+captured visible tool definition and the caller's composition scope. Standalone
+native execution has no scope; a global routing view has an empty scope. The
+scope describes routing and does not grant durable session access.
+
+An opaque process-local token distinguishes executions even when callers reuse a
+call ID. Repeated middleware delegation shares the admitted token; concurrent
+calls receive distinct tokens. Registration replacement cannot change an admitted
+definition or finalizer. Read-only snapshots survive settlement, while context
+append and turn-control handles expire. `ToolRunContext::cancellation()` exposes
+the actual body signal after middleware cancellation fusion. Context-aware guards
+also run on cache admission and harness controls, using a separate observation
+token. These tokens are never serialized. Existing output hooks and closure guards
+remain supported. Nested execution parents and service handles remain comparison
+work.
+
 Native bodies can call `ToolRunContext::defer_context(checked_context)` inside
 `ToolValueExecutor::execute_in_context`. Accepted calls form one FIFO across
 clones and repeated wrapper delegation. Settlement prepends this FIFO to authored
@@ -1740,8 +1759,8 @@ prompt starts a new turn, and a completed request never ends a later turn again.
 Verification readbacks do not forward turn control. Terminal reads bypass the
 result cache. Both CLI modes treat `ToolConcluded` as a successful exit.
 
-Rich context rendering, full execution contexts, PTC/run_code and result spill
-remain comparison work.
+Rich context rendering, nested execution contexts and PTC/run_code remain
+comparison work; text spill support is described above.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`

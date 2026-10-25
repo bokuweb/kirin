@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use kirin_core::*;
-use kirin_runtime::ScopedRuntime;
+use kirin_runtime::{ScopedRuntime, ToolExecution, ToolGuard};
 use kirin_skills::SkillLayer;
 use kirin_store::FileStore;
 use serde_json::json;
@@ -90,6 +90,28 @@ fn scope(session: &str) -> Scope {
 }
 #[tokio::test]
 async fn cached_reads_and_harness_controls_cannot_bypass_live_guards() {
+    cached_guards(false).await;
+}
+#[tokio::test]
+async fn execution_aware_guards_protect_cached_reads_and_controls_after_reopen() {
+    cached_guards(true).await;
+}
+struct ContextGuard(Arc<AtomicBool>);
+impl ToolGuard for ContextGuard {
+    fn denial(&self, _: &ToolCall) -> Option<ToolDenial> {
+        None
+    }
+    fn denial_in_context(&self, execution: &ToolExecution) -> Option<ToolDenial> {
+        assert_eq!(execution.scope().unwrap().components(), &[] as &[String]);
+        assert_eq!(
+            execution.definition().is_some(),
+            execution.call().name == "read"
+        );
+        (self.0.load(Ordering::SeqCst) || execution.call().name == "update_task_state")
+            .then(|| ToolDenial::try_new("host policy").unwrap())
+    }
+}
+async fn cached_guards(execution_aware: bool) {
     let root = tempfile::tempdir().unwrap();
     let store = FileStore::try_new(root.path()).unwrap();
     let runtime = ScopedRuntime::try_new(1, 0).unwrap();
@@ -106,15 +128,15 @@ async fn cached_reads_and_harness_controls_cannot_bypass_live_guards() {
         .unwrap();
     let blocked = Arc::new(AtomicBool::new(false));
     let policy = blocked.clone();
-    owner
-        .guard_tools(
-            &registry,
-            Arc::new(move |call: &ToolCall| {
-                (policy.load(Ordering::SeqCst) || call.name == "update_task_state")
-                    .then(|| ToolDenial::try_new("host policy").unwrap())
-            }),
-        )
-        .unwrap();
+    let guard: Arc<dyn ToolGuard> = if execution_aware {
+        Arc::new(ContextGuard(policy))
+    } else {
+        Arc::new(move |call: &ToolCall| {
+            (policy.load(Ordering::SeqCst) || call.name == "update_task_state")
+                .then(|| ToolDenial::try_new("host policy").unwrap())
+        })
+    };
+    owner.guard_tools(&registry, guard).unwrap();
     let view = registry.view(&owner).unwrap();
     let model = Reads {
         turn: AtomicUsize::new(0),
@@ -169,6 +191,7 @@ async fn cached_reads_and_harness_controls_cannot_bypass_live_guards() {
             .contains("TOOL_DENIED: host policy")
     );
     let serialized = serde_json::to_vec(&checkpoint).unwrap();
+    assert!(!String::from_utf8_lossy(&serialized).contains("ToolExecutionToken"));
     let _: Checkpoint = serde_json::from_slice(&serialized).unwrap();
 }
 struct WriteOnce(AtomicUsize);

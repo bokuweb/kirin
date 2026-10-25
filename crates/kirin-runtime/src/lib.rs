@@ -1,6 +1,7 @@
 //! Host-owned composition of scoped tools, MCP resources, skills and typed values.
 mod closing;
 mod effects;
+mod tool_execution;
 mod tool_middleware;
 mod tool_output;
 mod tool_post_policy;
@@ -21,6 +22,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 use tokio::sync::watch;
+pub use tool_execution::{ToolExecution, ToolExecutionToken};
 pub use tool_middleware::{ToolMiddleware, ToolNext};
 pub use tool_output::{
     NativeTool, ToolOutput, ToolPresentation, ToolRunContext, ToolValueExecutor,

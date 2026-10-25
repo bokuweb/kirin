@@ -1,0 +1,147 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "cases": [
+    {
+      "name": "pass",
+      "stages": [
+        "pre",
+        "guard",
+        "before",
+        "body",
+        "after",
+        "project",
+        "post",
+        "final"
+      ],
+      "error": false
+    },
+    {
+      "name": "pre_deny",
+      "stages": [
+        "pre",
+        "project",
+        "post",
+        "final"
+      ],
+      "error": true
+    },
+    {
+      "name": "pre_throw",
+      "stages": [
+        "pre",
+        "final"
+      ],
+      "error": true
+    },
+    {
+      "name": "guard_deny",
+      "stages": [
+        "pre",
+        "guard",
+        "project",
+        "post",
+        "final"
+      ],
+      "error": true
+    },
+    {
+      "name": "guard_throw",
+      "stages": [
+        "pre",
+        "guard",
+        "final"
+      ],
+      "error": true
+    },
+    {
+      "name": "short",
+      "stages": [
+        "pre",
+        "guard",
+        "before",
+        "after",
+        "project",
+        "post",
+        "final"
+      ],
+      "error": false
+    },
+    {
+      "name": "repeat",
+      "stages": [
+        "pre",
+        "guard",
+        "before",
+        "body",
+        "body",
+        "after",
+        "project",
+        "post",
+        "final"
+      ],
+      "error": false
+    },
+    {
+      "name": "body_throw",
+      "stages": [
+        "pre",
+        "guard",
+        "before",
+        "body",
+        "after",
+        "project",
+        "post",
+        "final"
+      ],
+      "error": true
+    },
+    {
+      "name": "post_block",
+      "stages": [
+        "pre",
+        "guard",
+        "before",
+        "body",
+        "after",
+        "project",
+        "post",
+        "final"
+      ],
+      "error": true
+    },
+    {
+      "name": "project_throw",
+      "stages": [
+        "pre",
+        "guard",
+        "before",
+        "body",
+        "after",
+        "project",
+        "final"
+      ],
+      "error": true
+    },
+    {
+      "name": "final_throw",
+      "stages": [
+        "pre",
+        "guard",
+        "before",
+        "body",
+        "after",
+        "project",
+        "post",
+        "final"
+      ],
+      "error": true
+    },
+    {
+      "name": "cancel_before",
+      "stages": [
+        "final"
+      ],
+      "error": true
+    }
+  ]
+}

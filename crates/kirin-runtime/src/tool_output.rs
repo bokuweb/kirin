@@ -31,18 +31,30 @@ pub trait ToolValueExecutor: Send + Sync {
 /// request and expire together; no public constructor can forge execution scope.
 #[derive(Clone)]
 pub struct ToolRunContext {
+    execution: super::ToolExecution,
     state: Arc<std::sync::atomic::AtomicU8>,
     deferred: Arc<Mutex<Vec<ToolContext>>>,
     cancel: CancellationToken,
 }
 impl ToolRunContext {
-    pub(crate) fn try_new(call: &ToolCall, cancel: CancellationToken) -> Result<Self> {
-        call.validate()?;
+    pub(crate) fn try_new(
+        execution: &super::ToolExecution,
+        cancel: CancellationToken,
+    ) -> Result<Self> {
+        execution.call().validate()?;
         Ok(Self {
+            execution: execution.clone(),
             state: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             deferred: Arc::new(Mutex::new(Vec::new())),
             cancel,
         })
+    }
+    pub fn execution(&self) -> &super::ToolExecution {
+        &self.execution
+    }
+    /// Current body signal, including cancellation added by dispatch wrappers.
+    pub fn cancellation(&self) -> CancellationToken {
+        self.cancel.clone()
     }
     /// Attach a checked user context to this dispatch's final result. Calls are
     /// ordered across clones, including cancellation cleanup while still live.
@@ -110,6 +122,22 @@ impl Drop for ToolRunGuard {
 /// must not perform external effects. Errors and panics produce a redacted tool
 /// failure, including when a middleware-authored success is normalized.
 pub trait ToolOutput: Send + Sync {
+    /// Execution-aware variant; existing content projectors remain supported.
+    fn project_execution(
+        &self,
+        execution: &super::ToolExecution,
+        result: &ToolResult,
+    ) -> Result<Option<Vec<Value>>> {
+        self.project_content(execution.call(), result)
+    }
+    /// Execution-aware finalizer, including failures that bypass post policies.
+    fn finalize_execution(
+        &self,
+        execution: &super::ToolExecution,
+        result: &ToolResult,
+    ) -> Result<Option<Vec<Value>>> {
+        self.finalize_content(execution.call(), result)
+    }
     fn render(&self, arguments: &Value, value: &Value) -> Result<ToolPresentation>;
     /// Prepare content once before post policies. Policy replacements remain
     /// authoritative. Pipeline failures that bypass post policies skip this hook.
@@ -223,9 +251,13 @@ impl NativeTool {
     }
 }
 impl NativeTool {
-    pub(super) fn project(&self, call: &ToolCall, result: ToolResult) -> Result<ToolResult> {
+    pub(super) fn project(
+        &self,
+        execution: &super::ToolExecution,
+        result: ToolResult,
+    ) -> Result<ToolResult> {
         match catch_unwind(AssertUnwindSafe(|| -> Result<ToolResult> {
-            match self.output.project_content(call, &result)? {
+            match self.output.project_execution(execution, &result)? {
                 None => Ok(result),
                 Some(content) => ToolResult::try_new(ToolResultData {
                     content,
@@ -240,7 +272,7 @@ impl NativeTool {
     }
     fn project_dispatch(
         &self,
-        call: &ToolCall,
+        execution: &super::ToolExecution,
         outcome: Result<ToolResult>,
         cancel: &CancellationToken,
     ) -> Result<ToolResult> {
@@ -254,14 +286,14 @@ impl NativeTool {
             error => return error,
         };
         let result = self
-            .project(call, result)
+            .project(execution, result)
             .unwrap_or_else(|_| projection_failure());
         let result = super::tool_middleware::settle_cancellation(Ok(result), cancel)?;
         restore_failure(failure, result)
     }
     pub(super) fn finalize(
         &self,
-        call: &ToolCall,
+        execution: &super::ToolExecution,
         outcome: Result<ToolResult>,
     ) -> Result<ToolResult> {
         let candidate = match &outcome {
@@ -270,7 +302,7 @@ impl NativeTool {
         };
         let replacement = catch_unwind(AssertUnwindSafe(|| {
             self.output
-                .finalize_content(call, &candidate)?
+                .finalize_execution(execution, &candidate)?
                 .map(|content| {
                     ToolResult::try_new(ToolResultData {
                         content,
@@ -294,9 +326,10 @@ impl NativeTool {
     }
     pub(super) async fn execute_dispatch(
         &self,
-        call: &ToolCall,
+        execution: &super::ToolExecution,
         cancel: CancellationToken,
     ) -> Result<ToolResult> {
+        let call = execution.call();
         if call.name != self.definition.name {
             return Err(Error::ToolDefinitionChanged);
         }
@@ -304,7 +337,7 @@ impl NativeTool {
         if cancel.is_cancelled() {
             return Err(Error::ToolCancelledBeforeDispatch);
         }
-        let context = ToolRunContext::try_new(call, cancel.clone())?;
+        let context = ToolRunContext::try_new(execution, cancel.clone())?;
         let _guard = context.guard();
         let result = self.execute_in_context(call, cancel, &context).await;
         context.finish_contexts(result)
@@ -373,20 +406,30 @@ impl Toolbox for NativeTool {
         call: &ToolCall,
         cancel: CancellationToken,
     ) -> Result<ToolResult> {
+        let execution = super::ToolExecution::try_new(
+            call,
+            (call.name == self.definition.name).then_some(&self.definition),
+            None,
+        )?;
         let result = if cancel.is_cancelled() {
             Err(Error::Cancelled)
         } else if expected != &self.definition {
             Err(Error::ToolDefinitionChanged)
         } else {
-            let result = self.execute_dispatch(call, cancel.clone()).await;
-            self.project_dispatch(call, result, &cancel)
+            let result = self.execute_dispatch(&execution, cancel.clone()).await;
+            self.project_dispatch(&execution, result, &cancel)
         };
-        self.finalize(call, result)
+        self.finalize(&execution, result)
     }
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
-        let result = self.execute_dispatch(call, cancel.clone()).await;
-        let result = self.project_dispatch(call, result, &cancel);
-        self.finalize(call, result)
+        let execution = super::ToolExecution::try_new(
+            call,
+            (call.name == self.definition.name).then_some(&self.definition),
+            None,
+        )?;
+        let result = self.execute_dispatch(&execution, cancel.clone()).await;
+        let result = self.project_dispatch(&execution, result, &cancel);
+        self.finalize(&execution, result)
     }
 }
 

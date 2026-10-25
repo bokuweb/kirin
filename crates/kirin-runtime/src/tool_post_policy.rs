@@ -198,6 +198,7 @@ pub struct ToolPostNext<'a> {
     state: &'a PostDispatch<'a>,
 }
 struct PostDispatch<'a> {
+    execution: &'a super::ToolExecution,
     call: &'a ToolCall,
     result: &'a ToolResult,
     cancel: CancellationToken,
@@ -205,6 +206,9 @@ struct PostDispatch<'a> {
     cursor: AtomicUsize,
 }
 impl ToolPostNext<'_> {
+    pub fn execution(&self) -> &super::ToolExecution {
+        self.state.execution
+    }
     pub fn run(&self) -> BoxFuture<'_, Result<ToolPostDecision>> {
         Box::pin(async move {
             let index = self
@@ -233,7 +237,7 @@ impl ToolPostNext<'_> {
 
 pub(super) async fn finish(
     tool: &RegisteredTool,
-    call: &ToolCall,
+    execution: &super::ToolExecution,
     outcome: Result<ToolResult>,
     cancel: CancellationToken,
     policies: &[Arc<dyn ToolPostPolicy>],
@@ -248,11 +252,11 @@ pub(super) async fn finish(
         }
     };
     let projected = match &tool.output {
-        Some(output) => output.project(call, result),
+        Some(output) => output.project(execution, result),
         None => Ok(result),
     };
     let result = match projected {
-        Ok(result) => finish_result(tool, call, result, cancel, policies).await?,
+        Ok(result) => finish_result(tool, execution, result, cancel, policies).await?,
         Err(_) => super::tool_output::projection_failure(),
     };
     super::tool_output::restore_failure(failure, result)
@@ -260,15 +264,17 @@ pub(super) async fn finish(
 
 async fn finish_result(
     tool: &RegisteredTool,
-    call: &ToolCall,
+    execution: &super::ToolExecution,
     result: ToolResult,
     cancel: CancellationToken,
     policies: &[Arc<dyn ToolPostPolicy>],
 ) -> Result<ToolResult> {
+    let call = execution.call();
     if policies.is_empty() {
         return super::tool_middleware::settle_cancellation(Ok(result), &cancel);
     }
     let state = PostDispatch {
+        execution,
         call,
         result: &result,
         cancel: cancel.clone(),

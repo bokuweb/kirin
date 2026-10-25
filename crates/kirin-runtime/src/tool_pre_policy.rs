@@ -129,12 +129,16 @@ pub struct ToolPreNext<'a> {
     state: &'a PreDispatch<'a>,
 }
 struct PreDispatch<'a> {
+    execution: &'a super::ToolExecution,
     call: &'a ToolCall,
     cancel: CancellationToken,
     policies: &'a [Arc<dyn ToolPrePolicy>],
     cursor: AtomicUsize,
 }
 impl ToolPreNext<'_> {
+    pub fn execution(&self) -> &super::ToolExecution {
+        self.state.execution
+    }
     pub fn run(&self) -> BoxFuture<'_, Result<ToolPreDecision>> {
         Box::pin(async move {
             let index = self
@@ -174,16 +178,18 @@ impl PreFailure {
     }
 }
 pub(super) async fn prepare(
-    call: &ToolCall,
+    execution: &super::ToolExecution,
     scope: &ScopePath,
     cancel: CancellationToken,
     policies: &[Arc<dyn ToolPrePolicy>],
     approval: Option<&dyn ToolApproval>,
 ) -> std::result::Result<(), PreFailure> {
+    let call = execution.call();
     if cancel.is_cancelled() {
         return Err(PreFailure::Decision(Error::ToolCancelledBeforeDispatch));
     }
     let state = PreDispatch {
+        execution,
         call,
         cancel: cancel.clone(),
         policies,
