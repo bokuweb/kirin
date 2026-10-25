@@ -642,6 +642,82 @@ async fn call_limit_and_pre_cancel_do_not_dispatch_extra_work() {
     assert_eq!(setup.counter.0.load(Ordering::SeqCst), 2);
 }
 #[tokio::test]
+async fn per_run_timeouts_are_checked_and_capped_by_the_host() {
+    for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(ProgramTimeout::try_from_millis(invalid).is_err());
+    }
+    for (requested, host) in [(25.5, 5_000), (f64::MAX, 100), (f64::MIN_POSITIVE, 5_000)] {
+        let setup = Setup::new();
+        let report = tokio::time::timeout(
+            Duration::from_secs(2),
+            runner(Duration::from_millis(host), 4096).run_with_timeout(
+                &PythonProgram::try_new("while True: pass".into()).unwrap(),
+                &ProgramTimeout::try_from_millis(requested).unwrap(),
+                setup.view,
+                None,
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(report.status(), &ProgramStatus::TimedOut, "{requested}");
+        assert!(report.dispatches().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn per_run_timeout_preserves_effects_and_drains_accepted_journal_writes() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let setup = Setup::new();
+        let (journal, mut entered) = journal(false, false);
+        let process = journal_runner(journal.clone(), 1);
+        let view = setup.view.clone();
+        let mut task = tokio::spawn(async move {
+            process
+                .run_with_timeout(
+                    &PythonProgram::try_new(
+                        "await tools.counter({'delta':1})\nwhile True: pass".into(),
+                    )
+                    .unwrap(),
+                    &ProgramTimeout::try_from_millis(2_000.0).unwrap(),
+                    view,
+                    None,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap()
+        });
+        assert_eq!(entered.recv().await, Some(1));
+        assert_eq!(setup.counter.0.load(Ordering::SeqCst), 1);
+        // Let the interpreter deadline pass with a write still held. Expiration
+        // must not drop storage or report a terminal journal status early.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(2_250), &mut task)
+                .await
+                .is_err()
+        );
+        assert!(journal.log.finishes.lock().unwrap().is_empty());
+        journal.log.gate.add_permits(1);
+        let report = task.await.unwrap();
+        assert_eq!(report.status(), &ProgramStatus::TimedOut);
+        assert_eq!(report.dispatches().len(), 1);
+        assert_eq!(
+            report.dispatches()[0].result().unwrap().value,
+            Some(json!(1))
+        );
+        assert_eq!(*journal.log.starts.lock().unwrap(), vec![1]);
+        assert_eq!(*journal.log.records.lock().unwrap(), vec![1]);
+        assert_eq!(
+            *journal.log.finishes.lock().unwrap(),
+            vec![(ProgramJournalStatus::TimedOut, 1)]
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn syntax_failure_process_exit_output_limit_and_busy_loop_timeout() {
     for (code, timeout, output, expected) in [
         ("await (", Duration::from_secs(5), 4096, "failed"),

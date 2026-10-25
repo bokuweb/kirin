@@ -207,6 +207,7 @@ impl Session {
 pub(super) async fn run(
     process: &PythonProcess,
     program: &PythonProgram,
+    timeout: Duration,
     view: ScopedToolbox,
     parent: Option<&ToolRunContext>,
     cancel: CancellationToken,
@@ -268,6 +269,7 @@ pub(super) async fn run(
     let journal_failure = journal_log
         .as_ref()
         .map_or_else(CancellationToken::new, |log| log.failed.clone());
+    let deadline = tokio::time::Instant::now() + timeout;
     let mut child = Command::new(&process.executable)
         .args(["-I", "-u", "-c", include_str!("python.py")])
         .stdin(Stdio::piped())
@@ -303,7 +305,7 @@ pub(super) async fn run(
             biased;
             _ = cancel.cancelled() => ProgramStatus::Cancelled,
             _ = parent_cancel.cancelled() => ProgramStatus::Cancelled,
-            _ = tokio::time::sleep(limits.timeout) => ProgramStatus::TimedOut,
+            _ = tokio::time::sleep_until(deadline) => ProgramStatus::TimedOut,
             result = session.evaluate(&mut io, &start, &bindings) => {
                 result.unwrap_or_else(|error| ProgramStatus::Failed(error.to_string()))
             }

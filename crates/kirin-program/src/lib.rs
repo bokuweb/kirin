@@ -46,6 +46,31 @@ impl ProgramLimits {
         Ok(Self(data))
     }
 }
+/// A positive finite per-invocation budget in milliseconds. The process caps it
+/// at its checked host limit before converting it into an elapsed-time deadline.
+/// Fractional milliseconds are supported; a sub-nanosecond budget may expire
+/// immediately. Zero never disables a deadline.
+/// ```compile_fail
+/// use kirin_program::ProgramTimeout;
+/// let timeout = ProgramTimeout(0.0);
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct ProgramTimeout(f64);
+impl ProgramTimeout {
+    pub fn try_from_millis(millis: f64) -> Result<Self> {
+        if !millis.is_finite() || millis <= 0.0 {
+            return Err(Error::Invalid(
+                "positive finite program timeout required".into(),
+            ));
+        }
+        Ok(Self(millis))
+    }
+    fn capped_at(&self, limit: Duration) -> Duration {
+        // Cap before conversion: even f64::MAX is a valid request, and must
+        // neither overflow Duration nor extend the deployment maximum.
+        Duration::from_secs_f64((self.0 / 1000.0).min(limit.as_secs_f64())).min(limit)
+    }
+}
 /// A bounded source request. Syntax is checked by the selected interpreter at
 /// execution; a syntax error produces a failed report without tool dispatch.
 /// ```compile_fail
@@ -153,6 +178,28 @@ impl PythonProcess {
         parent: Option<&ToolRunContext>,
         cancel: CancellationToken,
     ) -> Result<ProgramReport> {
-        process::run(self, program, view, parent, cancel).await
+        process::run(self, program, self.limits.0.timeout, view, parent, cancel).await
+    }
+    /// Override this invocation's elapsed-time budget, capped by the host limit.
+    /// It covers interpreter startup communication, queue, policy and tool waits.
+    /// Expiration still awaits accepted native and journal cleanup; it does not
+    /// bound journal opening or cleanup and never replays earlier effects.
+    pub async fn run_with_timeout(
+        &self,
+        program: &PythonProgram,
+        timeout: &ProgramTimeout,
+        view: ScopedToolbox,
+        parent: Option<&ToolRunContext>,
+        cancel: CancellationToken,
+    ) -> Result<ProgramReport> {
+        process::run(
+            self,
+            program,
+            timeout.capped_at(self.limits.0.timeout),
+            view,
+            parent,
+            cancel,
+        )
+        .await
     }
 }

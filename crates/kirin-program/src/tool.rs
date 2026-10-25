@@ -51,7 +51,11 @@ impl PythonToolbox {
                 "required":["code","description"],
                 "properties":{
                     "code":{"type":"string","minLength":1,"pattern":"\\S","maxLength":1_048_576},
-                    "description":{"type":"string","minLength":1,"pattern":"\\S","maxLength":1024}
+                    "description":{"type":"string","minLength":1,"pattern":"\\S","maxLength":1024},
+                    "timeoutMs":{"type":"number","exclusiveMinimum":0,"description":format!(
+                        "Positive elapsed-time budget in milliseconds, including nested tool and policy waits. Default and deployment maximum: {} ms. Larger requests are capped. Zero does not disable the deadline.",
+                        process.limits.0.timeout.as_secs_f64() * 1000.0
+                    )}
                 }
             }),
         )?
@@ -207,10 +211,35 @@ impl ToolValueExecutor for Body {
                 .ok_or_else(|| Error::Invalid("Python source".into()))?
                 .to_owned(),
         )?;
-        let report = self
-            .process
-            .run(&program, self.view.clone(), Some(context), cancel.clone())
-            .await?;
+        let timeout = call
+            .arguments
+            .get("timeoutMs")
+            .map(|value| {
+                ProgramTimeout::try_from_millis(
+                    value
+                        .as_f64()
+                        .ok_or_else(|| Error::Invalid("program timeout".into()))?,
+                )
+            })
+            .transpose()?;
+        let report = match timeout {
+            Some(timeout) => {
+                self.process
+                    .run_with_timeout(
+                        &program,
+                        &timeout,
+                        self.view.clone(),
+                        Some(context),
+                        cancel.clone(),
+                    )
+                    .await?
+            }
+            None => {
+                self.process
+                    .run(&program, self.view.clone(), Some(context), cancel.clone())
+                    .await?
+            }
+        };
         // Recording must survive failures while projecting aggregate contexts.
         // All accepted child calls have already settled at this point.
         let recorded = self.observer.record(call, &report, cancel).await.is_ok();

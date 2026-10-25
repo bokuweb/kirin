@@ -634,6 +634,13 @@ impl ToolValueExecutor for CancellingChild {
 }
 #[tokio::test]
 async fn parent_cancellation_drains_before_recording_and_keeps_completed_contexts() {
+    draining_program(false).await;
+}
+#[tokio::test]
+async fn per_call_timeout_drains_before_recording_and_keeps_completed_contexts() {
+    draining_program(true).await;
+}
+async fn draining_program(timeout: bool) {
     let s = Setup::new();
     let child = Arc::new(CancellingChild::default());
     let mut definition = ToolSpec::try_read("wait", json!({"type":"object"}))
@@ -656,17 +663,20 @@ async fn parent_cancellation_drains_before_recording_and_keeps_completed_context
     let cancel = CancellationToken::new();
     let call_cancel = cancel.clone();
     let task = tokio::spawn(async move {
+        let mut data = call("await tools.child({'finish':True})\nawait tools.wait({})").into_data();
+        if timeout {
+            data.arguments["timeoutMs"] = json!(2_000);
+        }
         tools
-            .execute(
-                &call("await tools.child({'finish':True})\nawait tools.wait({})"),
-                call_cancel,
-            )
+            .execute(&ToolCall::try_new(data).unwrap(), call_cancel)
             .await
     });
     tokio::time::timeout(Duration::from_secs(5), child.started.notified())
         .await
         .unwrap();
-    cancel.cancel();
+    if !timeout {
+        cancel.cancel();
+    }
     tokio::time::timeout(Duration::from_secs(5), child.cleaning.notified())
         .await
         .unwrap();
@@ -683,12 +693,67 @@ async fn parent_cancellation_drains_before_recording_and_keeps_completed_context
     assert_eq!(result.additional_contexts[0].id, "child-1");
     assert_eq!(result.additional_contexts[1].id, "cancelled-child");
     assert!(child.finished.load(Ordering::SeqCst));
-    assert!(s.observer.cancelled.load(Ordering::SeqCst));
+    assert_eq!(s.observer.cancelled.load(Ordering::SeqCst), !timeout);
+    if timeout {
+        assert!(result.text_content().contains("timed_out"));
+    }
     let recorded = s.observer.runs.lock().unwrap();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].1.len(), 2);
     assert_eq!(recorded[0].1[0]["secret"], "RAW_CHILD_VALUE");
     assert!(recorded[0].1[1].to_string().contains("cancelled"));
+}
+
+#[tokio::test]
+async fn per_call_timeout_is_advertised_and_validation_is_atomic() {
+    let s = Setup::new();
+    let tools = s.tools(false);
+    let definition = tools
+        .catalog()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name == "run_code")
+        .unwrap();
+    assert_eq!(
+        definition.input_schema["properties"]["timeoutMs"]["exclusiveMinimum"],
+        json!(0)
+    );
+    assert!(
+        definition.input_schema["properties"]["timeoutMs"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("5000 ms")
+    );
+    for invalid in [
+        json!(0),
+        json!(-1),
+        json!("1"),
+        Value::Null,
+        json!({}),
+        json!([]),
+    ] {
+        let mut data = call("await tools.child({'finish':True})").into_data();
+        data.arguments["timeoutMs"] = invalid;
+        assert!(
+            tools
+                .execute(&ToolCall::try_new(data).unwrap(), CancellationToken::new())
+                .await
+                .is_err()
+        );
+        assert_eq!(s.child.0.load(Ordering::SeqCst), 0);
+        assert!(s.observer.runs.lock().unwrap().is_empty());
+    }
+    for valid in [5000.5, f64::MAX] {
+        let mut data = call("print('curated')").into_data();
+        data.arguments["timeoutMs"] = json!(valid);
+        let result = tools
+            .execute(&ToolCall::try_new(data).unwrap(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!result.is_error);
+        assert!(result.text_content().contains("curated"));
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -700,6 +765,8 @@ enum Command {
     PresentedFailure {
         recover: bool,
     },
+    Timeout,
+    InvalidTimeout(Value),
     Invalid,
 }
 proptest! {
@@ -708,6 +775,8 @@ proptest! {
     fn model_adapter_history(commands in prop::collection::vec(prop_oneof![
         4 => (any::<bool>(), any::<bool>()).prop_map(|(fail_program,fail_observer)| Command::Invoke{fail_program,fail_observer}),
         2 => any::<bool>().prop_map(|recover| Command::PresentedFailure { recover }),
+        1 => Just(Command::Timeout),
+        1 => prop::sample::select(vec![json!(0), json!(-1), json!("1"), Value::Null]).prop_map(Command::InvalidTimeout),
         1 => Just(Command::Invalid),
     ], 1..=12)) {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -716,8 +785,25 @@ proptest! {
             let tools = s.tools(false);
             let mut expected_calls=0;
             let mut expected_failures=0;
+            let mut expected_timeouts=0;
             for (step, command) in commands.iter().enumerate() {
                 match command {
+                    Command::Timeout => {
+                        expected_timeouts+=1;
+                        s.observer.fail.store(false,Ordering::SeqCst);
+                        let mut data=call("await tools.child({'finish':True})").into_data();
+                        data.arguments["timeoutMs"]=json!(f64::MIN_POSITIVE);
+                        let actual=tools.execute(&ToolCall::try_new(data).unwrap(),CancellationToken::new()).await.unwrap();
+                        assert!(actual.is_error && !actual.concludes_turn && actual.value.is_none(),"{step}: {command:?}");
+                        assert!(actual.additional_contexts.is_empty(),"{step}: {command:?}");
+                        assert!(actual.text_content().contains("timed_out"),"{step}: {command:?}");
+                        assert!(s.observer.runs.lock().unwrap().last().unwrap().1.is_empty(),"{step}: {command:?}");
+                    }
+                    Command::InvalidTimeout(value) => {
+                        let mut data=call("await tools.child({'finish':True})").into_data();
+                        data.arguments["timeoutMs"]=value.clone();
+                        assert!(tools.execute(&ToolCall::try_new(data).unwrap(),CancellationToken::new()).await.is_err(),"{step}: {command:?}");
+                    }
                     Command::Invalid => {
                         let invalid=ToolCall::try_call("invalid","run_code",json!({"code":"await tools.child({})","description":""})).unwrap();
                         assert!(tools.execute(&invalid,CancellationToken::new()).await.is_err(), "{step}: {command:?}");
@@ -752,7 +838,7 @@ proptest! {
                 }
                 assert_eq!(s.child.0.load(Ordering::SeqCst),expected_calls,"{step}: {command:?}");
                 assert_eq!(failing.0.load(Ordering::SeqCst),expected_failures,"{step}: {command:?}");
-                assert_eq!(s.observer.runs.lock().unwrap().len(),expected_calls+expected_failures,"{step}: {command:?}");
+                assert_eq!(s.observer.runs.lock().unwrap().len(),expected_calls+expected_failures+expected_timeouts,"{step}: {command:?}");
             }
         });
     }

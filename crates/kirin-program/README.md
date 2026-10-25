@@ -104,8 +104,20 @@ policy covering **all process and nested effects**. Bound calls use the scoped
 guards and policies; they do not each launch an engine approval workflow.
 Direct `Toolbox::execute` does not perform engine approval or verification.
 
-`run_code` requires nonblank `code` and `description`, rejects extra arguments,
-and gives each invocation a fresh interpreter. Its canonical success value is
+`run_code` requires nonblank `code` and `description`, accepts an optional
+`timeoutMs`, rejects extra arguments, and gives each invocation a fresh interpreter.
+The timeout must be a positive finite number; fractional milliseconds are allowed.
+The checked `ProgramLimits` timeout is both the default and deployment maximum,
+advertised in the tool schema. Larger requests are capped before duration
+conversion, including very large finite numbers. Zero never disables the deadline;
+positive sub-nanosecond requests can expire immediately. Native hosts use
+`ProgramTimeout::try_from_millis` and `PythonProcess::run_with_timeout` for the same
+checked override. The deadline starts after journal opening and before interpreter
+spawn, covering startup communication and nested queue, policy and tool waits.
+Accepted native and journal cleanup can extend past this deadline; expiration
+does not replay effects or conclude the turn.
+
+Its canonical success value is
 `{status, stdout, stderr, error, output_truncated}`. Combined model stdout/stderr
 is limited to 64 KiB at UTF-8 boundaries; error text is limited to 4 KiB. The host
 report retains all output accepted by the separate process limit. A failed or
@@ -197,16 +209,21 @@ general concurrency proof.
 
 The model adapter additionally runs 24 shrinkable histories of up to 12 calls,
 mixing successful calls, program failures, observer failures, recovered/unhandled
-presented child failures and invalid input. After every operation independent
-counters predict successful/failed child effects and host records, alongside
+presented child failures, immediate timeouts and invalid input/timeout values.
+After every operation independent counters predict successful/failed child effects
+and host records, alongside
 error/conclusion flags and ordered contexts. This boundary
 uses real Python with in-memory native state and observations. Separate engine
 examples use `MemoryStore` to check collapsed admission, curated model history,
 approval and mutation verification. Examples also exercise image forwarding,
 context-limit recording, reserved-name rejection and UTF-8 output truncation.
-A controlled cancellation test holds a started child's cleanup open, confirms
-recording waits for it, and then checks completed child contexts and the host
+Controlled cancellation and per-call deadline tests hold a started child's cleanup
+open, confirm recording waits for it, and then check completed child contexts and the host
 report survive settlement, including the started child's cancellation context.
+Another deadline test holds an accepted journal append past expiration, then
+checks the successful effect appears once and terminal recording awaits the write.
+Constructor/schema examples reject invalid budgets without dispatch or observation,
+and real busy loops exercise fractional, sub-nanosecond and host-capped deadlines.
 Separate queue tests cover late cancellation after commit, ordinary result
 cancellation, queued abandonment and ordered cleanup. The queue property runs
 96 histories of up to 60 register/dispose/guard/cancel/restart/wave operations,

@@ -4932,3 +4932,53 @@ compile-fail documentation tests, passed with CPython 3.9.6. All 52
 program/store tests also passed with CPython 3.12.15. Workspace all-target
 Clippy with warnings denied, formatting and whitespace checks passed. Other
 workspace test suites and upstream runners were not rerun for this increment.
+
+### Per-invocation elapsed-time budgets for Python programs
+
+The pinned DeepSeek PTC source at revision
+`687f282e8625c6b8d11ff58211a90524be2e4317`
+(`packages/core/tools/src/ptc.ts`) accepts a positive finite `timeoutMs`, describes
+the runtime's default and maximum, and forwards the override to `runtime.run`.
+Its guidance includes nested tool and approval waits and forbids zero as a way
+to disable the deadline. This comparison inspects the tool source only; the
+reference runtime implementation was unavailable and its runner was not executed.
+
+Previously Kirin exposed only the process-wide checked timeout. `run_code` now
+accepts an optional positive finite numeric `timeoutMs`; the schema advertises
+the configured host default/maximum. Fractional milliseconds are accepted, larger
+requests are capped before duration conversion, and positive sub-nanosecond
+requests can expire immediately. Invalid values fail before interpreter execution,
+native effects or report observation. The public native equivalent is the private-field
+`ProgramTimeout::try_from_millis` with `PythonProcess::run_with_timeout`.
+The existing host timeout remains both default and deployment maximum.
+
+The elapsed deadline starts after journal opening and before interpreter spawn.
+It includes startup communication and nested queue, policy and tool waits. Outer
+engine approval precedes the program and is outside this deadline. Expiration
+produces `TimedOut`, kills/reaps the interpreter, and awaits accepted tool cleanup,
+post policies and journal writes before observation/final recording. Already
+settled raw values and child contexts survive. Failed execution has no successful
+canonical value or turn conclusion and never replays prior effects. Journal opening
+and accepted cleanup are not bounded by this budget; cooperative host implementations
+remain required. Exact timing equivalence with the reference runtime is not claimed.
+
+The public timeout regression first failed to compile before implementation.
+Constructor/schema examples reject zero, negative, nonnumeric and nonfinite values
+at their respective boundaries; busy loops verify fractional, immediate and oversized
+host-capped budgets. Controlled native cleanup and held journal writes verify drain
+ordering, retained contexts, a successful effect recorded once, and terminal recording
+only after accepted writes complete. The model adapter's independent property now
+mixes immediate timeout and invalid-budget commands with existing success, failure
+and observation cases in 24 shrinkable histories of up to 12 calls. It checks effects,
+records and result flags after every command using real Python and in-memory native
+state. Persistence remains covered by the separate SQLite history property and races;
+these sequential properties do not prove arbitrary concurrent execution.
+
+Separate default/maximum host configuration, timeout escalation guidance, OS
+sandbox integration, TypeScript execution, persistent interpreters and automatic
+CLI installation remain comparison work.
+
+Verification: all 57 program/store tests, including integration and compile-fail
+documentation tests, passed with both CPython 3.9.6 and 3.12.15. Workspace
+all-target Clippy with warnings denied, formatting and whitespace checks passed.
+Other workspace test suites and upstream runners were not rerun for this increment.
