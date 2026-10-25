@@ -1746,8 +1746,8 @@ and successful `concludes_turn` with `conclude_turn`. Nested runtime calls commi
 through the outer result; they do not independently create Engine checkpoints,
 verification obligations or model-requested calls. The composite's declared
 policy and verification must cover all nested effects. This is native composition;
-TypeScript PTC/run_code evaluation and write-ahead child-dispatch events remain
-comparison work, along with service handles.
+TypeScript PTC/run_code evaluation and service handles remain comparison work.
+The optional Python adapter below supports durable start observations.
 
 Hosts that need separate scheduling stages can call
 `ScopedToolbox::try_prepare` or `try_prepare_checked`, then consume
@@ -1768,8 +1768,8 @@ this same path immediately. A host may overlap body futures and serialize
 preparation/finish itself or use `ToolScheduleDriver` below. Dropping stages does
 not run asynchronous finalization. Cancellation while a prepared call waits skips its body and wrappers
 and still receives post-policy. This stage API supplies a scheduling building
-block; TypeScript evaluation and write-ahead dispatch events remain open. An optional
-Python evaluator is described below.
+block; TypeScript evaluation remains open. An optional Python evaluator with
+start/settlement journals is described below.
 
 `ToolScheduleDriver::try_new(view, max_parallel, capacity, cancel)` validates
 limits before returning an owned driver and a cloneable `ToolScheduleHandle`.
@@ -1777,7 +1777,12 @@ Run the driver in an owned task; `submit` and `submit_checked` return consuming
 `ToolScheduleTicket`s whose `result()` waits for the complete pipeline and rejects
 on queue cancellation. Host recorders can instead consume `settled_result()` to
 retain the final post-policy/finalizer outcome despite later cancellation.
-It preserves cancellation contexts without recovering suppressed body values;
+`submit_checked_with_start` accepts a host-only `ToolScheduleStart` hook, awaited
+in the ordered lane before preparation and pre-policy. Cancellation drains an
+accepted hook; abandoned queued calls never invoke it. A failed or panicking
+hook cancels later admission and returns a generic error.
+The host settlement path preserves cancellation contexts without recovering
+suppressed body values;
 abandoned queued calls still return cancellation. The driver
 serializes admission and commit in one lane, overlaps only dispatch bodies up to
 `max_parallel`, and commits in accepted-send order even when bodies settle in
@@ -1847,15 +1852,17 @@ as tool errors and cannot conclude the turn. Engine approval and mutation
 verification still apply to the outer call. The host must select isolation and
 a policy covering all process and nested effects: this process has host OS
 permissions and is not a sandbox. The CLI does not install it automatically.
-Hosts can opt into incremental settlement logging with
+Hosts can opt into incremental start and settlement logging with
 `PythonProcess::try_new_with_journal` and the `ProgramDispatchJournal` adapter.
-Bindings return before slow writes; pending writes are bounded by `parallel`
-and drain before final settlement. The separate
+Ordered starts commit before pre-policy and body execution. Bindings return
+before slow settlement writes; pending settlement writes are bounded by
+`parallel` and drain before final settlement. The separate
 [`kirin-program-store`](crates/kirin-program-store/README.md) adapter commits
 private run/child records to SQLite and reloads checked snapshots after restart.
 Failed writes fail the program without discarding accepted cleanup or the final
-host report. This records settlements, not admission/start events: a crash may
-leave an incomplete run or an unrecorded effect. Records never replay effects.
+host report. Starts prove observation, not effect completion: a crash may leave
+an incomplete run or an effect without its settlement. Existing settlement-only
+histories migrate without invented starts. Records never replay effects.
 See [the adapter contract](crates/kirin-program/README.md) for validation,
 resource limits, tests and remaining integration responsibilities.
 
@@ -2319,7 +2326,7 @@ fork references remain open. The [comparison ledger](docs/parity.md) describes t
 | `kirin-runtime` | Shared skills/resource topology and checked, bounded host registration owners |
 | `kirin-tool-sdk` | Checked immutable TypeScript and Python tool declarations |
 | `kirin-program` | Opt-in host Python processes, checked bindings, model-facing composition, bounded I/O and drained cleanup |
-| `kirin-program-store` | Private SQLite settlement journals with checked reload, idempotent writes and bounded run history |
+| `kirin-program-store` | Private SQLite start/settlement journals with checked reload, idempotent writes and bounded run history |
 | `kirin-spill` | Opt-in text previews, private Unix artifacts, owned startup retention, scope-authorized retrieval and CLI tool composition |
 | `kirin-store` | Memory store and atomic file revisions, CAS, per-session process locks and bounded read-only checkpoint queries |
 | `kirin-model` | Chat Completions HTTP adapter and wire validation |

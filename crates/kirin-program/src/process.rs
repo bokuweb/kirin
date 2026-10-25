@@ -1,13 +1,16 @@
 use super::*;
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use kirin_core::ToolSpec;
-use kirin_runtime::{ToolScheduleDriver, ToolScheduleHandle};
+use kirin_runtime::{ToolScheduleDriver, ToolScheduleHandle, ToolScheduleStart};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     process::Stdio,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -79,6 +82,26 @@ async fn send(stdin: &mut ChildStdin, value: &Value) -> Result<()> {
     Ok(())
 }
 type Settled = (usize, ProgramDispatch);
+struct StartLog {
+    journal: Arc<dyn ProgramRunJournal>,
+    start: ProgramDispatchStart,
+    failed: Arc<AtomicBool>,
+}
+#[async_trait::async_trait]
+impl ToolScheduleStart for StartLog {
+    async fn before_prepare(&self) -> Result<()> {
+        match std::panic::AssertUnwindSafe(async { self.journal.start(&self.start).await })
+            .catch_unwind()
+            .await
+        {
+            Ok(Ok(())) => Ok(()),
+            _ => {
+                self.failed.store(true, Ordering::SeqCst);
+                Err(Error::Adapter("program dispatch journal failed".into()))
+            }
+        }
+    }
+}
 struct Session {
     stdout: String,
     stderr: Vec<u8>,
@@ -87,7 +110,7 @@ struct Session {
     submitted: usize,
     journal: Option<std::sync::Arc<dyn ProgramRunJournal>>,
     log_work: FuturesUnordered<BoxFuture<'static, Result<()>>>,
-    journal_failed: bool,
+    journal_failed: Arc<AtomicBool>,
 }
 struct Io {
     stdin: ChildStdin,
@@ -129,7 +152,7 @@ impl Session {
         Ok(response)
     }
     fn log_error(&mut self) -> Error {
-        self.journal_failed = true;
+        self.journal_failed.store(true, Ordering::SeqCst);
         Error::Adapter("program dispatch journal failed".into())
     }
     async fn log_one(&mut self) -> Result<()> {
@@ -175,7 +198,15 @@ impl Session {
                         }
                         let expected = definitions.get(&name).ok_or_else(|| Error::Adapter("undeclared Python tool binding".into()))?;
                         let call = ToolCall::try_call(&format!("{prefix}:{id}"), &name, arguments)?;
-                        let ticket = handle.submit_checked(expected.clone(), call.clone()).await?;
+                        let ticket = if let Some(journal) = self.journal.clone() {
+                            let start = ProgramDispatchStart::try_new(ProgramDispatchStartData { sequence: id, call: call.clone() })
+                                .map_err(|_| self.log_error())?;
+                            handle.submit_checked_with_start(expected.clone(), call.clone(), Arc::new(StartLog {
+                                journal, start, failed: self.journal_failed.clone(),
+                            })).await?
+                        } else {
+                            handle.submit_checked(expected.clone(), call.clone()).await?
+                        };
                         self.submitted = id;
                         self.pending.push(async move { (id, ProgramDispatch { call, result: ticket.settled_result().await }) }.boxed());
                     }
@@ -292,7 +323,7 @@ pub(super) async fn run(
             submitted: 0,
             journal: journal.clone(),
             log_work: FuturesUnordered::new(),
-            journal_failed: false,
+            journal_failed: Arc::new(AtomicBool::new(false)),
         };
         let bindings = Bindings {
             definitions: &definitions,
@@ -318,9 +349,7 @@ pub(super) async fn run(
             status = ProgramStatus::Failed(format!("Python process cleanup: {error}"));
         }
         while let Some(settled) = session.pending.next().await {
-            if session.settle(settled).is_err() {
-                session.journal_failed = true;
-            }
+            let _ = session.settle(settled);
             while session.log_work.len() >= limits.parallel {
                 let _ = session.log_one().await;
             }
@@ -352,7 +381,8 @@ pub(super) async fn run(
             stderr.truncate(end);
             status = ProgramStatus::Failed("Python output limit exceeded".into());
         }
-        if session.journal_failed {
+        let journal_failed = session.journal_failed.load(Ordering::SeqCst);
+        if journal_failed {
             status = ProgramStatus::Failed("program dispatch journal failed".into());
         }
         (
@@ -366,7 +396,7 @@ pub(super) async fn run(
                     .map(|(_, dispatch)| dispatch)
                     .collect(),
             },
-            session.journal_failed,
+            journal_failed,
         )
     };
     let (driven, (mut report, journal_failed)) = tokio::join!(driver.run(), evaluation);

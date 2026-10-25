@@ -4812,3 +4812,66 @@ passed. The process/model suites and live SQLite integration ran with CPython
 constraint. Workspace all-target Clippy with warnings denied, formatting and
 whitespace checks passed. Other workspace test suites and upstream runners
 were not rerun for this increment.
+
+
+### Ordered program starts before preparation and durable start history
+
+The pinned DeepSeek PTC source at revision
+`687f282e8625c6b8d11ff58211a90524be2e4317`,
+`packages/core/tools/src/ptc.ts`, appends `tool/ptc-dispatch-start` inside the
+ordered driver's start stage before `scheduler.prepare`. The observed entry
+contains root/parent/child identities, tool name and normalized arguments;
+queued entries abandoned before admission do not reach this stage. This is a
+source-level comparison, not an execution of the upstream runner.
+
+Kirin now exposes `ToolScheduleStart` through `submit_checked_with_start`.
+The lane awaits the accepted hook before preparation/pre-policy and body
+launch, preserves its captured registration, and never invokes hooks for
+abandoned queued entries. An error or panic rejects that call with a generic
+message and cancels later admissions while accepted cleanup still drains.
+Normal cancellation waits for an in-progress hook. Hosts must cooperate;
+dropping/aborting the driver cannot await asynchronous recording.
+
+The optional process journal requires `ProgramRunJournal::start` and captures
+checked immutable `ProgramDispatchStart` values, with `Data` inputs and checked
+deserialization. Start-write failure also marks the process recording failed,
+prevents that child's effect, preserves the drained raw report and leaves the
+run open. The existing settlement path still delivers bindings before waiting
+for bounded append work. Its cap pauses process frame consumption; this does
+not claim the reference driver's exact commit-side backpressure behavior.
+
+The SQLite adapter commits ordered starts before preparation and exposes
+`StoredProgramRun::starts()`. Starts form a dense prefix; overlapping sequence
+or call identity must match the settlement's full call. Exact retries remain
+idempotent, including on terminal histories. New starts on closed runs,
+conflicting identities and closing with unsettled starts fail. Schema v1
+migrates transactionally to v2 with existing settlement-only histories intact;
+missing starts are never invented. Combined context/start/settlement bytes
+remain bounded by 64 MiB, with 4096 entries per stream and checked reload.
+Corruption prevents both reading and further writes.
+
+Tests first failed without ordered hook invocation, process start recording
+and durable SQLite starts. Controlled tests verify pre-policy/body ordering,
+cancellation drain, abandoned entries and generic error/panic containment.
+The real Python/SQLite test reads two durable starts and the first settlement
+while the second body waits, then reloads the completed history after restart.
+The independent file-backed state model compares 48 shrinkable histories of
+up to 40 start, append, finish and reopen operations, checking exact rejection
+categories and stored maps/status after every step. Existing regression seeds
+are preserved and replayed; separate connection races cover conflicting starts
+and settlements. The queue's existing 96-by-60 stateful property also passes.
+Sequential properties do not establish general concurrent correctness.
+
+A durable start proves observation before policy/body execution, not that an
+effect ran or completed. A crash may leave a start without settlement; older
+runs may lack starts. Neither state authorizes automatic effect replay. This
+closes the earlier start-event gap for the opt-in Python journal, while
+TypeScript evaluation, persistent interpreters, automatic crash recovery,
+spill/log shaping, OS sandbox/escalation integration, automatic CLI installation
+and exact reference backpressure remain comparison work.
+
+Verification: 65 distinct tests passed: 14 scheduler/history tests plus 51
+program/store/integration/compile-fail tests. All 51 program/store tests ran
+with CPython 3.9.6 and 3.12.15. Workspace all-target Clippy with warnings denied,
+formatting and whitespace checks passed. Other workspace test suites and
+upstream runners were not rerun for this increment.

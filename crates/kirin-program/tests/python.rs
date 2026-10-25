@@ -47,6 +47,10 @@ struct Journal {
     fail_open: bool,
 }
 struct JournalLog {
+    start_gate: tokio::sync::Semaphore,
+    start_entered: Notify,
+    starts: Mutex<Vec<usize>>,
+    fail_start: std::sync::atomic::AtomicBool,
     gate: tokio::sync::Semaphore,
     entered: mpsc::UnboundedSender<usize>,
     records: Mutex<Vec<usize>>,
@@ -66,6 +70,15 @@ impl ProgramDispatchJournal for Journal {
 }
 #[async_trait]
 impl ProgramRunJournal for JournalLog {
+    async fn start(&self, start: &ProgramDispatchStart) -> Result<()> {
+        self.start_entered.notify_one();
+        self.start_gate.acquire().await.unwrap().forget();
+        if self.fail_start.load(Ordering::SeqCst) {
+            return Err(Error::Adapter("PRIVATE START FAILURE".into()));
+        }
+        self.starts.lock().unwrap().push(start.data().sequence);
+        Ok(())
+    }
     async fn append(&self, record: &ProgramDispatchRecord) -> Result<()> {
         self.entered.send(record.data().sequence).unwrap();
         self.gate.acquire().await.unwrap().forget();
@@ -104,6 +117,10 @@ fn journal(fail_open: bool, fail_append: bool) -> (Arc<Journal>, mpsc::Unbounded
         Arc::new(Journal {
             fail_open,
             log: Arc::new(JournalLog {
+                start_gate: tokio::sync::Semaphore::new(8),
+                start_entered: Notify::new(),
+                starts: Mutex::new(vec![]),
+                fail_start: std::sync::atomic::AtomicBool::new(false),
                 gate: tokio::sync::Semaphore::new(0),
                 entered,
                 records: Mutex::new(vec![]),
@@ -114,6 +131,70 @@ fn journal(fail_open: bool, fail_append: bool) -> (Arc<Journal>, mpsc::Unbounded
         }),
         receiver,
     )
+}
+#[tokio::test]
+async fn journal_start_failure_prevents_effects_and_never_closes_the_run() {
+    let setup = Setup::new();
+    let (journal, _entered) = journal(false, false);
+    journal.log.fail_start.store(true, Ordering::SeqCst);
+    journal.log.gate.add_permits(8);
+    let report = journal_runner(journal.clone(), 1)
+        .run(
+            &PythonProgram::try_new("await tools.counter({'delta':1})".into()).unwrap(),
+            setup.view.clone(),
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        report.status(),
+        &ProgramStatus::Failed("program dispatch journal failed".into())
+    );
+    assert_eq!(setup.counter.0.load(Ordering::SeqCst), 0);
+    assert!(journal.log.finishes.lock().unwrap().is_empty());
+    assert!(journal.log.starts.lock().unwrap().is_empty());
+    assert_eq!(report.dispatches().len(), 1);
+}
+#[tokio::test]
+async fn journal_start_waits_before_effects_and_drains_on_cancel() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let setup = Setup::new();
+        let (journal, _entered) = journal(false, false);
+        let held = journal.log.start_gate.acquire_many(8).await.unwrap();
+        journal.log.gate.add_permits(8);
+        let process = journal_runner(journal.clone(), 1);
+        let view = setup.view.clone();
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let task = tokio::spawn(async move {
+            process
+                .run(
+                    &PythonProgram::try_new("await tools.counter({'delta':1})".into()).unwrap(),
+                    view,
+                    None,
+                    token,
+                )
+                .await
+                .unwrap()
+        });
+        journal.log.start_entered.notified().await;
+        assert_eq!(setup.counter.0.load(Ordering::SeqCst), 0);
+        cancel.cancel();
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished());
+        drop(held);
+        let report = task.await.unwrap();
+        assert_eq!(report.status(), &ProgramStatus::Cancelled);
+        assert_eq!(setup.counter.0.load(Ordering::SeqCst), 0);
+        assert_eq!(*journal.log.starts.lock().unwrap(), vec![1]);
+        assert_eq!(
+            *journal.log.finishes.lock().unwrap(),
+            vec![(ProgramJournalStatus::Cancelled, 1)]
+        );
+    })
+    .await
+    .unwrap();
 }
 #[tokio::test]
 async fn journal_open_failure_prevents_effects_and_redacts_its_private_cause() {

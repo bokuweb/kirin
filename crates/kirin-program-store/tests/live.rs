@@ -59,6 +59,9 @@ async fn real_python_settlements_are_readable_before_completion_and_survive_rest
         let open=independent.load(1).await.unwrap().unwrap();
         assert_eq!(open.status(),None);
         assert_eq!(open.records().len(),1);
+        assert_eq!(open.starts().len(),2);
+        assert_eq!(open.starts()[0].data().call.arguments,json!({"n":1}));
+        assert_eq!(open.starts()[1].data().call.arguments,json!({"n":2}));
         assert_eq!(open.records()[0].data().sequence,1);
         read.release.notify_one();
         let report=task.await.unwrap();
@@ -70,6 +73,8 @@ async fn real_python_settlements_are_readable_before_completion_and_survive_rest
         let saved=reopened.load(1).await.unwrap().unwrap();
         assert_eq!(saved.status(),Some(ProgramJournalStatus::Completed));
         assert_eq!(saved.records().len(),2);
+        assert_eq!(saved.starts().len(),2);
+        for (start, record) in saved.starts().iter().zip(saved.records()) { assert_eq!(start.data().call,record.data().call); }
         let ProgramDispatchOutcomeData::Result(result)=&saved.records()[1].data().outcome else { panic!("missing value") };
         assert_eq!(result.value,Some(json!(2)));
     }).await.unwrap();

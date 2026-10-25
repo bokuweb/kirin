@@ -26,9 +26,18 @@ pub enum ToolExecutionMode {
     Exclusive,
 }
 
+/// Host-only ordered start observation, before preparation and pre-policy.
+/// Queued calls abandoned before admission never invoke it. Implementations
+/// must cooperate: normal cancellation waits for an accepted observation.
+#[async_trait::async_trait]
+pub trait ToolScheduleStart: Send + Sync {
+    async fn before_prepare(&self) -> Result<()>;
+}
+
 struct Request {
     call: ToolCall,
     expected: Option<ToolSpec>,
+    start: Option<Arc<dyn ToolScheduleStart>>,
     reply: oneshot::Sender<Result<ToolResult>>,
     _permit: OwnedSemaphorePermit,
 }
@@ -68,16 +77,32 @@ pub struct ToolScheduleHandle {
 }
 impl ToolScheduleHandle {
     pub async fn submit(&self, call: ToolCall) -> Result<ToolScheduleTicket> {
-        self.send(None, call).await
+        self.send(None, call, None).await
     }
     pub async fn submit_checked(
         &self,
         expected: ToolSpec,
         call: ToolCall,
     ) -> Result<ToolScheduleTicket> {
-        self.send(Some(expected), call).await
+        self.send(Some(expected), call, None).await
     }
-    async fn send(&self, expected: Option<ToolSpec>, call: ToolCall) -> Result<ToolScheduleTicket> {
+    /// A failed or panicking start observation rejects this call and cancels
+    /// the queue, preserving already started cleanup. Private errors are hidden.
+    pub async fn submit_checked_with_start(
+        &self,
+        expected: ToolSpec,
+        call: ToolCall,
+        start: Arc<dyn ToolScheduleStart>,
+    ) -> Result<ToolScheduleTicket> {
+        call.validate()?;
+        self.send(Some(expected), call, Some(start)).await
+    }
+    async fn send(
+        &self,
+        expected: Option<ToolSpec>,
+        call: ToolCall,
+        start: Option<Arc<dyn ToolScheduleStart>>,
+    ) -> Result<ToolScheduleTicket> {
         let permit = tokio::select! {
             biased;
             _ = self.cancel.cancelled() => return Err(Error::Cancelled),
@@ -91,6 +116,7 @@ impl ToolScheduleHandle {
             .send(Request {
                 call,
                 expected,
+                start,
                 reply,
                 _permit: permit,
             })
@@ -264,7 +290,23 @@ impl ToolScheduleDriver {
                     if mode == ToolExecutionMode::Exclusive {
                         exclusive = true;
                     }
-                    let prepared = match capture {
+                    let observed = if let Some(start) = &request.start {
+                        // This accepted observation remains owned by the lane
+                        // even when cancellation arrives during its await.
+                        match AssertUnwindSafe(async { start.before_prepare().await })
+                            .catch_unwind()
+                            .await
+                        {
+                            Ok(Ok(())) => Ok(()),
+                            _ => {
+                                self.cancel.cancel();
+                                Err(Error::Adapter("tool start observation failed".into()))
+                            }
+                        }
+                    } else {
+                        Ok(())
+                    };
+                    let prepared = match observed.and(capture) {
                         Ok(capture) => Ok(super::tool_stages::prepare(
                             capture,
                             request.expected.as_ref(),

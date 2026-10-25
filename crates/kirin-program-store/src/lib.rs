@@ -14,6 +14,8 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 const RUNS: &str = "CREATE TABLE program_runs(id INTEGER PRIMARY KEY NOT NULL, context TEXT NOT NULL, digest TEXT NOT NULL, status TEXT, dispatches INTEGER, CHECK((status IS NULL AND dispatches IS NULL) OR (status IS NOT NULL AND dispatches IS NOT NULL AND status IN ('completed','failed','cancelled','timed_out') AND dispatches BETWEEN 0 AND 4096)))";
 const RECORDS: &str = "CREATE TABLE program_dispatches(run_id INTEGER NOT NULL REFERENCES program_runs(id), sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 4096), call_id TEXT NOT NULL, payload TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(run_id,sequence), UNIQUE(run_id,call_id))";
 
+const STARTS: &str = "CREATE TABLE program_starts(run_id INTEGER NOT NULL REFERENCES program_runs(id), sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 4096), call_id TEXT NOT NULL, payload TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(run_id,sequence), UNIQUE(run_id,call_id))";
+
 /// Immutable, checked snapshot. Terminal runs have exactly a dense 1..=N log;
 /// open runs may contain gaps because child calls can settle out of order.
 /// ```compile_fail
@@ -25,6 +27,7 @@ pub struct StoredProgramRun {
     context: ProgramJournalContext,
     status: Option<ProgramJournalStatus>,
     records: Vec<ProgramDispatchRecord>,
+    starts: Vec<ProgramDispatchStart>,
 }
 impl StoredProgramRun {
     pub fn try_new(
@@ -33,8 +36,17 @@ impl StoredProgramRun {
         status: Option<ProgramJournalStatus>,
         records: Vec<ProgramDispatchRecord>,
     ) -> Result<Self> {
+        Self::try_new_with_starts(id, context, status, records, vec![])
+    }
+    pub fn try_new_with_starts(
+        id: u64,
+        context: ProgramJournalContext,
+        status: Option<ProgramJournalStatus>,
+        records: Vec<ProgramDispatchRecord>,
+        starts: Vec<ProgramDispatchStart>,
+    ) -> Result<Self> {
         checked_id(id)?;
-        if records.len() > 4096 {
+        if records.len() > 4096 || starts.len() > 4096 {
             return Err(Error::Invalid("stored program run".into()));
         }
         let mut calls = std::collections::BTreeSet::new();
@@ -54,11 +66,30 @@ impl StoredProgramRun {
             }
             previous = data.sequence;
         }
+        let mut start_calls = std::collections::BTreeSet::new();
+        for (i, start) in starts.iter().enumerate() {
+            let data = start.data();
+            if data.sequence != i + 1
+                || !start_calls.insert(&data.call.id)
+                || (status.is_some() && data.sequence > records.len())
+                || records.iter().any(|r| {
+                    (r.data().sequence == data.sequence || r.data().call.id == data.call.id)
+                        && (r.data().sequence != data.sequence || r.data().call != data.call)
+                })
+            {
+                return Err(Error::Invalid("stored program starts".into()));
+            }
+            bytes += serde_json::to_vec(start)?.len();
+            if bytes > MAX_BYTES {
+                return Err(Error::Invalid("stored program size".into()));
+            }
+        }
         Ok(Self {
             id,
             context,
             status,
             records,
+            starts,
         })
     }
     pub fn id(&self) -> u64 {
@@ -72,6 +103,9 @@ impl StoredProgramRun {
     }
     pub fn records(&self) -> &[ProgramDispatchRecord] {
         &self.records
+    }
+    pub fn starts(&self) -> &[ProgramDispatchStart] {
+        &self.starts
     }
 }
 fn checked_id(id: u64) -> Result<i64> {
@@ -103,8 +137,8 @@ fn parse_status(value: &str) -> Result<ProgramJournalStatus> {
 /// Host-trusted raw tool results and private failure causes are stored here.
 /// New Unix files are mode 0600; existing permissive files and symlinks are
 /// rejected. The containing directory and retention policy belong to the host.
-/// SQLite commits use FULL synchronization. This is a settlement journal, not
-/// a write-ahead effect log: a crash can leave an open run or an unrecorded effect.
+/// SQLite commits use FULL synchronization. Starts commit before preparation;
+/// a crash can still leave an open run or an effect without its settlement.
 #[derive(Clone)]
 pub struct SqliteProgramJournal {
     db: Arc<Mutex<Connection>>,
@@ -166,12 +200,17 @@ impl SqliteProgramJournal {
             tx.execute_batch(RECORDS).map_err(storage)?;
             tx.pragma_update(None, "application_id", APPLICATION)
                 .map_err(storage)?;
-            tx.pragma_update(None, "user_version", 1).map_err(storage)?;
+            tx.execute_batch(STARTS).map_err(storage)?;
+            tx.pragma_update(None, "user_version", 2).map_err(storage)?;
         } else {
-            if app != APPLICATION || version != 1 || count != 4 {
+            if app != APPLICATION || !matches!((version, count), (1, 4) | (2, 7)) {
                 return Err(Error::Integrity);
             }
-            for (name, expected) in [("program_runs", RUNS), ("program_dispatches", RECORDS)] {
+            let mut tables = vec![("program_runs", RUNS), ("program_dispatches", RECORDS)];
+            if version == 2 {
+                tables.push(("program_starts", STARTS));
+            }
+            for (name, expected) in tables {
                 let sql: String = tx
                     .query_row(
                         "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?1",
@@ -182,6 +221,10 @@ impl SqliteProgramJournal {
                 if sql != expected {
                     return Err(Error::Integrity);
                 }
+            }
+            if version == 1 {
+                tx.execute_batch(STARTS).map_err(storage)?;
+                tx.pragma_update(None, "user_version", 2).map_err(storage)?;
             }
         }
         tx.commit().map_err(storage)?;
@@ -304,7 +347,37 @@ fn load_run(db: &Connection, id: i64) -> Result<Option<StoredProgramRun>> {
     if count.is_some_and(|c| c != records.len() as i64) {
         return Err(Error::Integrity);
     }
-    StoredProgramRun::try_new(id as u64, context, status, records)
+    let mut stmt = db.prepare("SELECT sequence,call_id,payload,digest,length(CAST(payload AS BLOB)),length(CAST(call_id AS BLOB)),length(CAST(digest AS BLOB)) FROM program_starts WHERE run_id=?1 ORDER BY sequence").map_err(storage)?;
+    let mut rows = stmt.query([id]).map_err(storage)?;
+    let mut starts = vec![];
+    while let Some(row) = rows.next().map_err(|_| Error::Integrity)? {
+        let length = usize::try_from(row.get::<_, i64>(4).map_err(|_| Error::Integrity)?)
+            .map_err(|_| Error::Integrity)?;
+        bytes = bytes.checked_add(length).ok_or(Error::Integrity)?;
+        if length > 16 * 1024 * 1024 || bytes > MAX_BYTES || starts.len() >= 4096 {
+            return Err(Error::Integrity);
+        }
+        let call_bytes: i64 = row.get(5).map_err(|_| Error::Integrity)?;
+        let hash_bytes: i64 = row.get(6).map_err(|_| Error::Integrity)?;
+        if !(1..=256).contains(&call_bytes) || hash_bytes != 64 {
+            return Err(Error::Integrity);
+        }
+        let sequence = usize::try_from(row.get::<_, i64>(0).map_err(|_| Error::Integrity)?)
+            .map_err(|_| Error::Integrity)?;
+        let call: String = row.get(1).map_err(|_| Error::Integrity)?;
+        let payload: String = row.get(2).map_err(|_| Error::Integrity)?;
+        let hash: String = row.get(3).map_err(|_| Error::Integrity)?;
+        if digest(&payload) != hash {
+            return Err(Error::Integrity);
+        }
+        let start: ProgramDispatchStart =
+            serde_json::from_str(&payload).map_err(|_| Error::Integrity)?;
+        if start.data().sequence != sequence || start.data().call.id != call {
+            return Err(Error::Integrity);
+        }
+        starts.push(start);
+    }
+    StoredProgramRun::try_new_with_starts(id as u64, context, status, records, starts)
         .map(Some)
         .map_err(|_| Error::Integrity)
 }
@@ -342,6 +415,29 @@ struct SqliteRun {
 }
 #[async_trait::async_trait]
 impl ProgramRunJournal for SqliteRun {
+    async fn start(&self, start: &ProgramDispatchStart) -> Result<()> {
+        let start = start.clone();
+        let payload = serde_json::to_string(&start)?;
+        let id = self.id;
+        self.store.with_db(move |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(storage)?;
+            let run = load_run(&tx,id)?.ok_or(Error::Integrity)?;
+            if let Some(old) = run.starts().iter().find(|s| s.data().sequence == start.data().sequence) {
+                return if serde_json::to_string(old)? == payload { Ok(()) } else { Err(Error::Conflict) };
+            }
+            let data = start.data();
+            if run.status().is_some() || data.sequence != run.starts().len()+1
+                || run.starts().iter().any(|s| s.data().call.id == data.call.id)
+                || run.records().iter().any(|r| (r.data().sequence == data.sequence || r.data().call.id == data.call.id) && (r.data().sequence != data.sequence || r.data().call != data.call)) {
+                return Err(Error::Conflict);
+            }
+            let mut starts = run.starts;
+            starts.push(start.clone());
+            StoredProgramRun::try_new_with_starts(id as u64,run.context,None,run.records,starts)?;
+            tx.execute("INSERT INTO program_starts(run_id,sequence,call_id,payload,digest) VALUES(?1,?2,?3,?4,?5)",params![id,data.sequence as i64,data.call.id,payload,digest(&payload)]).map_err(storage)?;
+            tx.commit().map_err(storage)
+        }).await
+    }
     async fn append(&self, record: &ProgramDispatchRecord) -> Result<()> {
         let record = record.clone();
         let payload = serde_json::to_string(&record)?;
@@ -353,10 +449,12 @@ impl ProgramRunJournal for SqliteRun {
                 return if serde_json::to_string(old)?==payload {Ok(())} else {Err(Error::Conflict)};
             }
             if run.status().is_some() || run.records().iter().any(|r|r.data().call.id==record.data().call.id) {return Err(Error::Conflict);}
+            let data = record.data();
+            if run.starts().iter().any(|s| (s.data().sequence == data.sequence || s.data().call.id == data.call.id) && (s.data().sequence != data.sequence || s.data().call != data.call)) { return Err(Error::Conflict); }
             let mut records=run.records;
             records.push(record.clone());
             records.sort_by_key(|r|r.data().sequence);
-            StoredProgramRun::try_new(id as u64,run.context,None,records)?;
+            StoredProgramRun::try_new_with_starts(id as u64,run.context,None,records,run.starts)?;
             tx.execute("INSERT INTO program_dispatches(run_id,sequence,call_id,payload,digest) VALUES(?1,?2,?3,?4,?5)",params![id,record.data().sequence as i64,record.data().call.id,payload,digest(&payload)]).map_err(storage)?;
             tx.commit().map_err(storage)
         }).await
@@ -372,7 +470,8 @@ impl ProgramRunJournal for SqliteRun {
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(storage)?;
                 let run = load_run(&tx, id)?.ok_or(Error::Integrity)?;
-                if run.records().len() != dispatches
+                if run.starts().len() > dispatches
+                    || run.records().len() != dispatches
                     || run
                         .records()
                         .iter()

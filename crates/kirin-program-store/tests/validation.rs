@@ -166,7 +166,7 @@ fn unrelated_databases_and_altered_schemas_are_rejected() {
         SqliteProgramJournal::try_new(&path),
         Err(Error::Integrity)
     ));
-    db.execute_batch("DROP TABLE unrelated; PRAGMA user_version=2")
+    db.execute_batch("DROP TABLE unrelated; PRAGMA user_version=3")
         .unwrap();
     assert!(matches!(
         SqliteProgramJournal::try_new(&path),
@@ -189,4 +189,86 @@ fn private_files_are_required_and_symlinks_are_rejected() {
     assert!(SqliteProgramJournal::try_new(&link).is_err());
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(SqliteProgramJournal::try_new(&path).is_err());
+}
+
+#[test]
+fn checked_starts_and_snapshots_reject_invalid_correlations() {
+    for sequence in [0, 4097, usize::MAX] {
+        let raw = ProgramDispatchStartData {
+            sequence,
+            call: data(1, "a").call,
+        };
+        assert!(ProgramDispatchStart::try_new(raw.clone()).is_err());
+        assert!(
+            serde_json::from_value::<ProgramDispatchStart>(serde_json::to_value(raw).unwrap())
+                .is_err()
+        );
+    }
+    assert!(
+        serde_json::from_value::<ProgramDispatchStart>(
+            json!({"sequence":1,"call":data(1,"a").call,"unknown":true})
+        )
+        .is_err()
+    );
+    let start = |seq, id| {
+        ProgramDispatchStart::try_new(ProgramDispatchStartData {
+            sequence: seq,
+            call: data(seq, id).call,
+        })
+        .unwrap()
+    };
+    for starts in [vec![start(2, "b")], vec![start(1, "a"), start(2, "a")]] {
+        assert!(StoredProgramRun::try_new_with_starts(1, context(), None, vec![], starts).is_err());
+    }
+    assert!(
+        StoredProgramRun::try_new_with_starts(
+            1,
+            context(),
+            Some(ProgramJournalStatus::Completed),
+            vec![],
+            vec![start(1, "a")]
+        )
+        .is_err()
+    );
+    for records in [vec![data(1, "different")], vec![data(2, "a")]] {
+        let records = records
+            .into_iter()
+            .map(|r| ProgramDispatchRecord::try_new(r).unwrap())
+            .collect();
+        assert!(
+            StoredProgramRun::try_new_with_starts(1, context(), None, records, vec![start(1, "a")])
+                .is_err()
+        );
+    }
+}
+#[tokio::test]
+async fn corrupt_start_records_block_reads_and_all_further_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("log.sqlite");
+    let store = SqliteProgramJournal::try_new(&path).unwrap();
+    let run = store.open(&context()).await.unwrap();
+    let first = ProgramDispatchStart::try_new(ProgramDispatchStartData {
+        sequence: 1,
+        call: data(1, "a").call,
+    })
+    .unwrap();
+    run.start(&first).await.unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("UPDATE program_starts SET payload='{}'", [])
+        .unwrap();
+    assert!(matches!(store.load(1).await, Err(Error::Integrity)));
+    assert!(matches!(
+        store.try_run_writer(1).await,
+        Err(Error::Integrity)
+    ));
+    assert!(matches!(run.start(&first).await, Err(Error::Integrity)));
+    assert!(matches!(
+        run.append(&ProgramDispatchRecord::try_new(data(1, "a")).unwrap())
+            .await,
+        Err(Error::Integrity)
+    ));
+    assert!(matches!(
+        run.finish(ProgramJournalStatus::Completed, 0).await,
+        Err(Error::Integrity)
+    ));
 }

@@ -50,6 +50,51 @@ impl From<ProgramJournalContext> for ProgramJournalContextData {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ProgramDispatchStartData {
+    pub sequence: usize,
+    pub call: ToolCall,
+}
+/// Checked host snapshot recorded before the ordered pre-policy stage.
+/// It proves observation of an admission, never that the body ran or completed.
+/// ```compile_fail
+/// use kirin_program::ProgramDispatchStart;
+/// let start = ProgramDispatchStart { };
+/// ```
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    try_from = "ProgramDispatchStartData",
+    into = "ProgramDispatchStartData"
+)]
+pub struct ProgramDispatchStart(ProgramDispatchStartData);
+impl ProgramDispatchStart {
+    pub fn try_new(data: ProgramDispatchStartData) -> Result<Self> {
+        if !(1..=4096).contains(&data.sequence) {
+            return Err(Error::Invalid("program start sequence".into()));
+        }
+        data.call.validate()?;
+        if serde_json::to_vec(&data)?.len() > 16 * 1024 * 1024 {
+            return Err(Error::Invalid("program start size".into()));
+        }
+        Ok(Self(data))
+    }
+    pub fn data(&self) -> &ProgramDispatchStartData {
+        &self.0
+    }
+}
+impl TryFrom<ProgramDispatchStartData> for ProgramDispatchStart {
+    type Error = Error;
+    fn try_from(data: ProgramDispatchStartData) -> Result<Self> {
+        Self::try_new(data)
+    }
+}
+impl From<ProgramDispatchStart> for ProgramDispatchStartData {
+    fn from(value: ProgramDispatchStart) -> Self {
+        value.0
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum ProgramDispatchOutcomeData {
     Result(ToolResult),
     Failure {
@@ -167,6 +212,9 @@ pub trait ProgramDispatchJournal: Send + Sync {
 /// aborting/dropping the owner cannot guarantee asynchronous drain.
 #[async_trait]
 pub trait ProgramRunJournal: Send + Sync {
+    /// Ordered and awaited before preparation; exact retries are idempotent.
+    /// Failures prevent this and later queued calls from starting.
+    async fn start(&self, start: &ProgramDispatchStart) -> Result<()>;
     async fn append(&self, record: &ProgramDispatchRecord) -> Result<()>;
     async fn finish(&self, status: ProgramJournalStatus, dispatches: usize) -> Result<()>;
 }

@@ -36,7 +36,8 @@ pub use tool_pre_policy::{
     ToolPrePolicy,
 };
 pub use tool_scheduler::{
-    ToolConcurrency, ToolExecutionMode, ToolScheduleDriver, ToolScheduleHandle, ToolScheduleTicket,
+    ToolConcurrency, ToolExecutionMode, ToolScheduleDriver, ToolScheduleHandle, ToolScheduleStart,
+    ToolScheduleTicket,
 };
 pub use tool_stages::{DispatchedTool, PreparedTool};
 pub use tools::{ScopedToolRegistry, ScopedToolbox, ToolGuard, ToolRestriction};

@@ -537,3 +537,133 @@ async fn host_settlement_preserves_cancelled_context_after_ordered_cleanup() {
     .await
     .unwrap();
 }
+
+struct StartHook {
+    probe: Arc<Probe>,
+    index: usize,
+    gate: Arc<Notify>,
+    failure: u8,
+}
+#[async_trait]
+impl ToolScheduleStart for StartHook {
+    async fn before_prepare(&self) -> Result<()> {
+        self.probe.record("start", &call(self.index));
+        self.gate.notified().await;
+        match self.failure {
+            1 => Err(Error::Adapter("PRIVATE START ERROR".into())),
+            2 => panic!("PRIVATE START PANIC"),
+            _ => Ok(()),
+        }
+    }
+}
+#[tokio::test]
+async fn start_hooks_run_in_order_before_pre_policy_without_overlapping() {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut s = Setup::new();
+        s.register(Arc::new(|_: &ToolCall| true));
+        let (driver, queue) =
+            ToolScheduleDriver::try_new(s.view.clone(), 2, 8, CancellationToken::new()).unwrap();
+        let gates: Vec<_> = (0..2).map(|_| Arc::new(Notify::new())).collect();
+        let mut tickets = vec![];
+        for (n, gate) in gates.iter().enumerate() {
+            tickets.push(
+                queue
+                    .submit_checked_with_start(
+                        spec(),
+                        call(n),
+                        Arc::new(StartHook {
+                            probe: s.probe.clone(),
+                            index: n,
+                            gate: gate.clone(),
+                            failure: 0,
+                        }),
+                    )
+                    .await
+                    .unwrap(),
+            );
+        }
+        drop(queue);
+        let driver = tokio::spawn(driver.run());
+        s.until("start:0").await;
+        assert_eq!(s.events(), vec!["start:0"]);
+        gates[0].notify_one();
+        s.until("start:1").await;
+        assert_eq!(s.events(), vec!["start:0", "pre:0", "body:0", "start:1"]);
+        gates[1].notify_one();
+        s.until("body:1").await;
+        for n in 0..2 {
+            s.probe.body[n].notify_one();
+            s.probe.post[n].notify_one();
+        }
+        for ticket in tickets {
+            ticket.settled_result().await.unwrap();
+        }
+        driver.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+}
+#[tokio::test]
+async fn start_hooks_drain_on_cancel_and_never_record_abandoned_queue_entries() {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut s = Setup::new();
+        s.register(Arc::new(|_: &ToolCall| true));
+        let (driver, queue) =
+            ToolScheduleDriver::try_new(s.view.clone(), 2, 8, CancellationToken::new()).unwrap();
+        let gate = Arc::new(Notify::new());
+        let mut tickets = vec![];
+        for n in 0..2 {
+            tickets.push(
+                queue
+                    .submit_checked_with_start(
+                        spec(),
+                        call(n),
+                        Arc::new(StartHook {
+                            probe: s.probe.clone(),
+                            index: n,
+                            gate: gate.clone(),
+                            failure: 0,
+                        }),
+                    )
+                    .await
+                    .unwrap(),
+            );
+        }
+        let driver = tokio::spawn(driver.run());
+        s.until("start:0").await;
+        queue.cancel();
+        tokio::task::yield_now().await;
+        assert!(!driver.is_finished());
+        gate.notify_one();
+        for ticket in tickets {
+            assert!(matches!(
+                ticket.settled_result().await,
+                Err(Error::Cancelled)
+            ));
+        }
+        driver.await.unwrap().unwrap();
+        assert_eq!(s.events(), vec!["start:0"]);
+    })
+    .await
+    .unwrap();
+}
+#[tokio::test]
+async fn start_hooks_fail_closed_and_contain_private_errors_and_panics() {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        for failure in [1,2] {
+            let mut s=Setup::new();
+            s.register(Arc::new(|_: &ToolCall| true));
+            let (driver,queue)=ToolScheduleDriver::try_new(s.view.clone(),2,8,CancellationToken::new()).unwrap();
+            let gate=Arc::new(Notify::new());
+            let first=queue.submit_checked_with_start(spec(),call(0),Arc::new(StartHook {probe:s.probe.clone(),index:0,gate:gate.clone(),failure})).await.unwrap();
+            let second=queue.submit_checked_with_start(spec(),call(1),Arc::new(StartHook {probe:s.probe.clone(),index:1,gate:gate.clone(),failure:0})).await.unwrap();
+            let driver=tokio::spawn(driver.run());
+            s.until("start:0").await;
+            gate.notify_one();
+            assert!(matches!(first.settled_result().await,Err(Error::Adapter(ref text)) if text=="tool start observation failed"));
+            assert!(matches!(second.settled_result().await,Err(Error::Cancelled)));
+            driver.await.unwrap().unwrap();
+            assert_eq!(s.events(),vec!["start:0"]);
+        }
+    }).await.unwrap();
+}

@@ -130,28 +130,35 @@ contexts, and suppresses conclusion without exposing the observer's private
 error. This completion hook is neither a crash-durable journal nor per-dispatch
 logging/backpressure by itself. It is not called when startup fails before a report exists.
 
-Opt into incremental settlement recording with
+Opt into incremental start and settlement recording with
 `PythonProcess::try_new_with_journal(executable, limits, journal)`. The journal
 opens before interpreter startup. Checked `ProgramJournalContext` and
-`ProgramDispatchRecord` snapshots use private fields, fallible construction and
-checked deserialization; raw inputs carry a `Data` suffix. Bindings are sent
+`ProgramDispatchStart` / `ProgramDispatchRecord` snapshots use private fields,
+fallible construction and checked deserialization; raw inputs carry a `Data`
+suffix. The ordered driver awaits `ProgramRunJournal::start` before preparation,
+pre-policy and body dispatch. A queued call abandoned before admission has no
+start event. A failed or panicking start write cancels later admission; it never
+allows that call's policy or body to run. Normal cancellation awaits an accepted
+start write before draining. Bindings are sent
 before waiting for their asynchronous append. Outstanding append futures are
 bounded by `parallel`; at the cap the process stops reading new call frames until
 a write completes. Accepted native calls and log writes drain on cancellation,
 timeout and failure. Only after the driver drains does the journal receive the
-final status and dispatch count. Append/capture failure leaves the run open;
-open, append and finish failures produce generic errors. The final observer
+final status and dispatch count. Start/append/capture failure leaves the run open;
+open, start, append and finish failures produce generic errors. The final observer
 still receives the drained raw report when recording fails after startup.
 Journal implementations must cooperate; process timeouts do not bound storage
 opening or cleanup drain. Dropping execution cannot await asynchronous writes.
 
 The separate [SQLite adapter](../kirin-program-store/README.md) commits a run
-header and incremental settlements, supports checked reload after restart, and
-requires a dense history before marking the program terminal. It stores private
+header, ordered starts and incremental settlements, supports checked reload after
+restart, and requires a dense settlement history covering every recorded start
+before marking the program terminal. It stores private
 causes and raw values for the host, without automatic model-history disclosure.
-Neither adapter records admission/start events or guarantees recording before
-an external effect. A crash can leave an incomplete run, and records must never
-be automatically replayed as tool effects. Program completion is separate from
+An accepted start commits before its pre-policy or body runs. It proves neither
+that an effect ran nor that it completed: a crash can leave a start without a
+settlement. Legacy histories may contain no starts. Records must never be
+automatically replayed as tool effects. Program completion is separate from
 the enclosing observer, verification and agent turn.
 
 Successful children's image content blocks are deferred in separate contexts,
@@ -170,7 +177,7 @@ API leaves presentation and context/conclusion forwarding to its caller.
 A cancellation error can follow an effect or finalizer and does not prove that
 no effect occurred. The parent must remain live through the run and cover
 nested effects in its declared policy. TypeScript evaluation, persistent
-interpreters, write-ahead child dispatch/start events, OS isolation and
+interpreters, automatic crash recovery, OS isolation and
 CLI installation remain open. There is no claim of equality with an upstream
 Python execution backend.
 
