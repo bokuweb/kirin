@@ -426,6 +426,19 @@ pub struct ScopedToolbox {
     cache: Arc<Mutex<Epoch>>,
 }
 impl ScopedToolbox {
+    /// Materialize the current visible SDK from one registry snapshot. Captured
+    /// declarations are immutable documentation, not authorization: bindings
+    /// must still use checked dispatch and the live scoped policy pipeline.
+    pub fn try_typescript_sdk(&self, format: super::ProgramFormat) -> Result<super::TypeScriptSdk> {
+        super::TypeScriptSdk::try_new(
+            self.snapshot()?
+                .routes
+                .into_iter()
+                .map(|route| route.tool.definition.clone())
+                .collect(),
+            format,
+        )
+    }
     /// Re-read the current visible route immediately before scheduling. This
     /// observation grants no dispatch authority; checked admission still runs.
     pub fn execution_mode(&self, call: &ToolCall) -> super::ToolExecutionMode {

@@ -14,6 +14,7 @@ futures.workspace = true
 kirin-core = { path = "../kirin-core" }
 kirin-mcp = { path = "../kirin-mcp" }
 kirin-skills = { path = "../kirin-skills" }
+kirin-tool-sdk = { path = "../kirin-tool-sdk" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -4482,3 +4482,50 @@ All six CLI nested-tool, guard and middleware integration tests passed, includin
 their file-store reopen checks. The three actual-reference traces, workspace
 all-target Clippy with warnings denied, formatting and whitespace checks passed.
 Other workspace test suites were not rerun for this increment.
+
+
+## TypeScript program SDK projection
+
+`kirin-tool-sdk` now supplies a checked, immutable TypeScript SDK snapshot, and
+`ScopedToolbox::try_typescript_sdk` projects one current visible registry snapshot.
+It validates/canonicalizes each definition without resolving tools hidden from a
+partial view, rejects duplicate names and excludes `run_code`. Input and canonical
+output types, quoted access, comment escaping, error declarations, function-body
+and REPL instructions, and valid bash examples follow the actual pinned
+[`ts-types.ts`](https://github.com/deepseek-ai/DeepSeek-Harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/tools/src/ts-types.ts).
+Unsupported schemas degrade the whole type to `unknown`; legacy absent output
+contracts also render as `unknown`. Explicit work stacks avoid recursive schema
+rendering and annotation inspection. TypeScript cannot enforce every runtime
+schema rule (notably exactly-one `oneOf`); dispatch must retain runtime validation.
+
+The comparison runner loads the full hash-verified graph and invokes its actual
+`jsonSchemaToTs` and `renderToolsSdk` exports. All 33 schema and four complete prompt
+comparisons passed. TypeScript 6.0.3 strict compilation checks those actual
+declarations with valid programs and expected type errors for missing/wrong
+arguments, invalid enum members, closed-object extra keys and return assignments.
+Kirin tests compare the same bytes. Property ordering uses Kirin's canonical wire
+order plus JavaScript array-index ordering. Rust integers outside ±(2^53−1)
+conservatively yield `unknown`, avoiding a rounded contract outside the lossless
+JavaScript input domain. Negative-zero fixtures retain raw JSON source so a
+fixture refresh cannot erase that rejection case.
+
+An independent sequential in-memory PBT runs 96 histories of up to 60 operations
+mixing root/child registration, duplicate rejection, repeated disposal, inherited
+restriction changes, SDK captures and checked/unchecked dispatch. After every
+operation it compares current visibility, all captured immutable definitions,
+exact domain errors and execution counts, including no body on rejection. A
+retained minimal history (register, capture, dispose, unchecked dispatch) records
+the existing `ToolDefinitionChanged` contract. These histories do not exercise
+persistence, network adapters, topology reparenting or concurrent mutation.
+
+TypeScript SDK generation closes part of the preceding generated-bindings gap.
+The program evaluator, Python SDK, collapsed model admission, persistent child
+dispatch events/log backpressure, sandbox/platform integration and service
+handles remain open. SDK declarations alone grant no execution authority; hosts
+must mount compatible bindings, use checked live dispatch and honor the promised
+scheduling, cancellation, output and failure behavior before exposing this prompt.
+
+Verification for this increment passed 164 runtime/SDK tests (including two
+compile-fail doctests), 20 related CLI integration tests, the actual-reference
+runner above, workspace all-target Clippy with warnings denied, formatting and
+whitespace checks. Other workspace test suites were not rerun.

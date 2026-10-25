@@ -1,0 +1,520 @@
+{
+  "prompts": [
+    {
+      "format": "function-body",
+      "name": "bindings-function-body",
+      "program": "async function smoke() { const result = await tools.bash({command: \"pwd\", description: \"Show current directory\"}); const text: string = result.stdout; const n: number | null = await tools[\"z-last\"]({path: text}); return n; }\nasync function rejected() {\n  // @ts-expect-error required path\n  await tools[\"z-last\"]({});\n  // @ts-expect-error wrong argument type\n  await tools[\"z-last\"]({path: 123});\n  // @ts-expect-error enum membership\n  await tools[\"z-last\"]({path: \"x\", tags: [\"z\"]});\n  // @ts-expect-error closed object extra key\n  await tools[\"z-last\"]({path: \"x\", extra: true});\n  // @ts-expect-error output is string\n  const wrong: number = (await tools.bash({command: \"pwd\", description: \"show\"})).stdout;\n}\n",
+      "tools": [
+        {
+          "description": "Description\nwith */ closer",
+          "name": "z-last",
+          "output": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "enum": [
+                    "x",
+                    "y"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "description": "Run a command",
+          "name": "bash",
+          "output": {
+            "additionalProperties": false,
+            "properties": {
+              "stdout": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "stdout"
+            ],
+            "type": "object"
+          },
+          "parameters": {
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "command",
+              "description"
+            ],
+            "type": "object"
+          }
+        }
+      ],
+      "expected": "## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the body of an async TypeScript function (erasable syntax only — no `enum` or namespaces; type annotations are advisory, the code runs type-stripped), and `description`, a short summary of what the program does. The declarations below are SDK bindings for this program. A declaration does not make its name a directly callable tool; only names supplied as separate tool schemas may be called directly. When no separate `bash` schema is supplied, invoke a declared `bash` binding inside `run_code`:\n\n`run_code({ code: \"return await tools.bash({ description: 'Show current directory', command: 'pwd' })\", description: \"Show current directory\" })`\n\nInside the program:\n\n- Call tools as `await tools.name(args)` — quoted access for exotic names: `tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value. Tool arguments must be lossless JSON.\n- A FAILED tool call rejects with `ToolCallError`, whose `toolName` identifies the failed tool and whose `message` is human-readable — `try/catch` it to handle and continue.\n- Independent read-only calls MAY overlap under `Promise.all` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Emit results with `return` and/or `console.log(...)`. Only what you print or return is program output. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nProgram-only SDK bindings:\n\n```ts\ntype JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }\n\ninterface ToolArgsMap {\n  /** Run a command */\n  bash: {\n    command: string;\n    description: string;\n  } & Record<string, JsonValue>;\n  /** Description with *\\/ closer */\n  \"z-last\": {\n    path: string;\n    tags?: (\"x\" | \"y\")[];\n  };\n}\n\ninterface ToolOutputMap {\n  bash: {\n    stdout: string;\n  };\n  \"z-last\": number | null;\n}\n\ntype ToolName = keyof ToolOutputMap\n\ndeclare class ToolCallError extends Error {\n  readonly name: \"ToolCallError\";\n  readonly toolName: ToolName;\n}\n\ndeclare const tools: {\n  [K in ToolName]: (args: ToolArgsMap[K]) => Promise<ToolOutputMap[K]>;\n}\n```"
+    },
+    {
+      "format": "repl",
+      "name": "bindings-repl",
+      "program": "async function smoke() { const result = await tools.bash({command: \"pwd\", description: \"Show current directory\"}); const text: string = result.stdout; const n: number | null = await tools[\"z-last\"]({path: text}); return n; }\nasync function rejected() {\n  // @ts-expect-error required path\n  await tools[\"z-last\"]({});\n  // @ts-expect-error wrong argument type\n  await tools[\"z-last\"]({path: 123});\n  // @ts-expect-error enum membership\n  await tools[\"z-last\"]({path: \"x\", tags: [\"z\"]});\n  // @ts-expect-error closed object extra key\n  await tools[\"z-last\"]({path: \"x\", extra: true});\n  // @ts-expect-error output is string\n  const wrong: number = (await tools.bash({command: \"pwd\", description: \"show\"})).stdout;\n}\n",
+      "tools": [
+        {
+          "description": "Description\nwith */ closer",
+          "name": "z-last",
+          "output": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "enum": [
+                    "x",
+                    "y"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "description": "Run a command",
+          "name": "bash",
+          "output": {
+            "additionalProperties": false,
+            "properties": {
+              "stdout": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "stdout"
+            ],
+            "type": "object"
+          },
+          "parameters": {
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "command",
+              "description"
+            ],
+            "type": "object"
+          }
+        }
+      ],
+      "expected": "## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. The declarations below are SDK bindings for this program. A declaration does not make its name a directly callable tool; only names supplied as separate tool schemas may be called directly. When no separate `bash` schema is supplied, invoke a declared `bash` binding inside `run_code`:\n\n`run_code({ code: \"console.log(await tools.bash({ description: 'Show current directory', command: 'pwd' }))\", description: \"Show current directory\" })`\n\nInside the program:\n\n- Call tools as `await tools.name(args)` — quoted access for exotic names: `tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value. Tool arguments must be lossless JSON.\n- A FAILED tool call rejects with `ToolCallError`, whose `toolName` identifies the failed tool and whose `message` is human-readable — `try/catch` it to handle and continue.\n- Independent read-only calls MAY overlap under `Promise.all` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Only values emitted as program output enter the conversation. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nProgram-only SDK bindings:\n\n```ts\ntype JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }\n\ninterface ToolArgsMap {\n  /** Run a command */\n  bash: {\n    command: string;\n    description: string;\n  } & Record<string, JsonValue>;\n  /** Description with *\\/ closer */\n  \"z-last\": {\n    path: string;\n    tags?: (\"x\" | \"y\")[];\n  };\n}\n\ninterface ToolOutputMap {\n  bash: {\n    stdout: string;\n  };\n  \"z-last\": number | null;\n}\n\ntype ToolName = keyof ToolOutputMap\n\ndeclare class ToolCallError extends Error {\n  readonly name: \"ToolCallError\";\n  readonly toolName: ToolName;\n}\n\ndeclare const tools: {\n  [K in ToolName]: (args: ToolArgsMap[K]) => Promise<ToolOutputMap[K]>;\n}\n```"
+    },
+    {
+      "format": "function-body",
+      "name": "empty",
+      "tools": [],
+      "expected": "## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the body of an async TypeScript function (erasable syntax only — no `enum` or namespaces; type annotations are advisory, the code runs type-stripped), and `description`, a short summary of what the program does. The declarations below are SDK bindings for this program. A declaration does not make its name a directly callable tool; only names supplied as separate tool schemas may be called directly.\n\nInside the program:\n\n- Call tools as `await tools.name(args)` — quoted access for exotic names: `tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value. Tool arguments must be lossless JSON.\n- A FAILED tool call rejects with `ToolCallError`, whose `toolName` identifies the failed tool and whose `message` is human-readable — `try/catch` it to handle and continue.\n- Independent read-only calls MAY overlap under `Promise.all` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Emit results with `return` and/or `console.log(...)`. Only what you print or return is program output. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nProgram-only SDK bindings:\n\n```ts\ntype JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }\n\ninterface ToolArgsMap {}\n\ninterface ToolOutputMap {}\n\ntype ToolName = keyof ToolOutputMap\n\ndeclare class ToolCallError extends Error {\n  readonly name: \"ToolCallError\";\n  readonly toolName: ToolName;\n}\n\ndeclare const tools: {\n  [K in ToolName]: (args: ToolArgsMap[K]) => Promise<ToolOutputMap[K]>;\n}\n```"
+    },
+    {
+      "format": "function-body",
+      "name": "no-invalid-bash-example",
+      "tools": [
+        {
+          "description": "",
+          "name": "bash",
+          "output": {},
+          "parameters": {
+            "properties": {
+              "command": {
+                "enum": [
+                  "ls"
+                ],
+                "type": "string"
+              },
+              "extra": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "extra"
+            ],
+            "type": "object"
+          }
+        }
+      ],
+      "expected": "## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the body of an async TypeScript function (erasable syntax only — no `enum` or namespaces; type annotations are advisory, the code runs type-stripped), and `description`, a short summary of what the program does. The declarations below are SDK bindings for this program. A declaration does not make its name a directly callable tool; only names supplied as separate tool schemas may be called directly.\n\nInside the program:\n\n- Call tools as `await tools.name(args)` — quoted access for exotic names: `tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value. Tool arguments must be lossless JSON.\n- A FAILED tool call rejects with `ToolCallError`, whose `toolName` identifies the failed tool and whose `message` is human-readable — `try/catch` it to handle and continue.\n- Independent read-only calls MAY overlap under `Promise.all` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Emit results with `return` and/or `console.log(...)`. Only what you print or return is program output. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nProgram-only SDK bindings:\n\n```ts\ntype JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }\n\ninterface ToolArgsMap {\n  bash: {\n    command?: \"ls\";\n    extra: boolean;\n  } & Record<string, JsonValue>;\n}\n\ninterface ToolOutputMap {\n  bash: JsonValue;\n}\n\ntype ToolName = keyof ToolOutputMap\n\ndeclare class ToolCallError extends Error {\n  readonly name: \"ToolCallError\";\n  readonly toolName: ToolName;\n}\n\ndeclare const tools: {\n  [K in ToolName]: (args: ToolArgsMap[K]) => Promise<ToolOutputMap[K]>;\n}\n```"
+    }
+  ],
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "schemas": [
+    {
+      "name": "any",
+      "schema": {},
+      "expected": "JsonValue"
+    },
+    {
+      "name": "annotations",
+      "schema": {
+        "description": "any",
+        "examples": [
+          null
+        ],
+        "title": "value"
+      },
+      "expected": "JsonValue"
+    },
+    {
+      "name": "string",
+      "schema": {
+        "type": "string"
+      },
+      "expected": "string"
+    },
+    {
+      "name": "number",
+      "schema": {
+        "type": "number"
+      },
+      "expected": "number"
+    },
+    {
+      "name": "integer",
+      "schema": {
+        "type": "integer"
+      },
+      "expected": "number"
+    },
+    {
+      "name": "boolean",
+      "schema": {
+        "type": "boolean"
+      },
+      "expected": "boolean"
+    },
+    {
+      "name": "null",
+      "schema": {
+        "type": "null"
+      },
+      "expected": "null"
+    },
+    {
+      "name": "enum",
+      "schema": {
+        "enum": [
+          "a",
+          "b"
+        ],
+        "type": "string"
+      },
+      "expected": "\"a\" | \"b\""
+    },
+    {
+      "name": "const-and-enum",
+      "schema": {
+        "const": 2,
+        "enum": [
+          1,
+          2
+        ],
+        "type": "number"
+      },
+      "expected": "2"
+    },
+    {
+      "name": "false-literal",
+      "schema": {
+        "const": false,
+        "type": "boolean"
+      },
+      "expected": "false"
+    },
+    {
+      "name": "null-literal",
+      "schema": {
+        "const": null,
+        "type": "null"
+      },
+      "expected": "null"
+    },
+    {
+      "name": "array",
+      "schema": {
+        "type": "array"
+      },
+      "expected": "JsonValue[]"
+    },
+    {
+      "name": "array-union",
+      "schema": {
+        "items": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": "array"
+      },
+      "expected": "(string | null)[]"
+    },
+    {
+      "name": "open",
+      "schema": {
+        "type": "object"
+      },
+      "expected": "Record<string, JsonValue>"
+    },
+    {
+      "name": "closed",
+      "schema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "expected": "Record<string, never>"
+    },
+    {
+      "name": "object",
+      "schema": {
+        "properties": {
+          "a": {
+            "description": " count\n now */ x",
+            "type": "integer"
+          },
+          "my-key": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "z": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "z"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "a"
+        ],
+        "type": "object"
+      },
+      "expected": "{\n  /** count now *\\/ x */\n  a: number;\n  \"my-key\"?: {\n    z: boolean;\n  }[];\n} & Record<string, JsonValue>"
+    },
+    {
+      "name": "indexed-keys",
+      "schema": {
+        "properties": {
+          "2": {
+            "type": "string"
+          },
+          "10": {
+            "type": "number"
+          },
+          "01": {
+            "type": "null"
+          },
+          "__proto__": {},
+          "constructor": {},
+          "quote\"line\n": {}
+        },
+        "type": "object"
+      },
+      "expected": "{\n  \"2\"?: string;\n  \"10\"?: number;\n  \"01\"?: null;\n  __proto__?: JsonValue;\n  constructor?: JsonValue;\n  \"quote\\\"line\\n\"?: JsonValue;\n} & Record<string, JsonValue>"
+    },
+    {
+      "name": "bool-schema",
+      "schema": true,
+      "expected": "unknown"
+    },
+    {
+      "name": "type-array",
+      "schema": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "expected": "unknown"
+    },
+    {
+      "name": "unsupported",
+      "schema": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "expected": "unknown"
+    },
+    {
+      "name": "misplaced",
+      "schema": {
+        "properties": {},
+        "type": "array"
+      },
+      "expected": "unknown"
+    },
+    {
+      "name": "missing-type",
+      "schema": {
+        "items": {}
+      },
+      "expected": "unknown"
+    },
+    {
+      "name": "oneof-with-type",
+      "schema": {
+        "oneOf": [
+          {},
+          {}
+        ],
+        "type": "string"
+      },
+      "expected": "unknown"
+    },
+    {
+      "name": "oneof-short",
+      "schema": {
+        "oneOf": [
+          {}
+        ]
+      },
+      "expected": "unknown"
+    },
+    {
+      "name": "bad-enum",
+      "schema": {
+        "enum": [
+          1.5
+        ],
+        "type": "integer"
+      },
+      "expected": "unknown"
+    },
+    {
+      "name": "empty-enum",
+      "schema": {
+        "enum": [],
+        "type": "string"
+      },
+      "expected": "unknown"
+    },
+    {
+      "name": "const-outside-enum",
+      "schema": {
+        "const": 2,
+        "enum": [
+          1
+        ],
+        "type": "integer"
+      },
+      "expected": "unknown"
+    },
+    {
+      "name": "required-missing",
+      "schema": {
+        "required": [
+          "x"
+        ],
+        "type": "object"
+      },
+      "expected": "unknown"
+    },
+    {
+      "name": "bad-nested",
+      "schema": {
+        "items": {
+          "$ref": "#"
+        },
+        "type": "array"
+      },
+      "expected": "unknown"
+    },
+    {
+      "name": "fraction",
+      "schema": {
+        "type": "number",
+        "enum": [
+          1,
+          1e-07,
+          1e-06,
+          100000000000000000000,
+          1e+21,
+          1.2345678901234567,
+          -2.2250738585072014e-308,
+          5e-324
+        ]
+      },
+      "expected": "1 | 1e-7 | 0.000001 | 100000000000000000000 | 1e+21 | 1.2345678901234567 | -2.2250738585072014e-308 | 5e-324"
+    },
+    {
+      "name": "negative-zero-const",
+      "expected": "unknown",
+      "schema_json": "{\"type\":\"number\",\"const\":-0.0}"
+    },
+    {
+      "name": "negative-zero-annotation",
+      "expected": "unknown",
+      "schema_json": "{\"type\":\"string\",\"default\":{\"nested\":[-0.0]}}"
+    },
+    {
+      "name": "unicode-whitespace",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "string",
+            "description": "﻿ AB C */﻿"
+          }
+        }
+      },
+      "expected": "{\n  /** AB C *\\/ */\n  x?: string;\n} & Record<string, JsonValue>"
+    }
+  ]
+}
