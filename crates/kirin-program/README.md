@@ -41,6 +41,19 @@ tested with CPython 3.9 and 3.12. Program syntax and Unicode identifiers depend
 on the selected interpreter. Source requests are nonblank, NUL-free and at most
 1 MiB; syntax errors are failed reports from the interpreter.
 
+Construction captures and resolves the host's current directory. To select a
+different directory, call `process.try_with_working_directory(absolute_path)?`
+before mounting or running it. This checks that the path is an existing directory
+and resolves symlinks; `working_directory()` exposes the resolved path. Every run
+starts there, including relative file access and subprocesses launched by the
+program. Concurrent evaluators can use different directories without changing the
+Rust host's current directory. A program's `os.chdir` affects only that run. If
+the configured directory is later removed, interpreter startup fails instead of
+falling back to the host directory. Recreating the same resolved path makes it
+available again; directory identity is not held by an open handle. Native tools
+keep their own execution contexts, and this setting grants no additional access.
+The model cannot override the directory through `run_code` arguments.
+
 `ProgramLimits::try_new` accepts a positive execution deadline up to one hour,
 combined stdout/stderr up to 16 MiB, 1–4096 calls, 1–32 parallel bodies, and
 queue capacity from the parallel limit through 4096. Protocol frames are limited

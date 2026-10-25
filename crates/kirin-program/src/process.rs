@@ -271,6 +271,7 @@ pub(super) async fn run(
         .map_or_else(CancellationToken::new, |log| log.failed.clone());
     let deadline = tokio::time::Instant::now() + timeout;
     let mut child = Command::new(&process.executable)
+        .current_dir(&process.working_directory)
         .args(["-I", "-u", "-c", include_str!("python.py")])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

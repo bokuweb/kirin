@@ -1857,6 +1857,10 @@ and the live checked queue; independent safe calls can overlap through
 started Rust tool cleanup and finalizers. Reports retain curated printed output
 and ordered dispatch outcomes, including checked failure presentations and
 contexts from started calls cancelled during cleanup.
+Construction captures the host's current directory. Hosts can select a different
+absolute existing directory with `try_with_working_directory(path)?`; each run
+starts in its resolved path without changing the Rust host's directory. A removed
+directory fails startup instead of falling back to an ambient location.
 `PythonToolbox::try_new(process, view, mutation_policy, observer)` exposes
 `run_code` and the policy's read-back tool to the model. It supplies Python SDK
 guidance, forwards child contexts/images and successful conclusion requests,

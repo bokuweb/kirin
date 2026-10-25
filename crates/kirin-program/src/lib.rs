@@ -161,6 +161,7 @@ impl ProgramReport {
 /// access. Mount only within the host's chosen execution/sandbox policy.
 pub struct PythonProcess {
     executable: PathBuf,
+    working_directory: PathBuf,
     limits: ProgramLimits,
     journal: Option<std::sync::Arc<dyn ProgramDispatchJournal>>,
 }
@@ -173,9 +174,21 @@ impl PythonProcess {
         }
         Ok(Self {
             executable,
+            working_directory: resolve_working_directory(std::env::current_dir()?)?,
             limits,
             journal: None,
         })
+    }
+    /// Resolve an absolute existing directory before executing any program.
+    /// This changes only the interpreter's cwd, not native tool execution or
+    /// filesystem authority. Symlinks are resolved at configuration time.
+    pub fn try_with_working_directory(mut self, directory: PathBuf) -> Result<Self> {
+        self.working_directory = resolve_working_directory(directory)?;
+        Ok(self)
+    }
+    /// Absolute directory captured at construction or explicit configuration.
+    pub fn working_directory(&self) -> &std::path::Path {
+        &self.working_directory
     }
     /// Opt into bounded incremental host recording. Logging failures fail the
     /// program without discarding accepted native cleanup or final observations.
@@ -236,4 +249,19 @@ impl PythonProcess {
         )
         .await
     }
+}
+
+fn resolve_working_directory(directory: PathBuf) -> Result<PathBuf> {
+    if !directory.is_absolute() {
+        return Err(Error::Invalid(
+            "absolute Python working directory required".into(),
+        ));
+    }
+    let directory = directory.canonicalize()?;
+    if !directory.is_dir() {
+        return Err(Error::Invalid(
+            "existing Python working directory required".into(),
+        ));
+    }
+    Ok(directory)
 }

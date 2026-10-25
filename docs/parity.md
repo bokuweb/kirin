@@ -5076,3 +5076,46 @@ tests, passed with both CPython 3.9.6 and 3.12.14. All ten hash-pinned reference
 fixtures passed. Workspace all-target Clippy with warnings denied, formatting and
 whitespace checks passed. Other workspace test suites and the upstream Python/PTC
 runtime were not rerun for this increment.
+
+### Explicit Python working directories
+
+The pinned DeepSeek
+[`NodePtcRuntime.resolve` and process launch](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/ptc-runtime/ptc-runtime-node/src/index.ts)
+resolve an absolute working directory before execution and pass it to the
+subprocess provider. The runtime seam also requires a resolved directory in
+`PtcRunSpec`. Kirin had inherited the Rust process's ambient directory at every
+interpreter launch, with no explicit host configuration.
+
+`PythonProcess::try_new` now captures and resolves the host directory at
+construction. `try_with_working_directory` accepts an absolute existing directory,
+resolves symlinks before changing the private configuration and returns an error
+for relative, missing or file paths. `working_directory()` exposes the resolved
+path. Interpreter launches use that path without changing the Rust host's current
+directory. Program-relative files and child processes start there; `os.chdir` in
+one program does not change the next run or another evaluator. Native tools keep
+their own contexts. The model-facing tool has no directory override.
+
+A test first reproduced a `FileNotFoundError` for a relative file in an explicitly
+selected directory before the launch was corrected. The integration examples
+check concurrent independent directories, Unicode/spaces, subprocess inheritance,
+relative writes and symlink retargeting after configuration. An independent
+property runs 24 shrinkable histories of up to 12 commands, mixing selection,
+directory deletion/recreation, program-local `chdir` and invalid configuration.
+After each command it launches real Python, checks directory and file contents or
+startup failure against a two-directory existence/selection model, and verifies
+that the host directory is unchanged. These are actual filesystem/process tests,
+not durable agent-store or concurrency proofs.
+
+Directory existence is checked at configuration, not guaranteed thereafter.
+Removing a configured directory makes startup fail; there is no ambient fallback.
+Recreating that resolved path makes it available again. Resolving an initial
+symlink does not pin the later filesystem identity or establish confinement.
+The upstream Node runtime was inspected rather than executed for this increment.
+TypeScript execution, persistent interpreters, sandbox integration, per-run
+directory selection and automatic CLI/service installation remain comparison work.
+
+All 67 program/store tests, including the new directory integration/property tests
+and compile-fail documentation tests, passed with both CPython 3.9.6 and 3.12.14.
+Workspace all-target Clippy with warnings denied, formatting and whitespace checks
+passed. Other workspace test suites and the upstream Node runtime were not rerun
+for this increment.
