@@ -54,6 +54,37 @@ pub(super) fn stream_call(wire: &Wire, message: &Value) -> Response {
         &wire.directory,
         json!({"event":"mutation-accepted","generation":1}),
     );
+    if wire.scenario.failure.starts_with("post_fields_") {
+        let data = reply(wire, &message["id"], &message["params"]["arguments"]);
+        let body = match wire.scenario.failure.as_str() {
+            "post_fields_repeated" => format!(
+                "id: obsolete\nid: stream-{index}-done\nevent: ignored\nevent: message\nretry: 1000\nretry: 5\ndata: {data}\n\n"
+            ),
+            "post_fields_unknown" => {
+                format!("extension: ignored\nunknown\n: comment\ndata: {data}\n\n")
+            }
+            "post_fields_bare" => {
+                format!("event: ignored\nevent\nid: obsolete\nid\ndata\ndata: {data}\n\n")
+            }
+            "post_fields_retry" => format!(
+                "id: stream-{index}-0\nretry: 5\nretry: nope\nretry: +1000\nretry: 1000 \ndata:\n\n"
+            ),
+            "post_fields_cursor" => {
+                format!("id: obsolete\nid: stream-{index}-0\nretry: 5\ndata:\n\n")
+            }
+            "post_fields_retry_eof" => {
+                format!("id: stream-{index}-0\ndata:\n\nretry: 1000\nretry: 5\n")
+            }
+            "post_fields_encoding" => {
+                let mut bytes = "\u{feff}: あ💡\n".as_bytes().to_vec();
+                bytes.extend_from_slice(b"extension: \xff\n");
+                bytes.extend_from_slice(format!("data: {data}\n\n").as_bytes());
+                return sse(wire, bytes);
+            }
+            other => panic!("unexpected POST field fixture {other}"),
+        };
+        return sse(wire, body);
+    }
     if wire.scenario.failure.starts_with("shared_retry") {
         return if index < wire.scenario.stream_calls() {
             let retry = match (wire.scenario.failure.as_str(), index) {
@@ -287,7 +318,7 @@ pub(super) async fn check_stream(
                 assert_eq!(result.unwrap(), json!({"generation":1}));
             }
         }
-        failure if failure.starts_with("get_") => {
+        failure if failure.starts_with("get_") || failure.starts_with("post_fields_") => {
             // The server supplies retry: 5. Completion must come from its
             // bounded resumption policy, not the 3-second request deadline.
             let cancel = CancellationToken::new();

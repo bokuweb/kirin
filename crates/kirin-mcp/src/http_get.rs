@@ -74,7 +74,7 @@ pub(super) async fn open(
     ))
 }
 
-fn scope(header: &str) -> Option<String> {
+pub(super) fn scope(header: &str) -> Option<String> {
     let start = header.to_ascii_lowercase().find("scope=")? + "scope=".len();
     let value = &header[start..];
     if let Some(value) = value.strip_prefix('"') {

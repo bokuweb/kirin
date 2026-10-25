@@ -159,12 +159,11 @@ tool POST is never replayed. Resumption allows at most two consecutive GET
 failures, honors the latest server retry delay shared within that transport
 (including zero; otherwise 1 second, then 1.5 seconds), and stops on HTTP 405.
 The preference survives completed responses and resets on a fresh connection.
-GET streams accept repeated `id`/`event` fields (the last value wins), ignore
-unknown fields and invalid `retry` values, and apply valid retry directives as
-soon as their line ends. Only blocks containing `data` dispatch an event.
+POST response and GET streams accept repeated `id`/`event` fields (the last
+value wins), ignore unknown fields and invalid `retry` values, and apply valid
+retry directives as soon as their line ends. Only blocks containing `data` dispatch an event.
 The incremental decoder handles split UTF-8 and CR/LF boundaries under a raw
 event budget; exceeding it stops that stream without starting another GET.
-POST response parsing still uses the SDK and retains stricter field handling.
 An omitted response session header retains the
 request session. A response ending before any event ID fails without resuming.
 A successful GET starts a new cursor scope: if that stream ends without a new
@@ -332,6 +331,16 @@ supports text and function tools through Chat Completions by default
 1 through 3600000 milliseconds. Each wait for headers or the next body chunk has
 this timeout, while the engine's run deadline still bounds the whole request.
 Paths are relative to the process working directory.
+
+Model compatibility depends on the serving API, not the model name. Gemma 4 31B
+and DeepSeek-V4-Flash-0731 have not been verified with live inference in Kirin.
+An OpenAI-compatible server must expose `/chat/completions`, translate native
+tool syntax into `tool_calls` and return any reasoning as `reasoning_content`.
+Kirin does not parse native Gemma control tokens or load model weights. Gemma's
+[prompt and thought-history rules](https://ai.google.dev/gemma/docs/core/prompt-formatting-gemma4)
+must be handled by the serving integration. The adapter's JSON/SSE, tool-call and
+reasoning-replay tests use local HTTP fixtures; they establish wire behavior,
+not model-specific inference quality or end-to-end compatibility.
 
 For DeepSeek thinking mode, optional `model.thinking` accepts
 `{"type":"enabled"}` or `{"type":"disabled"}` and `model.reasoning_effort` accepts
@@ -2836,17 +2845,23 @@ legacy/modern and JSON/SSE. They verify unchanged tools/guidance, exactly one
 mutation, a subsequent read on the same generation, no additional handshake,
 unique request IDs and quiescence after disposal.
 
-One hundred sixteen shared SSE response histories cover one or two resumptions, normal
+One hundred forty-four shared SSE response histories cover one or two resumptions, normal
 completion, EOF before an event ID, cancellation, disposal, concurrent calls,
 503/404/401 GET failures, retry exhaustion, HTTP 405, invalid GET content, session
 header fallback, RPC errors, cursorless resumed streams and IDs on ignored event
 types, across legacy/modern and JSON/SSE catalog responses. Sequential calls
 also check retry preferences retained after completion, zero delays and updates
 that replace an older preference; cursors and mutation counts stay per call.
-Twenty-four of these histories check repeated fields, ignored extensions,
+Fifty-two of these histories check repeated fields, ignored extensions,
 invalid retry directives, bare fields, overwritten resume IDs and retry directives
-followed by EOF before any data block. They use the same raw server with the
+followed by EOF before any data block on POST responses and resumed GET streams.
+POST cases also cover a UTF-8 BOM, multibyte comments and malformed UTF-8 in
+an ignored extension. They use the same raw server with the
 actual pinned DeepSeek supervisor/SDK and Kirin.
+A separate 104-case POST comparison against the Rust SDK preserves authentication
+challenges, headers, session expiry, legacy discovery rejection correlation, JSON
+responses and malformed-body diagnostics. A primed oversized POST stream stops
+without another POST or GET; the shared decoder also has chunk-boundary PBT.
 After disposal, backoff histories wait beyond the next retry deadline to verify
 that GET traffic stays stopped; successful retries check the server delay. Both
 runners check exact resume cursors, one accepted mutation per invocation, response
@@ -2898,7 +2913,7 @@ multibyte text at 32,768 and 32,769 bytes. Trimming precedes the byte limit, inc
 large entirely blank bodies. Rejected bodies publish no tools and perform no
 tool discovery; disposal releases the process lease and scoped body.
 
-All 166 shared HTTP histories also observe the live connection through a registered
+All 194 shared HTTP histories also observe the live connection through a registered
 scope and its descendant, with empty global and sibling scopes. Held discovery
 keeps the configured server name and three resource tools visible while the body
 is absent; publication exposes exactly the current generation's guidance.

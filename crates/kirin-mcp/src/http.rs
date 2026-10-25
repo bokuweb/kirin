@@ -19,6 +19,8 @@ type Events = BoxStream<'static, Result<Sse, SseError>>;
 
 #[path = "http_get.rs"]
 mod get;
+#[path = "http_post.rs"]
+mod post;
 #[path = "http_response.rs"]
 mod response;
 #[path = "http_sse.rs"]
@@ -137,21 +139,14 @@ impl StreamableHttpClient for CancellableClient {
         max_sse_event_size: usize,
     ) -> HttpResult<StreamableHttpPostResponse> {
         let resume = response::Request {
-            uri: uri.clone(),
-            session_id: session_id.clone(),
-            auth_header: auth_header.clone(),
-            custom_headers: custom_headers.clone(),
+            uri,
+            session_id,
+            auth_header,
+            custom_headers,
             max_sse_event_size,
         };
         let response = self
-            .request(self.inner.post_message_with_max_sse_event_size(
-                uri,
-                message,
-                session_id,
-                auth_header,
-                custom_headers,
-                max_sse_event_size,
-            ))
+            .request(post::send(&self.inner, &resume, message))
             .await?;
         Ok(match response {
             StreamableHttpPostResponse::Sse(events, session) => {
@@ -217,3 +212,7 @@ impl StreamableHttpClient for CancellableClient {
         Ok(self.events(response::notifications(self.clone(), request, events)))
     }
 }
+
+#[cfg(test)]
+#[path = "http_post_tests.rs"]
+mod post_tests;

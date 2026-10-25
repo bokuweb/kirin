@@ -1,0 +1,161 @@
+//! Preserve the SDK's HTTP/JSON semantics while sharing the bounded SSE decoder.
+use super::{HttpResult, get, response::Request, sse};
+use reqwest::{
+    StatusCode,
+    header::{ACCEPT, CONTENT_TYPE, WWW_AUTHENTICATE},
+};
+use rmcp::{
+    model::{ClientJsonRpcMessage, ClientRequest, ErrorData, ServerJsonRpcMessage},
+    transport::streamable_http_client::{
+        AuthRequiredError, InsufficientScopeError, StreamableHttpError,
+        StreamableHttpPostResponse as Reply,
+    },
+};
+
+pub(super) async fn send(
+    client: &reqwest::Client,
+    request: &Request,
+    message: ClientJsonRpcMessage,
+) -> HttpResult<Reply> {
+    let mut builder = client
+        .post(request.uri.as_ref())
+        .header(ACCEPT, "text/event-stream, application/json");
+    if let Some(token) = &request.auth_header {
+        builder = builder.bearer_auth(token);
+    }
+    for (name, value) in &request.custom_headers {
+        if matches!(name.as_str(), "accept" | "mcp-session-id" | "last-event-id") {
+            return Err(StreamableHttpError::ReservedHeaderConflict(
+                name.to_string(),
+            ));
+        }
+        builder = builder.header(name, value);
+    }
+    if let Some(session) = &request.session_id {
+        builder = builder.header("mcp-session-id", session.as_ref());
+    }
+    // This is the only POST. Parsing/reconnection must never resend a mutation.
+    let response = builder.json(&message).send().await?;
+    let status = response.status();
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+        && let Some(header) = response.headers().get(WWW_AUTHENTICATE)
+    {
+        let header = header.to_str().map_err(|_| {
+            StreamableHttpError::UnexpectedServerResponse(
+                "invalid www-authenticate header value".into(),
+            )
+        })?;
+        return Err(if status == StatusCode::UNAUTHORIZED {
+            StreamableHttpError::AuthRequired(AuthRequiredError::new(header.into()))
+        } else {
+            StreamableHttpError::InsufficientScope(InsufficientScopeError::new(
+                header.into(),
+                get::scope(header),
+            ))
+        });
+    }
+    if matches!(status, StatusCode::ACCEPTED | StatusCode::NO_CONTENT) {
+        return Ok(Reply::Accepted);
+    }
+    if status == StatusCode::NOT_FOUND && request.session_id.is_some() {
+        return Err(StreamableHttpError::SessionExpired);
+    }
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .map(|ct| String::from_utf8_lossy(ct.as_bytes()).into_owned());
+    let session = response
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let needs_reply = matches!(message, ClientJsonRpcMessage::Request(_));
+    if status.is_success() && response.content_length() == Some(0) && !needs_reply {
+        return Ok(Reply::Accepted);
+    }
+    if !status.is_success() {
+        let body = response
+            .text()
+            .await
+            .unwrap_or_else(|_| "<failed to read response body>".into());
+        if let Some(reply) =
+            discover_rejection(&message, request.session_id.is_some(), status, &body)
+        {
+            return Ok(reply);
+        }
+        if content_type
+            .as_deref()
+            .is_some_and(|ct| ct.starts_with("application/json"))
+            && let Ok(error @ ServerJsonRpcMessage::Error(_)) = serde_json::from_str(&body)
+        {
+            return Ok(Reply::Json(error, session));
+        }
+        return Err(StreamableHttpError::UnexpectedServerResponse(
+            format!("HTTP {status}: {body}").into(),
+        ));
+    }
+    match content_type.as_deref() {
+        Some(ct) if ct.starts_with("text/event-stream") => Ok(Reply::Sse(
+            sse::decode(response.bytes_stream(), request.max_sse_event_size),
+            session,
+        )),
+        Some(ct) if ct.starts_with("application/json") => {
+            let body = response.bytes().await?;
+            match serde_json::from_slice(&body) {
+                Ok(message) => Ok(Reply::Json(message, session)),
+                Err(_) if !needs_reply => Ok(Reply::Accepted),
+                Err(error) => Err(StreamableHttpError::UnexpectedServerResponse(
+                    parse_error(&error, &body).into(),
+                )),
+            }
+        }
+        _ => Err(StreamableHttpError::UnexpectedContentType(content_type)),
+    }
+}
+
+// rmcp's compatibility helpers are private. Keep these branches covered against
+// the actual SDK: legacy discovery must correlate even an uncorrelated rejection.
+fn discover_rejection(
+    message: &ClientJsonRpcMessage,
+    attached: bool,
+    status: StatusCode,
+    body: &str,
+) -> Option<Reply> {
+    if attached
+        || !status.is_client_error()
+        || matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+    {
+        return None;
+    }
+    let ClientJsonRpcMessage::Request(request) = message else {
+        return None;
+    };
+    if !matches!(request.request, ClientRequest::DiscoverRequest(_)) {
+        return None;
+    }
+    let error = match serde_json::from_str::<ServerJsonRpcMessage>(body) {
+        Ok(ServerJsonRpcMessage::Error(error)) => error.error,
+        _ => ErrorData::invalid_request(
+            format!("server/discover rejected with HTTP {status}: {body}"),
+            None,
+        ),
+    };
+    Some(Reply::Json(
+        ServerJsonRpcMessage::error(error, Some(request.id.clone())),
+        None,
+    ))
+}
+
+fn parse_error(error: &serde_json::Error, body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    let mut end = text.len().min(256);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let preview = if text.is_empty() {
+        "<empty>"
+    } else {
+        &text[..end]
+    };
+    format!("could not parse JSON response as ServerJsonRpcMessage: {error}: {preview}")
+}

@@ -416,7 +416,7 @@ for (const scenario of httpScenarios) {
                 } finally { clearTimeout(timeout); }
               }
             } finally { cancel.abort(); }
-          } else if (scenario.failure.startsWith('get_')) {
+          } else if (scenario.failure.startsWith('get_') || scenario.failure.startsWith('post_fields_')) {
             const cancel = new AbortController();
             const pending = execute({}, cancel.signal).then(value => ({ value }), error => ({ error }));
             let timeout;

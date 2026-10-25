@@ -324,5 +324,74 @@
       0
     ],
     "cursorless_steps": 1
+  },
+  {
+    "name": "sse_post_fields_repeated",
+    "failure": "post_fields_repeated",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": []
+  },
+  {
+    "name": "sse_post_fields_unknown",
+    "failure": "post_fields_unknown",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": []
+  },
+  {
+    "name": "sse_post_fields_bare",
+    "failure": "post_fields_bare",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": []
+  },
+  {
+    "name": "sse_post_fields_retry",
+    "failure": "post_fields_retry",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_post_fields_cursor",
+    "failure": "post_fields_cursor",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_post_fields_retry_eof",
+    "failure": "post_fields_retry_eof",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_post_fields_encoding",
+    "failure": "post_fields_encoding",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": []
   }
 ]

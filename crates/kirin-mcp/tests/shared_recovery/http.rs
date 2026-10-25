@@ -295,7 +295,7 @@ pub async fn check_all() {
 pub async fn check_sse_fields() {
     for scenario in scenarios()
         .into_iter()
-        .filter(|s| s.failure.starts_with("get_fields_") || s.name == "notification_fields")
+        .filter(|s| s.failure.contains("_fields_") || s.name == "notification_fields")
     {
         for modern in [false, true] {
             if modern && scenario.outcome == "notification" {
