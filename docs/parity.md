@@ -5282,3 +5282,59 @@ matrix passed the same 99 tests and an additional 56 `kirin-store` tests. All te
 hash-pinned cwd reference cases passed. Workspace all-target Clippy with warnings
 denied, formatting and whitespace checks passed. Other workspace test suites and
 the full upstream provider were not rerun for this increment.
+
+### Streaming TypeScript stdout bytes
+
+The pinned DeepSeek [Node provider](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/ptc-runtime/ptc-runtime-node/src/index.ts)
+uses a streaming UTF-8 decoder and flushes its tail when stdout ends. Kirin's
+TypeScript bootstrap previously decoded each write independently and ignored
+string write encodings. A test writing Japanese and emoji one byte at a time
+failed its exact output budget; the shrinkable property independently reduced
+another failure to `process.stdout.write('00', 'hex')`, which emitted two digits
+instead of a NUL byte. The regression seed is retained.
+
+The private bridge now transfers bounded byte frames. Rust retains at most three
+incomplete bytes across frames and finalizes them after interpreter cleanup and
+accepted native child settlement. Strings are encoded at the write boundary;
+Buffer, TypedArray and DataView values retain their bytes, offsets and lengths.
+A leading BOM is preserved,
+invalid sequences use U+FFFD, and incomplete tails received before failure,
+timeout or cancellation are finalized under the same combined stdout/stderr/
+return budget. Invalid chunks and unknown encodings throw before output. This
+does not implement Node Writable backpressure or asynchronous write callbacks.
+
+An independent byte-vector model generates 24 shrinkable histories of up to
+eight Buffer, Uint8Array, string, console, hex and invalid writes. Every command
+prefix runs in a real Node process and compares the final text with the model's
+UTF-8 normalization; these sequential histories do not establish concurrency
+equivalence. Separate examples cover a scalar split at the 8192-byte frame
+boundary, replacement expansion at the output budget, failed returns, timeout,
+controlled cancellation with child settlement, and inherited serialization hooks.
+The existing large-output model test exposed a nonblocking-pipe `EAGAIN` during
+partial frame writes. The bridge now retains its write offset and briefly waits
+before retrying a full pipe, rather than appending an error frame to an unfinished
+line. A real-process regression emits 224 KiB of multibyte text and checks its
+exact budget and JSON return. Host deadlines and cancellation still kill/reap a
+writer waiting for pipe capacity.
+
+Sixteen shared fixtures cover Japanese, emoji, BOM, malformed/incomplete UTF-8,
+console interleaving, hex/base64/latin1 encodings, rejected writes and failed
+programs, offset/length views and raw float/bigint storage. Native Node accepted
+the added views while Kirin's shared-case test failed on DataView before the
+view conversion was added. `scripts/check_typescript_output_reference.mjs`
+verifies the pinned provider SHA-256
+`6249fae82fefd0c6862a09a5ef098cfd693b67ce9505e8d79cb59a0f4de4984f`
+and extracts its unchanged stdout data/end listeners. It feeds actual native Node
+output through those listeners at every chunk width and compares the fixtures.
+Run it with `node scripts/check_typescript_output_reference.mjs /path/to/index.ts`.
+This comparison exercises the decoder, not the full upstream provider, policy,
+scheduler or sandbox. Persistent interpreters, sandbox/service integration and
+automatic CLI installation remain comparison work.
+
+Verification: all 107 program/program-store tests passed with both CPython 3.9.6
+and 3.12.14 plus Node.js 24.19.0, including compile-fail documentation tests. All
+16 hash-pinned stdout reference cases passed. A delayed native-pipe drain probe
+also preserved complete frames, 60,001 output bytes and a 10,000-character return.
+Workspace all-target Clippy with warnings denied, formatting and whitespace
+checks passed. Other workspace test suites and the full upstream provider were
+not rerun for this increment.

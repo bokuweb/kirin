@@ -24,6 +24,18 @@ an optional lossless JSON return: no return or `undefined` is absent, while
 `return null` is present JSON null. Failed, cancelled or timed-out runs withhold
 the return value, including journal finish failures. Python has no implicit return.
 
+TypeScript `process.stdout.write` accepts strings, Buffer, TypedArray and DataView
+values.
+String encodings such as hex, base64 and latin1 are honored before the host
+decodes the combined byte stream as UTF-8. Split characters survive write and
+transport boundaries, and a leading BOM is preserved. Invalid bytes and an
+incomplete final character become U+FFFD; this also applies to bytes already
+received before failure, timeout or cancellation. The replacement text counts
+toward the combined output budget. Invalid chunks or encodings throw without
+emitting output. Views preserve their byte offsets and lengths. This adapter
+does not implement Node Writable backpressure or
+asynchronous callback scheduling.
+
 ```rust,no_run
 use kirin_core::Result;
 use kirin_program::{ProgramLimits, ProgramLimitsData, ProgramReport, PythonProcess, PythonProgram};

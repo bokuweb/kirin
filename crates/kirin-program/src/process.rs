@@ -32,6 +32,9 @@ enum Event {
     Output {
         text: String,
     },
+    OutputBytes {
+        bytes: Vec<u8>,
+    },
     Failed {
         error: String,
     },
@@ -88,6 +91,7 @@ async fn send(stdin: &mut ChildStdin, value: &Value) -> Result<()> {
 type Settled = (usize, ProgramDispatch, Arc<AtomicBool>);
 struct Session {
     stdout: String,
+    stdout_tail: Vec<u8>,
     returned_value: Option<Value>,
     returned_bytes: usize,
     stderr: Vec<u8>,
@@ -108,6 +112,50 @@ struct Bindings<'a> {
     prefix: &'a str,
 }
 impl Session {
+    /// Decode complete UTF-8 prefixes, retaining at most three incomplete bytes
+    /// in the host across frames, including process timeout and cancellation.
+    fn append_stdout(&mut self, bytes: &[u8], limit: usize) -> Result<()> {
+        let mut joined = self.stdout_tail.clone();
+        joined.extend_from_slice(bytes);
+        let mut end = 0;
+        while end < joined.len() {
+            match std::str::from_utf8(&joined[end..]) {
+                Ok(_) => {
+                    end = joined.len();
+                    break;
+                }
+                Err(error) => {
+                    end += error.valid_up_to();
+                    match error.error_len() {
+                        Some(length) => end += length,
+                        None => break,
+                    }
+                }
+            }
+        }
+        let text = String::from_utf8_lossy(&joined[..end]);
+        if self.stdout.len() + self.stderr.len() + self.returned_bytes + text.len() + joined.len()
+            - end
+            > limit
+        {
+            return Err(Error::Adapter("program output limit exceeded".into()));
+        }
+        self.stdout.push_str(&text);
+        self.stdout_tail = joined[end..].to_vec();
+        Ok(())
+    }
+    fn finish_stdout(&mut self, limit: usize) -> Result<()> {
+        if !self.stdout_tail.is_empty() {
+            self.stdout_tail.clear();
+            if self.stdout.len() + self.stderr.len() + self.returned_bytes + '\u{fffd}'.len_utf8()
+                > limit
+            {
+                return Err(Error::Adapter("program output limit exceeded".into()));
+            }
+            self.stdout.push('\u{fffd}');
+        }
+        Ok(())
+    }
     fn settle(&mut self, settled: Settled) -> Result<Value> {
         let response = match &settled.1.result {
             Ok(result) if !result.is_error => match &result.value {
@@ -176,10 +224,10 @@ impl Session {
                         self.pending.push(Box::pin(async move { (id, ProgramDispatch { call, result: ticket.settled_result().await }, observed) }));
                     }
                     Event::Output {text} => {
-                        if self.stdout.len() + self.stderr.len() + self.returned_bytes + text.len() > limits.output_bytes {
-                            return Err(Error::Adapter("program output limit exceeded".into()));
-                        }
-                        self.stdout.push_str(&text);
+                        self.append_stdout(text.as_bytes(), limits.output_bytes)?;
+                    }
+                    Event::OutputBytes {bytes} => {
+                        self.append_stdout(&bytes, limits.output_bytes)?;
                     }
                     Event::Returned {value} => {
                         if self.returned_value.is_some() { return Err(Error::Adapter("duplicate program return value".into())); }
@@ -187,7 +235,7 @@ impl Session {
                         checked.value = Some(value.clone());
                         ToolResult::try_new(checked)?;
                         let bytes = serde_json::to_vec(&value)?.len();
-                        if self.stdout.len() + self.stderr.len() + bytes > limits.output_bytes { return Err(Error::Adapter("program output limit exceeded".into())); }
+                        if self.stdout.len() + self.stdout_tail.len() + self.stderr.len() + bytes > limits.output_bytes { return Err(Error::Adapter("program output limit exceeded".into())); }
                         self.returned_bytes = bytes;
                         self.returned_value = Some(value);
                     }
@@ -197,7 +245,7 @@ impl Session {
                 read = io.stderr.read(&mut chunk), if !stderr_closed => {
                     let count = read?;
                     stderr_closed = count == 0;
-                    if self.stdout.len() + self.stderr.len() + self.returned_bytes + count > limits.output_bytes {
+                    if self.stdout.len() + self.stdout_tail.len() + self.stderr.len() + self.returned_bytes + count > limits.output_bytes {
                         return Err(Error::Adapter("program output limit exceeded".into()));
                     }
                     self.stderr.extend_from_slice(&chunk[..count]);
@@ -212,7 +260,13 @@ impl Session {
             if count == 0 {
                 return Ok(());
             }
-            if self.stdout.len() + self.stderr.len() + self.returned_bytes + count > limit {
+            if self.stdout.len()
+                + self.stdout_tail.len()
+                + self.stderr.len()
+                + self.returned_bytes
+                + count
+                > limit
+            {
                 return Err(Error::Adapter("program output limit exceeded".into()));
             }
             self.stderr.extend_from_slice(&chunk[..count]);
@@ -338,6 +392,7 @@ pub(super) async fn run(
     let evaluation = async {
         let mut session = Session {
             stdout: String::new(),
+            stdout_tail: vec![],
             returned_value: None,
             returned_bytes: 0,
             stderr: vec![],
@@ -384,6 +439,9 @@ pub(super) async fn run(
             Ok(Ok(())) => (),
             Ok(Err(error)) => status = ProgramStatus::Failed(error.to_string()),
             Err(_) => status = ProgramStatus::Failed("program stderr did not close".into()),
+        }
+        if let Err(error) = session.finish_stdout(limits.output_bytes) {
+            status = ProgramStatus::Failed(error.to_string());
         }
         session.settled.sort_by_key(|(id, _, _)| *id);
         let mut stderr = String::from_utf8_lossy(&session.stderr).into_owned();

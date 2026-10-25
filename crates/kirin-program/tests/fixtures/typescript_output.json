@@ -1,0 +1,18 @@
+[
+  {"name":"split Japanese", "code":"for (const byte of Buffer.from('日本語')) process.stdout.write(Buffer.from([byte]));", "output":"日本語"},
+  {"name":"split emoji typed arrays", "code":"for (const byte of Buffer.from('🌸')) process.stdout.write(new Uint8Array([byte]));", "output":"🌸"},
+  {"name":"BOM preserved", "code":"process.stdout.write(Buffer.from([239])); process.stdout.write(Buffer.from([187,191,65]));", "output":"﻿A"},
+  {"name":"incomplete tail", "code":"process.stdout.write(Buffer.from([240,159]));", "output":"�"},
+  {"name":"invalid continuation", "code":"process.stdout.write(Buffer.from([226])); process.stdout.write(Buffer.from([65,128]));", "output":"�A�"},
+  {"name":"console shares byte stream", "code":"process.stdout.write(Buffer.from([230])); console.log('日');", "output":"�日\n"},
+  {"name":"hex split sequence", "code":"process.stdout.write('f09f','hex'); process.stdout.write('8cb8','hex');", "output":"🌸"},
+  {"name":"base64 sequence", "code":"process.stdout.write('5pel5pys6Kqe','base64');", "output":"日本語"},
+  {"name":"latin1 bytes", "code":"process.stdout.write('Ã','latin1'); process.stdout.write(Buffer.from([169]));", "output":"é"},
+  {"name":"rejected input preserves pending bytes", "code":"process.stdout.write(Buffer.from([230])); try { process.stdout.write([65]); } catch {} try { process.stdout.write('discard','unknown-encoding'); } catch {} process.stdout.write(Buffer.from([151,165]));", "output":"日"},
+  {"name":"failure flushes tail", "code":"process.stdout.write(Buffer.from([240,159])); throw Error('failure');", "output":"�", "fails":true},
+  {"name":"unhandled rejection flushes tail", "code":"process.stdout.write(Buffer.from([230])); Promise.reject(Error('failure'));", "output":"�", "fails":true},
+  {"name":"DataView offset and length", "code":"process.stdout.write(new DataView(new Uint8Array([65,240,159,140,184,66]).buffer,1,4));", "output":"🌸"},
+  {"name":"Uint16Array offset and length", "code":"process.stdout.write(new Uint16Array(new Uint8Array([65,66,230,151,165,67]).buffer,2,2));", "output":"日C"},
+  {"name":"mixed view split sequence", "code":"process.stdout.write(new Uint16Array(new Uint8Array([230,151]).buffer)); process.stdout.write(new DataView(new Uint8Array([0,165,0]).buffer,1,1)); process.stdout.write(new Uint8ClampedArray([240,159,140,184]));", "output":"日🌸"},
+  {"name":"float and bigint views preserve bytes", "code":"process.stdout.write(new Float64Array(new Uint8Array([230,151,165,230,156,172,65,66]).buffer)); process.stdout.write(new BigInt64Array(new Uint8Array([240,159,140,184,65,66,67,68]).buffer));", "output":"日本AB🌸ABCD"}
+]

@@ -2,7 +2,7 @@
 import { stripTypeScriptTypes } from 'node:module';
 import { createInterface } from 'node:readline';
 import { writeSync } from 'node:fs';
-import { format } from 'node:util';
+import { format, types } from 'node:util';
 
 // Capture transport and JSON intrinsics before evaluating the program.
 const stringify = JSON.stringify;
@@ -18,13 +18,32 @@ const objectPrototype = Object.prototype;
 const arrayPrototype = Array.prototype;
 const numberFinite = Number.isFinite;
 const objectIs = Object.is;
+const bufferFrom = Buffer.from;
+const isArrayBufferView = types.isArrayBufferView;
+const ByteView = Uint8Array;
+const arrayFrom = Array.from;
+const wait = Atomics.wait;
+const pause = new Int32Array(new SharedArrayBuffer(4));
 const AsyncFunction = (async function () {}).constructor;
 const wire = (message) => {
     // Transport envelopes must not inherit a user-installed toJSON hook.
     setPrototypeOf(message, null);
     const line = Buffer.from(stringify(message) + '\n');
     if (line.length > 1024 * 1024) throw Error('program protocol frame limit exceeded');
-    for (let offset = 0; offset < line.length;) offset += writeSync(1, line, offset);
+    for (let offset = 0; offset < line.length;) {
+        try {
+            const written = writeSync(1, line, offset);
+            offset += written;
+            if (written === 0) wait(pause, 0, 0, 1);
+        } catch (error) {
+            // Node can expose a nonblocking stdout pipe. Preserve the partial
+            // frame and let the host drain it before retrying; reporting a new
+            // error frame here would corrupt the unfinished JSON line.
+            if (error.code === 'EINTR') continue;
+            if (error.code !== 'EAGAIN' && error.code !== 'EWOULDBLOCK') throw error;
+            wait(pause, 0, 0, 1);
+        }
+    }
 };
 
 class ToolCallError extends Error {
@@ -114,22 +133,26 @@ for (const name of start.names) {
     }});
 }
 Object.freeze(tools);
-const output = text => {
-    for (let offset = 0; offset < text.length; offset += 8192) {
-        let end = Math.min(offset + 8192, text.length);
-        // Do not split a surrogate pair across separate JSON protocol frames.
-        if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
-        wire({type:'output',text:text.slice(offset,end)});
-        offset = end - 8192;
+const output = bytes => {
+    for (let offset = 0; offset < bytes.length; offset += 8192) {
+        const chunk = arrayFrom(bytes.subarray(offset, offset + 8192));
+        // Arrays must not inherit a program-installed serialization hook.
+        setPrototypeOf(chunk, null);
+        wire({type:'output_bytes',bytes:chunk});
     }
 };
-process.stdout.write = (chunk, encoding, callback) => {
-    output(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString(typeof encoding === 'string' ? encoding : 'utf8'));
+const writeOutput = (chunk, encoding, callback) => {
+    // Encoding belongs to the write boundary; the host owns UTF-8 decoding so
+    // split scalars and incomplete tails survive process termination.
+    if (typeof chunk === 'string') output(bufferFrom(chunk, typeof encoding === 'string' ? encoding : 'utf8'));
+    else if (isArrayBufferView(chunk)) output(new ByteView(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+    else throw new TypeError('stdout chunk must be a string or ArrayBuffer view');
     if (typeof encoding === 'function') encoding();
     if (typeof callback === 'function') callback();
     return true;
 };
-console.log = (...values) => output(format(...values) + '\n');
+process.stdout.write = writeOutput;
+console.log = (...values) => writeOutput(format(...values) + '\n');
 console.info = console.log;
 console.debug = console.log;
 let rejected = false;

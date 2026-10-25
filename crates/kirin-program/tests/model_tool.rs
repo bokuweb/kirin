@@ -1179,7 +1179,7 @@ async fn typescript_projection_bounds_and_recording_failures_withhold_values() {
         )
         .await
         .unwrap();
-    assert!(!result.is_error);
+    assert!(!result.is_error, "{result:?}");
     let value = result.value.as_ref().unwrap();
     assert_eq!(value["output_truncated"], true);
     assert!(value.get("value").is_none());

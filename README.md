@@ -1859,6 +1859,9 @@ independent safe calls can overlap through `asyncio.gather` or `Promise.all`. De
 started Rust tool cleanup and finalizers. Reports retain curated printed output
 and ordered dispatch outcomes, including checked failure presentations and
 contexts from started calls cancelled during cleanup.
+TypeScript stdout preserves UTF-8 characters split across Buffer/TypedArray/DataView
+writes and honors string write encodings. Received incomplete tails are finalized
+on every exit, with replacement text charged to the output budget.
 Construction captures the host's current directory. Hosts can select a different
 absolute existing directory with `try_with_working_directory(path)?`; each run
 without an override starts in its resolved path without changing the Rust host's
