@@ -181,14 +181,13 @@ pub(super) async fn dispatch(
         .catch_unwind()
         .await
         .unwrap_or_else(|_| Err(Error::Adapter("tool middleware failed".into())));
-    if state.possible_effects.load(Ordering::SeqCst) > 0
+    let result = if state.possible_effects.load(Ordering::SeqCst) > 0
         && matches!(
             result,
             Err(Error::ToolDenied(_)
                 | Error::ToolDefinitionChanged
                 | Error::ToolCancelledBeforeDispatch)
-        )
-    {
+        ) {
         // These variants promise no external effects. A wrapper cannot erase
         // an already admitted mutation/verification by returning any of them.
         Err(Error::Adapter(
@@ -198,31 +197,37 @@ pub(super) async fn dispatch(
         match (result, &route.output) {
             (Ok(result), Some(output)) if !result.is_error => {
                 let canonical = state.canonical.lock().map_err(|_| Error::Integrity)?;
-                if canonical.contains(&result.identity()) {
-                    return Ok(result);
-                }
+                let is_canonical = canonical.contains(&result.identity());
                 drop(canonical);
-                Ok(match &result.value {
-                    Some(value) => {
-                        let normalized = output
-                            .normalize(call, value.clone())
-                            .try_with_contexts(result.additional_contexts.clone())?;
-                        if normalized.is_error {
-                            normalized
-                        } else {
-                            normalized.try_with_conclusion(
-                                state
-                                    .context
-                                    .as_ref()
-                                    .is_some_and(super::ToolRunContext::requested),
-                            )?
+                if is_canonical {
+                    Ok(result)
+                } else {
+                    Ok(match &result.value {
+                        Some(value) => {
+                            let normalized = output
+                                .normalize(call, value.clone())
+                                .try_with_contexts(result.additional_contexts.clone())?;
+                            if normalized.is_error {
+                                normalized
+                            } else {
+                                normalized.try_with_conclusion(
+                                    state
+                                        .context
+                                        .as_ref()
+                                        .is_some_and(super::ToolRunContext::requested),
+                                )?
+                            }
                         }
-                    }
-                    None => ToolResult::error("native tool output failed"),
-                })
+                        None => ToolResult::error("native tool output failed"),
+                    })
+                }
             }
             (result, _) => result,
         }
+    };
+    match &state.context {
+        Some(context) => context.finish_contexts(result),
+        None => result,
     }
 }
 

@@ -1,0 +1,205 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "cases": [
+    {
+      "name": "body defers in order",
+      "body": "ok",
+      "wrapper": "none",
+      "post": "accept",
+      "expected": [
+        "first",
+        "second"
+      ],
+      "error": false
+    },
+    {
+      "name": "failed body retains context",
+      "body": "error",
+      "wrapper": "none",
+      "post": "accept",
+      "expected": [
+        "first",
+        "second"
+      ],
+      "error": true
+    },
+    {
+      "name": "panicking body retains context",
+      "body": "panic",
+      "wrapper": "none",
+      "post": "accept",
+      "expected": [
+        "first",
+        "second"
+      ],
+      "error": true
+    },
+    {
+      "name": "invalid native value retains context",
+      "body": "invalid",
+      "wrapper": "none",
+      "post": "accept",
+      "expected": [
+        "first",
+        "second"
+      ],
+      "error": true
+    },
+    {
+      "name": "authored copy keeps execution context",
+      "body": "ok",
+      "wrapper": "copy",
+      "post": "accept",
+      "expected": [
+        "first",
+        "second",
+        "wrapper"
+      ],
+      "error": false
+    },
+    {
+      "name": "authored replacement keeps execution context",
+      "body": "ok",
+      "wrapper": "replace",
+      "post": "accept",
+      "expected": [
+        "first",
+        "second",
+        "wrapper"
+      ],
+      "error": false
+    },
+    {
+      "name": "revived failure keeps execution context",
+      "body": "error",
+      "wrapper": "revive",
+      "post": "accept",
+      "expected": [
+        "first",
+        "second",
+        "wrapper"
+      ],
+      "error": false
+    },
+    {
+      "name": "repeated delegation keeps both bodies in order",
+      "body": "ok",
+      "wrapper": "repeat",
+      "post": "accept",
+      "expected": [
+        "first",
+        "second",
+        "first",
+        "second",
+        "wrapper"
+      ],
+      "error": false
+    },
+    {
+      "name": "short circuit has no body context",
+      "body": "ok",
+      "wrapper": "short",
+      "post": "accept",
+      "expected": [
+        "wrapper"
+      ],
+      "error": false
+    },
+    {
+      "name": "wrapper failure discards uncommitted context",
+      "body": "ok",
+      "wrapper": "throw",
+      "post": "accept",
+      "expected": [],
+      "error": true
+    },
+    {
+      "name": "post content preserves deferred context",
+      "body": "ok",
+      "wrapper": "none",
+      "post": "content",
+      "expected": [
+        "first",
+        "second",
+        "policy"
+      ],
+      "error": false
+    },
+    {
+      "name": "post value preserves deferred context",
+      "body": "ok",
+      "wrapper": "none",
+      "post": "value",
+      "expected": [
+        "first",
+        "second",
+        "policy"
+      ],
+      "error": false
+    },
+    {
+      "name": "post block replaces deferred context",
+      "body": "ok",
+      "wrapper": "none",
+      "post": "block",
+      "expected": [
+        "policy"
+      ],
+      "error": true
+    },
+    {
+      "name": "post failure discards deferred context",
+      "body": "ok",
+      "wrapper": "none",
+      "post": "throw",
+      "expected": [],
+      "error": true
+    },
+    {
+      "name": "body cancellation retains deferred context",
+      "body": "cancel",
+      "wrapper": "none",
+      "post": "accept",
+      "expected": [
+        "first",
+        "second"
+      ],
+      "error": true
+    },
+    {
+      "name": "context can be deferred during cancellation cleanup",
+      "body": "cancel_before_defer",
+      "wrapper": "none",
+      "post": "accept",
+      "expected": [
+        "first",
+        "second"
+      ],
+      "error": true
+    },
+    {
+      "name": "caller cancellation after wrapper preserves context",
+      "body": "ok",
+      "wrapper": "cancel",
+      "post": "accept",
+      "expected": [
+        "first",
+        "second",
+        "wrapper"
+      ],
+      "error": true
+    },
+    {
+      "name": "cancelled body still reaches wrapper result replacement",
+      "body": "cancel",
+      "wrapper": "copy",
+      "post": "accept",
+      "expected": [
+        "first",
+        "second",
+        "wrapper"
+      ],
+      "error": true
+    }
+  ]
+}

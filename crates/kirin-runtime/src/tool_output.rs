@@ -8,7 +8,7 @@ use kirin_core::{
 use serde_json::Value;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -31,6 +31,7 @@ pub trait ToolValueExecutor: Send + Sync {
 #[derive(Clone)]
 pub struct ToolRunContext {
     state: Arc<std::sync::atomic::AtomicU8>,
+    deferred: Arc<Mutex<Vec<ToolContext>>>,
     cancel: CancellationToken,
 }
 impl ToolRunContext {
@@ -38,8 +39,23 @@ impl ToolRunContext {
         call.validate()?;
         Ok(Self {
             state: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            deferred: Arc::new(Mutex::new(Vec::new())),
             cancel,
         })
+    }
+    /// Attach a checked user context to this dispatch's final result. Calls are
+    /// ordered across clones, including cancellation cleanup while still live.
+    /// An overflow leaves the previously accepted queue unchanged.
+    pub fn defer_context(&self, context: ToolContext) -> Result<()> {
+        let mut deferred = self.deferred.lock().map_err(|_| Error::Integrity)?;
+        if self.state.load(std::sync::atomic::Ordering::SeqCst) > 1 {
+            return Err(Error::Invalid("tool execution has settled".into()));
+        }
+        let mut candidate = deferred.clone();
+        candidate.push(context);
+        let checked = ToolResult::text("").try_with_contexts(candidate)?;
+        *deferred = checked.into_data().additional_contexts;
+        Ok(())
     }
     pub fn conclude_turn(&self) -> Result<()> {
         use std::sync::atomic::Ordering;
@@ -60,11 +76,33 @@ impl ToolRunContext {
     pub(crate) fn guard(&self) -> ToolRunGuard {
         ToolRunGuard(self.clone())
     }
+    fn close(&self) -> Vec<ToolContext> {
+        // All queue writers hold this mutex and no user callback runs under it.
+        // Closing and taking the queue share one linearization point with defer.
+        let mut deferred = self.deferred.lock().unwrap_or_else(|e| e.into_inner());
+        self.state.store(2, std::sync::atomic::Ordering::SeqCst);
+        std::mem::take(&mut *deferred)
+    }
+    pub(super) fn finish_contexts(&self, result: Result<ToolResult>) -> Result<ToolResult> {
+        let mut deferred = self.close();
+        if deferred.is_empty() {
+            return result;
+        }
+        let result = match result {
+            Ok(result) => result,
+            Err(Error::Cancelled) => ToolResult::error("tool execution cancelled"),
+            Err(error) => return Err(error),
+        };
+        deferred.extend_from_slice(&result.additional_contexts);
+        Ok(result
+            .try_with_contexts(deferred)
+            .unwrap_or_else(|_| ToolResult::error("tool deferred contexts exceeded limits")))
+    }
 }
 pub(crate) struct ToolRunGuard(ToolRunContext);
 impl Drop for ToolRunGuard {
     fn drop(&mut self) {
-        self.0.state.store(2, std::sync::atomic::Ordering::SeqCst);
+        self.0.close();
     }
 }
 /// Pure synchronous presentation of a schema-validated value. Implementations
@@ -191,7 +229,20 @@ impl NativeTool {
             }
             _ => ToolResult::error("native tool execution failed"),
         };
-        super::tool_middleware::settle_cancellation(Ok(result), &cancel)
+        match super::tool_middleware::settle_cancellation(Ok(result), &cancel) {
+            // A started body with deferred context has a materialized failure
+            // for wrappers to inspect. The outer dispatch adds its FIFO once.
+            Err(Error::Cancelled)
+                if !context
+                    .deferred
+                    .lock()
+                    .map_err(|_| Error::Integrity)?
+                    .is_empty() =>
+            {
+                Ok(ToolResult::error("tool execution cancelled"))
+            }
+            result => result,
+        }
     }
 }
 
@@ -217,6 +268,7 @@ impl Toolbox for NativeTool {
         }
         let context = ToolRunContext::try_new(call, cancel.clone())?;
         let _guard = context.guard();
-        self.execute_in_context(call, cancel, &context).await
+        let result = self.execute_in_context(call, cancel, &context).await;
+        context.finish_contexts(result)
     }
 }

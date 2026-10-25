@@ -1577,6 +1577,15 @@ render text contexts as user content; unsupported rich blocks return an explicit
 adapter error. Host adapters can inspect their original checked representation.
 Session search indexes visible text blocks and excludes producer metadata.
 
+Native bodies can call `ToolRunContext::defer_context(checked_context)` inside
+`ToolValueExecutor::execute_in_context`. Accepted calls form one FIFO across
+clones and repeated wrapper delegation. Settlement prepends this FIFO to authored
+result contexts before post policies, including when the body fails or cancels.
+Cleanup may still defer contexts after cancellation while the dispatch is live.
+Settling or dropping the dispatch expires every cloned handle. A rejected append
+leaves the existing checked queue unchanged; combined queue/result overflow yields
+an error result. Dropping an unfinished future discards its uncommitted queue.
+
 Native bodies can override `ToolValueExecutor::execute_in_context` and call
 `ToolRunContext::conclude_turn()` to end the current agent turn after the complete
 tool batch settles. The control handle belongs to that dispatch and expires when
