@@ -46,6 +46,7 @@ pub struct ToolNext<'a> {
 }
 struct Dispatch<'a> {
     route: &'a RegisteredTool,
+    context: Option<super::ToolRunContext>,
     call: &'a ToolCall,
     middleware: &'a [Arc<dyn ToolMiddleware>],
     cursor: AtomicUsize,
@@ -99,16 +100,28 @@ impl ToolNext<'_> {
                     .possible_effects
                     .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_add(1))
                     .map_err(|_| Error::Integrity)?;
-                let result = self
-                    .state
-                    .route
-                    .backend
-                    .execute_checked(
-                        &self.state.route.definition,
-                        self.state.call,
-                        cancel.clone(),
-                    )
-                    .await;
+                let result = if let Some(native) = &self.state.route.output {
+                    native
+                        .execute_in_context(
+                            self.state.call,
+                            cancel.clone(),
+                            self.state
+                                .context
+                                .as_ref()
+                                .expect("native dispatch context"),
+                        )
+                        .await
+                } else {
+                    self.state
+                        .route
+                        .backend
+                        .execute_checked(
+                            &self.state.route.definition,
+                            self.state.call,
+                            cancel.clone(),
+                        )
+                        .await
+                };
                 if matches!(
                     result,
                     Err(Error::ToolDenied(_)
@@ -145,7 +158,14 @@ pub(super) async fn dispatch(
             .execute_checked(&route.definition, call, cancel)
             .await;
     }
+    let context = route
+        .output
+        .as_ref()
+        .map(|_| super::ToolRunContext::try_new(call, cancel.clone()))
+        .transpose()?;
+    let _guard = context.as_ref().map(super::ToolRunContext::guard);
     let state = Dispatch {
+        context,
         route,
         call,
         middleware,
@@ -183,9 +203,21 @@ pub(super) async fn dispatch(
                 }
                 drop(canonical);
                 Ok(match &result.value {
-                    Some(value) => output
-                        .normalize(call, value.clone())
-                        .try_with_contexts(result.additional_contexts.clone())?,
+                    Some(value) => {
+                        let normalized = output
+                            .normalize(call, value.clone())
+                            .try_with_contexts(result.additional_contexts.clone())?;
+                        if normalized.is_error {
+                            normalized
+                        } else {
+                            normalized.try_with_conclusion(
+                                state
+                                    .context
+                                    .as_ref()
+                                    .is_some_and(super::ToolRunContext::requested),
+                            )?
+                        }
+                    }
                     None => ToolResult::error("native tool output failed"),
                 })
             }

@@ -434,6 +434,9 @@ pub struct CheckpointData {
     /// Await completion of the current tool batch before adding user messages.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub queued_tool_contexts: Vec<ToolContext>,
+    /// A committed tool requested turn completion; pending work still drains.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tool_conclusion_pending: bool,
     pub verifications: Vec<PendingVerification>,
     pub task: Option<TaskState>,
     pub active_skills: BTreeMap<String, String>,
@@ -860,6 +863,8 @@ validated_type!(Progress, ProgressData);
 #[serde(rename_all = "snake_case")]
 pub enum Termination {
     FinalResponse,
+    /// A successful tool ended the turn without synthesizing an assistant answer.
+    ToolConcluded,
     ModelOutputLimit,
     NoProgress,
     ApprovalPending,
@@ -1749,6 +1754,14 @@ impl Validate for CheckpointData {
         }
         self.validate_data()?;
         invalid_if(
+            self.tool_conclusion_pending
+                && !self
+                    .messages
+                    .iter()
+                    .any(|m| matches!(m, Message::Tool {result, ..} if result.concludes_turn)),
+            "tool conclusion without committed success",
+        )?;
+        invalid_if(
             self.pending.is_empty() && !self.queued_tool_contexts.is_empty(),
             "unflushed tool contexts",
         )?;
@@ -1810,6 +1823,11 @@ impl Validate for RunResultData {
                         !self.pending.is_empty()
                             || !self.verifications.is_empty()
                             || self.task.as_ref().is_some_and(|t| !t.complete())
+                    }
+                    Termination::ToolConcluded => {
+                        !self.pending.is_empty()
+                            || !self.verifications.is_empty()
+                            || !self.output.is_empty()
                     }
                     Termination::ApprovalPending => !self
                         .pending

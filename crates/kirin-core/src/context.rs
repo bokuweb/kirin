@@ -20,6 +20,7 @@ pub fn prune_results(messages: &mut Vec<Message>, budget: &Budget) -> usize {
                 || result.structured_content.is_some()
                 || result.value.is_some()
                 || !result.additional_contexts.is_empty()
+                || result.concludes_turn
                 || result
                     .content
                     .iter()

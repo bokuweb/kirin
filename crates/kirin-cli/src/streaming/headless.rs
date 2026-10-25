@@ -158,8 +158,9 @@ pub async fn write_headless_error(
 }
 impl Runtime {
     /// Flush bounded session/status/committed-message JSON Lines and one lossless
-    /// final answer. Only a final response is a completed headless task; callers
-    /// should map other returned terminations to a nonzero process exit.
+    /// final answer. A final response or explicit tool conclusion is a successful
+    /// headless turn; callers should map other terminations to a nonzero exit.
+    /// Turn completion does not itself complete an independently tracked task.
     /// Runtime failures write a redacted error instead of final. An I/O failure
     /// may leave a partial line; no further output is attempted. Delivery failure retains
     /// the run owner until settlement, as with `invoke_json_lines`.
@@ -380,7 +381,7 @@ mod tests {
                     value:None,
                     meta:None,
                     model_text:Some("alternative".into()),
-                    additional_contexts:vec![],
+                    additional_contexts:vec![],concludes_turn:false,
                     is_error:error,
                 }).unwrap(),
             }, &mut bytes).await.unwrap();

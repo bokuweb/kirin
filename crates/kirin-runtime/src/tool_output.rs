@@ -16,6 +16,56 @@ use tokio_util::sync::CancellationToken;
 #[async_trait]
 pub trait ToolValueExecutor: Send + Sync {
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<Value>;
+    /// Per-dispatch control; retained handles expire when execution settles.
+    async fn execute_in_context(
+        &self,
+        call: &ToolCall,
+        cancel: CancellationToken,
+        _context: &ToolRunContext,
+    ) -> Result<Value> {
+        self.execute(call, cancel).await
+    }
+}
+/// Live, registry-minted authority for one native dispatch. Clones share the same
+/// request and expire together; no public constructor can forge execution scope.
+#[derive(Clone)]
+pub struct ToolRunContext {
+    state: Arc<std::sync::atomic::AtomicU8>,
+    cancel: CancellationToken,
+}
+impl ToolRunContext {
+    pub(crate) fn try_new(call: &ToolCall, cancel: CancellationToken) -> Result<Self> {
+        call.validate()?;
+        Ok(Self {
+            state: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            cancel,
+        })
+    }
+    pub fn conclude_turn(&self) -> Result<()> {
+        use std::sync::atomic::Ordering;
+        if self.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        self.state
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |state| match state {
+                0 | 1 => Some(1),
+                _ => None,
+            })
+            .map(|_| ())
+            .map_err(|_| Error::Invalid("tool execution has settled".into()))
+    }
+    pub(crate) fn requested(&self) -> bool {
+        self.state.load(std::sync::atomic::Ordering::SeqCst) == 1
+    }
+    pub(crate) fn guard(&self) -> ToolRunGuard {
+        ToolRunGuard(self.clone())
+    }
+}
+pub(crate) struct ToolRunGuard(ToolRunContext);
+impl Drop for ToolRunGuard {
+    fn drop(&mut self) {
+        self.0.state.store(2, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 /// Pure synchronous presentation of a schema-validated value. Implementations
 /// must not perform external effects. Errors and panics produce a redacted tool
@@ -111,6 +161,40 @@ impl NativeTool {
         }
     }
 }
+impl NativeTool {
+    pub(super) async fn execute_in_context(
+        &self,
+        call: &ToolCall,
+        cancel: CancellationToken,
+        context: &ToolRunContext,
+    ) -> Result<ToolResult> {
+        if call.name != self.definition.name {
+            return Err(Error::ToolDefinitionChanged);
+        }
+        validate_arguments(&self.definition, &call.arguments)?;
+        if cancel.is_cancelled() {
+            return Err(Error::ToolCancelledBeforeDispatch);
+        }
+        let mut context = context.clone();
+        context.cancel = cancel.clone();
+        let result = AssertUnwindSafe(self.body.execute_in_context(call, cancel.clone(), &context))
+            .catch_unwind()
+            .await;
+        let result = match result {
+            Ok(Ok(value)) => {
+                let result = self.normalize(call, value);
+                if result.is_error {
+                    result
+                } else {
+                    result.try_with_conclusion(context.requested())?
+                }
+            }
+            _ => ToolResult::error("native tool execution failed"),
+        };
+        super::tool_middleware::settle_cancellation(Ok(result), &cancel)
+    }
+}
+
 #[async_trait]
 impl Toolbox for NativeTool {
     async fn catalog(&self) -> Result<Vec<ToolSpec>> {
@@ -131,12 +215,8 @@ impl Toolbox for NativeTool {
         if cancel.is_cancelled() {
             return Err(Error::ToolCancelledBeforeDispatch);
         }
-        let result = AssertUnwindSafe(self.body.execute(call, cancel))
-            .catch_unwind()
-            .await;
-        Ok(match result {
-            Ok(Ok(value)) => self.normalize(call, value),
-            _ => ToolResult::error("native tool execution failed"),
-        })
+        let context = ToolRunContext::try_new(call, cancel.clone())?;
+        let _guard = context.guard();
+        self.execute_in_context(call, cancel, &context).await
     }
 }

@@ -1,0 +1,145 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "cases": [
+    {
+      "name": "body concludes",
+      "request": true,
+      "body": "success",
+      "wrapper": "none",
+      "post": "accept",
+      "cancel": false,
+      "expected": true,
+      "error": false
+    },
+    {
+      "name": "ordinary success",
+      "request": false,
+      "body": "success",
+      "wrapper": "none",
+      "post": "accept",
+      "cancel": false,
+      "expected": false,
+      "error": false
+    },
+    {
+      "name": "body failure",
+      "request": true,
+      "body": "error",
+      "wrapper": "none",
+      "post": "accept",
+      "cancel": false,
+      "expected": false,
+      "error": true
+    },
+    {
+      "name": "invalid native value",
+      "request": true,
+      "body": "invalid",
+      "wrapper": "none",
+      "post": "accept",
+      "cancel": false,
+      "expected": false,
+      "error": true
+    },
+    {
+      "name": "body panic",
+      "request": true,
+      "body": "panic",
+      "wrapper": "none",
+      "post": "accept",
+      "cancel": false,
+      "expected": false,
+      "error": true
+    },
+    {
+      "name": "blocked",
+      "request": true,
+      "body": "success",
+      "wrapper": "none",
+      "post": "block",
+      "cancel": false,
+      "expected": false,
+      "error": true
+    },
+    {
+      "name": "post failure",
+      "request": true,
+      "body": "success",
+      "wrapper": "none",
+      "post": "throw",
+      "cancel": false,
+      "expected": false,
+      "error": true
+    },
+    {
+      "name": "content replacement",
+      "request": true,
+      "body": "success",
+      "wrapper": "none",
+      "post": "content",
+      "cancel": false,
+      "expected": true,
+      "error": false
+    },
+    {
+      "name": "value replacement",
+      "request": true,
+      "body": "success",
+      "wrapper": "none",
+      "post": "value",
+      "cancel": false,
+      "expected": true,
+      "error": false
+    },
+    {
+      "name": "authored copy",
+      "request": true,
+      "body": "success",
+      "wrapper": "copy",
+      "post": "accept",
+      "cancel": false,
+      "expected": true,
+      "error": false
+    },
+    {
+      "name": "forged wrapper marker",
+      "request": false,
+      "body": "success",
+      "wrapper": "forge",
+      "post": "accept",
+      "cancel": false,
+      "expected": false,
+      "error": false
+    },
+    {
+      "name": "short circuit forgery",
+      "request": true,
+      "body": "success",
+      "wrapper": "short",
+      "post": "accept",
+      "cancel": false,
+      "expected": false,
+      "error": false
+    },
+    {
+      "name": "revived body failure",
+      "request": true,
+      "body": "error",
+      "wrapper": "revive",
+      "post": "accept",
+      "cancel": false,
+      "expected": true,
+      "error": false
+    },
+    {
+      "name": "cancelled success",
+      "request": true,
+      "body": "success",
+      "wrapper": "none",
+      "post": "accept",
+      "cancel": true,
+      "expected": false,
+      "error": true
+    }
+  ]
+}

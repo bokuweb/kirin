@@ -22,7 +22,9 @@ use std::{
 };
 use tokio::sync::watch;
 pub use tool_middleware::{ToolMiddleware, ToolNext};
-pub use tool_output::{NativeTool, ToolOutput, ToolPresentation, ToolValueExecutor};
+pub use tool_output::{
+    NativeTool, ToolOutput, ToolPresentation, ToolRunContext, ToolValueExecutor,
+};
 pub use tool_post_policy::{ToolPostDecision, ToolPostNext, ToolPostPolicy};
 pub use tool_pre_policy::{
     ToolApproval, ToolApprovalOutcome, ToolApprovalRequest, ToolPreDecision, ToolPreNext,

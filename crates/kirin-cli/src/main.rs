@@ -236,7 +236,9 @@ async fn execute(args: Args) -> Result<std::process::ExitCode> {
                     };
                     drop(handler);
                     Ok(match outcome {
-                        Ok(Termination::FinalResponse) => std::process::ExitCode::SUCCESS,
+                        Ok(Termination::FinalResponse | Termination::ToolConcluded) => {
+                            std::process::ExitCode::SUCCESS
+                        }
                         Ok(_) => std::process::ExitCode::FAILURE,
                         Err(error) => {
                             // The JSON runtime already owns terminal error delivery.
@@ -297,7 +299,9 @@ async fn execute(args: Args) -> Result<std::process::ExitCode> {
                             .await;
                         drop(handler);
                         return Ok(match outcome {
-                            Ok(Termination::FinalResponse) => std::process::ExitCode::SUCCESS,
+                            Ok(Termination::FinalResponse | Termination::ToolConcluded) => {
+                                std::process::ExitCode::SUCCESS
+                            }
                             Ok(_) => std::process::ExitCode::FAILURE,
                             Err(error) => {
                                 // The runtime owns JSON error delivery; never duplicate records here.

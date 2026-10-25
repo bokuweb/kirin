@@ -30,6 +30,9 @@ pub struct ToolResultData {
     /// Separate producer-authored user messages, committed after the tool batch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_contexts: Vec<super::ToolContext>,
+    /// Successful tool execution requests that this agent turn end after its batch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub concludes_turn: bool,
     #[serde(default)]
     pub is_error: bool,
 }
@@ -114,6 +117,7 @@ impl ToolResult {
             meta: None,
             model_text: None,
             additional_contexts: vec![],
+            concludes_turn: false,
             is_error: false,
         })
         .expect("text is valid content")
@@ -138,6 +142,7 @@ impl ToolResult {
             None => {
                 let mut data = self.to_data();
                 data.additional_contexts.clear();
+                data.concludes_turn = false;
                 Ok(serde_json::to_string(&data)?)
             }
         }
@@ -145,6 +150,12 @@ impl ToolResult {
     pub fn try_with_contexts(self, contexts: Vec<super::ToolContext>) -> Result<Self> {
         Self::try_new(ToolResultData {
             additional_contexts: contexts,
+            ..self.into_data()
+        })
+    }
+    pub fn try_with_conclusion(self, concludes_turn: bool) -> Result<Self> {
+        Self::try_new(ToolResultData {
+            concludes_turn,
             ..self.into_data()
         })
     }
@@ -213,7 +224,8 @@ impl Validate for ToolResultData {
     fn check(&self) -> Result<()> {
         super::tool_context::check_contexts(&self.additional_contexts)?;
         invalid_if(
-            self.value.is_some() && (self.structured_content.is_some() || self.is_error)
+            self.concludes_turn && self.is_error
+                || self.value.is_some() && (self.structured_content.is_some() || self.is_error)
                 || self
                     .value
                     .iter()

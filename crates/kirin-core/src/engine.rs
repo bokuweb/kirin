@@ -306,20 +306,16 @@ impl Engine<'_> {
                 .find(|t| t.name == p.call.name)
                 .ok_or_else(|| Error::Invalid("local tool removed".into()))?;
             validate_output(spec, &local.result)?;
+            let result = self.bound_result(local.result.clone());
             if !spec.policy.read_only()
                 && let Some(v) =
                     s.cp.verifications
                         .iter_mut()
                         .find(|v| v.mutation_id == local.call_id)
             {
-                *v = v.try_with_result(local.result.data())?;
+                *v = v.try_with_result(result.data())?;
             }
-            self.settle(
-                &mut s,
-                &local.call_id,
-                local.result.clone(),
-                spec.policy.read_only(),
-            );
+            self.settle(&mut s, &local.call_id, result, spec.policy.read_only());
         }
         if input.prompt.is_some() && !s.cp.pending.is_empty() {
             return Err(Error::Invalid(
@@ -327,6 +323,7 @@ impl Engine<'_> {
             ));
         }
         if let Some(prompt) = &input.prompt {
+            s.cp.tool_conclusion_pending = false;
             s.cp.messages.push(Message::User {
                 text: prompt.clone(),
             });
@@ -424,6 +421,14 @@ impl Engine<'_> {
                 return self
                     .finish(s, Termination::Cancelled, None, false, &cancel)
                     .await;
+            }
+            if s.cp.pending.is_empty() && s.cp.tool_conclusion_pending {
+                let stop = if s.cp.verifications.is_empty() {
+                    Termination::ToolConcluded
+                } else {
+                    Termination::NoProgress
+                };
+                return self.finish(s, stop, None, false, &cancel).await;
             }
             if let Some(reason) = self.exhaustion(s) {
                 return self
@@ -859,6 +864,7 @@ impl Engine<'_> {
     }
     fn settle(&self, s: &mut RunState, id: &str, result: ToolResult, read_only: bool) {
         s.cp.pending.remove(id);
+        s.cp.tool_conclusion_pending |= result.concludes_turn;
         s.cp.queued_tool_contexts
             .extend(result.additional_contexts.iter().cloned());
         s.cp.messages.push(Message::Tool {
@@ -1216,6 +1222,7 @@ impl Engine<'_> {
                 if spec.policy.read_only()
                     && !spec.policy.poll()
                     && result.additional_contexts.is_empty()
+                    && !result.concludes_turn
                 {
                     s.cache.insert(fp, (cache_epoch, result.clone()));
                 }
@@ -1452,6 +1459,8 @@ impl Engine<'_> {
                 Ok(r) if validate_output(spec, &r).is_ok() => self.bound_result(r),
                 _ => ToolResult::error("VERIFICATION_TRANSPORT_ERROR"),
             };
+            // Readback is harness work, not an admitted agent batch control.
+            let result = result.try_with_conclusion(false)?;
             let data = result.data();
             let matched = !result.is_error
                 && pending
@@ -1637,7 +1646,12 @@ impl Engine<'_> {
         }
         // A settled reasoning-only response has no public answer text. Preserve
         // that result instead of fabricating an unfinished-work message.
-        if output.is_empty() && termination != Termination::FinalResponse {
+        if output.is_empty()
+            && !matches!(
+                termination,
+                Termination::FinalResponse | Termination::ToolConcluded
+            )
+        {
             output = match termination {
                 Termination::ApprovalPending => "Approval is required to continue.",
                 Termination::LocalToolPending => "Waiting for a local tool result.",
@@ -1657,6 +1671,7 @@ impl Engine<'_> {
         if !matches!(
             termination,
             Termination::FinalResponse
+                | Termination::ToolConcluded
                 | Termination::ModelOutputLimit
                 | Termination::ApprovalPending
                 | Termination::LocalToolPending
@@ -1668,6 +1683,9 @@ impl Engine<'_> {
                 text: final_message_text.unwrap_or_else(|| output.clone()),
                 calls: vec![],
             });
+        }
+        if s.cp.pending.is_empty() && s.cp.verifications.is_empty() {
+            s.cp.tool_conclusion_pending = false;
         }
         self.end_step(s);
         Self::journal(

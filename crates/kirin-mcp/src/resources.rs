@@ -58,6 +58,7 @@ pub(super) fn project_result(server: &str, data: Value) -> Result<ToolResult> {
         meta: None,
         model_text: Some(model_text),
         additional_contexts: vec![],
+        concludes_turn: false,
         is_error: false,
     })
 }

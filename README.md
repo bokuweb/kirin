@@ -1577,7 +1577,25 @@ render text contexts as user content; unsupported rich blocks return an explicit
 adapter error. Host adapters can inspect their original checked representation.
 Session search indexes visible text blocks and excludes producer metadata.
 
-Rich context rendering, concludes-turn flags, full execution contexts,
+Native bodies can override `ToolValueExecutor::execute_in_context` and call
+`ToolRunContext::conclude_turn()` to end the current agent turn after the complete
+tool batch settles. The control handle belongs to that dispatch and expires when
+it settles or is dropped. Wrapper-authored flags cannot manufacture native
+execution authority. Accepted content/value replacement preserves an authoritative
+success marker; failures, blocks, cancellation and output-size errors clear it.
+`ToolResult::try_with_conclusion` is also available to trusted host tool adapters;
+checked results reject a conclusion on an error.
+
+Engine retains committed requests across local/approval suspension and FileStore
+reopen, drains remaining calls and completes mutation verification before emitting
+`Termination::ToolConcluded`. It makes no extra model call or synthetic assistant
+answer; `RunResult.output` is empty and hosts consume the settled tool results.
+This ends the agent turn and does not mark an unfinished task complete. A new
+prompt starts a new turn, and a completed request never ends a later turn again.
+Verification readbacks do not forward turn control. Terminal reads bypass the
+result cache. Both CLI modes treat `ToolConcluded` as a successful exit.
+
+Rich context rendering, full execution contexts,
 projection/finalization hooks, PTC/run_code and result spill remain comparison work.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.

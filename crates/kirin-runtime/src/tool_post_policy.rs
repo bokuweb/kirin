@@ -273,7 +273,12 @@ pub(super) async fn finish(
                     .output
                     .as_ref()
                     .ok_or_else(|| Error::Invalid("tool has no native output contract".into()))?;
-                output.normalize(call, value).try_with_contexts(contexts)
+                let normalized = output.normalize(call, value).try_with_contexts(contexts)?;
+                if normalized.is_error {
+                    Ok(normalized)
+                } else {
+                    normalized.try_with_conclusion(result.concludes_turn)
+                }
             }
             Decision::Accept {
                 content: Some(content),
