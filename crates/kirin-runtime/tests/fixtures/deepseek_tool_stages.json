@@ -1,0 +1,12 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "cases": [
+    {"mode":"success", "prepare":["pre","guard"], "dispatch":["before","body","after"], "finish":["project","post","final"], "error":false},
+    {"mode":"pre_denied", "prepare":["pre"], "dispatch":[], "finish":["project","post","final"], "error":true},
+    {"mode":"pre_failure", "prepare":["pre"], "dispatch":[], "finish":["final"], "error":true},
+    {"mode":"guard_denied", "prepare":["pre","guard"], "dispatch":[], "finish":["project","post","final"], "error":true},
+    {"mode":"middleware_failure", "prepare":["pre","guard"], "dispatch":["before"], "finish":["final"], "error":true},
+    {"mode":"body_error", "prepare":["pre","guard"], "dispatch":["before","body","after"], "finish":["project","post","final"], "error":true},
+    {"mode":"post_failure", "prepare":["pre","guard"], "dispatch":["before","body","after"], "finish":["project","post","final"], "error":true}
+  ]
+}

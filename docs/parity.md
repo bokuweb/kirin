@@ -4345,3 +4345,70 @@ reopen coverage. All eight pinned reference histories passed across 16 outer
 executions. Workspace all-target Clippy passed with warnings denied; formatting
 and diff checks passed. The remaining workspace test suites were not rerun for
 this increment.
+
+
+### Owned preparation, dispatch and commit stages
+
+The runtime exposes checked `try_prepare` / `try_prepare_checked` admissions and
+nested counterparts. A `PreparedTool` consumes itself into a `DispatchedTool`,
+which consumes itself through `finish`. There is no public stage constructor,
+clone, deserializer or mutable result access. The captured immutable execution,
+whole canonical tool definition, route and callbacks survive each phase. Standard
+and nested immediate calls use exactly these stages. Rust compile-fail examples
+check that neither body dispatch nor finalization can be replayed.
+
+Admission performs validation, pre-policy and guards without running body,
+projection, post-policy or finalizer. Rejected admissions retain a typed pending
+completion: decisions still receive post-policy; validation and pipeline failures
+bypass it. The host must consume both later phases for finalization even when
+`requires_dispatch()` is false. No intermediate body value is exposed as an
+accepted result. Cancelling while an admitted call waits skips wrappers/body and
+passes `ToolCancelledBeforeDispatch` through applicable post-policy and the
+captured finalizer. Cancelling after body settlement is rechecked during finish.
+
+The shared [stage fixture](../crates/kirin-runtime/tests/fixtures/deepseek_tool_stages.json)
+and [reference runner](../scripts/check_tool_stages_reference.mjs) use the full
+hash-verified pinned runtime scheduler capability. Seven cases, each executed
+twice, check observations separately after preparation, dispatch and commit:
+success, pre-policy denial/failure, guard denial, middleware failure, native body
+failure and post-policy failure. All 14 actual reference executions agree with
+the Rust fixture on those stage boundaries and final error status. These cases
+exclude cancellation while waiting and live registry mutation; they do not
+claim those upstream mechanisms are identical. Rust keeps its existing stronger
+captured-route/policy semantics and skips cancelled wrappers before dispatch.
+
+An independent in-memory property generates 96 histories of up to 60 mixed
+prepare, dispatch, finish, cancel, guard toggle, register/replace and dispose
+commands, then drains each remaining admission through the same dispatch/finish
+commands. Valid, invalid-schema, pre-cancelled, checked/unchecked and repeated-ID
+inputs are included. After every operation it checks the exact domain error and
+precedence, captured definition, token uniqueness and correlation, callback
+counts/order, cancellation, phase ownership and current catalog. The shrinking
+pass caught an invalid test generator (non-object arguments cannot construct a
+checked ToolCall); the generator now uses valid call objects with missing schema
+fields, and its regression seed is retained. No production counterexample was
+found. This sequential model does not claim storage or concurrent scheduling.
+
+A separate controlled interleaving admits two calls serially, holds both bodies
+open at once, settles the second first, and commits the first then second. It
+checks that projection/post-policy/finalization wait for explicit commit and that
+contexts/conclusion survive dispatch exactly once while retained body controls
+expire. Other tests check captured callbacks after registration/owner disposal,
+pre-cancelled finalizer-only outcomes and nested parent cancellation between
+admission and dispatch. Existing Engine/FileStore integration tests exercise the
+same immediate runtime path through durable outer-result settlement.
+
+This provides the staged runtime prerequisite for PTC. It does not implement the
+program evaluator, generated SDK, collapsed model admission, exclusive/parallel
+classifier, bounded queue, ordered commit driver, log backpressure, persistent
+child dispatch events, session sandbox-mode coordination or service handles.
+The host of this low-level API owns queue ordering and must drain dispatched
+futures. Dropping a stage intentionally does not spawn asynchronous finalization.
+
+Validation for this increment: all 145 runtime tests and both compile-fail
+examples passed, as did six CLI integration tests covering nested execution,
+guards and middleware with Engine/FileStore reopen. The 96-history property was
+rerun after narrowing its observation lock before an await; it passed with the
+retained regression seed. The actual reference runner passed all 14 executions.
+Workspace all-target Clippy passed with warnings denied; formatting and diff
+checks passed. Other workspace test suites were not rerun for this increment.

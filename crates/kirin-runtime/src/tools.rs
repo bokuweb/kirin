@@ -1,13 +1,13 @@
 //! Owned tool routes, intersecting restrictions, guards and dispatch middleware.
-use super::tool_middleware::{self, ToolMiddleware};
+use super::tool_middleware::ToolMiddleware;
 use super::tool_output::NativeTool;
-use super::tool_post_policy::{self, ToolPostPolicy};
+use super::tool_post_policy::ToolPostPolicy;
 use super::tool_pre_policy::{self, ToolApproval, ToolPrePolicy};
 use super::{Entry, RuntimeScope, ScopeRegistration, ScopedRuntime, values::ValueRemoval};
 use async_trait::async_trait;
 use kirin_core::{
     Error, HarnessControl, Result, ScopePath, ScopeTopology, ToolCall, ToolDenial, ToolResult,
-    ToolSpec, Toolbox, canonical_tool_definition, valid_tool_name, validate_arguments,
+    ToolSpec, Toolbox, canonical_tool_definition, valid_tool_name,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -481,7 +481,7 @@ impl Toolbox for ScopedToolbox {
             route.map(|r| &r.tool.definition),
             Some(&self.path),
         )?;
-        check_execution_guards(&snapshot.guards, &execution)
+        super::tool_stages::check_guards(&snapshot.guards, &execution)
             .map_err(tool_pre_policy::PreFailure::into_error)?;
         if let Some(route) = route {
             route.tool.backend.check_call(call)?;
@@ -593,6 +593,59 @@ impl ScopedToolbox {
         )
         .await
     }
+    /// Capture and validate one admission without running its body. The host
+    /// must consume `dispatch()` and `finish()` even for rejected admissions.
+    /// This API does not choose concurrency, emit logs or mutate Engine state.
+    pub async fn try_prepare(
+        &self,
+        call: &ToolCall,
+        cancel: CancellationToken,
+    ) -> Result<super::PreparedTool> {
+        self.prepare_snapshot(None, call, cancel, None).await
+    }
+    /// Prepare against a pinned canonical definition, with the same admission
+    /// and error precedence as `Toolbox::execute_checked`.
+    pub async fn try_prepare_checked(
+        &self,
+        expected: &ToolSpec,
+        call: &ToolCall,
+        cancel: CancellationToken,
+    ) -> Result<super::PreparedTool> {
+        self.prepare_snapshot(Some(expected), call, cancel, None)
+            .await
+    }
+    /// Prepare a child with its parent's cancellation and immutable identity.
+    /// Visibility is determined by this view. See `execute_nested` for the host
+    /// composite's context, conclusion and verification responsibilities.
+    pub async fn try_prepare_nested(
+        &self,
+        parent: &super::ToolRunContext,
+        call: &ToolCall,
+    ) -> Result<super::PreparedTool> {
+        self.prepare_snapshot(
+            None,
+            call,
+            parent.cancellation().child_token(),
+            Some(parent.execution()),
+        )
+        .await
+    }
+    /// Prepare a child against a pinned canonical definition. Parent identity
+    /// and cancellation follow `try_prepare_nested`.
+    pub async fn try_prepare_nested_checked(
+        &self,
+        parent: &super::ToolRunContext,
+        expected: &ToolSpec,
+        call: &ToolCall,
+    ) -> Result<super::PreparedTool> {
+        self.prepare_snapshot(
+            Some(expected),
+            call,
+            parent.cancellation().child_token(),
+            Some(parent.execution()),
+        )
+        .await
+    }
     async fn execute_snapshot(
         &self,
         expected: Option<&ToolSpec>,
@@ -600,6 +653,20 @@ impl ScopedToolbox {
         cancel: CancellationToken,
         parent: Option<&super::ToolExecution>,
     ) -> Result<ToolResult> {
+        self.prepare_snapshot(expected, call, cancel, parent)
+            .await?
+            .dispatch()
+            .await
+            .finish()
+            .await
+    }
+    async fn prepare_snapshot(
+        &self,
+        expected: Option<&ToolSpec>,
+        call: &ToolCall,
+        cancel: CancellationToken,
+        parent: Option<&super::ToolExecution>,
+    ) -> Result<super::PreparedTool> {
         let Snapshot {
             routes,
             guards,
@@ -608,119 +675,30 @@ impl ScopedToolbox {
             post_policies,
             ..
         } = self.snapshot()?;
-        // Capture the visible route and its finalizer before validation/policies.
-        // No lookup after an await may select a replacement definition.
         let route = routes
             .into_iter()
-            .find(|r| r.tool.definition.name == call.name);
-        let output = route.as_ref().and_then(|r| r.tool.output.clone());
+            .find(|r| r.tool.definition.name == call.name)
+            .map(|route| route.tool);
         let execution = super::ToolExecution::try_capture(
             call,
-            route.as_ref().map(|r| &r.tool.definition),
+            route.as_ref().map(|route| &route.definition),
             Some(&self.path),
             parent,
         )?;
-        let result = async {
-            if expected.is_some() && cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            let route = route.ok_or(Error::ToolDefinitionChanged)?;
-            if let Some(expected) = expected {
-                if call.name != expected.name {
-                    return Err(Error::ToolDefinitionChanged);
-                }
-                validate_arguments(expected, &call.arguments)?;
-                if canonical_tool_definition(expected.clone())? != route.tool.definition {
-                    return Err(Error::ToolDefinitionChanged);
-                }
-            } else {
-                validate_arguments(&route.tool.definition, &call.arguments)?;
-            }
-            if cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            match tool_pre_policy::prepare(
-                &execution,
-                &self.path,
-                cancel.clone(),
-                &pre_policies,
-                self.registry.inner.approval.as_deref(),
-            )
-            .await
-            {
-                Ok(()) => (),
-                Err(tool_pre_policy::PreFailure::Decision(error)) => {
-                    return tool_post_policy::finish(
-                        &route.tool,
-                        &execution,
-                        Err(error),
-                        cancel,
-                        &post_policies,
-                    )
-                    .await;
-                }
-                Err(tool_pre_policy::PreFailure::Pipeline(error)) => return Err(error),
-            }
-            match check_execution_guards(&guards, &execution) {
-                Ok(()) => (),
-                Err(tool_pre_policy::PreFailure::Decision(error)) => {
-                    return tool_post_policy::finish(
-                        &route.tool,
-                        &execution,
-                        Err(error),
-                        cancel,
-                        &post_policies,
-                    )
-                    .await;
-                }
-                Err(tool_pre_policy::PreFailure::Pipeline(error)) => return Err(error),
-            }
-            drop(guards);
-            if cancel.is_cancelled() {
-                return tool_post_policy::finish(
-                    &route.tool,
-                    &execution,
-                    Err(Error::ToolCancelledBeforeDispatch),
-                    cancel,
-                    &post_policies,
-                )
-                .await;
-            }
-            let result =
-                tool_middleware::dispatch(&route.tool, &execution, cancel.clone(), &middleware)
-                    .await;
-            if result
-                .as_ref()
-                .is_err_and(|error| !matches!(error.tool_cause(), Error::Cancelled))
-            {
-                return result;
-            }
-            tool_post_policy::finish(&route.tool, &execution, result, cancel, &post_policies).await
-        }
-        .await;
-        match output {
-            Some(output) => output.finalize(&execution, result),
-            None => result,
-        }
+        Ok(super::tool_stages::prepare(
+            super::tool_stages::StageCapture {
+                execution,
+                cancel,
+                route,
+                path: self.path.clone(),
+                guards,
+                middleware,
+                pre_policies,
+                post_policies,
+                approval: self.registry.inner.approval.clone(),
+            },
+            expected,
+        )
+        .await)
     }
-}
-
-fn check_execution_guards(
-    guards: &[Arc<dyn ToolGuard>],
-    execution: &super::ToolExecution,
-) -> std::result::Result<(), tool_pre_policy::PreFailure> {
-    for guard in guards {
-        let denial = catch_unwind(AssertUnwindSafe(|| guard.denial_in_context(execution)))
-            .map_err(|_| {
-                tool_pre_policy::PreFailure::Pipeline(Error::ToolDenied(
-                    ToolDenial::try_new("tool guard failed").expect("static valid reason"),
-                ))
-            })?;
-        if let Some(reason) = denial {
-            return Err(tool_pre_policy::PreFailure::Decision(Error::ToolDenied(
-                reason,
-            )));
-        }
-    }
-    Ok(())
 }

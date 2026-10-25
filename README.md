@@ -1749,6 +1749,28 @@ policy and verification must cover all nested effects. This is native compositio
 PTC/run_code scheduling, SDK code execution and durable child-dispatch logs remain
 comparison work, along with service handles.
 
+Hosts that need separate scheduling stages can call
+`ScopedToolbox::try_prepare` or `try_prepare_checked`, then consume
+`PreparedTool::dispatch()` and `DispatchedTool::finish()`. Nested variants
+`try_prepare_nested` and `try_prepare_nested_checked` retain the parent's root ID,
+token and cancellation. All stages own the captured route, policy and output
+callbacks; later registration changes affect new admissions. The opaque stages
+have no public constructor, cloning or deserialization, and consuming methods
+prevent replay. Read-only `execution()` metadata is available throughout;
+intermediate body values are private until finalization.
+
+Preparation runs validation, pre-policies and guards. Some rejections are stored
+inside an `Ok(PreparedTool)` so the captured finalizer can still run: always
+consume both remaining stages, even when `requires_dispatch()` is false.
+Dispatch runs wrappers and body; finish runs projection, applicable post-policies
+and the captured output finalizer. Standard and nested `execute` methods consume
+this same path immediately. A host may overlap body futures and serialize
+preparation/finish, but must supply its own queue, concurrency classification,
+ordering and cancellation drain. Dropping stages does not run asynchronous
+finalization. Cancellation while a prepared call waits skips its body and wrappers
+and still receives post-policy. This stage API supplies a scheduling building
+block; the PTC program evaluator, queue and durable dispatch logs remain open.
+
 Native bodies can call `ToolRunContext::defer_context(checked_context)` inside
 `ToolValueExecutor::execute_in_context`. Accepted calls form one FIFO across
 clones and repeated wrapper delegation. Settlement prepends this FIFO to authored
