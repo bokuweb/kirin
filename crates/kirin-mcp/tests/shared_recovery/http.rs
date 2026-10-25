@@ -292,6 +292,21 @@ pub async fn check_all() {
         }
     }
 }
+pub async fn check_sse_fields() {
+    for scenario in scenarios()
+        .into_iter()
+        .filter(|s| s.failure.starts_with("get_fields_") || s.name == "notification_fields")
+    {
+        for modern in [false, true] {
+            if modern && scenario.outcome == "notification" {
+                continue;
+            }
+            for sse in [false, true] {
+                check(&scenario, modern, sse).await;
+            }
+        }
+    }
+}
 async fn check(scenario: &Scenario, modern: bool, sse: bool) {
     let directory = tempfile::tempdir().unwrap();
     let (url, task) = start(

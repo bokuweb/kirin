@@ -78,6 +78,10 @@ fn reconnecting(
                         // cannot independently retry an exhausted response.
                         return Some((Ok(event), (events, cursor, finished)));
                     }
+                    // End locally rather than forwarding a parser error to
+                    // rmcp's outer notification reconnect loop. A fresh GET
+                    // must not give an oversized event another input budget.
+                    Some(Err(error)) if super::sse::is_limit_error(&error) => return None,
                     Some(Err(error)) if matches!(cursor, Cursor::Unprimed) => {
                         return Some((Err(error), (events, cursor, true)));
                     }

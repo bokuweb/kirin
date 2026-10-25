@@ -34,15 +34,21 @@ pub(super) async fn resume(wire: Wire, headers: HeaderMap) -> Response {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
     let body = if step == 0 {
-        Body::from("id: notification-0\nretry: 5\ndata:\n\n")
+        Body::from(if wire.scenario.name == "notification_fields" {
+            "extension: ignored\nunknown\nid: obsolete\nid: notification-0\nretry: 1000\nretry: 5\ndata:\n\n"
+        } else {
+            "id: notification-0\nretry: 5\ndata:\n\n"
+        })
     } else if step == 1 || (failure == "retry_reset" && step == 2) {
         // This successful GET supplies no new cursor. A later reconnect must
         // omit the cursor from the preceding successful stream.
         Body::from(": no cursor on this stream\n\n")
     } else {
-        let data = Bytes::from_static(
-            b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
-        );
+        let data = Bytes::from_static(if wire.scenario.name == "notification_fields" {
+            b"event: ignored\nevent: message\nunknown\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n"
+        } else {
+            b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n"
+        });
         Body::from_stream(
             stream::once(async { Ok::<_, Infallible>(data) }).chain(stream::pending()),
         )

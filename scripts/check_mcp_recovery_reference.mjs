@@ -365,7 +365,8 @@ for (const scenario of httpScenarios) {
         let url;
         await waitFor(async () => {
           assert.equal(child.exitCode, null, stderr);
-          try { url = await readFile(join(directory, 'url'), 'utf8'); return true; }
+          // The file can be visible before its single write completes.
+          try { url = await readFile(join(directory, 'url'), 'utf8'); return URL.canParse(url) && url.endsWith('/mcp'); }
           catch (error) { if (error.code === 'ENOENT') return false; throw error; }
         });
         handle = startConnection({
@@ -614,7 +615,7 @@ for (const scenario of httpNegotiationCases) {
       let url;
       await waitFor(async () => {
         assert.equal(child.exitCode, null, stderr);
-        try { url = await readFile(join(directory, 'url'), 'utf8'); return true; }
+        try { url = await readFile(join(directory, 'url'), 'utf8'); return URL.canParse(url) && url.endsWith('/mcp'); }
         catch (error) { if (error.code === 'ENOENT') return false; throw error; }
       });
       handle = startConnection({

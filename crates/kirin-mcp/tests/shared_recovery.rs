@@ -524,6 +524,17 @@ fn main() {
             .block_on(http_negotiation::check_all());
         return;
     }
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == "--http-sse-fields-only")
+    {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(http::check_sse_fields());
+        return;
+    }
     if args.get(1).is_some_and(|arg| arg == "--negotiation-server") {
         negotiation::serve(&args[2], Path::new(&args[3]), &args[4]);
         return;

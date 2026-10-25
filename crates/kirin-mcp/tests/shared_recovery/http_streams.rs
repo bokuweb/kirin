@@ -156,6 +156,34 @@ pub(super) async fn resume(State(wire): State<Wire>, headers: HeaderMap) -> Resp
         .iter()
         .filter(|e| e["get"] == token)
         .count();
+    if wire.scenario.failure == "get_fields_cursor" && step == 0 {
+        return sse(
+            &wire,
+            format!("id: obsolete\nid: stream-{index}-1\ndata:\n\n"),
+        );
+    }
+    if wire.scenario.failure.starts_with("get_fields_")
+        && wire.scenario.failure != "get_fields_cursor"
+    {
+        let data = reply(&wire, &message["id"], &message["params"]["arguments"]);
+        let body = match wire.scenario.failure.as_str() {
+            "get_fields_repeated" => format!(
+                "id: obsolete\nid: stream-{index}-done\nevent: ignored\nevent: message\nretry: 1000\nretry: 5\ndata: {data}\n\n"
+            ),
+            "get_fields_unknown" => {
+                format!("extension: ignored\nunknown\n: comment\nevent: message\ndata: {data}\n\n")
+            }
+            "get_fields_retry" => {
+                format!("retry: 5\nretry: nope\nretry: +1000\nretry: 1000 \ndata: {data}\n\n")
+            }
+            "get_fields_bare" => {
+                format!("event: ignored\nevent\nid: obsolete\nid\ndata\ndata: {data}\n\n")
+            }
+            "get_fields_retry_eof" => "retry: 1000\nretry: 5\n".into(),
+            other => panic!("unexpected field fixture {other}"),
+        };
+        return sse(&wire, body);
+    }
     match wire.scenario.failure.as_str() {
         "get_cursorless" | "get_cursorless_notification" => {
             if attempts > 1 {

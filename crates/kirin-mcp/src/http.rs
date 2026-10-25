@@ -17,8 +17,12 @@ use tokio_util::sync::CancellationToken;
 type HttpResult<T> = Result<T, StreamableHttpError<reqwest::Error>>;
 type Events = BoxStream<'static, Result<Sse, SseError>>;
 
+#[path = "http_get.rs"]
+mod get;
 #[path = "http_response.rs"]
 mod response;
+#[path = "http_sse.rs"]
+mod sse;
 
 /// A rejected POST or invalid reply does not establish that its session closed.
 /// Keep the SDK's typed session-expiry and channel errors on the recovery path.
@@ -98,14 +102,7 @@ impl CancellableClient {
         last_event_id: Option<String>,
     ) -> HttpResult<Events> {
         let events = self
-            .request(self.inner.get_stream_with_max_sse_event_size(
-                request.uri.clone(),
-                request.session_id.clone(),
-                last_event_id,
-                request.auth_header.clone(),
-                request.custom_headers.clone(),
-                request.max_sse_event_size,
-            ))
+            .request(get::open(&self.inner, request, last_event_id))
             .await?;
         Ok(self.events(self.observe_retry(events)))
     }

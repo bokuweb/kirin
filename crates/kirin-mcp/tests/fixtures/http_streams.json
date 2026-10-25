@@ -255,5 +255,74 @@
     "resume_steps": [
       0
     ]
+  },
+  {
+    "name": "sse_get_fields_repeated",
+    "failure": "get_fields_repeated",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_get_fields_unknown",
+    "failure": "get_fields_unknown",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_get_fields_retry",
+    "failure": "get_fields_retry",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_get_fields_bare",
+    "failure": "get_fields_bare",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_get_fields_cursor",
+    "failure": "get_fields_cursor",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0,
+      1
+    ],
+    "cursorless_steps": 0
+  },
+  {
+    "name": "sse_get_fields_retry_eof",
+    "failure": "get_fields_retry_eof",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ],
+    "cursorless_steps": 1
   }
 ]

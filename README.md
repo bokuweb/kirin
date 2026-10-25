@@ -159,6 +159,12 @@ tool POST is never replayed. Resumption allows at most two consecutive GET
 failures, honors the latest server retry delay shared within that transport
 (including zero; otherwise 1 second, then 1.5 seconds), and stops on HTTP 405.
 The preference survives completed responses and resets on a fresh connection.
+GET streams accept repeated `id`/`event` fields (the last value wins), ignore
+unknown fields and invalid `retry` values, and apply valid retry directives as
+soon as their line ends. Only blocks containing `data` dispatch an event.
+The incremental decoder handles split UTF-8 and CR/LF boundaries under a raw
+event budget; exceeding it stops that stream without starting another GET.
+POST response parsing still uses the SDK and retains stricter field handling.
 An omitted response session header retains the
 request session. A response ending before any event ID fails without resuming.
 A successful GET starts a new cursor scope: if that stream ends without a new
@@ -2830,13 +2836,17 @@ legacy/modern and JSON/SSE. They verify unchanged tools/guidance, exactly one
 mutation, a subsequent read on the same generation, no additional handshake,
 unique request IDs and quiescence after disposal.
 
-Ninety-two shared SSE response histories cover one or two resumptions, normal
+One hundred sixteen shared SSE response histories cover one or two resumptions, normal
 completion, EOF before an event ID, cancellation, disposal, concurrent calls,
 503/404/401 GET failures, retry exhaustion, HTTP 405, invalid GET content, session
 header fallback, RPC errors, cursorless resumed streams and IDs on ignored event
 types, across legacy/modern and JSON/SSE catalog responses. Sequential calls
 also check retry preferences retained after completion, zero delays and updates
 that replace an older preference; cursors and mutation counts stay per call.
+Twenty-four of these histories check repeated fields, ignored extensions,
+invalid retry directives, bare fields, overwritten resume IDs and retry directives
+followed by EOF before any data block. They use the same raw server with the
+actual pinned DeepSeek supervisor/SDK and Kirin.
 After disposal, backoff histories wait beyond the next retry deadline to verify
 that GET traffic stays stopped; successful retries check the server delay. Both
 runners check exact resume cursors, one accepted mutation per invocation, response
@@ -2850,10 +2860,12 @@ an invalid GET content type immediately; the reference parses its body and can
 open an additional GET without a cursor. The malformed-content case compares
 cursor-bearing GETs, request failure and retained connection state.
 
-Eight shared legacy notification-stream histories run four cases with JSON and
+Ten shared legacy notification-stream histories run five cases with JSON and
 SSE catalog replies against the same supervisor/SDK. They check cursor omission
 after a successful cursorless GET, reset of the consecutive failure budget after
 a successful GET, exhaustion after two failed GETs and HTTP 405 termination.
+The fifth case mixes extensions and repeated ID/event/retry fields while checking
+the exact cursor sequence and fresh discovery after a list-change notification.
 Resumed list-change notifications trigger fresh discovery; terminal notification
 failures preserve the existing session and a subsequent tool call succeeds.
 Both clients must produce the same GET cursors, exact request sequence, one
@@ -2886,7 +2898,7 @@ multibyte text at 32,768 and 32,769 bytes. Trimming precedes the byte limit, inc
 large entirely blank bodies. Rejected bodies publish no tools and perform no
 tool discovery; disposal releases the process lease and scoped body.
 
-All 140 shared HTTP histories also observe the live connection through a registered
+All 166 shared HTTP histories also observe the live connection through a registered
 scope and its descendant, with empty global and sibling scopes. Held discovery
 keeps the configured server name and three resource tools visible while the body
 is absent; publication exposes exactly the current generation's guidance.

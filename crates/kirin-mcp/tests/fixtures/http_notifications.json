@@ -51,5 +51,18 @@
       null,
       "notification-0"
     ]
+  },
+  {
+    "name": "notification_fields",
+    "failure": "cursor_reset",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "notification",
+    "expected_initializations": 1,
+    "get_tokens": [
+      null,
+      "notification-0",
+      null
+    ]
   }
 ]
