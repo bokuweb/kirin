@@ -84,14 +84,64 @@ limit interpreter memory, negotiate sandbox escalation, or request approval.
 The host must choose an appropriate isolation boundary before executing model
 code. No evaluator is automatically installed in the CLI or model catalog.
 
-The host also owns outer tool policy, mutation verification, durable logging,
-model-history presentation and context/conclusion forwarding. Successful child
-results remain in the report with canonical values, content, contexts and flags;
-they do not enter model history automatically. A cancellation error can follow
-an effect or finalizer and does not prove that no effect occurred. The parent
-must remain live through the run and cover nested effects in its declared policy.
-There is no persistent interpreter, collapsed model admission or durable child
-dispatch log here, and no claim of equality with an upstream Python backend.
+## Model-facing composition
+
+`PythonToolbox::try_new(process, view, policy, observer)` connects this evaluator
+to an engine as its `Toolbox`. Its private fields prevent construction without
+validation. It exposes only `run_code` and the read-back tool referenced by the
+host's mutation policy; the engine also supplies its own control tools. Child
+tools appear in Python SDK guidance and remain available through the checked
+scoped dispatch path. Supply this adapter directly to the engine: scoped
+registries reserve `run_code` and reject registering it back into its source
+view. Additional backend prose belongs in the host's system instructions.
+
+The policy must be `ToolPolicy::Mutation`, because Python has host OS access
+even when every bound tool is read-only. The referenced verifier must be a
+visible, hosted read tool; removal makes the adapter unavailable. The engine
+enforces outer approval before starting Python and runs the read-back even when
+a child requests turn conclusion. The host must choose a verifier and approval
+policy covering **all process and nested effects**. Bound calls use the scoped
+guards and policies; they do not each launch an engine approval workflow.
+Direct `Toolbox::execute` does not perform engine approval or verification.
+
+`run_code` requires nonblank `code` and `description`, rejects extra arguments,
+and gives each invocation a fresh interpreter. Its canonical success value is
+`{status, stdout, stderr, error, output_truncated}`. Combined model stdout/stderr
+is limited to 64 KiB at UTF-8 boundaries; error text is limited to 4 KiB. The host
+report retains all output accepted by the separate process limit. A failed or
+timed-out program returns a tool error with the bounded summary and accepted
+child contexts, without a successful canonical value or conclusion. Parent
+cancellation follows the native runtime's cancellation contract: it may replace
+the summary with a cancellation result, or return `Err` when no context survives.
+Completed child contexts already retained in the report can still be forwarded;
+the cancelled queue does not retain outcomes for calls still awaiting commit.
+Printing a value explicitly can disclose it; raw child values are never added
+to model history automatically.
+
+The required `ProgramObserver` records the drained `ProgramReport` before
+projecting contexts, including when aggregate context limits later reject the
+projection. It sees the outer call, ordered raw child results and full captured
+output. Storage, redaction and cooperative cancellation belong to the host.
+Recording failure produces a generic tool error, retains curated output and
+contexts, and suppresses conclusion without exposing the observer's private
+error. This completion hook is neither a crash-durable journal nor per-dispatch
+logging/backpressure. It is not called when startup fails before a report exists.
+
+Successful children's image content blocks are deferred in separate contexts,
+followed by their additional contexts, in submission order. Only image blocks
+are copied from content; adjacent raw text is not implicitly disclosed. Images
+must already satisfy Kirin's attachment-backed content contract. Additional
+contexts from error results are also forwarded. Aggregate context bounds still
+apply. Successful child conclusion requests propagate only when the whole
+program and recording complete successfully. The lower-level `PythonProcess`
+API leaves presentation and context/conclusion forwarding to its caller.
+
+A cancellation error can follow an effect or finalizer and does not prove that
+no effect occurred. The parent must remain live through the run and cover
+nested effects in its declared policy. TypeScript evaluation, persistent
+interpreters, durable child dispatch logging/backpressure, OS isolation and
+CLI installation remain open. There is no claim of equality with an upstream
+Python execution backend.
 
 Tests run real interpreter processes. The independent stateful property uses 48
 shrinkable histories of up to 24 add/read, schema-invalid, non-object, lossy and undeclared
@@ -101,6 +151,18 @@ counter, not a persistent repository. Separate controlled interleavings verify
 actual `asyncio.gather`, reverse body settlement, ordered post policies, changed
 definitions, parent metadata and cancellation cleanup. They do not constitute a
 general concurrency proof.
+
+The model adapter additionally runs 24 shrinkable histories of up to 12 calls,
+mixing successful calls, program failures, observer failures and invalid input.
+After every operation an independent counter predicts child effects and host
+records, alongside error/conclusion flags and ordered contexts. This boundary
+uses real Python with in-memory native state and observations. Separate engine
+examples use `MemoryStore` to check collapsed admission, curated model history,
+approval and mutation verification. Examples also exercise image forwarding,
+context-limit recording, reserved-name rejection and UTF-8 output truncation.
+A controlled cancellation test holds a started child's cleanup open, confirms
+recording waits for it, and then checks completed child contexts and the host
+report survive settlement. Calls awaiting commit retain cancellation outcomes.
 
 Run with an explicitly selected interpreter:
 

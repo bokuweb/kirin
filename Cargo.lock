@@ -1288,6 +1288,7 @@ dependencies = [
  "kirin-core",
  "kirin-runtime",
  "kirin-skills",
+ "kirin-store",
  "proptest",
  "serde",
  "serde_json",

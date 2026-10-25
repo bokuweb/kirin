@@ -1,0 +1,656 @@
+use async_trait::async_trait;
+use kirin_core::*;
+use kirin_program::*;
+use kirin_runtime::*;
+use kirin_skills::SkillLayer;
+use kirin_store::MemoryStore;
+use proptest::prelude::*;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+fn process() -> PythonProcess {
+    process_with_output(8192)
+}
+fn process_with_output(output_bytes: usize) -> PythonProcess {
+    PythonProcess::try_new(
+        std::env::var_os("KIRIN_TEST_PYTHON")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/usr/bin/python3")),
+        ProgramLimits::try_new(ProgramLimitsData {
+            timeout: Duration::from_secs(5),
+            output_bytes,
+            calls: 16,
+            parallel: 2,
+            queue_capacity: 4,
+        })
+        .unwrap(),
+    )
+    .unwrap()
+}
+fn policy(approval: bool) -> ToolPolicy {
+    ToolPolicy::Mutation {
+        approval,
+        verification: Verification::try_new(VerificationData {
+            tool: "verify".into(),
+            arguments: json!({}),
+            expected: BTreeMap::from([("/ok".into(), json!(true))]),
+        })
+        .unwrap(),
+    }
+}
+#[derive(Default)]
+struct Observer {
+    // Host-only observations: never part of the outer result.
+    runs: Mutex<Vec<(String, Vec<Value>)>>,
+    output_lengths: Mutex<Vec<(usize, usize)>>,
+    fail: AtomicBool,
+    cancelled: AtomicBool,
+}
+#[async_trait]
+impl ProgramObserver for Observer {
+    async fn record(
+        &self,
+        call: &ToolCall,
+        report: &ProgramReport,
+        _: CancellationToken,
+    ) -> Result<()> {
+        self.cancelled.store(
+            *report.status() == ProgramStatus::Cancelled,
+            Ordering::SeqCst,
+        );
+        self.output_lengths
+            .lock()
+            .unwrap()
+            .push((report.stdout().len(), report.stderr().len()));
+        self.runs.lock().unwrap().push((
+            call.id.clone(),
+            report
+                .dispatches()
+                .iter()
+                .map(|d| match d.result() {
+                    Ok(result) => result.data(),
+                    Err(error) => json!({"error":error.to_string()}),
+                })
+                .collect(),
+        ));
+        if self.fail.load(Ordering::SeqCst) {
+            Err(Error::Adapter("private logging error".into()))
+        } else {
+            Ok(())
+        }
+    }
+}
+#[derive(Default)]
+struct Child(AtomicUsize);
+#[async_trait]
+impl ToolValueExecutor for Child {
+    async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<Value> {
+        panic!("the model adapter must provide a live parent context")
+    }
+    async fn execute_in_context(
+        &self,
+        call: &ToolCall,
+        _: CancellationToken,
+        context: &ToolRunContext,
+    ) -> Result<Value> {
+        assert!(context.execution().parent().is_some());
+        assert!(!context.execution().root_call_id().starts_with("program:"));
+        let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+        let count = call.arguments["contexts"].as_u64().unwrap_or(1);
+        for index in 0..count {
+            context.defer_context(ToolContext::try_new(ToolContextData {
+                id: if count == 1 {
+                    format!("child-{n}")
+                } else {
+                    format!("child-{n}-{index}")
+                },
+                content: vec![json!({"type":"text", "text":format!("context {n}")})],
+                source: json!({"kind":"test-child"}),
+            })?)?;
+        }
+        if call.arguments["finish"] == true {
+            context.conclude_turn()?;
+        }
+        Ok(json!({"secret":"RAW_CHILD_VALUE", "count":n}))
+    }
+}
+struct Output;
+impl ToolOutput for Output {
+    fn render(&self, args: &Value, value: &Value) -> Result<ToolPresentation> {
+        let mut content = vec![json!({"type":"text", "text":value.to_string()})];
+        if args["image"] == true {
+            content.push(json!({"type":"image", "attachment":{"id":"image-handle"}}));
+        }
+        ToolPresentation::try_new(content, None, None)
+    }
+}
+#[derive(Default)]
+struct Verifier(AtomicUsize);
+#[async_trait]
+impl ToolValueExecutor for Verifier {
+    async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<Value> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(json!({"ok":true}))
+    }
+}
+struct Setup {
+    _runtime: ScopedRuntime,
+    _owner: RuntimeScope,
+    registry: ScopedToolRegistry,
+    registrations: Vec<ScopeRegistration>,
+    view: ScopedToolbox,
+    child: Arc<Child>,
+    verifier: Arc<Verifier>,
+    observer: Arc<Observer>,
+}
+impl Setup {
+    fn new() -> Self {
+        let runtime = ScopedRuntime::try_new(8, 8).unwrap();
+        let owner = runtime.try_scope(SkillLayer::default(), 8).unwrap();
+        let registry = runtime.try_tool_registry(8).unwrap();
+        let child = Arc::new(Child::default());
+        let verifier = Arc::new(Verifier::default());
+        let mut registrations = vec![];
+        for (name, body, schema) in [
+            (
+                "child",
+                child.clone() as Arc<dyn ToolValueExecutor>,
+                json!({
+                    "type":"object", "additionalProperties":false,
+                    "properties":{"finish":{"type":"boolean"},"image":{"type":"boolean"},
+                        "contexts":{"type":"integer","minimum":1,"maximum":256}},
+                }),
+            ),
+            (
+                "verify",
+                verifier.clone() as Arc<dyn ToolValueExecutor>,
+                json!({"type":"object"}),
+            ),
+        ] {
+            let mut spec = ToolSpec::try_read(name, schema).unwrap().into_data();
+            spec.output_schema = Some(json!({"type":"object"}));
+            registrations.push(
+                owner
+                    .register_value_tool(
+                        &registry,
+                        NativeTool::try_new(
+                            ToolSpec::try_new(spec).unwrap(),
+                            body,
+                            Arc::new(Output),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap(),
+            );
+        }
+        Self {
+            view: registry.view(&owner).unwrap(),
+            _runtime: runtime,
+            _owner: owner,
+            registry,
+            registrations,
+            child,
+            verifier,
+            observer: Arc::new(Observer::default()),
+        }
+    }
+    fn tools(&self, approval: bool) -> PythonToolbox {
+        PythonToolbox::try_new(
+            process(),
+            self.view.clone(),
+            policy(approval),
+            self.observer.clone(),
+        )
+        .unwrap()
+    }
+}
+fn call(code: &str) -> ToolCall {
+    ToolCall::try_call(
+        "outer",
+        "run_code",
+        json!({"code":code,"description":"Inspect child output"}),
+    )
+    .unwrap()
+}
+struct Script {
+    code: String,
+    requests: AtomicUsize,
+}
+#[async_trait]
+impl Model for Script {
+    async fn complete(&self, request: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+        let turn = self.requests.fetch_add(1, Ordering::SeqCst);
+        let mut public = request
+            .tools
+            .iter()
+            .filter(|t| {
+                !matches!(
+                    t.name.as_str(),
+                    "update_task_state"
+                        | "activate_skill"
+                        | "read_skill_reference"
+                        | "deactivate_skill"
+                )
+            })
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>();
+        public.sort();
+        assert!(!public.contains(&"child"));
+        assert!(public.contains(&"run_code") && public.contains(&"verify"));
+        assert!(request.system.contains("async def child"));
+        assert!(request.system.contains("Python"));
+        // Canonical child values never enter model history, unless explicitly printed.
+        assert!(
+            !serde_json::to_string(&request.messages)
+                .unwrap()
+                .contains("RAW_CHILD_VALUE")
+        );
+        ModelResponse::try_new(ModelResponseData {
+            calls: if turn == 0 {
+                vec![call(&self.code)]
+            } else {
+                vec![]
+            },
+            text: if turn == 0 {
+                String::new()
+            } else {
+                "done".into()
+            },
+            ..Default::default()
+        })
+    }
+}
+fn scope() -> Scope {
+    Scope::try_new(ScopeData {
+        principal: "p".into(),
+        tenant: "t".into(),
+        session: "python-tool".into(),
+    })
+    .unwrap()
+}
+async fn run(
+    tools: &dyn Toolbox,
+    model: &Script,
+    store: &MemoryStore,
+    input: RunInput,
+) -> RunResult {
+    Engine::try_new(EngineOptions {
+        model,
+        tools,
+        store,
+        skills: None,
+        events: &NoEvents,
+        budget: Budget::default(),
+        system: "Use the configured host process".into(),
+    })
+    .unwrap()
+    .run(input, CancellationToken::new())
+    .await
+    .unwrap()
+}
+#[tokio::test]
+async fn model_uses_python_sdk_and_curated_output_with_verified_effects() {
+    let s = Setup::new();
+    let tools = s.tools(false);
+    let model = Script {
+        code: "v = await tools.child({})\nprint(v['count'])".into(),
+        requests: AtomicUsize::new(0),
+    };
+    let store = MemoryStore::default();
+    let result = run(
+        &tools,
+        &model,
+        &store,
+        RunInput::try_prompt(scope(), "inspect").unwrap(),
+    )
+    .await;
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(model.requests.load(Ordering::SeqCst), 2);
+    assert_eq!(s.verifier.0.load(Ordering::SeqCst), 1);
+    let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    let outer = cp
+        .messages
+        .iter()
+        .find_map(|m| match m {
+            Message::Tool {
+                call_id, result, ..
+            } if call_id == "outer" => Some(result),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(outer.value.as_ref().unwrap()["stdout"], "1\n");
+    assert!(!outer.is_error);
+    assert!(
+        cp.messages
+            .iter()
+            .any(|m| matches!(m,Message::ToolContext{context} if context.id=="child-1"))
+    );
+    let recorded = s.observer.runs.lock().unwrap();
+    assert_eq!(recorded[0].0, "outer");
+    assert_eq!(recorded[0].1[0]["secret"], "RAW_CHILD_VALUE");
+}
+#[tokio::test]
+async fn child_conclusion_ends_model_turn_after_verification() {
+    let s = Setup::new();
+    let model = Script {
+        code: "await tools.child({'finish':True})\nprint('finished')".into(),
+        requests: AtomicUsize::new(0),
+    };
+    let result = run(
+        &s.tools(false),
+        &model,
+        &MemoryStore::default(),
+        RunInput::try_prompt(scope(), "finish").unwrap(),
+    )
+    .await;
+    assert_eq!(result.termination, Termination::ToolConcluded);
+    assert_eq!(model.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(s.verifier.0.load(Ordering::SeqCst), 1);
+}
+#[tokio::test]
+async fn failure_keeps_output_and_context_but_cannot_conclude() {
+    let s = Setup::new();
+    let result = s.tools(false).execute(&call("await tools.child({'finish':True})\nprint('before failure')\nraise ValueError('broken')"), CancellationToken::new()).await.unwrap();
+    assert!(result.is_error);
+    assert!(!result.concludes_turn);
+    assert!(result.value.is_none());
+    assert!(
+        result.text_content().contains("before failure")
+            && result.text_content().contains("broken")
+    );
+    assert!(!result.text_content().contains("RAW_CHILD_VALUE"));
+    assert_eq!(result.additional_contexts[0].id, "child-1");
+    assert_eq!(s.observer.runs.lock().unwrap().len(), 1);
+}
+#[tokio::test]
+async fn observer_failure_is_visible_without_disclosing_private_error_or_concluding() {
+    let s = Setup::new();
+    s.observer.fail.store(true, Ordering::SeqCst);
+    let result = s
+        .tools(false)
+        .execute(
+            &call("await tools.child({'finish':True})\nprint('retained')"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(result.is_error && !result.concludes_turn);
+    assert!(result.text_content().contains("retained"));
+    assert!(result.text_content().contains("recording failed"));
+    assert!(!result.text_content().contains("private logging error"));
+    assert_eq!(result.additional_contexts[0].id, "child-1");
+}
+#[tokio::test]
+async fn images_are_deferred_separately_and_context_order_is_preserved() {
+    let s = Setup::new();
+    let result = s
+        .tools(false)
+        .execute(
+            &call("await tools.child({'image':True})\nawait tools.child({})\nprint('curated')"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.additional_contexts.len(), 3);
+    assert_eq!(result.additional_contexts[0].source["kind"], "ptc-mode");
+    assert_eq!(result.additional_contexts[0].content.len(), 1);
+    assert_eq!(
+        result.additional_contexts[0].content[0]["attachment"]["id"],
+        "image-handle"
+    );
+    assert_eq!(result.additional_contexts[1].id, "child-1");
+    assert_eq!(result.additional_contexts[2].id, "child-2");
+}
+#[tokio::test]
+async fn readonly_policy_invalid_arguments_and_missing_verifier_never_run_python() {
+    let mut s = Setup::new();
+    assert!(
+        PythonToolbox::try_new(
+            process(),
+            s.view.clone(),
+            ToolPolicy::ReadOnly { poll: false },
+            s.observer.clone()
+        )
+        .is_err()
+    );
+    let tools = s.tools(false);
+    for args in [
+        json!({"code":"print('hi')"}),
+        json!({"code":" ","description":"x"}),
+        json!({"code":"print('hi')","description":" \n"}),
+        json!({"code":"print('hi')","description":"x","unexpected":true}),
+    ] {
+        assert!(
+            tools
+                .execute(
+                    &ToolCall::try_call("bad", "run_code", args).unwrap(),
+                    CancellationToken::new()
+                )
+                .await
+                .is_err()
+        );
+    }
+    s.registrations.pop().unwrap().dispose().unwrap();
+    assert!(tools.catalog().await.is_err());
+    assert!(
+        tools
+            .execute(&call("await tools.child({})"), CancellationToken::new())
+            .await
+            .is_err()
+    );
+    assert!(
+        PythonToolbox::try_new(process(), s.view.clone(), policy(false), s.observer.clone())
+            .is_err()
+    );
+    assert!(s.observer.runs.lock().unwrap().is_empty());
+    assert_eq!(s.child.0.load(Ordering::SeqCst), 0);
+}
+#[tokio::test]
+async fn approval_is_enforced_before_any_program_effect() {
+    let s = Setup::new();
+    let model = Script {
+        code: "await tools.child({})".into(),
+        requests: AtomicUsize::new(0),
+    };
+    let result = run(
+        &s.tools(true),
+        &model,
+        &MemoryStore::default(),
+        RunInput::try_prompt(scope(), "inspect").unwrap(),
+    )
+    .await;
+    assert_eq!(result.termination, Termination::ApprovalPending);
+    assert_eq!(s.child.0.load(Ordering::SeqCst), 0);
+    assert!(s.observer.runs.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn context_projection_failure_still_records_the_drained_raw_report() {
+    let s = Setup::new();
+    let result = s.tools(false).execute(&call("await tools.child({'contexts':200})\nawait tools.child({'contexts':200,'finish':True})"), CancellationToken::new()).await.unwrap();
+    assert!(result.is_error && !result.concludes_turn);
+    let recorded = s.observer.runs.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].1.len(), 2);
+}
+
+#[tokio::test]
+async fn source_registry_rejects_cyclic_program_registration() {
+    let s = Setup::new();
+    let tools = Arc::new(s.tools(false));
+    let definition = tools
+        .catalog()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name == "run_code")
+        .unwrap();
+    assert!(
+        s._owner
+            .register_tool(&s.registry, definition, tools.clone())
+            .is_err()
+    );
+    assert!(tools.instructions().is_ok());
+    assert!(tools.cache_epoch().is_ok());
+    assert!(tools.catalog().await.is_ok());
+}
+
+#[tokio::test]
+async fn model_output_is_utf8_bounded_independently_of_host_capture() {
+    let s = Setup::new();
+    let tools = PythonToolbox::try_new(
+        process_with_output(100_000),
+        s.view.clone(),
+        policy(false),
+        s.observer.clone(),
+    )
+    .unwrap();
+    let result = tools
+        .execute(
+            &call("import sys\nprint('あ'*22000)\nsys.stderr.write('end')"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let value = result.value.as_ref().unwrap();
+    assert_eq!(value["status"], "completed");
+    assert_eq!(value["output_truncated"], true);
+    assert_eq!(value["stdout"].as_str().unwrap().len(), 65_535);
+    assert_eq!(value["stderr"], "e");
+    assert_eq!(
+        s.observer.output_lengths.lock().unwrap().as_slice(),
+        &[(66_001, 3)]
+    );
+}
+
+#[derive(Default)]
+struct CancellingChild {
+    started: Notify,
+    cleaning: Notify,
+    release: Notify,
+    finished: AtomicBool,
+}
+#[async_trait]
+impl ToolValueExecutor for CancellingChild {
+    async fn execute(&self, _: &ToolCall, cancel: CancellationToken) -> Result<Value> {
+        self.started.notify_one();
+        cancel.cancelled().await;
+        self.cleaning.notify_one();
+        self.release.notified().await;
+        self.finished.store(true, Ordering::SeqCst);
+        Ok(Value::Null)
+    }
+}
+#[tokio::test]
+async fn parent_cancellation_drains_before_recording_and_keeps_completed_contexts() {
+    let s = Setup::new();
+    let child = Arc::new(CancellingChild::default());
+    let mut definition = ToolSpec::try_read("wait", json!({"type":"object"}))
+        .unwrap()
+        .into_data();
+    definition.output_schema = Some(json!({"type":"null"}));
+    let _registration = s
+        ._owner
+        .register_value_tool(
+            &s.registry,
+            NativeTool::try_new(
+                ToolSpec::try_new(definition).unwrap(),
+                child.clone(),
+                Arc::new(Output),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let tools = s.tools(false);
+    let cancel = CancellationToken::new();
+    let call_cancel = cancel.clone();
+    let task = tokio::spawn(async move {
+        tools
+            .execute(
+                &call("await tools.child({})\nawait tools.wait({})"),
+                call_cancel,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), child.started.notified())
+        .await
+        .unwrap();
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(5), child.cleaning.notified())
+        .await
+        .unwrap();
+    assert!(!task.is_finished());
+    assert!(s.observer.runs.lock().unwrap().is_empty());
+    child.release.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(result.is_error && !result.concludes_turn && result.value.is_none());
+    assert_eq!(result.additional_contexts.len(), 1);
+    assert_eq!(result.additional_contexts[0].id, "child-1");
+    assert!(child.finished.load(Ordering::SeqCst));
+    assert!(s.observer.cancelled.load(Ordering::SeqCst));
+    let recorded = s.observer.runs.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].1.len(), 2);
+    assert_eq!(recorded[0].1[0]["secret"], "RAW_CHILD_VALUE");
+    assert!(recorded[0].1[1].get("error").is_some());
+}
+
+#[derive(Clone, Debug)]
+enum Command {
+    Invoke {
+        fail_program: bool,
+        fail_observer: bool,
+    },
+    Invalid,
+}
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+    #[test]
+    fn model_adapter_history(commands in prop::collection::vec(prop_oneof![
+        4 => (any::<bool>(), any::<bool>()).prop_map(|(fail_program,fail_observer)| Command::Invoke{fail_program,fail_observer}),
+        1 => Just(Command::Invalid),
+    ], 1..=12)) {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let s = Setup::new();
+            let tools = s.tools(false);
+            let mut expected_calls=0;
+            for (step, command) in commands.iter().enumerate() {
+                match command {
+                    Command::Invalid => {
+                        let invalid=ToolCall::try_call("invalid","run_code",json!({"code":"await tools.child({})","description":""})).unwrap();
+                        assert!(tools.execute(&invalid,CancellationToken::new()).await.is_err(), "{step}: {command:?}");
+                    },
+                    Command::Invoke{fail_program,fail_observer} => {
+                        expected_calls+=1;
+                        s.observer.fail.store(*fail_observer,Ordering::SeqCst);
+                        let suffix=if *fail_program { "\nraise ValueError('failure')" } else { "" };
+                        let code=format!("await tools.child({{'finish':True}})\nprint('curated'){suffix}");
+                        let actual=tools.execute(&call(&code),CancellationToken::new()).await.unwrap();
+                        let failed=*fail_program || *fail_observer;
+                        assert_eq!(actual.is_error,failed,"{step}: {command:?}");
+                        assert_eq!(actual.concludes_turn,!failed,"{step}: {command:?}");
+                        assert_eq!(actual.additional_contexts.len(),1,"{step}: {command:?}");
+                        assert_eq!(actual.additional_contexts[0].id,format!("child-{expected_calls}"),"{step}: {command:?}");
+                        assert!(!actual.text_content().contains("RAW_CHILD_VALUE"),"{step}: {command:?}");
+                    }
+                }
+                assert_eq!(s.child.0.load(Ordering::SeqCst),expected_calls,"{step}: {command:?}");
+                assert_eq!(s.observer.runs.lock().unwrap().len(),expected_calls,"{step}: {command:?}");
+            }
+        });
+    }
+}

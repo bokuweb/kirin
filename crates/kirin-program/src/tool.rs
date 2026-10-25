@@ -1,0 +1,280 @@
+use super::*;
+use async_trait::async_trait;
+use kirin_core::{
+    HarnessControl, ToolContext, ToolContextData, ToolPolicy, ToolResultData, ToolSpec, Toolbox,
+    canonical_catalog, validate_arguments,
+};
+use kirin_runtime::{NativeTool, ToolOutput, ToolPresentation, ToolValueExecutor};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+/// Host-only recording after the process and accepted child calls have drained.
+/// Raw child results never enter model history through this hook. Implementations
+/// own storage, redaction and cancellation cooperation. This settlement hook is
+/// not a crash-durable, per-dispatch journal.
+#[async_trait]
+pub trait ProgramObserver: Send + Sync {
+    async fn record(
+        &self,
+        call: &ToolCall,
+        report: &ProgramReport,
+        cancel: CancellationToken,
+    ) -> Result<()>;
+}
+/// Model-facing Python `run_code` and its host-selected read-back tool.
+/// Requires a mutation policy covering all process and nested effects. Approval
+/// belongs to the engine/host; direct dispatch does not run engine approval.
+/// ```compile_fail
+/// use kirin_program::PythonToolbox;
+/// let toolbox = PythonToolbox {};
+/// ```
+pub struct PythonToolbox {
+    view: ScopedToolbox,
+    tool: NativeTool,
+}
+impl PythonToolbox {
+    pub fn try_new(
+        process: PythonProcess,
+        view: ScopedToolbox,
+        policy: ToolPolicy,
+        observer: Arc<dyn ProgramObserver>,
+    ) -> Result<Self> {
+        if !matches!(policy, ToolPolicy::Mutation { .. }) {
+            return Err(Error::Invalid(
+                "Python tool requires a mutation policy".into(),
+            ));
+        }
+        let mut definition = ToolSpec::try_read(
+            "run_code",
+            json!({
+                "type":"object", "additionalProperties":false,
+                "required":["code","description"],
+                "properties":{
+                    "code":{"type":"string","minLength":1,"pattern":"\\S","maxLength":1_048_576},
+                    "description":{"type":"string","minLength":1,"pattern":"\\S","maxLength":1024}
+                }
+            }),
+        )?
+        .into_data();
+        definition.description = "Run Python with top-level await and the declared tools bindings. Print only the information needed for the answer. Provide a short description of the work.".into();
+        definition.policy = policy;
+        definition.output_schema = Some(json!({
+            "type":"object", "additionalProperties":false,
+            "required":["status","stdout","stderr","error","output_truncated"],
+            "properties":{
+                "status":{"enum":["completed","failed","cancelled","timed_out"]},
+                "stdout":{"type":"string"},"stderr":{"type":"string"},
+                "error":{"type":["string","null"]},"output_truncated":{"type":"boolean"}
+            }
+        }));
+        let tool = NativeTool::try_new(
+            ToolSpec::try_new(definition)?,
+            Arc::new(Body {
+                process,
+                view: view.clone(),
+                observer,
+            }),
+            Arc::new(Output),
+        )?;
+        let tools = Self { view, tool };
+        tools.current_catalog()?;
+        tools.instructions()?;
+        Ok(tools)
+    }
+    fn current_catalog(&self) -> Result<Vec<ToolSpec>> {
+        let ToolPolicy::Mutation { verification, .. } = &self.tool.definition().policy else {
+            return Err(Error::Integrity);
+        };
+        let sdk = self.view.try_python_sdk()?;
+        let verifier = sdk
+            .definitions()
+            .iter()
+            .find(|tool| tool.name == verification.tool && tool.policy.read_only() && !tool.local)
+            .ok_or_else(|| {
+                Error::Invalid(
+                    "Python verification must reference a visible hosted read tool".into(),
+                )
+            })?;
+        canonical_catalog(vec![self.tool.definition().clone(), verifier.clone()])
+    }
+}
+#[async_trait]
+impl Toolbox for PythonToolbox {
+    fn check_call(&self, call: &ToolCall) -> Result<()> {
+        if call.name == "run_code" {
+            Ok(())
+        } else {
+            self.view.check_call(call)
+        }
+    }
+    fn control_visible(&self, control: HarnessControl) -> bool {
+        self.view.control_visible(control)
+    }
+    fn cache_epoch(&self) -> Result<u64> {
+        self.view.cache_epoch()
+    }
+    fn instructions(&self) -> Result<String> {
+        let sdk = self.view.try_python_sdk()?;
+        // Only publish the SDK here. Hosts can supply additional backend guidance
+        // in their system instructions. Scoped registries reserve run_code, so
+        // this adapter must be supplied separately to the engine.
+        let text = format!(
+            "Python execution: run_code takes code and a short description. Use top-level await tools.name(args), or tools[\"name\"](args). Catch ToolCallError to recover from a failed binding. Print curated output; expressions and child values are not automatically displayed. Each call starts a fresh interpreter. Output includes status, stdout, stderr and output_truncated. These static declarations are guidance, not code to execute:\n{}",
+            sdk.render(),
+        );
+        if text.len() > 200_000 {
+            return Err(Error::Invalid("Python tool instructions too large".into()));
+        }
+        Ok(text)
+    }
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        self.current_catalog()
+    }
+    async fn check_definition(&self, expected: &ToolSpec) -> Result<()> {
+        if self.current_catalog()?.iter().any(|tool| tool == expected) {
+            Ok(())
+        } else {
+            Err(Error::ToolDefinitionChanged)
+        }
+    }
+    async fn execute_checked(
+        &self,
+        expected: &ToolSpec,
+        call: &ToolCall,
+        cancel: CancellationToken,
+    ) -> Result<ToolResult> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if expected.name != call.name {
+            return Err(Error::ToolDefinitionChanged);
+        }
+        validate_arguments(expected, &call.arguments)?;
+        self.check_definition(expected).await?;
+        self.check_call(call)?;
+        if call.name != "run_code" {
+            return self.view.execute_checked(expected, call, cancel).await;
+        }
+        let result = self.tool.execute_checked(expected, call, cancel).await?;
+        if result.is_error
+            || result
+                .value
+                .as_ref()
+                .is_none_or(|v| v["status"] == "completed")
+        {
+            return Ok(result);
+        }
+        // Failed programs retain their curated output and contexts, but cannot
+        // carry a successful canonical value or conclude the agent turn.
+        ToolResult::try_new(ToolResultData {
+            is_error: true,
+            value: None,
+            concludes_turn: false,
+            ..result.into_data()
+        })
+    }
+    async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+        let definition = self
+            .current_catalog()?
+            .into_iter()
+            .find(|t| t.name == call.name)
+            .ok_or(Error::ToolDefinitionChanged)?;
+        self.execute_checked(&definition, call, cancel).await
+    }
+}
+
+struct Body {
+    process: PythonProcess,
+    view: ScopedToolbox,
+    observer: Arc<dyn ProgramObserver>,
+}
+#[async_trait]
+impl ToolValueExecutor for Body {
+    async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<Value> {
+        Err(Error::Invalid(
+            "Python tool requires an execution context".into(),
+        ))
+    }
+    async fn execute_in_context(
+        &self,
+        call: &ToolCall,
+        cancel: CancellationToken,
+        context: &ToolRunContext,
+    ) -> Result<Value> {
+        let program = PythonProgram::try_new(
+            call.arguments["code"]
+                .as_str()
+                .ok_or_else(|| Error::Invalid("Python source".into()))?
+                .to_owned(),
+        )?;
+        let report = self
+            .process
+            .run(&program, self.view.clone(), Some(context), cancel.clone())
+            .await?;
+        // Recording must survive failures while projecting aggregate contexts.
+        // All accepted child calls have already settled at this point.
+        let recorded = self.observer.record(call, &report, cancel).await.is_ok();
+        for dispatch in report.dispatches() {
+            if let Ok(result) = dispatch.result() {
+                if !result.is_error {
+                    let images = result
+                        .content
+                        .iter()
+                        .filter(|block| block["type"] == "image")
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    if !images.is_empty() {
+                        context.defer_context(ToolContext::try_new(ToolContextData {
+                            id: format!("{}:images", dispatch.call().id),
+                            content: images,
+                            source: json!({"kind":"ptc-mode"}),
+                        })?)?;
+                    }
+                }
+                for additional in &result.additional_contexts {
+                    context.defer_context(additional.clone())?;
+                }
+            }
+        }
+        let mut value = summary(&report);
+        if !recorded {
+            value["status"] = json!("failed");
+            value["error"] = json!("program report recording failed");
+        } else if *report.status() == ProgramStatus::Completed
+            && report
+                .dispatches()
+                .iter()
+                .any(|d| d.result().is_ok_and(|r| !r.is_error && r.concludes_turn))
+        {
+            context.conclude_turn()?;
+        }
+        Ok(value)
+    }
+}
+fn prefix(text: &str, bytes: usize) -> &str {
+    let mut end = text.len().min(bytes);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+fn summary(report: &ProgramReport) -> Value {
+    // Model projection has a separate bound; the observer sees complete output.
+    let stdout = prefix(report.stdout(), 64 * 1024);
+    let stderr = prefix(report.stderr(), 64 * 1024 - stdout.len());
+    let (status, error) = match report.status() {
+        ProgramStatus::Completed => ("completed", None),
+        ProgramStatus::Failed(error) => ("failed", Some(prefix(error, 4096))),
+        ProgramStatus::Cancelled => ("cancelled", Some("Python execution cancelled")),
+        ProgramStatus::TimedOut => ("timed_out", Some("Python execution timed out")),
+    };
+    json!({"status":status,"stdout":stdout,"stderr":stderr,"error":error,
+        "output_truncated":stdout.len() != report.stdout().len() || stderr.len() != report.stderr().len()})
+}
+struct Output;
+impl ToolOutput for Output {
+    fn render(&self, _: &Value, value: &Value) -> Result<ToolPresentation> {
+        let text = serde_json::to_string(value)?;
+        ToolPresentation::try_new(vec![json!({"type":"text","text":text})], None, Some(text))
+    }
+}

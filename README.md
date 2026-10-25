@@ -1804,9 +1804,9 @@ preserves the parent's root ID/opaque token and derives cancellation from its
 actual body signal. Cancelling this queue never cancels its parent or siblings.
 The host must drain before its composite body returns, explicitly forward child
 contexts/conclusion and cover nested effects in its declared policy. This queue
-is in memory: collapsed model admission, persistent child dispatch logs and log
-backpressure remain open. The optional Python process adapter below supplies
-program evaluation and checked bindings for hosts that explicitly mount it.
+is in memory: persistent child dispatch logs and log backpressure remain open.
+The optional Python adapter below supplies program evaluation, checked bindings
+and a model-facing composition for hosts that explicitly mount it.
 
 `kirin-tool-sdk` projects checked tool definitions into TypeScript and Python
 SDK declarations with argument and canonical return types.
@@ -1831,8 +1831,15 @@ with top-level `await`, `tools` and `ToolCallError`. Calls use one captured SDK
 and the live checked queue; independent safe calls can overlap through
 `asyncio.gather`. Deadlines and cancellation kill/reap the interpreter and await
 started Rust tool cleanup and finalizers. Reports retain curated printed output
-and ordered dispatch outcomes. The host must explicitly select isolation and
-forward child context/conclusion and verification: this process has host OS
+and ordered dispatch outcomes.
+`PythonToolbox::try_new(process, view, mutation_policy, observer)` exposes
+`run_code` and the policy's read-back tool to the model. It supplies Python SDK
+guidance, forwards child contexts/images and successful conclusion requests,
+and records raw child results through a mandatory host-only `ProgramObserver`.
+The model receives bounded printed output; failed programs retain that output
+as tool errors and cannot conclude the turn. Engine approval and mutation
+verification still apply to the outer call. The host must select isolation and
+a policy covering all process and nested effects: this process has host OS
 permissions and is not a sandbox. The CLI does not install it automatically.
 See [the adapter contract](crates/kirin-program/README.md) for validation,
 resource limits, tests and remaining integration responsibilities.
@@ -2296,7 +2303,7 @@ fork references remain open. The [comparison ledger](docs/parity.md) describes t
 | `kirin-core` | Validated domain types, loop, policy, context, model/tool/store/skill/event traits |
 | `kirin-runtime` | Shared skills/resource topology and checked, bounded host registration owners |
 | `kirin-tool-sdk` | Checked immutable TypeScript and Python tool declarations |
-| `kirin-program` | Opt-in host Python processes, checked tool bindings, bounded I/O and drained native cleanup |
+| `kirin-program` | Opt-in host Python processes, checked bindings, model-facing composition, bounded I/O and drained cleanup |
 | `kirin-spill` | Opt-in text previews, private Unix artifacts, owned startup retention, scope-authorized retrieval and CLI tool composition |
 | `kirin-store` | Memory store and atomic file revisions, CAS, per-session process locks and bounded read-only checkpoint queries |
 | `kirin-model` | Chat Completions HTTP adapter and wire validation |

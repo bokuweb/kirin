@@ -4620,3 +4620,71 @@ CPython 3.9 and 3.12. Workspace all-target Clippy with warnings denied, formatti
 and whitespace checks passed. Other workspace test suites and upstream reference
 runners were not rerun for this increment; previously captured SDK fixtures were
 checked by the Rust tests above.
+
+## Opt-in model-facing Python composition
+
+`PythonToolbox::try_new` connects the process adapter to actual engine model
+requests. The model sees `run_code`, its host-selected verification tool and
+engine controls; child tools are described by the current Python SDK. Every
+bound call still uses checked scoped dispatch. The mandatory outer mutation
+policy covers host process and nested effects, with engine approval before
+execution and read-back verification even after a child requests conclusion.
+Direct adapter dispatch does not run the engine approval/verification workflow.
+Scoped registries reserve `run_code`, preventing registration back into the
+source view. Private fields and checked constructors remain required.
+
+The reference checked for this increment is
+`packages/core/tools/src/ptc.ts` at DeepSeek Harness revision
+`687f282e8625c6b8d11ff58211a90524be2e4317`, SHA-256
+`6f7fbc75413f53196fbf5c7d78884939cb12905b2a5f09741d03d632b84d7ab4`.
+Its curated program output, separate child records and image/context/conclusion
+forwarding informed this composition. The new adapter has real engine and
+interpreter tests; no upstream Python backend equivalence is claimed.
+
+Raw child outcomes go to a required host-only `ProgramObserver` after process
+and native cleanup. Recording precedes context projection, so aggregate context
+overflow cannot skip the completed raw report. Observer failure produces a
+generic error without disclosing its private error or concluding the turn.
+The observer is a cooperative completion hook, without crash durability,
+per-dispatch streaming or logging backpressure.
+
+Only bounded printed output is automatically projected into the outer result:
+64 KiB combined stdout/stderr at UTF-8 boundaries, plus a 4 KiB error bound and
+an output truncation flag. Failed programs keep curated output and accepted
+contexts as tool errors, without successful canonical values or turn conclusion.
+Explicit prints can disclose child values. Attachment-backed image blocks get
+separate contexts; adjacent raw text is excluded. Child additional contexts,
+including those attached to error results, retain submission order. Aggregate
+context bounds still apply. A successful child conclusion propagates only after
+successful program completion and host recording.
+Parent cancellation can replace the model summary with a cancellation result
+(or `Err` without retained context); the host report still records captured
+output. Calls still awaiting queue commit have cancellation outcomes rather
+than preserved raw results. Already retained child contexts can be forwarded.
+
+Test-first regressions exposed and fixed missing recording on context overflow.
+The new model-adapter property runs 24 shrinkable histories with up to 12
+operations: valid calls, program failures, observer failures and invalid input.
+After every operation a small independent counter predicts effects and recorded
+calls; assertions also check errors, conclusion and context order. Storage is
+in-memory native state and host observations, through real interpreter I/O.
+Separate engine tests use `MemoryStore` to verify model-visible catalog/history,
+approval and read-back; examples cover images, context limits, reserved-name
+rejection and UTF-8 truncation. Sequential properties do not prove concurrency.
+A separate controlled interleaving holds native cancellation cleanup open,
+checks no premature completion or recording, and then verifies retained
+completed contexts and the host cancellation report after cleanup.
+
+Remaining gaps include TypeScript evaluation, persistent interpreter state,
+durable child dispatch logs and backpressure, sandbox/escalation coordination,
+spill integration and CLI/service installation. Python still has host OS
+permissions, without descendant confinement or interpreter memory limits.
+Hosts must choose isolation, verification scope, durable recording and any
+backend-specific system prose. See [the adapter contract](../crates/kirin-program/README.md).
+
+Verification: 334 distinct tests passed across `kirin-core`, `kirin-runtime`,
+`kirin-tool-sdk` and `kirin-program`. The program crate's 23 process/model tests
+and three compile-fail construction examples were checked with CPython 3.9 and
+3.12. Workspace all-target Clippy with warnings denied, formatting and whitespace
+checks passed. Other workspace test suites and upstream runners were not rerun
+for this increment; the pinned PTC source hash above was verified locally.

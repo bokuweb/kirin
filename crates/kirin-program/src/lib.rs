@@ -9,6 +9,8 @@ use kirin_runtime::{ScopedToolbox, ToolRunContext};
 use std::{path::PathBuf, time::Duration};
 use tokio_util::sync::CancellationToken;
 mod process;
+mod tool;
+pub use tool::{ProgramObserver, PythonToolbox};
 
 /// Unvalidated host configuration. Use `ProgramLimits::try_new` before execution.
 pub struct ProgramLimitsData {
