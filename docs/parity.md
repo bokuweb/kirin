@@ -5164,3 +5164,70 @@ was explicitly invoked by its parent for all six shared fixtures in each suite.
 All six hash-pinned reference cases passed. Workspace all-target Clippy with
 warnings denied, formatting and whitespace checks passed. Other workspace test
 suites and the full upstream Node PTC runtime were not rerun for this increment.
+
+
+### Executable TypeScript program adapter
+
+The pinned DeepSeek [Node PTC runtime](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/ptc-runtime/ptc-runtime-node/src/index.ts)
+executes erasable TypeScript async function bodies with `await`, JSON returns,
+console output, dynamic imports, fresh process state and declared tool bindings.
+Kirin previously rendered TypeScript declarations but only executed Python.
+`TypeScriptProcess`, `TypeScriptProgram` and `TypeScriptToolbox` now provide actual
+Node.js 24 execution. Their private fields and fallible constructors preserve
+checked configuration. Syntax remains an interpreter-time check with failed reports.
+Both adapters share the Rust scheduler, host maximum deadline, environment/directory
+selection, cancellation drain and incremental start/settlement journal path.
+The model adapter also shares approval/verification, child contexts/images,
+turn-conclusion gating and mandatory observation of the complete raw report.
+
+TypeScript returns are optional lossless JSON: `undefined` is absent and `null` is
+present. The serialized return counts against the combined process output limit.
+Model projection has a separate 64 KiB combined text/return budget; a return that
+does not fit is omitted whole with `output_truncated`. Failure, cancellation,
+timeout and journal/observer failures withhold successful returned values.
+Native child results remain private unless printed or returned explicitly.
+
+Initial tests failed to compile before the public adapter existed. Subsequent
+regressions reproduced a consumed call sequence after locally rejecting an
+oversized frame and inherited `toJSON` hooks rewriting transport/arguments.
+A failed local write now leaves the next sequence available. Detached own-property
+snapshots avoid getters and inherited serialization hooks. Native integer results
+that JavaScript cannot represent exactly fail with recoverable `ToolCallError`
+instead of silently rounding; host reports retain the original checked values.
+
+The hash-pinned `scripts/check_typescript_json_reference.mjs` executes the actual
+upstream [JSON snapshot helper](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/ptc-runtime/ptc-runtime-node/src/json-wire.ts)
+against 16 shared acceptance/value cases. The Rust tests pass those same cases
+through actual Node/native bindings. This compares accepted values and rejection,
+not identical exception behavior: Kirin rejects accessor descriptors without
+invoking getters, whereas the upstream helper may invoke and throw from them.
+Kirin also bounds Unicode, depth and protocol size. This runner does not execute
+the full upstream Node provider, scheduler or sandbox service.
+
+A separate property generates 24 shrinkable sequential histories of up to 16
+valid or schema-invalid counter commands. An independent Rust prefix-sum model
+checks every observed state and dispatch outcome, plus final native state and
+call count. Integration examples check typed function bodies, bracket bindings,
+explicit/empty environments, cwd, descendant inheritance, fresh state, null/absent
+returns, unsupported syntax, output limits and busy-loop deadlines. Controlled
+cancellation holds native cleanup, post-policy and journal appends in turn and
+checks settlement waits for each. A separate controlled `Promise.all` interleaving
+starts all three bodies before releasing them in reverse order, then checks ordered
+post-policy and returned values. Explicit cwd examples verify relative files,
+descendant cwd and reset after program-local `chdir`. A real MCP wire server
+checks resource pagination, template listing and reads through TypeScript,
+including Unicode text and binary resource preservation. Engine tests verify
+images/contexts, returned values, turn conclusion, read-back and failed observer
+value suppression. These process tests do not establish persistent interpreter
+recovery or arbitrary concurrency equivalence.
+
+Persistent interpreters, sandbox/service integration, model-selected per-run
+working directories and automatic CLI installation remain comparison work.
+
+Verification: the final program/store suite passed all 91 tests with CPython
+3.9.6 and Node.js 24.19.0, including compile-fail documentation tests. The
+CPython 3.12.14 matrix passed all 90 tests before the final MCP example was added;
+its four-test MCP target then passed with that example included. All 16 pinned
+JSON reference cases passed. Workspace all-target Clippy with warnings denied,
+formatting and whitespace checks passed. Other workspace test suites and the
+full upstream Node PTC runtime were not rerun for this increment.

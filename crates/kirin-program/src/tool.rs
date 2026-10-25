@@ -28,20 +28,22 @@ pub trait ProgramObserver: Send + Sync {
 /// use kirin_program::PythonToolbox;
 /// let toolbox = PythonToolbox {};
 /// ```
-pub struct PythonToolbox {
+struct ProgramToolbox {
     view: ScopedToolbox,
     tool: NativeTool,
+    interpreter: Interpreter,
 }
-impl PythonToolbox {
+impl ProgramToolbox {
     pub fn try_new(
-        process: PythonProcess,
+        process: ProcessConfig,
         view: ScopedToolbox,
         policy: ToolPolicy,
         observer: Arc<dyn ProgramObserver>,
     ) -> Result<Self> {
+        let interpreter = process.interpreter;
         if !matches!(policy, ToolPolicy::Mutation { .. }) {
             return Err(Error::Invalid(
-                "Python tool requires a mutation policy".into(),
+                "program tool requires a mutation policy".into(),
             ));
         }
         let mut definition = ToolSpec::try_read(
@@ -61,7 +63,14 @@ impl PythonToolbox {
             }),
         )?
         .into_data();
-        definition.description = "Run Python with top-level await and the declared tools bindings. Print only the information needed for the answer. Provide a short description of the work.".into();
+        definition.description = format!(
+            "Run {} with top-level await and the declared tools bindings. Print curated output{} and provide a short description of the work.",
+            interpreter.label(),
+            match interpreter {
+                Interpreter::Python => "",
+                Interpreter::TypeScript => " or return a JSON value",
+            }
+        );
         definition.policy = policy;
         definition.output_schema = Some(json!({
             "type":"object", "additionalProperties":false,
@@ -69,7 +78,7 @@ impl PythonToolbox {
             "properties":{
                 "status":{"enum":["completed","failed","cancelled","timed_out"]},
                 "stdout":{"type":"string"},"stderr":{"type":"string"},
-                "error":{"type":["string","null"]},"output_truncated":{"type":"boolean"}
+                "value":{}, "error":{"type":["string","null"]},"output_truncated":{"type":"boolean"}
             }
         }));
         let tool = NativeTool::try_new(
@@ -81,7 +90,11 @@ impl PythonToolbox {
             }),
             Arc::new(Output),
         )?;
-        let tools = Self { view, tool };
+        let tools = Self {
+            view,
+            tool,
+            interpreter,
+        };
         tools.current_catalog()?;
         tools.instructions()?;
         Ok(tools)
@@ -97,14 +110,14 @@ impl PythonToolbox {
             .find(|tool| tool.name == verification.tool && tool.policy.read_only() && !tool.local)
             .ok_or_else(|| {
                 Error::Invalid(
-                    "Python verification must reference a visible hosted read tool".into(),
+                    "program verification must reference a visible hosted read tool".into(),
                 )
             })?;
         canonical_catalog(vec![self.tool.definition().clone(), verifier.clone()])
     }
 }
 #[async_trait]
-impl Toolbox for PythonToolbox {
+impl Toolbox for ProgramToolbox {
     fn check_call(&self, call: &ToolCall) -> Result<()> {
         if call.name == "run_code" {
             Ok(())
@@ -119,16 +132,23 @@ impl Toolbox for PythonToolbox {
         self.view.cache_epoch()
     }
     fn instructions(&self) -> Result<String> {
-        let sdk = self.view.try_python_sdk()?;
-        // Only publish the SDK here. Hosts can supply additional backend guidance
-        // in their system instructions. Scoped registries reserve run_code, so
-        // this adapter must be supplied separately to the engine.
+        let text = match self.interpreter {
+            Interpreter::Python => format!(
+                "Python execution: run_code takes code and a short description. Use top-level await tools.name(args), or tools[\"name\"](args). Catch ToolCallError to recover from a failed binding. Print curated output; expressions and child values are not automatically displayed. Each call starts a fresh interpreter.\n{}",
+                self.view.try_python_sdk()?.render(),
+            ),
+            Interpreter::TypeScript => format!(
+                "TypeScript execution: run_code takes an erasable TypeScript async function body and a short description. Top-level await and return are supported; enum and namespace syntax are unsupported. Use await tools.name(args) or tools[\"name\"](args). Catch ToolCallError to recover from a failed binding. Use console.log for curated output or return a lossless JSON value; the optional value field distinguishes null from no return. Dynamic import is supported. Each call starts a fresh Node.js process.\n{}",
+                self.view
+                    .try_typescript_sdk(kirin_runtime::ProgramFormat::FunctionBody)?
+                    .render(),
+            ),
+        };
         let text = format!(
-            "Python execution: run_code takes code and a short description. Use top-level await tools.name(args), or tools[\"name\"](args). Catch ToolCallError to recover from a failed binding. Print curated output; expressions and child values are not automatically displayed. Each call starts a fresh interpreter. Relative paths use the host-selected working directory. The environment contains only host-selected variables; ambient host variables are not inherited. Output includes status, stdout, stderr and output_truncated. These static declarations are guidance, not code to execute:\n{}",
-            sdk.render(),
+            "{text}\nRelative paths use the host-selected working directory. The environment contains only host-selected variables; ambient host variables are not inherited. Output includes status, stdout, stderr and output_truncated. These static declarations are guidance, not code to execute."
         );
         if text.len() > 200_000 {
-            return Err(Error::Invalid("Python tool instructions too large".into()));
+            return Err(Error::Invalid("program tool instructions too large".into()));
         }
         Ok(text)
     }
@@ -189,7 +209,7 @@ impl Toolbox for PythonToolbox {
 }
 
 struct Body {
-    process: PythonProcess,
+    process: ProcessConfig,
     view: ScopedToolbox,
     observer: Arc<dyn ProgramObserver>,
 }
@@ -197,7 +217,7 @@ struct Body {
 impl ToolValueExecutor for Body {
     async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<Value> {
         Err(Error::Invalid(
-            "Python tool requires an execution context".into(),
+            "program tool requires an execution context".into(),
         ))
     }
     async fn execute_in_context(
@@ -209,7 +229,7 @@ impl ToolValueExecutor for Body {
         let program = PythonProgram::try_new(
             call.arguments["code"]
                 .as_str()
-                .ok_or_else(|| Error::Invalid("Python source".into()))?
+                .ok_or_else(|| Error::Invalid("program source".into()))?
                 .to_owned(),
         )?;
         let timeout = call
@@ -223,24 +243,18 @@ impl ToolValueExecutor for Body {
                 )
             })
             .transpose()?;
-        let report = match timeout {
-            Some(timeout) => {
-                self.process
-                    .run_with_timeout(
-                        &program,
-                        &timeout,
-                        self.view.clone(),
-                        Some(context),
-                        cancel.clone(),
-                    )
-                    .await?
-            }
-            None => {
-                self.process
-                    .run(&program, self.view.clone(), Some(context), cancel.clone())
-                    .await?
-            }
-        };
+        let budget = timeout.map_or(self.process.limits.default_timeout(), |timeout| {
+            timeout.capped_at(self.process.limits.maximum_timeout())
+        });
+        let report = process::run(
+            &self.process,
+            program.code(),
+            budget,
+            self.view.clone(),
+            Some(context),
+            cancel.clone(),
+        )
+        .await?;
         // Recording must survive failures while projecting aggregate contexts.
         // All accepted child calls have already settled at this point.
         let recorded = self.observer.record(call, &report, cancel).await.is_ok();
@@ -275,6 +289,10 @@ impl ToolValueExecutor for Body {
         if !recorded {
             value["status"] = json!("failed");
             value["error"] = json!("program report recording failed");
+            value
+                .as_object_mut()
+                .expect("summary object")
+                .remove("value");
         } else if *report.status() == ProgramStatus::Completed
             && report
                 .dispatches()
@@ -300,11 +318,20 @@ fn summary(report: &ProgramReport) -> Value {
     let (status, error) = match report.status() {
         ProgramStatus::Completed => ("completed", None),
         ProgramStatus::Failed(error) => ("failed", Some(prefix(error, 4096))),
-        ProgramStatus::Cancelled => ("cancelled", Some("Python execution cancelled")),
-        ProgramStatus::TimedOut => ("timed_out", Some("Python execution timed out")),
+        ProgramStatus::Cancelled => ("cancelled", Some("program execution cancelled")),
+        ProgramStatus::TimedOut => ("timed_out", Some("program execution timed out")),
     };
-    json!({"status":status,"stdout":stdout,"stderr":stderr,"error":error,
-        "output_truncated":stdout.len() != report.stdout().len() || stderr.len() != report.stderr().len()})
+    let mut value = json!({"status":status,"stdout":stdout,"stderr":stderr,"error":error,
+        "output_truncated":stdout.len() != report.stdout().len() || stderr.len() != report.stderr().len()});
+    if let Some(returned) = report.returned_value() {
+        let bytes = serde_json::to_vec(returned).expect("checked JSON").len();
+        if bytes <= 64 * 1024 - stdout.len() - stderr.len() {
+            value["value"] = returned.clone();
+        } else {
+            value["output_truncated"] = json!(true);
+        }
+    }
+    value
 }
 struct Output;
 impl ToolOutput for Output {
@@ -313,3 +340,58 @@ impl ToolOutput for Output {
         ToolPresentation::try_new(vec![json!({"type":"text","text":text})], None, Some(text))
     }
 }
+
+macro_rules! toolbox_adapter {
+    ($name:ident, $process:ident) => {
+        /// Model-facing run_code with shared checked dispatch, observation and effect policy.
+        pub struct $name(ProgramToolbox);
+        impl $name {
+            pub fn try_new(
+                process: $process,
+                view: ScopedToolbox,
+                policy: ToolPolicy,
+                observer: Arc<dyn ProgramObserver>,
+            ) -> Result<Self> {
+                ProgramToolbox::try_new(process.config, view, policy, observer).map(Self)
+            }
+        }
+        #[async_trait]
+        impl Toolbox for $name {
+            fn check_call(&self, call: &ToolCall) -> Result<()> {
+                self.0.check_call(call)
+            }
+            fn control_visible(&self, control: HarnessControl) -> bool {
+                self.0.control_visible(control)
+            }
+            fn cache_epoch(&self) -> Result<u64> {
+                self.0.cache_epoch()
+            }
+            fn instructions(&self) -> Result<String> {
+                self.0.instructions()
+            }
+            async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+                self.0.catalog().await
+            }
+            async fn check_definition(&self, expected: &ToolSpec) -> Result<()> {
+                self.0.check_definition(expected).await
+            }
+            async fn execute_checked(
+                &self,
+                expected: &ToolSpec,
+                call: &ToolCall,
+                cancel: CancellationToken,
+            ) -> Result<ToolResult> {
+                self.0.execute_checked(expected, call, cancel).await
+            }
+            async fn execute(
+                &self,
+                call: &ToolCall,
+                cancel: CancellationToken,
+            ) -> Result<ToolResult> {
+                self.0.execute(call, cancel).await
+            }
+        }
+    };
+}
+toolbox_adapter!(PythonToolbox, PythonProcess);
+toolbox_adapter!(TypeScriptToolbox, TypeScriptProcess);

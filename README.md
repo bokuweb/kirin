@@ -1751,8 +1751,8 @@ and successful `concludes_turn` with `conclude_turn`. Nested runtime calls commi
 through the outer result; they do not independently create Engine checkpoints,
 verification obligations or model-requested calls. The composite's declared
 policy and verification must cover all nested effects. This is native composition;
-TypeScript PTC/run_code evaluation and service handles remain comparison work.
-The optional Python adapter below supports durable start observations.
+The optional Python and TypeScript adapters below evaluate programs and support
+durable start observations. Service handles remain comparison work.
 
 Hosts that need separate scheduling stages can call
 `ScopedToolbox::try_prepare` or `try_prepare_checked`, then consume
@@ -1773,8 +1773,8 @@ this same path immediately. A host may overlap body futures and serialize
 preparation/finish itself or use `ToolScheduleDriver` below. Dropping stages does
 not run asynchronous finalization. Cancellation while a prepared call waits skips its body and wrappers
 and still receives post-policy. This stage API supplies a scheduling building
-block; TypeScript evaluation remains open. An optional Python evaluator with
-start/settlement journals is described below.
+block. Optional Python and TypeScript evaluators with start/settlement journals
+are described below.
 
 `ToolScheduleDriver::try_new(view, max_parallel, capacity, cancel)` validates
 limits before returning an owned driver and a cloneable `ToolScheduleHandle`.
@@ -1849,11 +1849,13 @@ reference checks. This API does not install an evaluator or enable program-only
 model admission. Hosts must only mount these
 instructions alongside compatible bindings and execution semantics.
 
-`kirin-program` supplies an opt-in `PythonProcess::try_new(executable, limits)`
-adapter. A `PythonProgram::try_new(source)` request runs in a fresh interpreter
-with top-level `await`, `tools` and `ToolCallError`. Calls use one captured SDK
-and the live checked queue; independent safe calls can overlap through
-`asyncio.gather`. Deadlines and cancellation kill/reap the interpreter and await
+`kirin-program` supplies opt-in `PythonProcess::try_new(executable, limits)`
+and `TypeScriptProcess::try_new(node, limits)` adapters. Checked `PythonProgram`
+and `TypeScriptProgram` requests run in fresh interpreters with top-level `await`,
+`tools` and `ToolCallError`. TypeScript requires Node.js 24, accepts an erasable
+async function body, and supports `console.log`, dynamic import and an optional
+lossless JSON return. Calls use one captured SDK and the live checked queue;
+independent safe calls can overlap through `asyncio.gather` or `Promise.all`. Deadlines and cancellation kill/reap the interpreter and await
 started Rust tool cleanup and finalizers. Reports retain curated printed output
 and ordered dispatch outcomes, including checked failure presentations and
 contexts from started calls cancelled during cleanup.
@@ -1865,12 +1867,15 @@ Programs receive an empty environment by default. Hosts can explicitly select
 checked variables with `try_with_environment(map)?`; the selection is installed
 after interpreter startup and reused for every run. Ambient credentials and
 runtime options are not inherited. Native tool contexts are unchanged.
-`PythonToolbox::try_new(process, view, mutation_policy, observer)` exposes
-`run_code` and the policy's read-back tool to the model. It supplies Python SDK
+`PythonToolbox::try_new(process, view, mutation_policy, observer)` or
+`TypeScriptToolbox::try_new` exposes `run_code` and the policy's read-back tool
+to the model. It supplies the selected interpreter's SDK
 guidance, forwards child contexts/images and successful conclusion requests,
 and records raw child results through a mandatory host-only `ProgramObserver`.
-The model receives bounded printed output; failed programs retain that output
-as tool errors and cannot conclude the turn. Optional `timeoutMs` sets a positive
+The model receives bounded printed output and an optional TypeScript `value`.
+JSON null differs from no return; lossy arguments and returns are rejected.
+Failed programs retain curated output as tool errors, withhold the return value
+and cannot conclude the turn. Optional `timeoutMs` sets a positive
 per-call elapsed-time budget, capped at the host's checked maximum.
 `ProgramLimits::try_new_with_max_timeout` checks a separate default and maximum;
 `try_new` uses the same timeout for both. An override can extend the default
@@ -1882,7 +1887,7 @@ verification still apply to the outer call. The host must select isolation and
 a policy covering all process and nested effects: this process has host OS
 permissions and is not a sandbox. The CLI does not install it automatically.
 Hosts can opt into incremental start and settlement logging with
-`PythonProcess::try_new_with_journal` and the `ProgramDispatchJournal` adapter.
+either process type's `try_new_with_journal` and the `ProgramDispatchJournal` adapter.
 Ordered starts commit before pre-policy and body execution. Bindings return
 before slow settlement writes. Once pending appends exceed `parallel`, the
 ordered lane waits for one write, blocking later admission and commit while
@@ -1924,8 +1929,7 @@ prompt starts a new turn, and a completed request never ends a later turn again.
 Verification readbacks do not forward turn control. Terminal reads bypass the
 result cache. Both CLI modes treat `ToolConcluded` as a successful exit.
 
-TypeScript evaluation, persistent interpreters and sandbox/service integration
-remain comparison work; text spill support is described above.
+Persistent interpreters and sandbox/service integration remain comparison work; text spill support is described above.
 
 `disable-model-invocation: true` excludes a skill from model catalogs and activation.
 `user-invocable: false` rejects explicit selection through the invocation's `skills`
@@ -2356,7 +2360,7 @@ fork references remain open. The [comparison ledger](docs/parity.md) describes t
 | `kirin-core` | Validated domain types, loop, policy, context, model/tool/store/skill/event traits |
 | `kirin-runtime` | Shared skills/resource topology and checked, bounded host registration owners |
 | `kirin-tool-sdk` | Checked immutable TypeScript and Python tool declarations |
-| `kirin-program` | Opt-in host Python processes, checked bindings, model-facing composition, bounded I/O and drained cleanup |
+| `kirin-program` | Opt-in host Python/TypeScript processes, checked bindings, model-facing composition, bounded I/O and drained cleanup |
 | `kirin-program-store` | Private SQLite start/settlement journals with checked reload, idempotent writes and bounded run history |
 | `kirin-spill` | Opt-in text previews, private Unix artifacts, owned startup retention, scope-authorized retrieval and CLI tool composition |
 | `kirin-store` | Memory store and atomic file revisions, CAS, per-session process locks and bounded read-only checkpoint queries |
@@ -2686,7 +2690,12 @@ See the [comparison ledger](docs/parity.md).
 
 ## Validation
 
+Program integration tests require an absolute Node.js 24 executable selected via
+`KIRIN_TEST_NODE`. `KIRIN_TEST_PYTHON` can select CPython explicitly; otherwise the
+tests discover a local Python 3 executable. CI installs Node.js 24.
+
 ```sh
+export KIRIN_TEST_NODE=/absolute/path/to/node
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace

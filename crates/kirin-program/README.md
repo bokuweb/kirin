@@ -1,12 +1,28 @@
 # kirin-program
 
-An opt-in Rust host adapter that evaluates a Python source request in a fresh
-Python process and binds `tools` to a `kirin-runtime::ScopedToolbox`.
+Opt-in Rust host adapters evaluate Python source or an erasable TypeScript async
+function body in a fresh interpreter, binding `tools` to a
+`kirin-runtime::ScopedToolbox`.
 `ToolCallError.toolName` identifies failed calls. Static declarations from
 `view.try_python_sdk()` are guidance; they are never executed as Python code.
 Top-level `await` is supported; use `print` for curated output. Bare expressions
 and tool results are not implicitly printed. Interpreter state is discarded after
-each run. There is no TypeScript evaluator in this crate.
+each run. TypeScript uses `TypeScriptProcess::try_new(node, limits)` and
+`TypeScriptProgram::try_new(source)` with the same checked limits, directory,
+environment, scoped dispatch and journal contract. It requires Node.js 24.
+`await`, `return`, type annotations and dynamic `import()` work inside the body;
+static imports, enums and namespaces are unsupported. For example:
+
+```typescript
+const result: unknown = await tools.search({query: "example"});
+console.log("search completed");
+return {result};
+```
+
+`console.log` captures curated output. `ProgramReport::returned_value()` contains
+an optional lossless JSON return: no return or `undefined` is absent, while
+`return null` is present JSON null. Failed, cancelled or timed-out runs withhold
+the return value, including journal finish failures. Python has no implicit return.
 
 ```rust,no_run
 use kirin_core::Result;
@@ -71,7 +87,7 @@ environment and may apply their own startup defaults. Native tools retain their
 host execution contexts. No environment override is exposed in `run_code`.
 
 `ProgramLimits::try_new` accepts a positive execution deadline up to one hour,
-combined stdout/stderr up to 16 MiB, 1–4096 calls, 1–32 parallel bodies, and
+combined stdout/stderr and serialized return value up to 16 MiB, 1–4096 calls, 1–32 parallel bodies, and
 queue capacity from the parallel limit through 4096. Protocol frames are limited
 to 1 MiB including JSON escapes. Deadline and cancellation cover interpreter
 startup communication, tool waits and policy waits. Setup errors return `Err`;
@@ -96,17 +112,29 @@ restriction is conservative at the Python/Rust boundary. A successful call retur
 the canonical `ToolResult.value`, including explicit JSON null as Python `None`.
 An absent value is an error; presentation text is never substituted. Native
 failures, policy rejection and error results raise `ToolCallError` and can be
-caught to continue. Exceeding process, wire, output or call limits ends the run.
+caught to continue. Host-side process, wire, output or call limit violations end
+the run. A TypeScript binding rejects an oversized request frame locally without
+consuming its call sequence number; a caught rejection can be followed by another call.
+
+TypeScript arguments must be plain objects containing lossless JSON values.
+Cycles, sparse arrays, extra array properties, symbols, accessors, non-enumerable
+properties, class instances, `undefined`, bigint, negative zero, nonfinite numbers
+and malformed Unicode fail before dispatch. Shared references are copied. Own
+data properties are snapshotted without invoking getters or inherited `toJSON`
+hooks. The same rules apply to TypeScript returns. Tool results that JavaScript
+cannot represent without rounding, including inexact large integer tokens, raise
+`ToolCallError`; the host dispatch report retains the original checked value.
 
 Scoped MCP resource bindings return raw JSON through that same canonical value:
 `list_mcp_resources`, `list_mcp_resource_templates` and `read_mcp_resource` can be
-awaited directly from Python. Resource blobs remain available to the program;
+awaited from either interpreter. Resource blobs remain available to the program;
 their model projection contains descriptions. Only explicitly printed output is
-included in the outer result, so programs should print a summary when the raw
-payload should stay private. Hosts mount the resource view in their scoped tool
+included automatically in the outer result. TypeScript can also explicitly
+return a selected value; programs should expose only a summary when raw payloads
+should stay private. Hosts mount the resource view in their scoped tool
 registry and retain its registration handles, as with other native bindings.
 
-`asyncio.gather` can overlap calls when the host has registered a trusted
+`asyncio.gather` or TypeScript `Promise.all` can overlap calls when the host has registered a trusted
 concurrency classifier. Unclassified calls remain exclusive. The existing queue
 orders preparation and finalization and commits results in submission order.
 Every settlement, including successful program completion, kills/reaps the
@@ -126,19 +154,20 @@ code. No evaluator is automatically installed in the CLI or model catalog.
 
 ## Model-facing composition
 
-`PythonToolbox::try_new(process, view, policy, observer)` connects this evaluator
+`PythonToolbox::try_new(process, view, policy, observer)` or
+`TypeScriptToolbox::try_new(process, view, policy, observer)` connects an evaluator
 to an engine as its `Toolbox`. Its private fields prevent construction without
 validation. It exposes only `run_code` and the read-back tool referenced by the
 host's mutation policy; the engine also supplies its own control tools. Child
-tools appear in Python SDK guidance and remain available through the checked
+tools appear in the selected interpreter's SDK guidance and remain available through the checked
 scoped dispatch path. Supply this adapter directly to the engine: scoped
 registries reserve `run_code` and reject registering it back into its source
 view. Additional backend prose belongs in the host's system instructions.
 
-The policy must be `ToolPolicy::Mutation`, because Python has host OS access
+The policy must be `ToolPolicy::Mutation`, because the interpreter has host OS access
 even when every bound tool is read-only. The referenced verifier must be a
 visible, hosted read tool; removal makes the adapter unavailable. The engine
-enforces outer approval before starting Python and runs the read-back even when
+enforces outer approval before starting the interpreter and runs the read-back even when
 a child requests turn conclusion. The host must choose a verifier and approval
 policy covering **all process and nested effects**. Bound calls use the scoped
 guards and policies; they do not each launch an engine approval workflow.
@@ -156,15 +185,17 @@ advertises both. A per-call override can extend the default up to the maximum
 without changing later calls' default. Larger requests are capped before duration
 conversion, including very large finite numbers. Zero never disables the deadline;
 positive sub-nanosecond requests can expire immediately. Native hosts use
-`ProgramTimeout::try_from_millis` and `PythonProcess::run_with_timeout` for the same
+`ProgramTimeout::try_from_millis` and either process's `run_with_timeout` for the same
 checked override. The deadline starts after journal opening and before interpreter
 spawn, covering startup communication and nested queue, policy and tool waits.
 Accepted native and journal cleanup can extend past this deadline; expiration
 does not replay effects or conclude the turn.
 
 Its canonical success value is
-`{status, stdout, stderr, error, output_truncated}`. Combined model stdout/stderr
-is limited to 64 KiB at UTF-8 boundaries; error text is limited to 4 KiB. The host
+`{status, stdout, stderr, error, output_truncated}`, with an optional TypeScript
+`value` property. Combined model stdout/stderr and serialized `value` are limited
+to 64 KiB. Text is truncated at UTF-8 boundaries; a return value that does not fit
+is omitted whole and sets `output_truncated`. Error text is limited to 4 KiB. The host
 report retains all output accepted by the separate process limit. A failed or
 timed-out program returns a tool error with the bounded summary and accepted
 child contexts, without a successful canonical value or conclusion. Parent
@@ -175,7 +206,7 @@ outcomes survive a later queue cancellation, including contexts from started
 calls that settle during cleanup. Unstarted, abandoned requests still have
 cancellation outcomes. The tool pipeline can suppress a cancelled native value;
 the report does not recover values suppressed by that pipeline.
-Printing a value explicitly can disclose it; raw child values are never added
+Printing or returning a value explicitly can disclose it; raw child values are never added
 to model history automatically.
 
 The required `ProgramObserver` records the drained `ProgramReport` before
@@ -183,12 +214,13 @@ projecting contexts, including when aggregate context limits later reject the
 projection. It sees the outer call, ordered raw child results and full captured
 output. Storage, redaction and cooperative cancellation belong to the host.
 Recording failure produces a generic tool error, retains curated output and
-contexts, and suppresses conclusion without exposing the observer's private
-error. This completion hook is neither a crash-durable journal nor per-dispatch
+contexts, withholds the return value and suppresses conclusion without exposing
+the observer's private error. This completion hook is neither a crash-durable journal nor per-dispatch
 logging/backpressure by itself. It is not called when startup fails before a report exists.
 
 Opt into incremental start and settlement recording with
-`PythonProcess::try_new_with_journal(executable, limits, journal)`. The journal
+`PythonProcess::try_new_with_journal(executable, limits, journal)` or the
+corresponding `TypeScriptProcess` constructor. The journal
 opens before interpreter startup. Checked `ProgramJournalContext` and
 `ProgramDispatchStart` / `ProgramDispatchRecord` snapshots use private fields,
 fallible construction and checked deserialization; raw inputs carry a `Data`
@@ -233,13 +265,13 @@ presentations, are also forwarded. Python receives that presentation's text as
 not substituted for the public text. Other adapter errors retain their existing
 binding error contract. Aggregate context bounds still
 apply. Successful child conclusion requests propagate only when the whole
-program and recording complete successfully. The lower-level `PythonProcess`
+program and recording complete successfully. The lower-level process
 API leaves presentation and context/conclusion forwarding to its caller.
 
 A cancellation error can follow an effect or finalizer and does not prove that
 no effect occurred. The parent must remain live through the run and cover
-nested effects in its declared policy. TypeScript evaluation, persistent
-interpreters, automatic crash recovery, OS isolation and
+nested effects in its declared policy. Persistent interpreters, automatic
+crash recovery, OS isolation and
 CLI installation remain open. There is no claim of equality with an upstream
 Python execution backend.
 
@@ -290,8 +322,14 @@ cancellation, queued abandonment and ordered cleanup. The queue property runs
 using both ordinary and host settlement tickets against the same independent
 state model. These tests use in-memory registrations and observations.
 
-Run with an explicitly selected interpreter:
+The TypeScript tests use real Node.js processes, including a shrinkable sequential
+operation-history property, lossless JSON fixtures, deadline/cancellation cleanup,
+controlled parallel calls, working-directory reset, model projection and journal
+failure tests. MCP resource pagination, templates and reads also cross an actual
+MCP wire server and the TypeScript bridge. CI selects Node.js 24 explicitly.
+Run with explicitly selected interpreters:
 
 ```sh
-KIRIN_TEST_PYTHON=/absolute/path/to/python3 cargo test --locked -p kirin-program -- --test-threads=1
+KIRIN_TEST_PYTHON=/absolute/path/to/python3 KIRIN_TEST_NODE=/absolute/path/to/node \
+  cargo test --locked -p kirin-program -p kirin-program-store -- --test-threads=1
 ```

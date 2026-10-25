@@ -1,7 +1,8 @@
-//! Host Python process adapter. This is not an operating-system sandbox.
+//! Host interpreter adapters. These are not operating-system sandboxes.
 //!
-//! The host must explicitly select a trusted Python executable. Each run has
-//! fresh interpreter state; only printed output and dispatch reports are returned.
+//! The host must explicitly select a trusted Python or Node.js executable. Each
+//! run has fresh state; curated output, dispatch reports and optional TypeScript
+//! JSON returns are available to the host.
 //! Static SDK declarations are never executed. See the crate README for policy,
 //! cleanup, resource limits and integration responsibilities.
 use kirin_core::{Error, Result, ToolCall, ToolResult};
@@ -17,7 +18,7 @@ mod process;
 mod process_journal;
 mod tool;
 pub use journal::*;
-pub use tool::{ProgramObserver, PythonToolbox};
+pub use tool::{ProgramObserver, PythonToolbox, TypeScriptToolbox};
 
 /// Unvalidated host configuration. Use `ProgramLimits::try_new` before execution.
 pub struct ProgramLimitsData {
@@ -111,7 +112,7 @@ pub struct PythonProgram(String);
 impl PythonProgram {
     pub fn try_new(code: String) -> Result<Self> {
         if code.trim().is_empty() || code.len() > 1024 * 1024 || code.contains('\0') {
-            return Err(Error::Invalid("Python program".into()));
+            return Err(Error::Invalid("program source".into()));
         }
         Ok(Self(code))
     }
@@ -145,8 +146,13 @@ pub struct ProgramReport {
     stdout: String,
     stderr: String,
     dispatches: Vec<ProgramDispatch>,
+    returned_value: Option<serde_json::Value>,
 }
 impl ProgramReport {
+    /// Lossless TypeScript return value. An absent return differs from JSON null.
+    pub fn returned_value(&self) -> Option<&serde_json::Value> {
+        self.returned_value.as_ref()
+    }
     pub fn status(&self) -> &ProgramStatus {
         &self.status
     }
@@ -160,24 +166,41 @@ impl ProgramReport {
         &self.dispatches
     }
 }
-/// Explicit host-process evaluator with private, validated configuration.
-/// `-I` isolates Python module search configuration, not filesystem or network
-/// access. Mount only within the host's chosen execution/sandbox policy.
-pub struct PythonProcess {
+#[derive(Clone, Copy)]
+enum Interpreter {
+    Python,
+    TypeScript,
+}
+impl Interpreter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Python => "Python",
+            Self::TypeScript => "TypeScript",
+        }
+    }
+}
+struct ProcessConfig {
+    interpreter: Interpreter,
     executable: PathBuf,
     working_directory: PathBuf,
     environment: BTreeMap<String, String>,
     limits: ProgramLimits,
     journal: Option<std::sync::Arc<dyn ProgramDispatchJournal>>,
 }
-impl PythonProcess {
-    pub fn try_new(executable: PathBuf, limits: ProgramLimits) -> Result<Self> {
+impl ProcessConfig {
+    fn try_new(
+        executable: PathBuf,
+        limits: ProgramLimits,
+        interpreter: Interpreter,
+    ) -> Result<Self> {
         if !executable.is_absolute() || !executable.is_file() {
-            return Err(Error::Invalid(
-                "absolute Python executable file required".into(),
-            ));
+            return Err(Error::Invalid(format!(
+                "absolute {} executable file required",
+                interpreter.label()
+            )));
         }
         Ok(Self {
+            interpreter,
             executable,
             working_directory: resolve_working_directory(std::env::current_dir()?)?,
             environment: BTreeMap::new(),
@@ -209,77 +232,124 @@ impl PythonProcess {
     pub fn environment(&self) -> &BTreeMap<String, String> {
         &self.environment
     }
-    /// Opt into bounded incremental host recording. Logging failures fail the
-    /// program without discarding accepted native cleanup or final observations.
-    pub fn try_new_with_journal(
-        executable: PathBuf,
-        limits: ProgramLimits,
-        journal: std::sync::Arc<dyn ProgramDispatchJournal>,
-    ) -> Result<Self> {
-        let mut process = Self::try_new(executable, limits)?;
-        process.journal = Some(journal);
-        Ok(process)
+}
+
+macro_rules! process_adapter {
+    ($name:ident, $program:ident, $interpreter:ident) => {
+        /// A fresh host interpreter using checked limits, directory and environment.
+        /// Native effects require the host's execution policy; this is not a sandbox.
+        pub struct $name {
+            config: ProcessConfig,
+        }
+        impl $name {
+            pub fn try_new(executable: PathBuf, limits: ProgramLimits) -> Result<Self> {
+                Ok(Self {
+                    config: ProcessConfig::try_new(executable, limits, Interpreter::$interpreter)?,
+                })
+            }
+            pub fn try_with_working_directory(mut self, directory: PathBuf) -> Result<Self> {
+                self.config = self.config.try_with_working_directory(directory)?;
+                Ok(self)
+            }
+            pub fn working_directory(&self) -> &std::path::Path {
+                self.config.working_directory()
+            }
+            /// Replace ambient variables with at most 128 checked entries and 64 KiB.
+            pub fn try_with_environment(
+                mut self,
+                environment: BTreeMap<String, String>,
+            ) -> Result<Self> {
+                self.config = self.config.try_with_environment(environment)?;
+                Ok(self)
+            }
+            pub fn environment(&self) -> &BTreeMap<String, String> {
+                self.config.environment()
+            }
+            pub fn try_new_with_journal(
+                executable: PathBuf,
+                limits: ProgramLimits,
+                journal: std::sync::Arc<dyn ProgramDispatchJournal>,
+            ) -> Result<Self> {
+                let mut process = Self::try_new(executable, limits)?;
+                process.config.journal = Some(journal);
+                Ok(process)
+            }
+            /// Evaluate then drain accepted native calls and journal writes.
+            /// Callers must retain the parent context until this await completes.
+            /// Dropping the future kills the interpreter but cannot await native cleanup.
+            pub async fn run(
+                &self,
+                program: &$program,
+                view: ScopedToolbox,
+                parent: Option<&ToolRunContext>,
+                cancel: CancellationToken,
+            ) -> Result<ProgramReport> {
+                process::run(
+                    &self.config,
+                    program.code(),
+                    self.config.limits.default_timeout(),
+                    view,
+                    parent,
+                    cancel,
+                )
+                .await
+            }
+            /// Override this call's timeout, capped at the checked host maximum.
+            /// Deadlines do not bound journal opening or accepted native cleanup.
+            pub async fn run_with_timeout(
+                &self,
+                program: &$program,
+                timeout: &ProgramTimeout,
+                view: ScopedToolbox,
+                parent: Option<&ToolRunContext>,
+                cancel: CancellationToken,
+            ) -> Result<ProgramReport> {
+                process::run(
+                    &self.config,
+                    program.code(),
+                    timeout.capped_at(self.config.limits.maximum_timeout()),
+                    view,
+                    parent,
+                    cancel,
+                )
+                .await
+            }
+        }
+    };
+}
+/// Checked erasable TypeScript async function body. Syntax is checked by Node.js.
+/// Each evaluation has a fresh interpreter; top-level await and return are allowed.
+/// ```compile_fail
+/// use kirin_program::TypeScriptProgram;
+/// let program = TypeScriptProgram(String::new());
+/// ```
+/// Process configuration also cannot bypass its checked constructor.
+/// ```compile_fail
+/// use kirin_program::TypeScriptProcess;
+/// let process = TypeScriptProcess {};
+/// ```
+pub struct TypeScriptProgram(String);
+impl TypeScriptProgram {
+    pub fn try_new(code: String) -> Result<Self> {
+        PythonProgram::try_new(code).map(|program| Self(program.0))
     }
-    /// Capture one visible SDK, evaluate and drain accepted nested calls.
-    /// Cancellation and deadlines kill/reap the interpreter, cancel queued work
-    /// and await started Rust bodies and finalizers. Native callbacks must
-    /// cooperate. Dropping this future kills the interpreter and drops the
-    /// driver, but cannot asynchronously drain native cleanup.
-    ///
-    /// A parent supplies correlation and downward cancellation. The caller must
-    /// keep it alive through this await, forward contexts/conclusion from child
-    /// results and cover nested effects in its policy and verification.
-    pub async fn run(
-        &self,
-        program: &PythonProgram,
-        view: ScopedToolbox,
-        parent: Option<&ToolRunContext>,
-        cancel: CancellationToken,
-    ) -> Result<ProgramReport> {
-        process::run(
-            self,
-            program,
-            self.limits.default_timeout(),
-            view,
-            parent,
-            cancel,
-        )
-        .await
-    }
-    /// Override this invocation's elapsed-time budget, capped by the host limit.
-    /// It covers interpreter startup communication, queue, policy and tool waits.
-    /// Expiration still awaits accepted native and journal cleanup; it does not
-    /// bound journal opening or cleanup and never replays earlier effects.
-    pub async fn run_with_timeout(
-        &self,
-        program: &PythonProgram,
-        timeout: &ProgramTimeout,
-        view: ScopedToolbox,
-        parent: Option<&ToolRunContext>,
-        cancel: CancellationToken,
-    ) -> Result<ProgramReport> {
-        process::run(
-            self,
-            program,
-            timeout.capped_at(self.limits.maximum_timeout()),
-            view,
-            parent,
-            cancel,
-        )
-        .await
+    pub fn code(&self) -> &str {
+        &self.0
     }
 }
+process_adapter!(PythonProcess, PythonProgram, Python);
+process_adapter!(TypeScriptProcess, TypeScriptProgram, TypeScript);
 
 fn resolve_working_directory(directory: PathBuf) -> Result<PathBuf> {
     if !directory.is_absolute() {
         return Err(Error::Invalid(
-            "absolute Python working directory required".into(),
+            "absolute program working directory required".into(),
         ));
     }
     let directory = directory.canonicalize()?;
     if !directory.is_dir() {
         return Err(Error::Invalid(
-            "existing Python working directory required".into(),
+            "existing program working directory required".into(),
         ));
     }
     Ok(directory)
@@ -289,7 +359,7 @@ fn validate_environment(environment: &BTreeMap<String, String>) -> Result<()> {
     let mut names = BTreeSet::new();
     let mut bytes = 0usize;
     if environment.len() > 128 {
-        return Err(Error::Invalid("Python program environment".into()));
+        return Err(Error::Invalid("program environment".into()));
     }
     for (name, value) in environment {
         bytes = bytes
@@ -303,7 +373,7 @@ fn validate_environment(environment: &BTreeMap<String, String>) -> Result<()> {
             || bytes > 65_536
         {
             // Do not include configured values in validation errors.
-            return Err(Error::Invalid("Python program environment".into()));
+            return Err(Error::Invalid("program environment".into()));
         }
     }
     Ok(())

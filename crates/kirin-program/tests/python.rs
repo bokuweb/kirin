@@ -1136,3 +1136,152 @@ proptest! {
         prop_assert_eq!(setup.counter.0.load(Ordering::SeqCst), state);
     }
 }
+
+fn typescript_runner(journal: Arc<Journal>) -> TypeScriptProcess {
+    TypeScriptProcess::try_new_with_journal(
+        std::env::var_os("KIRIN_TEST_NODE")
+            .expect("KIRIN_TEST_NODE required")
+            .into(),
+        ProgramLimits::try_new(ProgramLimitsData {
+            timeout: Duration::from_secs(20),
+            output_bytes: 8192,
+            calls: 8,
+            parallel: 2,
+            queue_capacity: 4,
+        })
+        .unwrap(),
+        journal,
+    )
+    .unwrap()
+}
+#[tokio::test]
+async fn typescript_promise_all_overlaps_bodies_and_commits_in_order() {
+    let setup = Setup::new();
+    let (gate, mut events) = Gate::new();
+    let _registered = register_gate(&setup, gate.clone());
+    let process = TypeScriptProcess::try_new(
+        std::env::var_os("KIRIN_TEST_NODE")
+            .expect("KIRIN_TEST_NODE required")
+            .into(),
+        ProgramLimits::try_new(ProgramLimitsData {
+            timeout: Duration::from_secs(20),
+            output_bytes: 8192,
+            calls: 8,
+            parallel: 3,
+            queue_capacity: 3,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let view = setup.view.clone();
+    let task = tokio::spawn(async move {
+        process
+            .run(
+                &TypeScriptProgram::try_new(
+                    "return await Promise.all([0,1,2].map(delta => tools.slow({delta})));".into(),
+                )
+                .unwrap(),
+                view,
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+    });
+    // All bodies must start before any is released; a serial binding deadlocks here.
+    for n in 0..3 {
+        event(&mut events, &format!("body:{n}")).await;
+    }
+    for n in (0..3).rev() {
+        gate.body[n].notify_one();
+        event(&mut events, &format!("done:{n}")).await;
+    }
+    for n in 0..3 {
+        event(&mut events, &format!("post:{n}")).await;
+        assert!(!task.is_finished());
+        gate.post[n].notify_one();
+    }
+    let report = task.await.unwrap();
+    assert_eq!(report.status(), &ProgramStatus::Completed);
+    assert_eq!(report.returned_value(), Some(&json!([0, 1, 2])));
+    for (index, dispatch) in report.dispatches().iter().enumerate() {
+        assert_eq!(dispatch.call().arguments["delta"], json!(index));
+        assert_eq!(dispatch.result().unwrap().value, Some(json!(index)));
+    }
+    assert_eq!(report.dispatches().len(), 3);
+    setup.owner.dispose().await.unwrap();
+}
+#[tokio::test]
+async fn typescript_cancellation_waits_for_native_cleanup_post_policy_and_journal() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let setup = Setup::new();
+        let (gate, mut events) = Gate::new();
+        let _registered = register_gate(&setup, gate.clone());
+        let (journal, mut entered) = journal(false, false);
+        let process = typescript_runner(journal.clone());
+        let view = setup.view.clone();
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let task = tokio::spawn(async move {
+            process
+                .run(
+                    &TypeScriptProgram::try_new("return await tools.slow({delta:0});".into())
+                        .unwrap(),
+                    view,
+                    None,
+                    token,
+                )
+                .await
+                .unwrap()
+        });
+        event(&mut events, "body:0").await;
+        cancel.cancel();
+        event(&mut events, "cleanup:0").await;
+        assert!(!task.is_finished());
+        gate.cleanup.notify_one();
+        event(&mut events, "done:0").await;
+        // Cancellation still waits for the post-policy lane and durable observation.
+        event(&mut events, "post:0").await;
+        assert!(!task.is_finished());
+        gate.post[0].notify_one();
+        assert_eq!(entered.recv().await, Some(1));
+        assert!(!task.is_finished());
+        journal.log.gate.add_permits(8);
+        let report = task.await.unwrap();
+        assert_eq!(report.status(), &ProgramStatus::Cancelled);
+        assert!(report.returned_value().is_none());
+        assert_eq!(*journal.log.starts.lock().unwrap(), vec![1]);
+        assert_eq!(*journal.log.records.lock().unwrap(), vec![1]);
+        assert_eq!(
+            *journal.log.finishes.lock().unwrap(),
+            vec![(ProgramJournalStatus::Cancelled, 1)]
+        );
+        setup.owner.dispose().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+#[tokio::test]
+async fn typescript_journal_finish_failure_withholds_returned_value() {
+    let setup = Setup::new();
+    let (journal, _entered) = journal(false, false);
+    journal.log.gate.add_permits(8);
+    journal.log.fail_finish.store(true, Ordering::SeqCst);
+    let report = typescript_runner(journal)
+        .run(
+            &TypeScriptProgram::try_new("return await tools.counter({delta:2});".into()).unwrap(),
+            setup.view.clone(),
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        report.status(),
+        &ProgramStatus::Failed("program dispatch journal failed".into())
+    );
+    assert!(report.returned_value().is_none());
+    assert_eq!(setup.counter.0.load(Ordering::SeqCst), 2);
+    assert_eq!(report.dispatches().len(), 1);
+    setup.owner.dispose().await.unwrap();
+}

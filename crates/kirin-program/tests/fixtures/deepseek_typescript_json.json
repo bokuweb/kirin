@@ -1,0 +1,102 @@
+[
+  {
+    "name": "null",
+    "expression": "null",
+    "accepted": true,
+    "value": null
+  },
+  {
+    "name": "unicode-object",
+    "expression": "({nested:[true, '日本語😀', 2.5]})",
+    "accepted": true,
+    "value": {
+      "nested": [
+        true,
+        "日本語😀",
+        2.5
+      ]
+    }
+  },
+  {
+    "name": "shared-reference",
+    "expression": "(()=>{const item={n:2};return [item,item]})()",
+    "accepted": true,
+    "value": [
+      {
+        "n": 2
+      },
+      {
+        "n": 2
+      }
+    ]
+  },
+  {
+    "name": "prototype-keys",
+    "expression": "Object.assign(Object.create(null), JSON.parse('{\"__proto__\":1,\"constructor\":2}'))",
+    "accepted": true,
+    "value": {
+      "__proto__": 1,
+      "constructor": 2
+    }
+  },
+  {
+    "name": "nan",
+    "expression": "NaN",
+    "accepted": false
+  },
+  {
+    "name": "negative-zero",
+    "expression": "-0",
+    "accepted": false
+  },
+  {
+    "name": "bigint",
+    "expression": "1n",
+    "accepted": false
+  },
+  {
+    "name": "undefined",
+    "expression": "undefined",
+    "accepted": false
+  },
+  {
+    "name": "sparse",
+    "expression": "[,1]",
+    "accepted": false
+  },
+  {
+    "name": "extra-array",
+    "expression": "Object.assign([1],{extra:2})",
+    "accepted": false
+  },
+  {
+    "name": "accessor",
+    "expression": "Object.defineProperty({},'x',{enumerable:true,get(){throw Error('getter ran')}})",
+    "accepted": false
+  },
+  {
+    "name": "symbol-property",
+    "expression": "({[Symbol('x')]:1})",
+    "accepted": false
+  },
+  {
+    "name": "hidden-property",
+    "expression": "Object.defineProperty({},'x',{value:1})",
+    "accepted": false
+  },
+  {
+    "name": "cycle",
+    "expression": "(()=>{const v={};v.self=v;return v})()",
+    "accepted": false
+  },
+  {
+    "name": "date",
+    "expression": "new Date()",
+    "accepted": false
+  },
+  {
+    "name": "map",
+    "expression": "new Map()",
+    "accepted": false
+  }
+]

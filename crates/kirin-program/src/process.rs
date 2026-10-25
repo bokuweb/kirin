@@ -35,6 +35,9 @@ enum Event {
     Failed {
         error: String,
     },
+    Returned {
+        value: Value,
+    },
     Done,
 }
 
@@ -50,14 +53,14 @@ impl Frames {
             let available = self.reader.fill_buf().await?;
             if available.is_empty() {
                 return Err(Error::Adapter(
-                    "Python exited before a settlement frame".into(),
+                    "program exited before a settlement frame".into(),
                 ));
             }
             let end = available.iter().position(|b| *b == b'\n');
             let take = end.map_or(available.len(), |n| n + 1);
             if self.partial.len() + take > MAX_FRAME {
                 return Err(Error::Adapter(
-                    "Python protocol frame limit exceeded".into(),
+                    "program protocol frame limit exceeded".into(),
                 ));
             }
             self.partial.extend_from_slice(&available[..take]);
@@ -74,7 +77,7 @@ async fn send(stdin: &mut ChildStdin, value: &Value) -> Result<()> {
     let mut bytes = serde_json::to_vec(value)?;
     if bytes.len() >= MAX_FRAME {
         return Err(Error::Adapter(
-            "Python protocol frame limit exceeded".into(),
+            "program protocol frame limit exceeded".into(),
         ));
     }
     bytes.push(b'\n');
@@ -85,6 +88,8 @@ async fn send(stdin: &mut ChildStdin, value: &Value) -> Result<()> {
 type Settled = (usize, ProgramDispatch, Arc<AtomicBool>);
 struct Session {
     stdout: String,
+    returned_value: Option<Value>,
+    returned_bytes: usize,
     stderr: Vec<u8>,
     pending: FuturesUnordered<BoxFuture<'static, Settled>>,
     settled: Vec<Settled>,
@@ -155,9 +160,9 @@ impl Session {
                 event = io.frames.next() => match event? {
                     Event::Call {id, name, arguments} => {
                         if id != self.submitted + 1 || id > limits.calls {
-                            return Err(Error::Adapter("Python tool call limit or sequence violated".into()));
+                            return Err(Error::Adapter("program tool call limit or sequence violated".into()));
                         }
-                        let expected = definitions.get(&name).ok_or_else(|| Error::Adapter("undeclared Python tool binding".into()))?;
+                        let expected = definitions.get(&name).ok_or_else(|| Error::Adapter("undeclared program tool binding".into()))?;
                         let call = ToolCall::try_call(&format!("{prefix}:{id}"), &name, arguments)?;
                         let observed = Arc::new(AtomicBool::new(false));
                         let ticket = if let Some(log) = &self.journal {
@@ -171,10 +176,20 @@ impl Session {
                         self.pending.push(Box::pin(async move { (id, ProgramDispatch { call, result: ticket.settled_result().await }, observed) }));
                     }
                     Event::Output {text} => {
-                        if self.stdout.len() + self.stderr.len() + text.len() > limits.output_bytes {
-                            return Err(Error::Adapter("Python output limit exceeded".into()));
+                        if self.stdout.len() + self.stderr.len() + self.returned_bytes + text.len() > limits.output_bytes {
+                            return Err(Error::Adapter("program output limit exceeded".into()));
                         }
                         self.stdout.push_str(&text);
+                    }
+                    Event::Returned {value} => {
+                        if self.returned_value.is_some() { return Err(Error::Adapter("duplicate program return value".into())); }
+                        let mut checked = ToolResult::text("").into_data();
+                        checked.value = Some(value.clone());
+                        ToolResult::try_new(checked)?;
+                        let bytes = serde_json::to_vec(&value)?.len();
+                        if self.stdout.len() + self.stderr.len() + bytes > limits.output_bytes { return Err(Error::Adapter("program output limit exceeded".into())); }
+                        self.returned_bytes = bytes;
+                        self.returned_value = Some(value);
                     }
                     Event::Failed {error} => return Ok(ProgramStatus::Failed(error)),
                     Event::Done => return Ok(ProgramStatus::Completed),
@@ -182,8 +197,8 @@ impl Session {
                 read = io.stderr.read(&mut chunk), if !stderr_closed => {
                     let count = read?;
                     stderr_closed = count == 0;
-                    if self.stdout.len() + self.stderr.len() + count > limits.output_bytes {
-                        return Err(Error::Adapter("Python output limit exceeded".into()));
+                    if self.stdout.len() + self.stderr.len() + self.returned_bytes + count > limits.output_bytes {
+                        return Err(Error::Adapter("program output limit exceeded".into()));
                     }
                     self.stderr.extend_from_slice(&chunk[..count]);
                 }
@@ -197,28 +212,30 @@ impl Session {
             if count == 0 {
                 return Ok(());
             }
-            if self.stdout.len() + self.stderr.len() + count > limit {
-                return Err(Error::Adapter("Python output limit exceeded".into()));
+            if self.stdout.len() + self.stderr.len() + self.returned_bytes + count > limit {
+                return Err(Error::Adapter("program output limit exceeded".into()));
             }
             self.stderr.extend_from_slice(&chunk[..count]);
         }
     }
 }
 pub(super) async fn run(
-    process: &PythonProcess,
-    program: &PythonProgram,
+    process: &ProcessConfig,
+    code: &str,
     timeout: Duration,
     view: ScopedToolbox,
     parent: Option<&ToolRunContext>,
     cancel: CancellationToken,
 ) -> Result<ProgramReport> {
     let limits = &process.limits.data;
-    let sdk = view.try_python_sdk()?;
-    let definitions: BTreeMap<_, _> = sdk
-        .definitions()
-        .iter()
-        .map(|d| (d.name.clone(), d.clone()))
-        .collect();
+    let specs = match process.interpreter {
+        Interpreter::Python => view.try_python_sdk()?.definitions().to_vec(),
+        Interpreter::TypeScript => view
+            .try_typescript_sdk(kirin_runtime::ProgramFormat::FunctionBody)?
+            .definitions()
+            .to_vec(),
+    };
+    let definitions: BTreeMap<_, _> = specs.iter().map(|d| (d.name.clone(), d.clone())).collect();
     let (driver, handle) = match parent {
         Some(parent) => {
             ToolScheduleDriver::try_nested(view, parent, limits.parallel, limits.queue_capacity)?
@@ -243,6 +260,7 @@ pub(super) async fn run(
             stdout: String::new(),
             stderr: String::new(),
             dispatches: vec![],
+            returned_value: None,
         });
     }
     let journal = if let Some(journal) = &process.journal {
@@ -271,7 +289,7 @@ pub(super) async fn run(
         .map_or_else(CancellationToken::new, |log| log.failed.clone());
     let deadline = tokio::time::Instant::now() + timeout;
     // Keep only native startup paths, matching the reference PTC bootstrap.
-    // The Python bootstrap clears these before exposing the checked selection.
+    // The program bootstrap clears these before exposing the checked selection.
     let startup_environment = std::env::vars_os().filter(|(name, _)| {
         name.to_str().is_some_and(|name| {
             matches!(
@@ -280,11 +298,20 @@ pub(super) async fn run(
             )
         })
     });
+    let arguments: &[&str] = match process.interpreter {
+        Interpreter::Python => &["-I", "-u", "-c", include_str!("python.py")],
+        Interpreter::TypeScript => &[
+            "--disable-warning=ExperimentalWarning",
+            "--input-type=module",
+            "--eval",
+            include_str!("typescript.mjs"),
+        ],
+    };
     let mut child = Command::new(&process.executable)
         .current_dir(&process.working_directory)
         .env_clear()
         .envs(startup_environment)
-        .args(["-I", "-u", "-c", include_str!("python.py")])
+        .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -298,10 +325,12 @@ pub(super) async fn run(
         },
         stderr: child.stderr.take().expect("piped stderr"),
     };
-    let start = json!({"code": program.code(), "names": definitions.keys().collect::<Vec<_>>(), "environment": process.environment});
+    let start = json!({"code": code, "names": definitions.keys().collect::<Vec<_>>(), "environment": process.environment});
     let evaluation = async {
         let mut session = Session {
             stdout: String::new(),
+            returned_value: None,
+            returned_bytes: 0,
             stderr: vec![],
             pending: FuturesUnordered::new(),
             settled: vec![],
@@ -329,7 +358,7 @@ pub(super) async fn run(
         drop(handle);
         drop(io.stdin);
         if let Err(error) = child.kill().await {
-            status = ProgramStatus::Failed(format!("Python process cleanup: {error}"));
+            status = ProgramStatus::Failed(format!("program process cleanup: {error}"));
         }
         while let Some(settled) = session.pending.next().await {
             let _ = session.settle(settled);
@@ -345,21 +374,22 @@ pub(super) async fn run(
         {
             Ok(Ok(())) => (),
             Ok(Err(error)) => status = ProgramStatus::Failed(error.to_string()),
-            Err(_) => status = ProgramStatus::Failed("Python stderr did not close".into()),
+            Err(_) => status = ProgramStatus::Failed("program stderr did not close".into()),
         }
         session.settled.sort_by_key(|(id, _, _)| *id);
         let mut stderr = String::from_utf8_lossy(&session.stderr).into_owned();
-        let remaining = limits.output_bytes - session.stdout.len();
+        let remaining = limits.output_bytes - session.stdout.len() - session.returned_bytes;
         if stderr.len() > remaining {
             let mut end = remaining;
             while !stderr.is_char_boundary(end) {
                 end -= 1;
             }
             stderr.truncate(end);
-            status = ProgramStatus::Failed("Python output limit exceeded".into());
+            status = ProgramStatus::Failed("program output limit exceeded".into());
         }
         ProgramReport {
             status,
+            returned_value: session.returned_value,
             stdout: session.stdout,
             stderr,
             dispatches: session
@@ -392,6 +422,9 @@ pub(super) async fn run(
             .is_err()
     {
         report.status = ProgramStatus::Failed("program dispatch journal failed".into());
+    }
+    if report.status != ProgramStatus::Completed {
+        report.returned_value = None;
     }
     Ok(report)
 }

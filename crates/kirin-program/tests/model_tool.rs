@@ -252,8 +252,13 @@ impl Model for Script {
         public.sort();
         assert!(!public.contains(&"child"));
         assert!(public.contains(&"run_code") && public.contains(&"verify"));
-        assert!(request.system.contains("async def child"));
-        assert!(request.system.contains("Python"));
+        if request.system.contains("TypeScript execution:") {
+            assert!(request.system.contains("child"));
+            assert!(request.system.contains("Promise<"));
+        } else {
+            assert!(request.system.contains("async def child"));
+            assert!(request.system.contains("Python"));
+        }
         // Canonical child values never enter model history, unless explicitly printed.
         assert!(
             !serde_json::to_string(&request.messages)
@@ -900,4 +905,87 @@ proptest! {
             }
         });
     }
+}
+
+fn typescript_tools(s: &Setup, output: usize) -> TypeScriptToolbox {
+    let node = std::env::var_os("KIRIN_TEST_NODE").expect("KIRIN_TEST_NODE required");
+    let process = TypeScriptProcess::try_new(
+        node.into(),
+        ProgramLimits::try_new(ProgramLimitsData {
+            timeout: Duration::from_secs(20),
+            output_bytes: output,
+            calls: 16,
+            parallel: 2,
+            queue_capacity: 4,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    TypeScriptToolbox::try_new(process, s.view.clone(), policy(false), s.observer.clone()).unwrap()
+}
+#[tokio::test]
+async fn typescript_model_return_context_images_and_conclusion_are_verified() {
+    let s = Setup::new();
+    let tools = typescript_tools(&s, 8192);
+    let model=Script {code:"const value: {count:number} = await tools.child({finish:true,image:true}); console.log(value.count); return {count:value.count};".into(), requests:AtomicUsize::new(0)};
+    let store = MemoryStore::default();
+    let result = run(
+        &tools,
+        &model,
+        &store,
+        RunInput::try_prompt(scope(), "inspect").unwrap(),
+    )
+    .await;
+    assert_eq!(result.termination, Termination::ToolConcluded);
+    assert_eq!(model.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(s.verifier.0.load(Ordering::SeqCst), 1);
+    let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    let outer = cp
+        .messages
+        .iter()
+        .find_map(|m| match m {
+            Message::Tool {
+                call_id, result, ..
+            } if call_id == "outer" => Some(result),
+            _ => None,
+        })
+        .unwrap();
+    let value = outer.value.as_ref().unwrap();
+    assert_eq!(value["value"], json!({"count":1}));
+    assert_eq!(value["stdout"], "1\n");
+    assert!(!outer.is_error);
+    assert!(
+        cp.messages
+            .iter()
+            .any(|m| matches!(m,Message::ToolContext{context} if context.id=="child-1"))
+    );
+    assert!(cp.messages.iter().any(|m| matches!(m,Message::ToolContext{context} if context.content.iter().any(|v| v["type"]=="image"))));
+    assert_eq!(
+        s.observer.runs.lock().unwrap()[0].1[0]["secret"],
+        "RAW_CHILD_VALUE"
+    );
+}
+#[tokio::test]
+async fn typescript_projection_bounds_and_recording_failures_withhold_values() {
+    let s = Setup::new();
+    let tools = typescript_tools(&s, 128 * 1024);
+    let result = tools
+        .execute(
+            &call("console.log('x'.repeat(60000)); return 'y'.repeat(10000);"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!result.is_error);
+    let value = result.value.as_ref().unwrap();
+    assert_eq!(value["output_truncated"], true);
+    assert!(value.get("value").is_none());
+    s.observer.fail.store(true, Ordering::SeqCst);
+    let result = tools
+        .execute(&call("return {private:true};"), CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(result.is_error);
+    assert!(result.value.is_none());
+    assert!(!result.text_content().contains("private"));
 }

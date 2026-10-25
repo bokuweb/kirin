@@ -1,4 +1,4 @@
-//! Resource JSON crosses the scoped registry, scheduler and real Python bridge.
+//! Resource JSON crosses the scoped registry, scheduler and real interpreters.
 use async_trait::async_trait;
 use kirin_core::*;
 use kirin_mcp::{McpResourceProvider, McpResourceRequest, McpTools};
@@ -143,6 +143,13 @@ const OUTPUT: &str = "{\"resources\": 2, \"template\": \"by-id\", \"text\": \"he
 
 #[tokio::test]
 async fn every_resource_method_crosses_the_wire_and_python_without_losing_json() {
+    resource_roundtrip(false).await;
+}
+#[tokio::test]
+async fn every_resource_method_crosses_the_wire_and_typescript_without_losing_json() {
+    resource_roundtrip(true).await;
+}
+async fn resource_roundtrip(typescript: bool) {
     let trace = Trace::default();
     let runtime = ScopedRuntime::try_new(8, 8).unwrap();
     let root = runtime.try_scope(layer(&[]), 8).unwrap();
@@ -153,9 +160,49 @@ async fn every_resource_method_crosses_the_wire_and_python_without_losing_json()
     let registry = runtime.try_tool_registry(8).unwrap();
     let _routes = bind(&agent, &registry).await;
     assert!(trace.lock().unwrap().is_empty());
-    let report = evaluate(registry.view(&agent).unwrap(), CODE).await;
+    let view = registry.view(&agent).unwrap();
+    let report = if typescript {
+        TypeScriptProcess::try_new(
+            std::env::var_os("KIRIN_TEST_NODE")
+                .expect("KIRIN_TEST_NODE required")
+                .into(),
+            ProgramLimits::try_new(ProgramLimitsData {
+                timeout: Duration::from_secs(20),
+                output_bytes: 8192,
+                calls: 8,
+                parallel: 2,
+                queue_capacity: 4,
+            })
+            .unwrap(),
+        )
+        .unwrap()
+        .run(
+            &TypeScriptProgram::try_new(
+                r#"
+            const r = await tools.list_mcp_resources({server:'docs'});
+            const t = await tools.list_mcp_resource_templates({server:'docs'});
+            const v = await tools.read_mcp_resource({server:'docs',uri:'test://first'});
+            if (v.contents[1].blob.length !== 20) throw Error('lost binary data');
+            console.log(JSON.stringify({resources:r.resources.length,
+                template:t.resourceTemplates[0].name,text:v.contents[0].text}));
+        "#
+                .into(),
+            )
+            .unwrap(),
+            view,
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+    } else {
+        evaluate(view, CODE).await
+    };
     assert_eq!(report.status(), &ProgramStatus::Completed);
-    assert_eq!(report.stdout(), OUTPUT);
+    assert_eq!(
+        serde_json::from_str::<Value>(report.stdout()).unwrap(),
+        serde_json::from_str::<Value>(OUTPUT).unwrap()
+    );
     assert_eq!(report.dispatches().len(), 3);
     for dispatch in report.dispatches() {
         let result = dispatch.result().unwrap();

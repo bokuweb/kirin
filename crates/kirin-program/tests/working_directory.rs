@@ -1,5 +1,6 @@
 use kirin_program::{
     ProgramLimits, ProgramLimitsData, ProgramStatus, PythonProcess, PythonProgram,
+    TypeScriptProcess, TypeScriptProgram,
 };
 use kirin_runtime::{ScopedRuntime, ScopedToolRegistry, ScopedToolbox};
 use kirin_skills::SkillLayer;
@@ -60,6 +61,58 @@ fn view() -> (
     let registry = runtime.try_tool_registry(4).unwrap();
     let view = registry.view(&scope).unwrap();
     (registry, scope, view)
+}
+#[tokio::test]
+async fn typescript_explicit_directory_is_inherited_and_reset_between_runs() {
+    let directory = Directory::new();
+    let selected = directory.child("日本語 with spaces");
+    std::fs::create_dir(&selected).unwrap();
+    std::fs::write(selected.join("marker.txt"), "selected").unwrap();
+    let selected = selected.canonicalize().unwrap();
+    let process = TypeScriptProcess::try_new(
+        std::env::var_os("KIRIN_TEST_NODE")
+            .expect("KIRIN_TEST_NODE required")
+            .into(),
+        ProgramLimits::try_new(ProgramLimitsData {
+            timeout: Duration::from_secs(20),
+            output_bytes: 4096,
+            calls: 4,
+            parallel: 1,
+            queue_capacity: 1,
+        })
+        .unwrap(),
+    )
+    .unwrap()
+    .try_with_working_directory(selected.clone())
+    .unwrap();
+    assert_eq!(process.working_directory(), selected);
+    let (_registry, scope, view) = view();
+    let host = std::env::current_dir().unwrap();
+    let report = process.run(&TypeScriptProgram::try_new(r#"
+        const {readFileSync} = await import('node:fs');
+        const {execFileSync} = await import('node:child_process');
+        const value = {cwd:process.cwd(), marker:readFileSync('marker.txt','utf8'),
+            child:execFileSync(process.execPath,['-e','process.stdout.write(process.cwd())'],{encoding:'utf8'})};
+        process.chdir('..');
+        return value;
+    "#.into()).unwrap(), view.clone(), None, CancellationToken::new()).await.unwrap();
+    assert_eq!(report.status(), &ProgramStatus::Completed);
+    assert_eq!(
+        report.returned_value(),
+        Some(&serde_json::json!({"cwd":selected,"marker":"selected","child":selected}))
+    );
+    let next = process
+        .run(
+            &TypeScriptProgram::try_new("return process.cwd();".into()).unwrap(),
+            view,
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(next.returned_value(), Some(&serde_json::json!(selected)));
+    assert_eq!(std::env::current_dir().unwrap(), host);
+    scope.dispose().await.unwrap();
 }
 fn populate(path: &Path, id: u8) {
     std::fs::create_dir(path).unwrap();
