@@ -7046,3 +7046,25 @@ reopens this state, reports NoProgress and neither dispatches the oversized
 read-back nor replays the already-executed mutation. Unused sources do not affect
 literal binding results. This is an admission/persistence correction, not a claim
 of broader upstream or live-model parity.
+
+### Bounded native JSON admission memory (2026-10-29)
+
+Native tool values, metadata and producer context blocks retain their depth-64
+and encoded 2,000,000-byte limits. Their admission walker now visits children
+without collecting every sibling into a heap stack. Traversal keeps the existing
+lower-bound byte budget and stops on excessive depth or size before serialization;
+the bounded serializer still checks the exact encoded size, including escapes.
+Auxiliary traversal space depends on the bounded depth rather than array/object
+width. This does not bound the memory used to construct an adapter's input value.
+
+The public-constructor wide-array regression was added before the optimization.
+In a single local macOS run of the same one-million-null array test, measured with
+`/usr/bin/time -l`, maximum RSS changed from 51,101,696 to 35,094,528 bytes and peak
+memory footprint from 49,578,416 to 33,587,656 bytes. These are local observations,
+not portable performance thresholds. Functional boundary tests exercise strings,
+arrays and escaped-key objects at 1,999,999, 2,000,000 and 2,000,001 encoded bytes
+for both native values and metadata, through construction and deserialization.
+A 96-case property test compares admission with independently counted depth and
+serialized size across mixed containers, scalar values and escaped Unicode text,
+and checks round trips for accepted values. This changes admission resource use,
+not the legacy presentation byte policy or upstream/live-provider coverage.

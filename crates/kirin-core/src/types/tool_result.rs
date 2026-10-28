@@ -170,26 +170,22 @@ impl ToolResult {
 
 // Bound native payloads before serialization/recursive schema evaluation.
 pub(super) fn bounded_tool_json(value: &Value) -> bool {
-    let mut pending = vec![(value, 0usize)];
-    let mut budget = 2_000_000usize;
-    while let Some((value, depth)) = pending.pop() {
+    fn visit(value: &Value, depth: usize, budget: &mut usize) -> bool {
         if depth > MAX_JSON_DEPTH {
             return false;
         }
         let cost = match value {
             Value::String(s) => s.len().saturating_add(2),
             Value::Array(items) => {
-                if items.len() > budget {
+                if items.len() > *budget {
                     return false;
                 }
-                pending.extend(items.iter().map(|v| (v, depth + 1)));
                 items.len().saturating_add(1)
             }
             Value::Object(items) => {
-                if items.len() > budget {
+                if items.len() > *budget {
                     return false;
                 }
-                pending.extend(items.values().map(|v| (v, depth + 1)));
                 items
                     .keys()
                     .fold(2usize, |n, k| n.saturating_add(k.len().saturating_add(3)))
@@ -199,9 +195,15 @@ pub(super) fn bounded_tool_json(value: &Value) -> bool {
         let Some(left) = budget.checked_sub(cost) else {
             return false;
         };
-        budget = left;
+        *budget = left;
+        match value {
+            Value::Array(items) => items.iter().all(|v| visit(v, depth + 1, budget)),
+            Value::Object(items) => items.values().all(|v| visit(v, depth + 1, budget)),
+            _ => true,
+        }
     }
-    bounded_tool_encoded(value)
+    // Bound traversal by depth and bytes, without a width-proportional heap stack.
+    visit(value, 0, &mut 2_000_000) && bounded_tool_encoded(value)
 }
 pub(super) fn bounded_tool_encoded(value: &(impl Serialize + ?Sized)) -> bool {
     struct Limit(usize);
