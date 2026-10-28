@@ -292,36 +292,62 @@ pub(super) enum SkillsCommand {
         expected_revision: u64,
     },
 }
+#[derive(Clone, Copy)]
+enum OutputFormat {
+    Compact,
+    Pretty,
+}
+impl OutputFormat {
+    fn encode(self, value: &serde_json::Value) -> Result<Vec<u8>> {
+        let mut bytes = match self {
+            Self::Compact => serde_json::to_vec(value)?,
+            Self::Pretty => serde_json::to_vec_pretty(value)?,
+        };
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+}
+
 impl SkillsCommand {
-    pub(super) async fn execute(self) -> Result<()> {
-        // Pretty-printed byte arrays can exceed the bounded bundle reader even
-        // when the raw package is valid. Keep the distributable encoding compact.
-        let compact = matches!(
-            &self,
+    fn output_format(&self) -> OutputFormat {
+        // A new command must choose its output format explicitly. Distributable
+        // byte arrays must stay compact to fit the bounded bundle reader.
+        match self {
             Self::Pack { .. }
-                | Self::SearchClawhub { .. }
-                | Self::CatalogClawhub { .. }
-                | Self::InspectClawhub { .. }
-                | Self::FetchClawhub { .. }
-                | Self::SearchHub { .. }
-                | Self::InspectIndex { .. }
-                | Self::FetchIndex { .. }
-                | Self::SearchBrowseSh { .. }
-                | Self::InspectBrowseSh { .. }
-                | Self::FetchBrowseSh { .. }
-                | Self::SearchLobehub { .. }
-                | Self::InspectLobehub { .. }
-                | Self::FetchLobehub { .. }
-                | Self::InspectUrl { .. }
-                | Self::FetchUrl { .. }
-                | Self::NameUrlDraft { .. }
-                | Self::SearchHttp { .. }
-                | Self::FetchHttp { .. }
-                | Self::Fetch { .. }
-                | Self::Search { .. }
-                | Self::SearchTaps { .. }
-                | Self::CheckUpdates { .. }
-        );
+            | Self::SearchClawhub { .. }
+            | Self::CatalogClawhub { .. }
+            | Self::InspectClawhub { .. }
+            | Self::FetchClawhub { .. }
+            | Self::SearchHub { .. }
+            | Self::InspectIndex { .. }
+            | Self::FetchIndex { .. }
+            | Self::FetchSkillsSh { .. }
+            | Self::SearchBrowseSh { .. }
+            | Self::InspectBrowseSh { .. }
+            | Self::FetchBrowseSh { .. }
+            | Self::SearchLobehub { .. }
+            | Self::InspectLobehub { .. }
+            | Self::FetchLobehub { .. }
+            | Self::InspectUrl { .. }
+            | Self::FetchUrl { .. }
+            | Self::NameUrlDraft { .. }
+            | Self::SearchHttp { .. }
+            | Self::FetchHttp { .. }
+            | Self::Fetch { .. }
+            | Self::Search { .. }
+            | Self::SearchTaps { .. }
+            | Self::CheckUpdates { .. } => OutputFormat::Compact,
+            Self::SearchSkillsSh { .. }
+            | Self::Inspect { .. }
+            | Self::Scan { .. }
+            | Self::Install { .. }
+            | Self::List { .. }
+            | Self::Remove { .. } => OutputFormat::Pretty,
+        }
+    }
+
+    pub(super) async fn execute(self) -> Result<()> {
+        let format = self.output_format();
         let value = match self {
             Self::SearchHub {
                 sources,
@@ -747,12 +773,7 @@ impl SkillsCommand {
                 json!({"revision":revision})
             }
         };
-        let mut bytes = if compact {
-            serde_json::to_vec(&value)?
-        } else {
-            serde_json::to_vec_pretty(&value)?
-        };
-        bytes.push(b'\n');
+        let bytes = format.encode(&value)?;
         let mut stdout = tokio::io::stdout();
         stdout.write_all(&bytes).await?;
         stdout.flush().await?;
@@ -826,6 +847,36 @@ mod tests {
     struct FetchArgs {
         #[command(subcommand)]
         command: SkillsCommand,
+    }
+
+    #[test]
+    fn skills_sh_fetch_encoding_round_trips_a_boundary_binary_bundle() {
+        let skill = b"---\nname: research\ndescription: Research\n---\nInstructions";
+        let asset = vec![255; 1_000_000];
+        let package = SkillPackage::try_new_at_revision(
+            PackageSource::try_new("github", "owner/repo/skills/research").unwrap(),
+            BTreeMap::from([
+                ("SKILL.md".into(), skill.to_vec()),
+                ("asset.bin".into(), asset.clone()),
+            ]),
+            "a".repeat(40),
+        )
+        .unwrap();
+        let command = SkillsCommand::FetchSkillsSh {
+            identifier: "skills-sh/owner/repo/research".into(),
+        };
+        let bytes = command
+            .output_format()
+            .encode(&serde_json::to_value(&package).unwrap())
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let bundle = root.path().join("package.json");
+        std::fs::write(&bundle, bytes).unwrap();
+        let restored = SkillPackage::read_json(bundle)
+            .expect("skills.sh fetch output must fit the bounded bundle reader");
+        assert_eq!(restored.digest(), package.digest());
+        assert_eq!(restored.files()["asset.bin"], asset);
+        assert_eq!(restored.revision(), package.revision());
     }
 
     #[test]

@@ -6750,3 +6750,45 @@ the worker with database access, keeping large conversions off the async executo
 An already-started blocking worker can still finish after its awaiting future is
 dropped, as documented for the optional cache. Persistent enriched snapshots,
 broader harness comparisons and credentialed live model acceptance remain open.
+
+### skills.sh bundle encoding and live acquisition follow-up (2026-10-29)
+
+A read-only live acquisition repeated the previously failed scoped-tool case:
+`kirin skills fetch-skills-sh --identifier skills-sh/apollographql/skills/rust-best-practices`.
+The checked bundle retained GitHub origin
+`apollographql/skills/skills/rust-best-practices`, revision
+`ff4534868e089580c2e09563c20f86a410179628`, ten files and 103,288 raw bytes.
+The actual `skills inspect` command reloaded it and produced package digest
+`db603ce128eb635e2dbe0c4b5a365a4affbe52cdbcc06f57c6bc4ecb9c6bb208`.
+The manifest includes `Bash(cargo:*)`, `Bash(rustc:*)`, `Bash(rustfmt:*)` and
+`Bash(clippy:*)`. This closes that acquisition/reload smoke-test gap; it does not
+prove tool-scope enforcement, instruction execution or live model compatibility.
+
+Inspection of that output exposed a separate encoding omission:
+`fetch-skills-sh` still pretty-printed byte arrays although other acquisition
+commands used compact JSON. An accepted package containing a 1,000,000-byte
+binary file could therefore exceed the 8,100,000-byte bundle reader limit.
+A regression first reproduced the failed bounded reload with the command's real
+output formatter. The fetch command now selects compact JSON, and an exhaustive
+command match makes each newly added command choose an output format explicitly.
+The regression restores the exact binary bytes, immutable revision and digest
+through the checked bundle reader. Existing executable pack/inspect boundary
+coverage exercises the shared output writer. This focused boundary test is not a
+stateful or remote-network property.
+
+The README's obsolete statement that catalog/query persistence was still pending
+has also been corrected. Persistent enriched snapshots remain optional future
+work; the pinned reference enrichment method itself does not persist them.
+
+A second live fetch using the corrected executable emitted one compact JSON line
+(368,804 bytes instead of 1,091,965 pretty-printed bytes). The actual `inspect`
+command accepted it; origin, revision, digest, instructions and every file hash
+matched the initial inspection exactly.
+
+Validation: all 334 CLI package tests passed. The earlier focused run passed 63
+tests, including the initially failing boundary regression and executable
+pack/inspect coverage. Workspace/all-target Clippy with warnings denied and the
+workspace formatting check passed. A fresh review of this increment found no
+further actionable issue. The predecessor's Linux workspace CI exposed an
+independent concurrent scoped-registration capacity failure; that failure remains
+under investigation and is not counted as a passing workspace run.

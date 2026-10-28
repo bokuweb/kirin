@@ -1441,6 +1441,8 @@ underlying repository once and tries the advertised path, `skills/`,
 skill lookup follows when these paths are absent. Only a missing manifest permits
 fallback. The package retains its GitHub source, commit, manifest name and bytes
 for review; registry metadata never elevates trust or installs instructions.
+Fetch emits compact JSON so binary bundles fit the bounded `inspect`, `scan` and
+`install` readers.
 The legacy `skills.sh/`, `skils-sh/` and `skils.sh/` input prefixes are accepted.
 Each search or fetch shares one bounded deadline and cancellation policy.
 skills.sh sitemap enumeration, HTML/title-token discovery and authenticated
@@ -1537,8 +1539,8 @@ admissions; success resets the count. At most the configured worker count is
 in flight, and stopping drops pending requests and backoff waits. The result
 preserves catalog order and its original pagination stop reason.
 
-Persistent catalog/query caches remain work. Tests use local HTTP fixtures;
-live registry availability and model execution are unverified.
+Persistent owner-enriched snapshots remain separate work. ClawHub tests use
+local HTTP fixtures; live ClawHub availability and model execution are unverified.
 
 Search several explicitly configured repositories with a JSON tap array:
 
