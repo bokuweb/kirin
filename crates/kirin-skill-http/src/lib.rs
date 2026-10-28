@@ -2,6 +2,8 @@
 
 mod address;
 mod browse_sh;
+mod central_index;
+pub use central_index::HermesIndexHttp;
 mod lobehub;
 mod transport;
 mod url;

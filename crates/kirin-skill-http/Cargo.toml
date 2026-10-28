@@ -12,6 +12,8 @@ workspace = true
 kirin-core = { path = "../kirin-core" }
 kirin-skill-store = { path = "../kirin-skill-store" }
 kirin-skills = { path = "../kirin-skills" }
+kirin-skill-index = { path = "../kirin-skill-index" }
+async-trait.workspace = true
 regex.workspace = true
 percent-encoding.workspace = true
 reqwest.workspace = true
@@ -22,6 +24,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+kirin-skill-hub = { path = "../kirin-skill-hub" }
 axum.workspace = true
 proptest.workspace = true
 tempfile.workspace = true

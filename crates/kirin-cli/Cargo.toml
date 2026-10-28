@@ -18,6 +18,7 @@ kirin-skill-shell = { path = "../kirin-skill-shell" }
 kirin-skill-github = { path = "../kirin-skill-github" }
 kirin-skill-http = { path = "../kirin-skill-http" }
 kirin-skill-hub = { path = "../kirin-skill-hub" }
+kirin-skill-index = { path = "../kirin-skill-index" }
 kirin-skill-cache = { path = "../kirin-skill-cache" }
 kirin-skill-guard = { path = "../kirin-skill-guard" }
 kirin-skill-store = { path = "../kirin-skill-store" }

@@ -1330,11 +1330,23 @@ kirin skills search-hub --sources examples/skill-hub-sources.json --source brows
 ```
 
 The configuration accepts `lobehub` and `browse_sh` booleans, an optional
-`well_known` public index URL, and optional `github` settings with `default_taps`
-and a `taps` array using the format below. At least one source must be enabled.
-`--source` selects a registry; `--provider` selects a publisher label and is
-mutually exclusive with `--source`. Only the GitHub adapter currently advertises
-provider labels. Unlabelled registries return no results for a provider filter.
+`well_known` public index URL, optional `github` settings with `default_taps`
+and a `taps` array using the format below, and optional `hermes_index` settings.
+At least one source must be enabled. `--source` selects a registry; `--provider`
+selects a publisher label and is mutually exclusive with `--source`. GitHub and
+the central index support provider labels. Unlabelled registries return no
+results for a provider filter.
+
+[skill-hub-index-sources.json](examples/skill-hub-index-sources.json) enables the
+public Hermes index with an optional SQLite `cache_path`. `ttl_seconds` defaults
+to 21600 (six hours), with an allowed range of 1–86400. Fresh cache entries avoid
+HTTP; a failed refresh can reuse older metadata. Future timestamps are ignored.
+The `central_index` observation reports remote, fresh-cache or stale-cache origin,
+accepted/rejected row counts and cache read/write failures, or unavailable/skipped
+status. Cache setup failure makes the index unavailable. Selecting another source
+skips index acquisition and cache creation. Index preparation receives half the
+command budget, leaving time for direct sources. Network acquisition has its own deadline of at most fifteen seconds;
+large local cache decoding and persistence share the preparation budget.
 
 `kirin-skill-hub` bounds discovery to eight concurrent sources and one overall
 deadline (`--timeout-ms`, default 30000). The JSON report contains `entries` and
@@ -1342,17 +1354,28 @@ an observation for each configured source: completed with a count, failed,
 timed out, or skipped. A failed or slow source leaves other completed results
 available. Results merge by identifier, keeping the highest host-assigned trust;
 ties retain completion order. Different identifiers with the same name survive.
-All four CLI adapters assign community trust, including publisher-labelled
+All CLI adapters assign community trust, including publisher-labelled
 entries. GitHub tap failures mark that registry failed; its partial results are
 omitted. Queries permit up to 1024 bytes, while `--limit` and
 `--per-source-limit` accept 1–100. Adapters filter before their result limit.
 
 Search metadata cannot authorize fetching, execution or installation. Use the
 existing source-specific acquisition and review commands for any selected skill.
-The hub core also supports an injected central-index source and Hermes-compatible
-source selection and empty-index fallback. The CLI has no central-index network
-adapter yet; skills.sh, ClawHub and authenticated publisher discovery remain
-separate work.
+An available central index initially suppresses covered direct registries. A
+nonblank query without source/provider filters that misses the index retries
+covered registries except GitHub, within eight seconds and the original deadline.
+Central-index matching ranks exact names, name prefixes, exact providers, whole
+name/provider words, name substrings and other metadata matches; ties preserve
+index order. Provider filtering precedes ranking and limits.
+
+The fixed HTTPS index uses the same DNS/redirect guards as the HTTP adapters and
+requests identity encoding. Acquisition is bounded to 64 MB and 200,000 rows.
+Rows that violate checked metadata bounds are excluded and counted; oversized or
+malformed documents fail. Remote trust labels never elevate community trust.
+`kirin-skill-index` contains the checked catalog and cache/transport traits;
+`kirin-skill-http` acquires it and `kirin-skill-cache` persists it in a separate
+single-slot SQLite database. Central-index inspect/fetch translation, direct
+skills.sh, ClawHub and authenticated publisher discovery remain separate work.
 
 Search several explicitly configured repositories with a JSON tap array:
 
@@ -2623,6 +2646,10 @@ fork references remain open. The [comparison ledger](docs/parity.md) describes t
 | `kirin-skills` | Metadata discovery, explicit activation and integrity-checked references |
 | `kirin-skill-store` | Reviewed local packages, provenance, immutable versions and process-locked revision updates |
 | `kirin-skill-guard` | Bounded static scans and explicit host-selected installation policy |
+| `kirin-skill-hub` | Bounded registry composition, source selection and index-miss fallback |
+| `kirin-skill-index` | Checked central-index metadata, ranked search and cache freshness policy |
+| `kirin-skill-http` | Guarded public HTTP discovery and acquisition, including the central index |
+| `kirin-skill-cache` | Separate SQLite caches for GitHub catalogs and central-index metadata |
 | `kirin-skill-shell` | Opt-in trusted-root inline helpers, bounded output and process cleanup |
 | `kirin-cli` | CLI, host-bound HTTP/MCP invocation, cancellation and offline demo |
 

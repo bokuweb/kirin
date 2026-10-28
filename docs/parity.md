@@ -5951,7 +5951,69 @@ browse.sh catalogs completed both sources and returned three bounded,
 community-trust entries; this verifies discovery, not acquisition or execution.
 All-target Clippy for the three affected crates passes with warnings denied.
 
-Remaining work includes a central-index HTTP/cache adapter, skills.sh, ClawHub,
+Remaining work at that point included a central-index HTTP/cache adapter, skills.sh, ClawHub,
 optional bundled source integration and broader installation conformance.
 Discovery metadata cannot authorize a fetch or activate instructions. This slice
 does not establish live model compatibility or MCP/skill execution end to end.
+
+
+### Acquired and persisted Hermes central-index search
+
+`kirin-skill-index` validates remote rows before constructing immutable domain
+metadata and ranks matches using the actual pinned `HermesIndexSource.search`
+contract: provider filtering before top-N; exact name, name prefix, exact provider,
+whole name/provider word, name substring, then other metadata; stable index order
+within each rank. Blank queries preserve catalog order; surrounding whitespace
+in a nonblank query remains significant. Twenty shared cases execute the actual
+class through `scripts/check_skill_index_reference.py`, which checks the pinned
+source hash before extracting its definitions. The Rust ranking property uses an
+independent bucket oracle across 128 generated catalogs.
+
+The HTTP adapter acquires the fixed public index using the existing DNS pinning,
+public-address, redirect and response-size guards. It requests identity encoding
+on every hop. Limits are 64 MB and 200,000 rows. Unlike the reference, invalid
+rows are excluded with an observable count, all remote trust labels become
+community trust, and future cache timestamps cannot satisfy freshness. No row
+can authorize installation or execution. Search yields between bounded scan
+chunks so cancellation and the run deadline can interrupt large catalogs.
+
+A separate singleton SQLite database persists checked catalog bytes and observation
+time in one transaction. Its constructor verifies database identity, version and
+exact schema. The loader uses fresh metadata through the inclusive TTL boundary,
+tries remote refresh for older data and uses stale nonfuture metadata only after
+refresh failure. Cancellation never becomes stale success. Cache load/store
+failures remain observable and do not block a successful remote response. Invalid
+cache bytes are a miss. Cache setup failure is reported as index unavailability.
+
+The CLI accepts optional `hermes_index` settings, including `cache_path` and
+`ttl_seconds` (default 21600), under one overall command deadline. Index preparation
+gets half the command budget, with a separate fifteen-second network deadline.
+Explicit selection of another registry skips cache/network work. The JSON observation records origin,
+accepted/rejected rows and cache failures; unavailable indices leave other
+registries eligible. A real CLI subprocess test reopens seeded SQLite metadata,
+filters by provider before limiting and verifies community trust and routing.
+
+The stateful SQLite property runs 64 command histories, each up to 48 operations:
+store, refresh with controlled clock and remote success/failure, reopen, corrupt
+payload and reject invalid timestamps. It reloads the real database after every
+operation and compares timestamp, metadata and refresh origin against a small
+independent model. A separate concurrent-writer test verifies that the
+stored timestamp/catalog pair is one complete committed value. No minimal
+counterexample was found in these generated histories. These tests establish
+cache and discovery behavior, not installation or model inference compatibility.
+The five affected packages pass 404 unit and integration tests. Five separate
+model reasoning tests also pass using local HTTP fixtures. All-target Clippy for
+the five affected packages passes with warnings denied, and workspace formatting
+passes its check.
+
+Direct skills.sh/ClawHub APIs, bundled sources, central-index identifier
+inspect/fetch translation and broader installation conformance remain unaudited.
+On 2026-10-28, live CLI validation reopened a public-index cache with 102,266 accepted rows and
+three rejected rows, returning three community-trust research results. A separate
+cold acquisition on the same connection returned unavailable: an independent
+15-second download check received about 7.8 MB of the 43.6 MB response before
+its deadline. This is not evidence of successful cold acquisition. Decoding and
+SQLite work already running on blocking workers may finish after cancellation.
+
+Neither this slice nor local model wire fixtures establish live Gemma 4 31B or
+DeepSeek-V4-Flash-0731 tool/MCP/skills execution end to end.

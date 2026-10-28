@@ -18,6 +18,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 mod browse_sh;
+mod central_index;
 mod lobehub;
 mod url_draft_stateful;
 #[path = "url_tests.rs"]

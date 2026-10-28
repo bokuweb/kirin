@@ -6,12 +6,15 @@ use kirin_skill_hub::{
     DiscoveryTrust, SearchReport, SearchRequest, SearchSource, SkillHub, SkillMeta,
     SourceDescriptor,
 };
+use kirin_skill_index::{IndexLoadObservation, IndexLoader, IndexSource};
 use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    #[serde(default)]
+    hermes_index: Option<IndexConfig>,
     #[serde(default)]
     github: Option<GitHubConfig>,
     #[serde(default)]
@@ -30,11 +33,139 @@ struct GitHubConfig {
     taps: Vec<GitHubTap>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndexConfig {
+    #[serde(default)]
+    cache_path: Option<PathBuf>,
+    #[serde(default = "default_index_ttl")]
+    ttl_seconds: u64,
+}
+fn default_index_ttl() -> u64 {
+    21_600
+}
+impl IndexConfig {
+    fn validate(&self) -> Result<()> {
+        if !(1..=86_400).contains(&self.ttl_seconds)
+            || self.cache_path.as_ref().is_some_and(|p| {
+                p.file_name().is_none()
+                    || p.as_os_str().len() > 4096
+                    || p.to_string_lossy().chars().any(char::is_control)
+            })
+        {
+            return Err(Error::Invalid("central index settings".into()));
+        }
+        Ok(())
+    }
+    async fn load(
+        self,
+        deadline: Duration,
+        cancel: CancellationToken,
+    ) -> Result<kirin_skill_index::LoadedIndex> {
+        let cache = if let Some(path) = self.cache_path {
+            Some(Arc::new(
+                tokio::task::spawn_blocking(move || {
+                    kirin_skill_cache::SqliteIndexCache::try_new(path)
+                })
+                .await
+                .map_err(|_| Error::Adapter("central index cache setup".into()))??,
+            ) as Arc<dyn kirin_skill_index::IndexCache>)
+        } else {
+            None
+        };
+        let loader = IndexLoader::try_new(
+            Arc::new(kirin_skill_http::HermesIndexHttp::try_new(deadline)?),
+            cache,
+            Duration::from_secs(self.ttl_seconds),
+        )?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| Error::Invalid("central index clock".into()))?
+            .as_secs();
+        loader.load_at(now, cancel).await
+    }
+}
+struct Prepared {
+    sources: Vec<Arc<dyn SearchSource>>,
+    index: Option<IndexConfig>,
+}
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum IndexObservation {
+    Loaded {
+        #[serde(flatten)]
+        observation: IndexLoadObservation,
+    },
+    Unavailable,
+    Skipped,
+}
+#[derive(serde::Serialize)]
+pub(super) struct HubReport {
+    #[serde(flatten)]
+    search: SearchReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    central_index: Option<IndexObservation>,
+}
+impl Prepared {
+    async fn into_hub(
+        mut self,
+        timeout: Duration,
+        request: &SearchRequest,
+        cancel: CancellationToken,
+    ) -> Result<(SkillHub, Option<IndexObservation>)> {
+        let started = tokio::time::Instant::now();
+        let mut observation = None;
+        if let Some(index) = self.index {
+            if request.source().is_some_and(|s| s != "hermes-index") {
+                observation = Some(IndexObservation::Skipped);
+            } else {
+                // Leave time for direct registries when the index cannot be loaded.
+                let preparation_budget = timeout / 2;
+                let network_deadline = Duration::from_secs(15).min(preparation_budget);
+                match tokio::time::timeout(
+                    preparation_budget,
+                    index.load(network_deadline, cancel.child_token()),
+                )
+                .await
+                {
+                    Ok(Ok(loaded)) => {
+                        self.sources
+                            .push(Arc::new(IndexSource::try_new(loaded.catalog().clone())?));
+                        observation = Some(IndexObservation::Loaded {
+                            observation: loaded.observation().clone(),
+                        });
+                    }
+                    Ok(Err(Error::Cancelled)) => return Err(Error::Cancelled),
+                    _ => {
+                        self.sources.push(Arc::new(Registry::try_new(
+                            "hermes-index",
+                            Kind::UnavailableIndex,
+                        )?));
+                        observation = Some(IndexObservation::Unavailable);
+                    }
+                }
+            }
+        }
+        if self.sources.is_empty() {
+            self.sources.push(Arc::new(Registry::try_new(
+                "hermes-index",
+                Kind::UnavailableIndex,
+            )?));
+        }
+        let remaining = timeout
+            .checked_sub(started.elapsed())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| Error::Adapter("skill hub deadline".into()))?;
+        Ok((SkillHub::try_new(self.sources, remaining)?, observation))
+    }
+}
+
 struct Registry {
     descriptor: SourceDescriptor,
     kind: Kind,
 }
 enum Kind {
+    UnavailableIndex,
     GitHub {
         config: GitHubConfig,
         source: GitHubSource,
@@ -55,7 +186,13 @@ impl Registry {
     }
 }
 impl Config {
-    fn into_hub(self, timeout: Duration) -> Result<SkillHub> {
+    fn prepare(self, timeout: Duration) -> Result<Prepared> {
+        if timeout.is_zero() || timeout > Duration::from_secs(300) {
+            return Err(Error::Invalid("skill hub deadline".into()));
+        }
+        if let Some(index) = &self.hermes_index {
+            index.validate()?;
+        }
         let adapter_timeout = timeout.min(Duration::from_secs(120));
         let mut sources: Vec<Arc<dyn SearchSource>> = vec![];
         if let Some(config) = self.github {
@@ -95,7 +232,13 @@ impl Config {
                 Kind::BrowseSh(BrowseShSource::try_new(adapter_timeout)?),
             )?));
         }
-        SkillHub::try_new(sources, timeout)
+        if sources.is_empty() && self.hermes_index.is_none() {
+            return Err(Error::Invalid("skill hub sources".into()));
+        }
+        Ok(Prepared {
+            sources,
+            index: self.hermes_index,
+        })
     }
 }
 impl GitHubConfig {
@@ -136,11 +279,14 @@ impl SearchSource for Registry {
         cancel: CancellationToken,
     ) -> Result<Vec<SkillMeta>> {
         // These public HTTP catalogs advertise no checked provider label.
-        if request.provider().is_some() && !matches!(self.kind, Kind::GitHub { .. }) {
+        if request.provider().is_some()
+            && !matches!(self.kind, Kind::GitHub { .. } | Kind::UnavailableIndex)
+        {
             return Ok(vec![]);
         }
         let limit = request.per_source_limit();
         match &self.kind {
+            Kind::UnavailableIndex => Err(Error::Adapter("central skill index unavailable".into())),
             Kind::GitHub { config, source } => {
                 let report = source
                     .search_taps(&config.request(request)?, cancel)
@@ -220,22 +366,35 @@ pub(super) async fn search(
     path: PathBuf,
     request: SearchRequest,
     timeout_ms: u64,
-) -> Result<SearchReport> {
+) -> Result<HubReport> {
     if !(1..=300_000).contains(&timeout_ms) {
         return Err(Error::Invalid("skill hub deadline".into()));
     }
-    let mut bytes = vec![];
-    tokio::fs::File::open(path)
-        .await?
-        .take(128_001)
-        .read_to_end(&mut bytes)
-        .await?;
-    if bytes.len() > 128_000 {
-        return Err(Error::Invalid("skill hub configuration size".into()));
-    }
-    let hub =
-        serde_json::from_slice::<Config>(&bytes)?.into_hub(Duration::from_millis(timeout_ms))?;
-    hub.search(&request, CancellationToken::new()).await
+    let timeout = Duration::from_millis(timeout_ms);
+    let cancel = CancellationToken::new();
+    let _guard = cancel.clone().drop_guard();
+    tokio::time::timeout(timeout, async {
+        let mut bytes = vec![];
+        tokio::fs::File::open(path)
+            .await?
+            .take(128_001)
+            .read_to_end(&mut bytes)
+            .await?;
+        if bytes.len() > 128_000 {
+            return Err(Error::Invalid("skill hub configuration size".into()));
+        }
+        let prepared = serde_json::from_slice::<Config>(&bytes)?.prepare(timeout)?;
+        let (hub, central_index) = prepared
+            .into_hub(timeout, &request, cancel.child_token())
+            .await?;
+        let search = hub.search(&request, cancel.child_token()).await?;
+        Ok(HubReport {
+            search,
+            central_index,
+        })
+    })
+    .await
+    .map_err(|_| Error::Adapter("skill hub deadline".into()))?
 }
 
 #[cfg(test)]
@@ -252,7 +411,7 @@ mod tests {
         ] {
             let result = serde_json::from_value::<Config>(value)
                 .map_err(Error::from)
-                .and_then(|c| c.into_hub(Duration::from_secs(30)));
+                .and_then(|c| c.prepare(Duration::from_secs(30)));
             assert!(result.is_err());
         }
         for value in [
@@ -262,17 +421,17 @@ mod tests {
         ] {
             serde_json::from_value::<Config>(value)
                 .unwrap()
-                .into_hub(Duration::from_secs(30))
+                .prepare(Duration::from_secs(30))
                 .unwrap();
         }
     }
     #[tokio::test]
     async fn provider_filter_avoids_unlabelled_registry_network_calls() {
-        let hub = serde_json::from_value::<Config>(
+        let prepared = serde_json::from_value::<Config>(
             json!({"lobehub":true,"browse_sh":true,"well_known":"https://invalid.example.org"}),
         )
         .unwrap()
-        .into_hub(Duration::from_secs(1))
+        .prepare(Duration::from_secs(1))
         .unwrap();
         let request = SearchRequest::try_new(
             String::new(),
@@ -281,6 +440,10 @@ mod tests {
             kirin_skill_hub::SearchFilter::try_new_provider("OpenAI").unwrap(),
         )
         .unwrap();
+        let (hub, _) = prepared
+            .into_hub(Duration::from_secs(1), &request, CancellationToken::new())
+            .await
+            .unwrap();
         let report = hub
             .search(&request, CancellationToken::new())
             .await
@@ -290,5 +453,81 @@ mod tests {
             o.outcome(),
             kirin_skill_hub::SearchOutcome::Completed { count: 0 }
         )));
+    }
+
+    #[tokio::test]
+    async fn explicit_registry_selection_skips_central_index_before_cache_or_network_io() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("not-created.sqlite");
+        let prepared = serde_json::from_value::<Config>(
+            json!({"hermes_index":{"cache_path":cache},"lobehub":true}),
+        )
+        .unwrap()
+        .prepare(Duration::from_secs(1))
+        .unwrap();
+        let request = SearchRequest::try_new(
+            "x".into(),
+            10,
+            10,
+            kirin_skill_hub::SearchFilter::try_new_source("lobehub").unwrap(),
+        )
+        .unwrap();
+        let (_, observation) = prepared
+            .into_hub(Duration::from_secs(1), &request, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(observation).unwrap()["status"],
+            "skipped"
+        );
+        assert!(!cache.exists());
+    }
+
+    #[tokio::test]
+    async fn unavailable_index_preserves_other_registries_and_reports_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("sources.json");
+        // Opening a directory as a SQLite database fails without any remote call.
+        tokio::fs::write(
+            &path,
+            serde_json::to_vec(&json!({"hermes_index":{"cache_path":temp.path()},"lobehub":true}))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        let request = SearchRequest::try_new(
+            "x".into(),
+            10,
+            10,
+            kirin_skill_hub::SearchFilter::try_new_provider("openai").unwrap(),
+        )
+        .unwrap();
+        let report = search(path, request, 1000).await.unwrap();
+        let value = serde_json::to_value(report).unwrap();
+        assert_eq!(value["central_index"]["status"], "unavailable");
+        assert!(
+            value["observations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["source"] == "hermes-index" && o["outcome"]["status"] == "failed")
+        );
+    }
+
+    #[test]
+    fn all_index_settings_are_checked_before_io() {
+        for v in [
+            json!({"hermes_index":{"ttl_seconds":0}}),
+            json!({"hermes_index":{"cache_path":"/"}}),
+            json!({"hermes_index":{"ttl_seconds":86401}}),
+            json!({"hermes_index":{"unknown":true}}),
+        ] {
+            assert!(
+                serde_json::from_value::<Config>(v)
+                    .map_err(Error::from)
+                    .and_then(|c| c.prepare(Duration::from_secs(1)))
+                    .is_err()
+            );
+        }
     }
 }

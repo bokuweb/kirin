@@ -14,18 +14,24 @@ impl<'a> Transfer<'a> {
         }
     }
     pub(super) async fn get(&mut self, url: Url, limit: usize) -> Result<Vec<u8>> {
-        self.download(url, limit, false)
+        self.download(url, limit, false, false)
             .await?
             .ok_or(Error::Integrity)
     }
     pub(super) async fn get_optional(&mut self, url: Url, limit: usize) -> Result<Option<Vec<u8>>> {
-        self.download(url, limit, true).await
+        self.download(url, limit, true, false).await
+    }
+    pub(super) async fn get_identity(&mut self, url: Url, limit: usize) -> Result<Vec<u8>> {
+        self.download(url, limit, false, true)
+            .await?
+            .ok_or(Error::Integrity)
     }
     async fn download(
         &mut self,
         mut url: Url,
         limit: usize,
         optional: bool,
+        identity: bool,
     ) -> Result<Option<Vec<u8>>> {
         for hop in 0..=5 {
             url = super::address::checked_url(url.as_str())?;
@@ -67,9 +73,13 @@ impl<'a> Transfer<'a> {
                 self.clients.insert(key.clone(), client);
             }
             let client = self.clients.get(&key).ok_or(Error::Integrity)?;
-            let mut response = client
-                .get(url.clone())
-                .header(header::ACCEPT, "*/*")
+            let request = client.get(url.clone()).header(header::ACCEPT, "*/*");
+            let request = if identity {
+                request.header(header::ACCEPT_ENCODING, "identity")
+            } else {
+                request
+            };
+            let mut response = request
                 .send()
                 .await
                 .map_err(|_| Error::Adapter("well-known HTTP request".into()))?;

@@ -254,6 +254,13 @@ impl SearchRequest {
     pub fn per_source_limit(&self) -> usize {
         self.per_source_limit
     }
+    pub fn source(&self) -> Option<&str> {
+        if let FilterData::Source(s) = &self.filter.0 {
+            Some(s)
+        } else {
+            None
+        }
+    }
     pub fn provider(&self) -> Option<&str> {
         if let FilterData::Provider(p) = &self.filter.0 {
             Some(p)

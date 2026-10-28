@@ -1,0 +1,8 @@
+{
+  "hermes_index": {
+    "cache_path": ".kirin/skills-index.sqlite",
+    "ttl_seconds": 21600
+  },
+  "lobehub": true,
+  "browse_sh": true
+}

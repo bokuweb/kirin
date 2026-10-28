@@ -1210,6 +1210,7 @@ dependencies = [
  "kirin-skill-guard",
  "kirin-skill-http",
  "kirin-skill-hub",
+ "kirin-skill-index",
  "kirin-skill-shell",
  "kirin-skill-store",
  "kirin-skills",
@@ -1353,11 +1354,13 @@ dependencies = [
  "async-trait",
  "kirin-core",
  "kirin-skill-github",
+ "kirin-skill-index",
  "proptest",
  "rusqlite",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -1401,8 +1404,11 @@ dependencies = [
 name = "kirin-skill-http"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "kirin-core",
+ "kirin-skill-hub",
+ "kirin-skill-index",
  "kirin-skill-store",
  "kirin-skills",
  "percent-encoding",
@@ -1424,6 +1430,20 @@ dependencies = [
  "async-trait",
  "futures",
  "kirin-core",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "kirin-skill-index"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "kirin-core",
+ "kirin-skill-hub",
  "proptest",
  "serde",
  "serde_json",
