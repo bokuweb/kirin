@@ -123,3 +123,42 @@ fn http_acquisition_rejects_invalid_selectors_without_printing_a_bundle() {
         assert!(!stderr.contains("model configuration"));
     }
 }
+
+#[test]
+fn lobehub_commands_require_no_runtime_configuration_and_reject_invalid_inputs() {
+    for command in ["search-lobehub", "inspect-lobehub", "fetch-lobehub"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .args(["skills", command, "--help"])
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("DEEPSEEK_API_KEY")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(help.contains(if command == "search-lobehub" {
+            "--query"
+        } else {
+            "--identifier"
+        }));
+    }
+    for args in [
+        vec!["search-lobehub", "--limit", "0"],
+        vec!["fetch-lobehub", "--identifier", "../outside"],
+        vec!["inspect-lobehub", "--identifier", "lobehub/a/b"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .arg("skills")
+            .args(&args)
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("DEEPSEEK_API_KEY")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("model configuration"));
+    }
+}

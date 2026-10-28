@@ -1560,6 +1560,43 @@ digest records the exact observed origin, paths and bytes; no immutable upstream
 revision or authenticated publisher is inferred. There is no automatic install
 or well-known update scheduler. Additional registry protocols remain separate work.
 
+### LobeHub community agents
+
+Search or inspect the official LobeHub catalog and convert an agent's system
+prompt into a checked `SKILL.md` package:
+
+```sh
+kirin skills search-lobehub --query research --limit 10
+kirin skills inspect-lobehub --identifier lobehub/research
+kirin skills fetch-lobehub --identifier lobehub/research > research.json
+kirin skills inspect --bundle research.json
+kirin skills scan --bundle research.json
+kirin skills install --store ./managed-skills --bundle research.json \
+  --approve-digest <digest-from-inspect> --expected-revision 0
+```
+
+Identifiers accept a portable skill slug with an optional `lobehub/` prefix.
+The fixed source is `https://chat-agents.lobehub.com/`; no model configuration
+or credentials are required. Search matches title, description and tags without
+case sensitivity, preserves catalog order and previews 200 Unicode characters.
+Inspect returns the full description, or JSON `null` when the name is absent.
+Each operation reads fresh HTTP data. Catalogs are limited to 16 MB and 20,000
+entries, queries to 4,096 bytes and results to 1–100. Every catalog entry is
+validated before filtering, including entries beyond the result limit;
+duplicate or unsafe identifiers and malformed metadata reject the catalog.
+
+Fetch reads only the requested agent JSON (1 MB maximum), requires its
+identifier to match the requested slug, preserves the title, description and
+system role in the instruction body, and uses the first 500 Unicode characters
+of the description for frontmatter. YAML is serialized safely, retaining tags
+as a sequence. An absent or empty system role becomes an explicit placeholder;
+an empty description or an oversized generated skill fails package validation.
+The same public DNS pinning, redirect checks, cancellation and 30-second CLI
+deadline used by other HTTP skill sources apply. Fetch does not install or
+execute the result. The recorded `lobehub` origin and exact reviewed digest
+identify observed content; publisher identity is not authenticated. Live registry
+availability and live model inference are outside the controlled tests.
+
 ### Direct Markdown URL acquisition
 
 A standalone public HTTP(S) Markdown URL can use the same package review flow:

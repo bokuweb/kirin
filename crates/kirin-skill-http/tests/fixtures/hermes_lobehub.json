@@ -1,0 +1,397 @@
+{
+  "search": [
+    {
+      "id": "wrapped-title",
+      "index": {
+        "agents": [
+          {
+            "identifier": "research",
+            "meta": {
+              "title": "Research Assistant",
+              "description": "Find reliable evidence",
+              "tags": [
+                "science",
+                "facts"
+              ]
+            }
+          },
+          {
+            "identifier": "writer",
+            "meta": {
+              "title": "Writing Helper",
+              "description": "Write clear prose",
+              "tags": [
+                "words"
+              ]
+            }
+          }
+        ]
+      },
+      "query": "ASSISTANT",
+      "limit": 10,
+      "expected": [
+        {
+          "name": "research",
+          "description": "Find reliable evidence",
+          "tags": [
+            "science",
+            "facts"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "array-description",
+      "index": [
+        {
+          "identifier": "research",
+          "meta": {
+            "title": "Research Assistant",
+            "description": "Find reliable evidence",
+            "tags": [
+              "science",
+              "facts"
+            ]
+          }
+        },
+        {
+          "identifier": "writer",
+          "meta": {
+            "title": "Writing Helper",
+            "description": "Write clear prose",
+            "tags": [
+              "words"
+            ]
+          }
+        }
+      ],
+      "query": "clear prose",
+      "limit": 10,
+      "expected": [
+        {
+          "name": "writer",
+          "description": "Write clear prose",
+          "tags": [
+            "words"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tag",
+      "index": [
+        {
+          "identifier": "research",
+          "meta": {
+            "title": "Research Assistant",
+            "description": "Find reliable evidence",
+            "tags": [
+              "science",
+              "facts"
+            ]
+          }
+        },
+        {
+          "identifier": "writer",
+          "meta": {
+            "title": "Writing Helper",
+            "description": "Write clear prose",
+            "tags": [
+              "words"
+            ]
+          }
+        }
+      ],
+      "query": "FACTS",
+      "limit": 10,
+      "expected": [
+        {
+          "name": "research",
+          "description": "Find reliable evidence",
+          "tags": [
+            "science",
+            "facts"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "joined-fields",
+      "index": [
+        {
+          "identifier": "research",
+          "meta": {
+            "title": "Research Assistant",
+            "description": "Find reliable evidence",
+            "tags": [
+              "science",
+              "facts"
+            ]
+          }
+        },
+        {
+          "identifier": "writer",
+          "meta": {
+            "title": "Writing Helper",
+            "description": "Write clear prose",
+            "tags": [
+              "words"
+            ]
+          }
+        }
+      ],
+      "query": "assistant find",
+      "limit": 10,
+      "expected": [
+        {
+          "name": "research",
+          "description": "Find reliable evidence",
+          "tags": [
+            "science",
+            "facts"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ordered-limit",
+      "index": [
+        {
+          "identifier": "writer",
+          "meta": {
+            "title": "Writing Helper",
+            "description": "Write clear prose",
+            "tags": [
+              "words"
+            ]
+          }
+        },
+        {
+          "identifier": "research",
+          "meta": {
+            "title": "Research Assistant",
+            "description": "Find reliable evidence",
+            "tags": [
+              "science",
+              "facts"
+            ]
+          }
+        }
+      ],
+      "query": "",
+      "limit": 1,
+      "expected": [
+        {
+          "name": "writer",
+          "description": "Write clear prose",
+          "tags": [
+            "words"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "no-match",
+      "index": [
+        {
+          "identifier": "research",
+          "meta": {
+            "title": "Research Assistant",
+            "description": "Find reliable evidence",
+            "tags": [
+              "science",
+              "facts"
+            ]
+          }
+        },
+        {
+          "identifier": "writer",
+          "meta": {
+            "title": "Writing Helper",
+            "description": "Write clear prose",
+            "tags": [
+              "words"
+            ]
+          }
+        }
+      ],
+      "query": "missing",
+      "limit": 10,
+      "expected": []
+    },
+    {
+      "id": "empty",
+      "index": {
+        "agents": []
+      },
+      "query": "",
+      "limit": 10,
+      "expected": []
+    },
+    {
+      "id": "title-id-fallback",
+      "index": [
+        {
+          "meta": {
+            "title": "New Agent",
+            "description": "New",
+            "tags": "ignored"
+          }
+        }
+      ],
+      "query": "",
+      "limit": 10,
+      "expected": [
+        {
+          "name": "new-agent",
+          "description": "New",
+          "tags": []
+        }
+      ]
+    },
+    {
+      "id": "unicode-description-preview",
+      "index": [
+        {
+          "identifier": "unicode",
+          "meta": {
+            "title": "日本語",
+            "description": "界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界",
+            "tags": [
+              "日本語"
+            ]
+          }
+        }
+      ],
+      "query": "日本語",
+      "limit": 10,
+      "expected": [
+        {
+          "name": "unicode",
+          "description": "界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界",
+          "tags": [
+            "日本語"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flat-metadata",
+      "index": [
+        {
+          "identifier": "flat",
+          "title": "Flat title",
+          "description": "Flat description",
+          "tags": []
+        }
+      ],
+      "query": "flat title",
+      "limit": 10,
+      "expected": [
+        {
+          "name": "flat",
+          "description": "Flat description",
+          "tags": []
+        }
+      ]
+    }
+  ],
+  "fetch": [
+    {
+      "id": "plain",
+      "identifier": "research",
+      "agent": {
+        "identifier": "research",
+        "meta": {
+          "title": "Research Assistant",
+          "description": "Find reliable evidence",
+          "tags": [
+            "science",
+            "facts"
+          ]
+        },
+        "config": {
+          "systemRole": "Check citations.\nPreserve details."
+        }
+      },
+      "name": "research",
+      "body": "# Research Assistant\n\nFind reliable evidence\n\n## Instructions\n\nCheck citations.\nPreserve details.\n"
+    },
+    {
+      "id": "prefixed",
+      "identifier": "lobehub/research",
+      "agent": {
+        "identifier": "research",
+        "meta": {
+          "title": "Research Assistant",
+          "description": "Find reliable evidence",
+          "tags": [
+            "science",
+            "facts"
+          ]
+        },
+        "config": {
+          "systemRole": "Check citations.\nPreserve details."
+        }
+      },
+      "name": "research",
+      "body": "# Research Assistant\n\nFind reliable evidence\n\n## Instructions\n\nCheck citations.\nPreserve details.\n"
+    },
+    {
+      "id": "empty-role",
+      "identifier": "research",
+      "agent": {
+        "identifier": "research",
+        "meta": {
+          "title": "Research Assistant",
+          "description": "Find reliable evidence",
+          "tags": [
+            "science",
+            "facts"
+          ]
+        }
+      },
+      "name": "research",
+      "body": "# Research Assistant\n\nFind reliable evidence\n\n## Instructions\n\n(No system role defined)\n"
+    },
+    {
+      "id": "yaml-scalar-escaping",
+      "identifier": "lobehub/quoted",
+      "agent": {
+        "identifier": "quoted",
+        "meta": {
+          "title": "A: title",
+          "description": "Facts: evidence\nname: injected",
+          "tags": [
+            "a, b",
+            "[x]"
+          ]
+        },
+        "config": {
+          "systemRole": "Keep content.\n---\nEnd.\n"
+        }
+      },
+      "name": "quoted",
+      "body": "# A: title\n\nFacts: evidence\nname: injected\n\n## Instructions\n\nKeep content.\n---\nEnd.\n\n"
+    },
+    {
+      "id": "unicode",
+      "identifier": "unicode",
+      "agent": {
+        "identifier": "unicode",
+        "meta": {
+          "title": "日本語",
+          "description": "説明",
+          "tags": [
+            "科学"
+          ]
+        },
+        "config": {
+          "systemRole": "調べる。"
+        }
+      },
+      "name": "unicode",
+      "body": "# 日本語\n\n説明\n\n## Instructions\n\n調べる。\n"
+    }
+  ]
+}

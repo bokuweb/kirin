@@ -1,11 +1,13 @@
 //! Bounded acquisition from well-known skill indexes; installation requires review.
 
 mod address;
+mod lobehub;
 mod transport;
 mod url;
 pub use address::{WellKnownIndex, WellKnownSkill};
 use kirin_core::{Error, Result};
 use kirin_skill_store::{PackageSource, SkillPackage};
+pub use lobehub::{LobeHubEntry, LobeHubSkill, LobeHubSource};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::{
