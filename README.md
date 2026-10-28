@@ -378,6 +378,19 @@ Those adapter-authored presentations remain intact in retained history, includin
 an explicitly empty projection or null metadata. Whole-history compaction can
 still replace older messages with a summary; FileStore retains prior revisions.
 
+An explicit model context-window rejection triggers bounded history recovery.
+Chat Completions recognizes `context_length_exceeded`; Messages recognizes
+`invalid_request_error` with a `prompt is too long` message. Both HTTP 400
+responses and SSE error events are supported. Other errors retain their normal
+failure behavior. HTTP error-body inspection is capped at 64 KiB and two seconds
+(or the configured idle timeout, if shorter), and error text is never exposed.
+Recovery retries only after a smaller serialized model-facing history has been
+saved. It preserves complete tool batches and the latest skill catalog, uses a
+bounded fallback if summarization fails, and never replays completed tools.
+Host-only tool evidence does not count toward these savings. This byte-size
+check establishes progress, not exact provider token usage. Cancellation wins;
+unreducible input stops, and exhausted execution budgets prevent recovery work.
+
 For the Messages protocol, use [messages-config.json](examples/messages-config.json)
 and set `model.protocol` to `"messages"`. `endpoint` is the complete Messages URL;
 Kirin does not append a path. Both model protocols reject blank, control-containing

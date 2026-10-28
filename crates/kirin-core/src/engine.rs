@@ -79,6 +79,17 @@ struct RunState {
     steps: u32,
     step: Option<StepUsage>,
 }
+// Measure the model-facing history, not potentially much larger host-only evidence.
+// Byte reduction is a progress guard, not a provider token-count estimate.
+fn model_history_size(messages: &[Message]) -> Result<usize> {
+    let mut projected = messages.to_vec();
+    for message in &mut projected {
+        if let Message::Tool { result, .. } = message {
+            *result = ToolResult::text(result.model_content()?);
+        }
+    }
+    Ok(serde_json::to_vec(&projected)?.len())
+}
 struct AttemptObserver<'a> {
     sink: &'a dyn EventSink,
     revision: u64,
@@ -442,7 +453,7 @@ impl Engine<'_> {
                     .finish(s, Termination::NoProgress, None, true, &cancel)
                     .await;
             }
-            self.compact(s, &cancel).await?;
+            self.compact(s, &cancel, false).await?;
             let skill_catalog_refresh = match self.refresh_skills(s, s.work_deadline, &cancel).await
             {
                 Ok(status) => status,
@@ -519,6 +530,34 @@ impl Engine<'_> {
                 .await
             {
                 Ok(r) => r,
+                Err(Error::ContextLengthExceeded) => {
+                    self.end_step(s);
+                    self.emit(s, "model_context_overflow", None);
+                    if let Some(reason) = self.exhaustion(s) {
+                        // The rejected input cannot serve as an unchanged finalizer request.
+                        return self
+                            .finish(
+                                s,
+                                Termination::BudgetExhausted,
+                                Some(reason),
+                                false,
+                                &cancel,
+                            )
+                            .await;
+                    }
+                    let reduced = self.compact(s, &cancel, true).await?;
+                    if cancel.is_cancelled() {
+                        return self
+                            .finish(s, Termination::Cancelled, None, false, &cancel)
+                            .await;
+                    }
+                    if reduced {
+                        continue;
+                    }
+                    return self
+                        .finish(s, Termination::FatalError, None, false, &cancel)
+                        .await;
+                }
                 Err(Error::Cancelled) => {
                     return self
                         .finish(s, Termination::Cancelled, None, false, &cancel)
@@ -1505,18 +1544,33 @@ impl Engine<'_> {
         }
         Ok(())
     }
-    async fn compact(&self, s: &mut RunState, cancel: &CancellationToken) -> Result<()> {
+    async fn compact(
+        &self,
+        s: &mut RunState,
+        cancel: &CancellationToken,
+        force: bool,
+    ) -> Result<bool> {
         if !s.cp.pending.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
+        let before = if force {
+            model_history_size(&s.cp.messages)?
+        } else {
+            0
+        };
         if prune_results(&mut s.cp.messages, &self.budget) > 0 {
             s.cache.clear();
             self.commit(s).await?;
+            if force && model_history_size(&s.cp.messages)? < before {
+                return Ok(true);
+            }
         }
-        if s.cp.messages.len() <= self.budget.history_messages
-            && s.cp.last_input_tokens < self.budget.context_tokens
+        if (force && s.cp.messages.len() <= 1)
+            || (!force
+                && s.cp.messages.len() <= self.budget.history_messages
+                && s.cp.last_input_tokens < self.budget.context_tokens)
         {
-            return Ok(());
+            return Ok(false);
         }
         self.emit(s, "compacting", None);
         let mut projected_messages = s.cp.messages.clone();
@@ -1553,16 +1607,45 @@ impl Engine<'_> {
             ),
             self.budget.summary_chars,
         );
-        let summary = tokio::select! {_=cancel.cancelled()=>return Ok(()),r=timeout_at(until,self.model.complete(request,cancel.child_token()))=>match r {Ok(Ok(r)) if r.calls.is_empty()&&!r.text.is_empty()=>truncate_chars(&r.text,self.budget.summary_chars),_=>fallback}};
+        let summary = tokio::select! {biased; _=cancel.cancelled()=>return Ok(false),r=timeout_at(until,self.model.complete(request,cancel.child_token()))=>match r {Ok(Ok(r)) if r.calls.is_empty()&&!r.text.is_empty()=>truncate_chars(&r.text,self.budget.summary_chars),_=>fallback}};
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        let mut candidate = s.cp.messages.clone();
         compact_messages(
-            &mut s.cp.messages,
-            self.budget.history_messages / 2,
+            &mut candidate,
+            if force {
+                (s.cp.messages.len() / 2)
+                    .min(self.budget.history_messages / 2)
+                    .max(1)
+            } else {
+                self.budget.history_messages / 2
+            },
             &summary,
         );
+        // The next turn would publish this catalog again. Removing it alone is
+        // not input reduction and can otherwise cause repeated overflow recovery.
+        if force
+            && !candidate
+                .iter()
+                .any(|m| matches!(m, Message::SkillCatalog { .. }))
+            && let Some(catalog) =
+                s.cp.messages
+                    .iter()
+                    .rev()
+                    .find(|m| matches!(m, Message::SkillCatalog { .. }))
+        {
+            candidate.push(catalog.clone());
+        }
+        if force && model_history_size(&candidate)? >= before {
+            return Ok(false);
+        }
+        s.cp.messages = candidate;
         s.cp.last_input_tokens = 0;
         s.cache.clear();
         s.progress.compactions += 1;
-        self.commit(s).await
+        self.commit(s).await?;
+        Ok(true)
     }
     async fn finish(
         &self,

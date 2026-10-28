@@ -95,6 +95,10 @@ pub enum Error {
     Adapter(String),
     #[error("transient adapter failure")]
     Transient,
+    /// The model rejected the request because its context window was exceeded.
+    /// Retry only after reducing the model input, never as a transient failure.
+    #[error("model context window exceeded")]
+    ContextLengthExceeded,
     #[error("cancelled")]
     Cancelled,
     /// Cancellation settled before any tool body was dispatched. Adapters must

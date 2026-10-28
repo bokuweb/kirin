@@ -114,6 +114,12 @@ impl MessagesStream {
         match event {
             "ping" => return Ok(()),
             "error" => {
+                if crate::http_error::is_context_overflow(
+                    &value,
+                    crate::http_error::Protocol::Messages,
+                ) {
+                    return Err(Error::ContextLengthExceeded);
+                }
                 return Err(match value["error"]["type"].as_str() {
                     Some("overloaded_error" | "rate_limit_error" | "api_error") => Error::Transient,
                     _ => Error::Adapter("Messages stream error".into()),

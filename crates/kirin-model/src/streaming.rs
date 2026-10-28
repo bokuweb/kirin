@@ -114,6 +114,9 @@ impl ChatStream {
     }
     fn accept_json(&mut self, value: Value, observer: &dyn ModelObserver) -> Result<()> {
         if value.get("error").is_some() {
+            if crate::http_error::is_context_overflow(&value, crate::http_error::Protocol::Chat) {
+                return Err(Error::ContextLengthExceeded);
+            }
             return Err(malformed());
         }
         let choices = value

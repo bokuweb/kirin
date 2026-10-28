@@ -42,7 +42,7 @@ impl SkillProviderFailure {
             Error::Integrity => Self::Integrity,
             Error::Io(_) => Self::Io,
             Error::Json(_) => Self::Json,
-            Error::Adapter(_) => Self::Adapter,
+            Error::Adapter(_) | Error::ContextLengthExceeded => Self::Adapter,
             Error::Transient => Self::Transient,
             Error::Cancelled | Error::ToolCancelledBeforeDispatch => Self::Cancelled,
             Error::ToolDefinitionChanged => Self::ToolDefinitionChanged,

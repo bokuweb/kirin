@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 mod configured;
+mod http_error;
 pub use configured::*;
 mod messages;
 mod streaming;
@@ -272,10 +273,7 @@ impl Model for OpenAiModel {
                 return Err(Error::Transient);
             }
             if !status.is_success() {
-                return Err(Error::Adapter(format!(
-                    "model HTTP status {}",
-                    status.as_u16()
-                )));
+                return Err(http_error::classify(response, http_error::Protocol::Chat, idle).await);
             }
             if response.content_length().is_some_and(|n| n > 4_000_000) {
                 return Err(Error::Adapter("model response too large".into()));

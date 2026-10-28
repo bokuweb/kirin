@@ -423,10 +423,12 @@ impl Model for MessagesModel {
                 return Err(Error::Transient);
             }
             if !status.is_success() {
-                return Err(Error::Adapter(format!(
-                    "model HTTP status {}",
-                    status.as_u16()
-                )));
+                return Err(super::http_error::classify(
+                    response,
+                    super::http_error::Protocol::Messages,
+                    idle,
+                )
+                .await);
             }
             if response.content_length().is_some_and(|n| n > 4_000_000) {
                 return Err(Error::Adapter("model response too large".into()));
