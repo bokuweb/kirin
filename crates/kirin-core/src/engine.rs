@@ -1545,7 +1545,8 @@ impl Engine<'_> {
         if !s.cp.pending.is_empty() {
             return Ok(false);
         }
-        let before = if force {
+        let require_reduction = force || s.cp.last_input_tokens >= self.budget.context_tokens;
+        let before = if require_reduction {
             model_history_size(&s.cp.messages)?
         } else {
             0
@@ -1553,11 +1554,11 @@ impl Engine<'_> {
         if prune_results(&mut s.cp.messages, &self.budget) > 0 {
             s.cache.clear();
             self.commit(s).await?;
-            if force && model_history_size(&s.cp.messages)? < before {
+            if require_reduction && model_history_size(&s.cp.messages)? < before {
                 return Ok(true);
             }
         }
-        if (force && s.cp.messages.len() <= 1)
+        if (require_reduction && s.cp.messages.len() <= 1)
             || (!force
                 && s.cp.messages.len() <= self.budget.history_messages
                 && s.cp.last_input_tokens < self.budget.context_tokens)
@@ -1588,7 +1589,7 @@ impl Engine<'_> {
         }
         let mut candidate = compacted_messages(
             &s.cp.messages,
-            if force {
+            if require_reduction {
                 (s.cp.messages.len() / 2)
                     .min(self.budget.history_messages / 2)
                     .max(1)
@@ -1599,7 +1600,7 @@ impl Engine<'_> {
         );
         // The next turn would publish this catalog again. Removing it alone is
         // not input reduction and can otherwise cause repeated overflow recovery.
-        if force
+        if require_reduction
             && !candidate
                 .iter()
                 .any(|m| matches!(m, Message::SkillCatalog { .. }))
@@ -1611,7 +1612,7 @@ impl Engine<'_> {
         {
             candidate.push(catalog.clone());
         }
-        if force && model_history_size(&candidate)? >= before {
+        if require_reduction && model_history_size(&candidate)? >= before {
             return Ok(false);
         }
         s.cp.messages = candidate;

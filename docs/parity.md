@@ -7453,3 +7453,31 @@ overflow recovery across FileStore reopen, catalog restoration, skills and check
 construction/deserialization. Production code and tests were unchanged after this
 run. The new property supplements those integration tests; it does not establish
 live-provider compatibility or complete upstream harness parity.
+
+
+### Proactive compaction under token pressure
+
+Previously, reported input usage at the context threshold could trigger a summary
+while a short history remained below the fixed retention target. The candidate
+then kept the original messages, but usage was reset and compaction was counted.
+Token-triggered compaction now chooses a target from the actual history length,
+using the same projected-size reduction guard as overflow recovery. The current
+skill catalog is restored before comparison because it would be republished on
+the next request. Rejected candidates retain history and reported usage; a lone
+prompt is protected. Count-triggered maintenance below the token threshold keeps
+its existing behavior. Eligible result pruning may already provide the reduction.
+
+Engine regressions cover usage immediately below, at and above the inclusive
+threshold, oversized summaries, catalog restoration on both rejection and success,
+and a resumed single prompt. They compare the persisted checkpoint with the next
+model request and reopen FileStore after completion, validating stored history and
+checking that the tool executes once. Three initial regressions failed against the
+previous implementation before the fix. Projected JSON bytes are a reduction
+measure, not a provider tokenizer or a guarantee that the next request fits.
+Broader harness parity and live-provider acceptance remain open.
+
+The complete core run passed 203 tests across 37 suites, with no failures or
+ignored tests, after the final production and test edits. This includes the five
+new Engine regressions, existing history/recovery properties across disk reopen,
+skill lifecycle tests and compile-fail construction invariants. This increment
+adds deterministic boundary scenarios; it does not add a new property model.
