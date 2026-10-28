@@ -2,6 +2,7 @@
 
 Arguments: tools/skills_hub_sources.py, tools/skills_hub_models.py and
 hermes_yaml.py from dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734.
+Optionally pass --cli hermes_cli/skills_hub.py from the same commit for naming.
 Requires ruamel.yaml (tested with 0.18.16). Only verified definitions execute;
 the HTTP boundary is a fixture, not a test of upstream SSRF transport.
 """
@@ -34,6 +35,7 @@ def main():
     parser.add_argument("sources", type=Path)
     parser.add_argument("models", type=Path)
     parser.add_argument("yaml", type=Path)
+    parser.add_argument("--cli", type=Path, help="Also check the pinned offline URL naming flow")
     args = parser.parse_args()
     yaml = types.ModuleType("pinned_hermes_yaml")
     exec(compile(verified(args.yaml, "6a753bb34110fcd18f9a551286b0b206c0fb450780f6004dabaa8e12a842403f"),
@@ -103,6 +105,46 @@ def main():
                 expected = bytes(row["bytes"]) if "bytes" in row else row["text"].encode()
                 assert body == expected, (case["id"], path)
         assert observed == case["hermes"], (case["id"], observed, case["hermes"])
+    if args.cli:
+        cli_hash = "5992701cd216e7a6176edc7dc3e3af5baf7288c8122a44accfbeaa33e37db5c8"
+        constants = [node for node in ast.parse(verified(args.cli, cli_hash)).body
+                     if isinstance(node, ast.Assign) and any(
+                         isinstance(target, ast.Name) and target.id == "_VALID_NAME_RE" for target in node.targets)]
+        if len(constants) != 1:
+            raise ValueError("reference naming pattern missing")
+        exec(compile(ast.Module(body=constants, type_ignores=[]), str(args.cli), "exec"), ns)
+        exec(definitions(args.cli, cli_hash,
+                         {"_is_valid_installed_skill_name", "_resolve_url_bundle_name"}), ns)
+        console = types.SimpleNamespace(print=lambda *args, **kwargs: None)
+        for case in cases["naming"]:
+            calls = []
+            address = case["url"]
+            raw = case["body"].encode()
+
+            def get(url, **kwargs):
+                calls.append(url)
+                body = raw if url == address else bytes([0, 255, 42])
+                return types.SimpleNamespace(status_code=200, text=body.decode(errors="replace"), content=body)
+
+            ns["hub"] = lambda: types.SimpleNamespace(_guarded_http_get=get)
+            metadata = source.inspect(address)
+            assert metadata.name == (case["hermes_suggestion"] or ""), case["id"]
+            calls.clear()
+            bundle = source.fetch(address)
+            assert bundle is not None, case["id"]
+            assert bundle.metadata["awaiting_name"] == (case["hermes_suggestion"] is None), case["id"]
+            downloaded = dict(bundle.files)
+            before = list(calls)
+            ok = ns["_resolve_url_bundle_name"](console, bundle, metadata, address,
+                                                 case.get("name") or "", True)
+            assert ok == case["hermes_ok"], case["id"]
+            assert calls == before and bundle.files == downloaded, case["id"]
+            assert bundle.files["SKILL.md"] == case["body"], case["id"]
+            if ok:
+                assert bundle.name == case["hermes_name"], case["id"]
+                assert metadata.name == metadata.path == bundle.name, case["id"]
+                assert not bundle.metadata["awaiting_name"], case["id"]
+        print(f"Pinned Hermes URL naming: {len(cases['naming'])} offline naming cases passed")
     print(f"Pinned Hermes URL skills: {len(cases['extraction'])} extraction and {len(cases['fetch'])} acquisition cases passed")
 
 

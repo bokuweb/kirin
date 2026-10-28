@@ -469,5 +469,161 @@
         "missing": []
       }
     }
+  ],
+  "naming": [
+    {
+      "id": "root-needs-name",
+      "url": "https://skills.example.org/SKILL.md",
+      "body": "# Instructions\nRead `assets/data.bin`.\n",
+      "name": null,
+      "hermes_suggestion": null,
+      "hermes_ok": false,
+      "hermes_name": null,
+      "kirin_suggestion": null,
+      "kirin_ok": false
+    },
+    {
+      "id": "chosen-offline",
+      "url": "https://skills.example.org/SKILL.md",
+      "body": "# Instructions\nRead `assets/data.bin`.\n",
+      "name": "research",
+      "hermes_suggestion": null,
+      "hermes_ok": true,
+      "hermes_name": "research",
+      "kirin_suggestion": null,
+      "kirin_ok": true
+    },
+    {
+      "id": "reject-traversal",
+      "url": "https://skills.example.org/SKILL.md",
+      "body": "# Instructions\nRead `assets/data.bin`.\n",
+      "name": "../outside",
+      "hermes_suggestion": null,
+      "hermes_ok": false,
+      "hermes_name": null,
+      "kirin_suggestion": null,
+      "kirin_ok": false
+    },
+    {
+      "id": "generic-is-not-name",
+      "url": "https://skills.example.org/SKILL.md",
+      "body": "# Instructions\nRead `assets/data.bin`.\n",
+      "name": "skill",
+      "hermes_suggestion": null,
+      "hermes_ok": false,
+      "hermes_name": null,
+      "kirin_suggestion": null,
+      "kirin_ok": false
+    },
+    {
+      "id": "parent-fallback",
+      "url": "https://skills.example.org/research/SKILL.md",
+      "body": "# Instructions\nRead `assets/data.bin`.\n",
+      "name": null,
+      "hermes_suggestion": "research",
+      "hermes_ok": true,
+      "hermes_name": "research",
+      "kirin_suggestion": "research",
+      "kirin_ok": true
+    },
+    {
+      "id": "filename-query-fallback",
+      "url": "https://skills.example.org/research.MD?raw=1",
+      "body": "# Instructions\nRead `assets/data.bin`.\n",
+      "name": null,
+      "hermes_suggestion": "research",
+      "hermes_ok": true,
+      "hermes_name": "research",
+      "kirin_suggestion": "research",
+      "kirin_ok": true
+    },
+    {
+      "id": "declared-first",
+      "url": "https://skills.example.org/url-name.md",
+      "body": "---\nname: declared\ndescription: Original\n---\n# Instructions\nRead `assets/data.bin`.\n",
+      "name": null,
+      "hermes_suggestion": "declared",
+      "hermes_ok": true,
+      "hermes_name": "declared",
+      "kirin_suggestion": "declared",
+      "kirin_ok": true
+    },
+    {
+      "id": "invalid-declared-falls-back",
+      "url": "https://skills.example.org/research/SKILL.md",
+      "body": "---\nname: ../outside\n---\n# Instructions\nRead `assets/data.bin`.\n",
+      "name": null,
+      "hermes_suggestion": "research",
+      "hermes_ok": true,
+      "hermes_name": "research",
+      "kirin_suggestion": "research",
+      "kirin_ok": true
+    },
+    {
+      "id": "crlf-bom",
+      "url": "https://skills.example.org/research.md",
+      "body": "﻿---\r\ndescription: Original\r\nmetadata:\r\n  custom: retained\r\n---\r\n# Instructions\nRead `assets/data.bin`.\n",
+      "name": null,
+      "hermes_suggestion": "research",
+      "hermes_ok": true,
+      "hermes_name": "research",
+      "kirin_suggestion": "research",
+      "kirin_ok": true
+    },
+    {
+      "id": "underscore-policy",
+      "url": "https://skills.example.org/my_skill.md",
+      "body": "# Instructions\nRead `assets/data.bin`.\n",
+      "name": null,
+      "hermes_suggestion": "my_skill",
+      "hermes_ok": true,
+      "hermes_name": "my_skill",
+      "kirin_suggestion": null,
+      "kirin_ok": false
+    },
+    {
+      "id": "uppercase-policy",
+      "url": "https://skills.example.org/Research.md",
+      "body": "# Instructions\nRead `assets/data.bin`.\n",
+      "name": null,
+      "hermes_suggestion": "Research",
+      "hermes_ok": true,
+      "hermes_name": "Research",
+      "kirin_suggestion": null,
+      "kirin_ok": false
+    },
+    {
+      "id": "explicit-underscore-policy",
+      "url": "https://skills.example.org/SKILL.md",
+      "body": "# Instructions\nRead `assets/data.bin`.\n",
+      "name": "my_skill",
+      "hermes_suggestion": null,
+      "hermes_ok": true,
+      "hermes_name": "my_skill",
+      "kirin_suggestion": null,
+      "kirin_ok": false
+    },
+    {
+      "id": "broken-yaml-retained-not-finalized",
+      "url": "https://skills.example.org/research.md",
+      "body": "---\n[broken\n---\n# Instructions\nRead `assets/data.bin`.\n",
+      "name": null,
+      "hermes_suggestion": "research",
+      "hermes_ok": true,
+      "hermes_name": "research",
+      "kirin_suggestion": "research",
+      "kirin_ok": false
+    },
+    {
+      "id": "empty-body-not-installable",
+      "url": "https://skills.example.org/research.md",
+      "body": "---\nname: research\ndescription: Original\n---\n",
+      "name": null,
+      "hermes_suggestion": "research",
+      "hermes_ok": true,
+      "hermes_name": "research",
+      "kirin_suggestion": "research",
+      "kirin_ok": false
+    }
   ]
 }

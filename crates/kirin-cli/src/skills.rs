@@ -5,7 +5,9 @@ use kirin_skill_github::{
     GitHubSearch, GitHubSkill, GitHubSkillRef, GitHubSource, GitHubTap, SkillQuery,
 };
 use kirin_skill_guard::{SkillGuard, TrustLevel};
-use kirin_skill_http::{UrlSkill, UrlSource, WellKnownIndex, WellKnownSkill, WellKnownSource};
+use kirin_skill_http::{
+    UrlDraft, UrlSkill, UrlSource, WellKnownIndex, WellKnownSkill, WellKnownSource,
+};
 use kirin_skill_store::{PackageSource, SkillPackage, SkillStore};
 use serde_json::json;
 use std::{collections::BTreeMap, path::PathBuf};
@@ -23,6 +25,19 @@ pub(super) enum SkillsCommand {
     FetchUrl {
         #[arg(long)]
         url: String,
+        /// Preserve raw instructions as a checked draft for offline naming.
+        #[arg(long)]
+        draft: bool,
+    },
+    /// Finalize a saved URL draft offline; review the resulting package before installation.
+    NameUrlDraft {
+        #[arg(long)]
+        draft: PathBuf,
+        /// Override metadata/URL name; required when neither provides a useful slug.
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
     },
     /// List advertised metadata from a well-known HTTP skill index.
     SearchHttp {
@@ -163,6 +178,7 @@ impl SkillsCommand {
             Self::Pack { .. }
                 | Self::InspectUrl { .. }
                 | Self::FetchUrl { .. }
+                | Self::NameUrlDraft { .. }
                 | Self::SearchHttp { .. }
                 | Self::FetchHttp { .. }
                 | Self::Fetch { .. }
@@ -181,7 +197,32 @@ impl SkillsCommand {
                 };
                 serde_json::to_value(entry)?
             }
-            Self::FetchUrl { url } => {
+            Self::FetchUrl { url, draft: true } => {
+                let address = UrlSkill::try_new(url)?;
+                let source = UrlSource::try_new(std::time::Duration::from_secs(30))?;
+                let draft = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.fetch_draft(&address, CancellationToken::new()) => result?,
+                };
+                for path in draft.missing() {
+                    eprintln!("Referenced support file unavailable (404/410): {path}");
+                }
+                serde_json::to_value(draft)?
+            }
+            Self::NameUrlDraft {
+                draft,
+                name,
+                description,
+            } => {
+                let draft = UrlDraft::read_json(draft)?;
+                let fetched = draft.finalize(name.as_deref(), description.as_deref())?;
+                for path in fetched.missing() {
+                    eprintln!("Referenced support file unavailable (404/410): {path}");
+                }
+                serde_json::to_value(fetched.into_package())?
+            }
+            Self::FetchUrl { url, draft: false } => {
                 let address = UrlSkill::try_new(url)?;
                 let source = UrlSource::try_new(std::time::Duration::from_secs(30))?;
                 let fetched = tokio::select! {

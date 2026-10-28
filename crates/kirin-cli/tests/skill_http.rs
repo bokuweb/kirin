@@ -15,7 +15,64 @@ fn http_acquisition_commands_are_exposed_without_runtime_configuration() {
         if command == "fetch-http" {
             assert!(help.contains("--name"));
         }
+        if command == "fetch-url" {
+            assert!(help.contains("--draft"));
+        }
     }
+}
+
+#[test]
+fn url_drafts_can_be_named_offline_without_provider_configuration() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("draft.json");
+    let raw = b"# Instructions\nUse this offline.\n";
+    let draft = serde_json::json!({
+        "version": 1,
+        "address": "https://skills.example.org/SKILL.md",
+        "files": { "SKILL.md": raw.to_vec() },
+        "missing": []
+    });
+    std::fs::write(&path, serde_json::to_vec(&draft).unwrap()).unwrap();
+    let run = |name: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kirin"));
+        command
+            .args(["skills", "name-url-draft", "--draft"])
+            .arg(&path);
+        if let Some(name) = name {
+            command.args(["--name", name]);
+        }
+        command
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("DEEPSEEK_API_KEY")
+            .output()
+            .unwrap()
+    };
+    for name in [None, Some("../outside"), Some("Bad_Name")] {
+        let output = run(name);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+    let output = run(Some("research"));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let package: kirin_skill_store::SkillPackage = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(package.name(), "research");
+    assert!(package.files()["SKILL.md"].ends_with(raw));
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        serde_json::to_vec(&draft).unwrap()
+    );
+
+    // The bounded reader must reject a syntactically valid draft with trailing padding.
+    let mut oversized = serde_json::to_vec(&draft).unwrap();
+    oversized.resize(8_100_001, b' ');
+    std::fs::write(&path, oversized).unwrap();
+    let output = run(Some("research"));
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
 }
 
 #[test]

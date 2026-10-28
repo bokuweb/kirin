@@ -113,7 +113,9 @@ impl SkillPackage {
     pub fn revision(&self) -> Option<&str> {
         self.revision.as_deref()
     }
-    pub fn try_new(source: PackageSource, files: BTreeMap<String, Vec<u8>>) -> Result<Self> {
+    /// Check bounded portable file paths and bytes, independently of skill metadata.
+    /// This does not create an installable package.
+    pub fn check_file_layout(files: &BTreeMap<String, Vec<u8>>) -> Result<()> {
         if files.is_empty()
             || files.len() > 128
             || files
@@ -129,7 +131,7 @@ impl SkillPackage {
             return Err(Error::Invalid("case-colliding package files".into()));
         }
         let mut reference_count = 0;
-        for (path, bytes) in &files {
+        for (path, bytes) in files {
             let parts = checked_path(path)?;
             if bytes.len() > 1_000_000 {
                 return Err(Error::Invalid("package file too large".into()));
@@ -159,6 +161,10 @@ impl SkillPackage {
                 }
             }
         }
+        Ok(())
+    }
+    pub fn try_new(source: PackageSource, files: BTreeMap<String, Vec<u8>>) -> Result<Self> {
+        Self::check_file_layout(&files)?;
         let instructions = files
             .get("SKILL.md")
             .and_then(|b| std::str::from_utf8(b).ok())

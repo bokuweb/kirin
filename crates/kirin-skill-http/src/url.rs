@@ -2,7 +2,9 @@
 use super::*;
 use kirin_skills::ParsedSkill;
 
+mod draft;
 mod support;
+pub use draft::UrlDraft;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -178,29 +180,66 @@ impl UrlSource {
         self.run(cancel, async {
             let mut transfer = Transfer::new(&self.http);
             let (root, entry) = self.load(address, &mut transfer).await?;
-            let mut files = root.files().clone();
-            let mut total = files["SKILL.md"].len();
-            let mut missing = Vec::new();
-            for path in entry.support_paths() {
-                let limit = if path.starts_with("references/") {
-                    32_000
-                } else {
-                    1_000_000
-                };
-                match transfer
-                    .get_optional(address.support_url(path)?, limit.min(2_000_000 - total))
-                    .await?
-                {
-                    Some(bytes) => {
-                        total += bytes.len();
-                        files.insert(path.clone(), bytes);
-                    }
-                    None => missing.push(path.clone()),
-                }
-            }
+            let (files, missing) = self
+                .download_support(
+                    address,
+                    root.files().clone(),
+                    entry.support_paths(),
+                    &mut transfer,
+                )
+                .await?;
             UrlFetch::try_new(SkillPackage::try_new(address.source()?, files)?, missing)
         })
         .await
+    }
+    /// Acquire bounded raw instructions and referenced files without inventing an installable name.
+    pub async fn fetch_draft(
+        &self,
+        address: &UrlSkill,
+        cancel: CancellationToken,
+    ) -> Result<UrlDraft> {
+        self.run(cancel, async {
+            let mut transfer = Transfer::new(&self.http);
+            let bytes = transfer.get(address.parsed()?, 24_000).await?;
+            let text = std::str::from_utf8(&bytes).map_err(|_| Error::Integrity)?;
+            let paths = support::paths(text)?;
+            let files = BTreeMap::from([("SKILL.md".into(), bytes)]);
+            // Check the entire advertised layout before any support request.
+            UrlDraft::try_new(address.clone(), files.clone(), paths.clone())?;
+            let (files, missing) = self
+                .download_support(address, files, &paths, &mut transfer)
+                .await?;
+            UrlDraft::try_new(address.clone(), files, missing)
+        })
+        .await
+    }
+    async fn download_support(
+        &self,
+        address: &UrlSkill,
+        mut files: BTreeMap<String, Vec<u8>>,
+        paths: &[String],
+        transfer: &mut Transfer<'_>,
+    ) -> Result<(BTreeMap<String, Vec<u8>>, Vec<String>)> {
+        let mut total = files["SKILL.md"].len();
+        let mut missing = Vec::new();
+        for path in paths {
+            let limit = if path.starts_with("references/") {
+                32_000
+            } else {
+                1_000_000
+            };
+            match transfer
+                .get_optional(address.support_url(path)?, limit.min(2_000_000 - total))
+                .await?
+            {
+                Some(bytes) => {
+                    total += bytes.len();
+                    files.insert(path.clone(), bytes);
+                }
+                None => missing.push(path.clone()),
+            }
+        }
+        Ok((files, missing))
     }
     async fn load(
         &self,
@@ -247,3 +286,7 @@ fn check_manifest(source: PackageSource, root: Vec<u8>, paths: &[String]) -> Res
     }
     SkillPackage::try_new(source, files).map(|_| ())
 }
+
+#[cfg(test)]
+#[path = "url/draft_tests.rs"]
+mod draft_tests;

@@ -1584,12 +1584,40 @@ are ignored. There is no directory enumeration or recursive dependency fetch.
 Missing support files (HTTP 404/410) are omitted and reported on stderr; stdout
 remains a compact package JSON accepted by `inspect`, `scan` and `install`.
 Other HTTP failures, incomplete bodies, unsafe paths, portable path collisions
-and size overflow fail the entire acquisition. Instructions require valid skill
-frontmatter; a URL slug is not used to fabricate missing metadata. Content is
-preserved exactly, including binary assets, and no downloaded files execute.
+and size overflow fail the entire acquisition. The default fetch requires valid
+skill frontmatter and preserves every byte, including binary assets. No
+downloaded files execute.
 
-Library hosts use checked `UrlSkill`, `UrlEntry`, `UrlFetch` and `UrlSource` in
+For instructions without valid naming metadata, acquire a separate draft and
+finalize it offline before reviewing the package:
+
+```sh
+kirin skills fetch-url --draft --url https://skills.example.org/SKILL.md > draft.json
+kirin skills name-url-draft --draft draft.json --name research > research.json
+kirin skills inspect --bundle research.json
+kirin skills scan --bundle research.json
+```
+
+Drafts retain the original instructions and fetched assets. They cannot be
+installed as packages. Finalization prefers a valid frontmatter name, then the
+URL filename (or parent of `SKILL.md`); otherwise `--name` is required. Names
+start with a lowercase ASCII letter, contain lowercase letters, digits and
+single hyphens, and fit in 64 bytes. Generic names such as `skill`, `readme`,
+`index` and `unnamed-skill` require an explicit useful name.
+
+When the selected name matches valid instructions and no description override
+is given, finalization preserves every byte. When metadata must change, it
+rewrites the YAML header, retains unknown fields and the body,
+and supplies `Imported Markdown instructions.` only when the description is
+absent. Use `--description` to supply a different description. Malformed YAML,
+an empty body, invalid remaining metadata or size overflow still fails. The
+original draft stays unchanged and no network request is made. Review and
+approve the **final package digest**, which includes any metadata changes.
+
+Library hosts use checked `UrlSkill`, `UrlEntry`, `UrlDraft`, `UrlFetch` and `UrlSource` in
 `kirin-skill-http`. `UrlFetch::missing` makes missing support paths explicit.
+`UrlSource::fetch_draft` acquires raw drafts, `UrlDraft::read_json` loads bounded
+saved drafts, and `UrlDraft::finalize` creates checked packages offline.
 Every constructor and deserialization validates its complete value. Root URLs
 may include a query, and their path must end in `.md` (case insensitive).
 Well-known URLs use the separate index adapter. The HTTP transport has the same

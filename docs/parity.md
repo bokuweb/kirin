@@ -40,7 +40,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh; whole-configuration replacement publishes new guidance and removes retired guidance; 190 byte-exact actual-runtime MCP prompt snapshots across seven histories, per-server body visibility, literal text and UTF-16 server-name/body ordering; 66 shared exact-body cases cover ECMAScript trailing whitespace, attribution and UTF-8 admission boundaries before tool discovery; all 302 shared HTTP histories check scoped instruction publication, withdrawal, descendant inheritance, parent/sibling isolation and registration disposal through actual prompt assembly | Placement among non-MCP prompt sections; concurrent ancestry/recovery interleavings within scoped prompt assembly |
 | MCP lifecycle and cancellation | In-flight resource cancellation reaches server; tool-list notifications refresh in a serialized queue; controlled concurrent refresh and closing-with-inflight-refresh tests; bounded retry budget, stability reset, terminal withdrawal and disposal during backoff/handshake/discovery; unconfirmed close stops recovery; reload cancellation/drop cannot publish late, queued replacements serialize, accepted tool/resource requests retain their original hub after replacement/close; 32 shared legacy stdio/Streamable HTTP deadline/cancellation cases check exact requests, cancellation IDs, subsequent results and connection/session reuse; ten actual upstream supervisor/SDK stdio recovery histories, 24 HTTP startup recovery histories, 64 established HTTP failure histories, 168 SSE response histories and twenty-two standalone notification histories check discovery barriers, outage bounds, exact resume cursors, response correlation and disposal; stdio also checks process exclusion | Interactive protocol outcomes and broader shared conformance; no blanket claim of support for every MCP extension |
 | Skills discovery/loading | Local `SKILL.md` bundles and direct `.md` files, validated metadata, lazy activation/references, digest staleness checks and symlink/traversal rejection; scoped providers with nearest-layer/rank/registration/local-order precedence; metadata-only discovery; partial observations and last-complete view semantics; bounded structured provider diagnostics with exact registration identity and failure categories, host sink and CLI stderr reporting; optional bounded LRU cache of complete layer/cwd/revision catalogs; validated cwd-aware async providers; mixed sync/async adapter support and engine integration; exclusive parent rebinding with independent 96-history graph PBT and seven shared histories against actual hash-pinned Cordis/SkillRegistry; common MCP/skills ancestry and publication epochs, three joint actual runtime histories and controlled in-flight reparenting | Broader shared discovery/loading conformance |
-| Skill distribution | Checked local packages and explicit digest approval; GitHub immutable acquisition, refs, update checks, retry policy, multi-tap search, bundled taps and optional SQLite discovery cache; well-known HTTP index discovery/acquisition with checked paths, public-address pinning, bounded redirects/deadlines and shared reference fixtures | Direct Markdown URLs, additional registries, authenticated publishers, automatic installation/update policy and broader installation conformance |
+| Skill distribution | Checked local packages and explicit digest approval; GitHub immutable acquisition, refs, update checks, retry policy, multi-tap search, bundled taps and optional SQLite discovery cache; well-known HTTP and direct Markdown URL acquisition with checked paths, public-address pinning, bounded redirects/deadlines and shared reference fixtures; checked raw URL drafts and offline naming with independent persisted history PBT | Additional registries, authenticated publishers, automatic installation/update policy, interactive naming prompts and broader installation conformance |
 | Skill invocation policy | Four model/user combinations, strict reference boolean grammar, filtered catalogs, origin-checked loading before body access, persisted origins and revocation tests; four shared actual skill-tool histories with 31 model-origin loads, exact body-access traces, scoped winners, cwd isolation and loaded-policy revocation; explicit user commands through CLI, HTTP and MCP with rejection atomicity and independent 48-history filesystem-backed PBT; durable catalog publication with seven actual Session histories and independent 64-history filesystem PBT; host control visibility with three shared scoped histories, actual Rust Runtime admission and independent persisted history PBT; incomplete metadata publication with three actual Session histories, 18 pre-step decisions and independent 64-case FileStore PBT; validated partial-candidate loading with a shared 20-action actual registry/tool history, Engine/FileStore integration and independent 64-case persisted history PBT | Interactive terminal conformance; broader agent/session integration |
 | Skill reload | Atomic versioned snapshots; invocation/step refresh, explicit reload, addition/edit/removal and last-good failure tests; independent 96-history PBT; references bound to activation digest across reloads; explicit deactivation permits renewed model-only activation; registration-scoped invalidation/disposal, unfiltered revision events, bounded race retries and independent 96-history layered-provider PBT; async cancellation and registration disposal interrupt pending lookups; engine skill waits honor work/finalization deadlines; independent 128-history async cwd/cache/publication PBT and controlled interleavings; managed periodic filesystem observation with last-good failure/recovery and exact-registration disposal; independent 96-history filesystem/watch/cache PBT; initially absent optional roots in library/CLI, with independent 96-history mixed-root PBT and real executable activation tests; opt-in native notifications with bounded bindings, periodic reconciliation, directory rebinding and independent 24-history real-filesystem PBT; CLI `--watch-skills` with uncached invocation/step validation and managed disposal; flat Markdown discovery with shared root references, locator rebinding and independent 96-history mixed-format PBT; ranked default discovery in library/CLI, independent 96-history six-source PBT and real executable precedence/isolation tests; automatic cwd-aware local filesystem provider with bounded project LRU, registration-owned observation, independent 96-history remount PBT and controlled cancellation/concurrency tests | Shared upstream watcher fixtures and non-macOS execution; current-body loading semantics differ because active package hashes require reactivation |
 | Skill invocation and portability | Paths and references are scoped to the package; opt-in direct prompt gestures with seventeen actual pre-step shared cases and independent 64-history filesystem PBT; validated stacked commands (five slots), Unicode display-name/case/underscore aliases, persisted user origins, independent filesystem history PBT, fourteen shared command fixtures and eighteen shared display-name fixtures; executable CLI/MCP tests; single-pass directory/session substitutions with Hermes aliases, token-stream PBT and eight shared reference fixtures; session/resume, model activation and budget finalization coverage; opt-in Unix inline-shell adapter with trusted roots, bounded I/O and process-group cleanup, shared parser fixtures and independent two-session history PBT | Plugin command namespaces and broader Unicode-version conformance; installation provenance gate, Windows helpers and broader preprocessing conformance |
@@ -5645,8 +5645,9 @@ operation deadline shared across the root and support requests.
 
 The fixture records deliberate differences required by checked package
 invariants. Invalid frontmatter or a missing/invalid skill name cannot become an
-installable package; the URL-slug fallback and unnamed `awaiting_name` draft flow
-remain unimplemented. Portable path collisions fail before support downloads,
+installable package; at this stage, the URL-slug fallback and unnamed
+`awaiting_name` draft flow were unimplemented (addressed in the next section).
+Portable path collisions fail before support downloads,
 rather than silently dropping the colliding references. Only support-file
 404/410 responses are tolerated and reported; other status/transport failures
 fail acquisition, whereas the reference skips them. These differences are
@@ -5674,6 +5675,69 @@ CLI network endpoint. Workspace/all-target Clippy with warnings denied and the
 workspace formatting check pass.
 
 Publisher authentication, additional registries, automatic installation/update
-policy, the draft naming flow and the broader interpreter/sandbox integration
-remain open. Live inference with Gemma 4 31B or DeepSeek Flash 0731 is still
+policy and the broader interpreter/sandbox integration remain open. Live
+inference with Gemma 4 31B or DeepSeek Flash 0731 is still
 unverified; HTTP skill fixtures do not establish model compatibility.
+
+### URL drafts and offline naming
+
+`UrlSource::fetch_draft` now acquires bounded raw Markdown and its exact referenced
+support files. `UrlDraft` is a distinct checked type with private fields and
+fallible construction/deserialization; raw instructions with incomplete naming
+metadata never become a `SkillPackage`. Its layout is validated before support
+requests, including missing-file placeholders, portable path collisions, file
+counts, UTF-8 references and byte limits. Deserialization rejects duplicate map
+keys, unadvertised files, missing-reference mismatches and unknown wire versions.
+Saved JSON is limited to an 8.1 MB regular file and revalidated on read.
+
+`skills fetch-url --draft` emits this raw draft. `skills name-url-draft --draft
+draft.json [--name research] [--description "..."]` finalizes it offline. Name
+selection uses an explicit override when supplied, otherwise usable frontmatter,
+then the URL filename or parent of `SKILL.md`. If none is usable, finalization
+requires an explicit name. The source URL, original draft and
+binary assets remain intact. Valid instructions with the selected name and no
+description override are byte-exact; other cases rebuild the YAML header while
+retaining unknown fields and the body. Only an absent description gets the
+documented default. Malformed YAML, empty bodies, invalid remaining metadata and
+overflow are still rejected. Approval binds the final package digest, after any
+header changes.
+
+The existing pinned reference runner accepts an additional
+`--cli /path/to/hermes_cli/skills_hub.py` argument. It verifies the CLI snapshot's
+SHA-256 (`5992701cd216e7a6176edc7dc3e3af5baf7288c8122a44accfbeaa33e37db5c8`)
+before executing its actual `_is_valid_installed_skill_name` and
+`_resolve_url_bundle_name` definitions and name pattern. Fourteen shared naming
+cases execute the pinned source's inspect/fetch and the noninteractive CLI naming
+function. They assert no extra HTTP calls during naming, unchanged root/support
+bytes and synchronized metadata. Kirin consumes the same fixture for name
+selection, acceptance, source attribution, original draft preservation and exact
+binary bytes. These comparisons use controlled HTTP/console boundaries and do
+not execute the full Hermes CLI or interactive terminal prompts.
+
+The fixture explicitly records policy differences: Kirin requires portable
+lowercase hyphenated names and complete valid installable metadata; the reference
+also admits uppercase/underscore names and tolerates malformed or empty metadata
+bodies. Hermes updates the bundle's external name without rewriting `SKILL.md`;
+Kirin rebuilds incomplete metadata to preserve its checked package invariant.
+Kirin also allows an explicit override for an already named draft. These are
+intentional differences, not evidence of identical serialized package bytes.
+
+A new independent command-model PBT runs 32 histories with at most 24 mixed
+acquire/name/approve/install/remove/reload commands. Its primitive state tracks
+raw and named versions, two installed names and the store revision. Every step
+reloads the real saved draft and managed store, checking all modeled bytes,
+provenance, revision, stale writes, wrong-digest rejection, idempotence and
+failure preservation. Corrupt saved drafts, bad descriptions, unsafe names,
+invalid UTF-8, unsafe references, HTTP failure and precancellation remain
+reachable. Together with the existing two-adapter histories, this is 96
+sequential history executions; it does not prove concurrent-writer safety.
+
+The HTTP adapter's 31 tests, CLI library's 26 tests, CLI binary's 24 tests,
+store's 11 lifecycle tests and three CLI acquisition integration tests pass.
+The acquisition tests execute offline naming without model
+credentials and reject an oversized draft without producing package stdout.
+The controlled HTTP integration aborts its server before naming, then verifies
+the reviewed installation through a real store reload. The pinned URL runner
+passes all 47 extraction/acquisition/naming cases. Workspace all-target Clippy
+passes with warnings denied, and the formatting check passes. Live model
+inference remains unverified.

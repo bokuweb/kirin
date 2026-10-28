@@ -558,3 +558,49 @@ async fn direct_support_truncation_cancellation_and_whole_operation_deadline() {
         Err(Error::Adapter(message)) if message == "URL skill acquisition deadline")
     );
 }
+
+#[tokio::test]
+async fn unnamed_draft_fetches_once_then_names_offline_and_installs_checked_bytes() {
+    let fixture = Fixture::new().await;
+    let (source, original) = url_fixture(&fixture);
+    let address =
+        UrlSkill::try_new(original.url().replace("/research/SKILL.md", "/SKILL.md")).unwrap();
+    let body = b"# Body\nUse `assets/picture.bin` and `references/missing.md`.\n";
+    fixture
+        .rows
+        .lock()
+        .unwrap()
+        .insert("/SKILL.md".into(), (200, body.to_vec(), None));
+    fixture
+        .rows
+        .lock()
+        .unwrap()
+        .insert("/assets/picture.bin".into(), (200, vec![0, 255, 128], None));
+    let draft = source
+        .fetch_draft(&address, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.calls(),
+        ["/SKILL.md", "/assets/picture.bin", "/references/missing.md"]
+    );
+    fixture.task.abort();
+    let draft: UrlDraft = serde_json::from_slice(&serde_json::to_vec(&draft).unwrap()).unwrap();
+    assert_eq!(draft.files()["SKILL.md"], body);
+    assert_eq!(draft.missing(), ["references/missing.md"]);
+    assert!(draft.finalize(None, None).is_err());
+    let fetched = draft.finalize(Some("chosen"), None).unwrap();
+    assert_eq!(
+        fetched.package().files()["assets/picture.bin"],
+        [0, 255, 128]
+    );
+    let root = tempfile::tempdir().unwrap();
+    let store = SkillStore::try_new(root.path().join("managed")).unwrap();
+    let approved =
+        ReviewedPackage::try_new(fetched.package().clone(), &fetched.package().digest()).unwrap();
+    store.install(&approved, 0).unwrap();
+    let reopened = SkillStore::try_open(root.path().join("managed")).unwrap();
+    let (revision, packages) = reopened.packages().unwrap();
+    assert_eq!(revision, 1);
+    assert_eq!(packages[0].files(), fetched.package().files());
+}

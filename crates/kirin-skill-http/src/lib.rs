@@ -15,7 +15,7 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 use transport::Transfer;
-pub use url::{UrlEntry, UrlFetch, UrlSkill, UrlSource};
+pub use url::{UrlDraft, UrlEntry, UrlFetch, UrlSkill, UrlSource};
 
 /// Advertised metadata, checked independently of the instruction body.
 #[derive(Debug, Clone, Serialize, Deserialize)]
