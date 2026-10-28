@@ -495,6 +495,17 @@ fn main() {
     let args: Vec<_> = std::env::args().collect();
     if args
         .get(1)
+        .is_some_and(|arg| arg == "--http-content-types-only")
+    {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(http::check_content_types());
+        return;
+    }
+    if args
+        .get(1)
         .is_some_and(|arg| arg == "--instructions-server")
     {
         instructions::serve(

@@ -44,6 +44,28 @@ fn sse(wire: &Wire, body: impl Into<Body>) -> Response {
 fn prime(token: &str) -> String {
     format!("event: message\nid: {token}\nretry: 5\ndata:\n\n")
 }
+// Both runners use these exact headers and body bytes. GET parsing in the
+// pinned SDK depends on status/body, not Content-Type (unlike POST parsing).
+pub(super) fn content_type(wire: &Wire, mut response: Response) -> Response {
+    use axum::http::{HeaderValue, header::CONTENT_TYPE};
+    let Some((_, kind)) = wire.scenario.name.rsplit_once("_content_") else {
+        return response;
+    };
+    let value = match kind {
+        "missing" => None,
+        "plain" => Some(HeaderValue::from_static("text/plain")),
+        "octet" => Some(HeaderValue::from_static("application/octet-stream")),
+        "json" => Some(HeaderValue::from_static("application/json; charset=utf-8")),
+        "mixed" => Some(HeaderValue::from_static("Text/Event-Stream; Charset=UTF-8")),
+        "opaque" => Some(HeaderValue::from_bytes(b"application/\xff").unwrap()),
+        _ => return response,
+    };
+    response.headers_mut().remove(CONTENT_TYPE);
+    if let Some(value) = value {
+        response.headers_mut().insert(CONTENT_TYPE, value);
+    }
+    response
+}
 pub(super) fn stream_call(wire: &Wire, message: &Value) -> Response {
     let index = {
         let mut streams = wire.streams.lock().unwrap();
@@ -156,6 +178,9 @@ pub(super) async fn resume(State(wire): State<Wire>, headers: HeaderMap) -> Resp
                 &wire.directory,
                 json!({"get":null,"event":"cursorless-resume"}),
             );
+            if wire.scenario.failure == "get_content_invalid" {
+                return StatusCode::METHOD_NOT_ALLOWED.into_response();
+            }
             let message = wire.streams.lock().unwrap()[0].clone();
             return sse(
                 &wire,
@@ -278,11 +303,14 @@ pub(super) async fn resume(State(wire): State<Wire>, headers: HeaderMap) -> Resp
         }
         _ => {}
     }
-    sse(
+    content_type(
         &wire,
-        format!(
-            "id: stream-{index}-done\ndata: {}\n\n",
-            reply(&wire, &message["id"], &message["params"]["arguments"])
+        sse(
+            &wire,
+            format!(
+                "id: stream-{index}-done\ndata: {}\n\n",
+                reply(&wire, &message["id"], &message["params"]["arguments"])
+            ),
         ),
     )
 }

@@ -2845,7 +2845,7 @@ legacy/modern and JSON/SSE. They verify unchanged tools/guidance, exactly one
 mutation, a subsequent read on the same generation, no additional handshake,
 unique request IDs and quiescence after disposal.
 
-One hundred forty-four shared SSE response histories cover one or two resumptions, normal
+One hundred sixty-eight shared SSE response histories cover one or two resumptions, normal
 completion, EOF before an event ID, cancellation, disposal, concurrent calls,
 503/404/401 GET failures, retry exhaustion, HTTP 405, invalid GET content, session
 header fallback, RPC errors, cursorless resumed streams and IDs on ignored event
@@ -2870,12 +2870,14 @@ abandons the borrowed request before consuming the hub; the reference disposes
 its shared handle with the request pending. Legacy cancellation may retain the open stream
 until disposal; both runners verify that disposal closes it. The reference can
 leave ordinary calls pending until their deadline after terminal GET failures;
-these cases check GET quiescence before cancelling the pending call. Kirin rejects
-an invalid GET content type immediately; the reference parses its body and can
-open an additional GET without a cursor. The malformed-content case compares
-cursor-bearing GETs, request failure and retained connection state.
+these cases check GET quiescence before cancelling the pending call. GET streams
+parse successful response bodies with the bounded SSE decoder regardless of
+Content-Type, matching the pinned reference. Twenty-four response histories and
+twelve notification histories cover missing, plain-text, binary, JSON, mixed-case
+and non-UTF-8 header values. The malformed-body case checks the exact additional
+cursorless GET before HTTP 405 stops resumption; no POST is replayed.
 
-Ten shared legacy notification-stream histories run five cases with JSON and
+Twenty-two shared legacy notification-stream histories run eleven cases with JSON and
 SSE catalog replies against the same supervisor/SDK. They check cursor omission
 after a successful cursorless GET, reset of the consecutive failure budget after
 a successful GET, exhaustion after two failed GETs and HTTP 405 termination.
@@ -2913,7 +2915,7 @@ multibyte text at 32,768 and 32,769 bytes. Trimming precedes the byte limit, inc
 large entirely blank bodies. Rejected bodies publish no tools and perform no
 tool discovery; disposal releases the process lease and scoped body.
 
-All 194 shared HTTP histories also observe the live connection through a registered
+All 230 shared HTTP histories also observe the live connection through a registered
 scope and its descendant, with empty global and sibling scopes. Held discovery
 keeps the configured server name and three resource tools visible while the body
 is absent; publication exposes exactly the current generation's guidance.

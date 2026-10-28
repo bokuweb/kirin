@@ -64,5 +64,83 @@
       "notification-0",
       null
     ]
+  },
+  {
+    "name": "notification_content_missing",
+    "failure": "cursor_reset",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "notification",
+    "expected_initializations": 1,
+    "get_tokens": [
+      null,
+      "notification-0",
+      null
+    ]
+  },
+  {
+    "name": "notification_content_plain",
+    "failure": "cursor_reset",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "notification",
+    "expected_initializations": 1,
+    "get_tokens": [
+      null,
+      "notification-0",
+      null
+    ]
+  },
+  {
+    "name": "notification_content_octet",
+    "failure": "cursor_reset",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "notification",
+    "expected_initializations": 1,
+    "get_tokens": [
+      null,
+      "notification-0",
+      null
+    ]
+  },
+  {
+    "name": "notification_content_json",
+    "failure": "cursor_reset",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "notification",
+    "expected_initializations": 1,
+    "get_tokens": [
+      null,
+      "notification-0",
+      null
+    ]
+  },
+  {
+    "name": "notification_content_mixed",
+    "failure": "cursor_reset",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "notification",
+    "expected_initializations": 1,
+    "get_tokens": [
+      null,
+      "notification-0",
+      null
+    ]
+  },
+  {
+    "name": "notification_content_opaque",
+    "failure": "cursor_reset",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "notification",
+    "expected_initializations": 1,
+    "get_tokens": [
+      null,
+      "notification-0",
+      null
+    ]
   }
 ]

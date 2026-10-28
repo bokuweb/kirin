@@ -53,7 +53,10 @@ pub(super) async fn resume(wire: Wire, headers: HeaderMap) -> Response {
             stream::once(async { Ok::<_, Infallible>(data) }).chain(stream::pending()),
         )
     };
-    ([("content-type", "text/event-stream")], body).into_response()
+    super::streams::content_type(
+        &wire,
+        ([("content-type", "text/event-stream")], body).into_response(),
+    )
 }
 
 pub(super) async fn check(

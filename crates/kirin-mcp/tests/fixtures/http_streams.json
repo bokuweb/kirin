@@ -142,7 +142,8 @@
     "expected_initializations": 1,
     "resume_steps": [
       0
-    ]
+    ],
+    "cursorless_steps": 1
   },
   {
     "name": "sse_session_fallback",
@@ -393,5 +394,71 @@
     "outcome": "stream",
     "expected_initializations": 1,
     "resume_steps": []
+  },
+  {
+    "name": "sse_get_content_missing",
+    "failure": "get_content_missing",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_get_content_plain",
+    "failure": "get_content_plain",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_get_content_octet",
+    "failure": "get_content_octet",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_get_content_json",
+    "failure": "get_content_json",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_get_content_mixed",
+    "failure": "get_content_mixed",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
+  },
+  {
+    "name": "sse_get_content_opaque",
+    "failure": "get_content_opaque",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ]
   }
 ]

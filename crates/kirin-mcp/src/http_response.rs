@@ -113,11 +113,7 @@ fn reconnecting(
                         }
                         Err(error) => {
                             use rmcp::transport::streamable_http_client::StreamableHttpError;
-                            if matches!(
-                                error,
-                                StreamableHttpError::ServerDoesNotSupportSse
-                                    | StreamableHttpError::UnexpectedContentType(_)
-                            ) {
+                            if matches!(error, StreamableHttpError::ServerDoesNotSupportSse) {
                                 return None;
                             }
                         }

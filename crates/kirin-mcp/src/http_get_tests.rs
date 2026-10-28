@@ -7,6 +7,7 @@ use axum::{
     routing::get,
 };
 use futures::{StreamExt, stream};
+use reqwest::header::CONTENT_TYPE;
 use rmcp::transport::streamable_http_client::StreamableHttpClient;
 use std::{
     collections::HashMap,
@@ -92,8 +93,6 @@ async fn get_preserves_sdk_headers_status_and_auth_errors() {
         (401, None, None),
         (403, None, None),
         (503, None, None),
-        (200, None, None),
-        (200, Some("text/plain"), None),
         (200, Some("text/event-stream"), None),
         (200, Some("application/json"), None),
     ] {
@@ -155,6 +154,34 @@ async fn get_preserves_sdk_headers_status_and_auth_errors() {
     }
 }
 #[tokio::test]
+async fn get_decodes_sse_independently_of_content_type() {
+    for content_type in [
+        None,
+        Some("text/plain"),
+        Some("application/octet-stream"),
+        Some("application/json; charset=utf-8"),
+        Some("Text/Event-Stream; Charset=UTF-8"),
+    ] {
+        let (request, calls, task) = server(
+            StatusCode::OK,
+            content_type,
+            None,
+            "id: cursor\ndata: {}\n\n",
+        )
+        .await;
+        let mut events = open(&reqwest::Client::new(), &request, None)
+            .await
+            .unwrap_or_else(|error| panic!("GET {content_type:?}: {error}"));
+        let event = events.next().await.unwrap().unwrap();
+        assert_eq!(event.id.as_deref(), Some("cursor"));
+        assert_eq!(event.data.as_deref(), Some("{}"));
+        assert!(events.next().await.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        task.abort();
+        let _ = task.await;
+    }
+}
+#[tokio::test]
 async fn reserved_get_headers_are_rejected_before_io() {
     for name in ["accept", "mcp-session-id", "last-event-id"] {
         let request = Request {
@@ -174,7 +201,7 @@ async fn reserved_get_headers_are_rejected_before_io() {
 async fn oversized_get_stops_response_and_notification_resumption() {
     let (mut request, calls, task) = server(
         StatusCode::OK,
-        Some("text/event-stream"),
+        Some("text/plain"),
         None,
         "data: oversized\n\n",
     )

@@ -2,7 +2,7 @@
 use super::{Events, HttpResult, response::Request, sse};
 use reqwest::{
     StatusCode,
-    header::{ACCEPT, CONTENT_TYPE, WWW_AUTHENTICATE},
+    header::{ACCEPT, WWW_AUTHENTICATE},
 };
 use rmcp::transport::streamable_http_client::{
     AuthRequiredError, InsufficientScopeError, StreamableHttpError,
@@ -59,15 +59,9 @@ pub(super) async fn open(
         });
     }
     let response = response.error_for_status()?;
-    let content_type = response.headers().get(CONTENT_TYPE);
-    if !content_type.is_some_and(|ct| {
-        ct.as_bytes().starts_with(b"text/event-stream")
-            || ct.as_bytes().starts_with(b"application/json")
-    }) {
-        return Err(StreamableHttpError::UnexpectedContentType(
-            content_type.map(|ct| String::from_utf8_lossy(ct.as_bytes()).into_owned()),
-        ));
-    }
+    // The pinned TypeScript SDK parses every successful GET body as SSE.
+    // Keep this independent of POST's content negotiation; the decoder still
+    // bounds raw input, including bodies with missing or misleading headers.
     Ok(sse::decode(
         response.bytes_stream(),
         request.max_sse_event_size,

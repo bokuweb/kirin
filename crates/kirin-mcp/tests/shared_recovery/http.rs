@@ -281,7 +281,10 @@ pub async fn serve(args: &[String]) {
     task.await.unwrap();
 }
 pub async fn check_all() {
-    for scenario in scenarios() {
+    check_scenarios(scenarios().into_iter()).await;
+}
+async fn check_scenarios(scenarios: impl Iterator<Item = Scenario>) {
+    for scenario in scenarios {
         for modern in [false, true] {
             if modern && scenario.outcome == "notification" {
                 continue;
@@ -293,19 +296,20 @@ pub async fn check_all() {
     }
 }
 pub async fn check_sse_fields() {
-    for scenario in scenarios()
-        .into_iter()
-        .filter(|s| s.failure.contains("_fields_") || s.name == "notification_fields")
-    {
-        for modern in [false, true] {
-            if modern && scenario.outcome == "notification" {
-                continue;
-            }
-            for sse in [false, true] {
-                check(&scenario, modern, sse).await;
-            }
-        }
-    }
+    check_scenarios(
+        scenarios()
+            .into_iter()
+            .filter(|s| s.failure.contains("_fields_") || s.name == "notification_fields"),
+    )
+    .await;
+}
+pub async fn check_content_types() {
+    check_scenarios(
+        scenarios()
+            .into_iter()
+            .filter(|s| s.name.contains("_content_")),
+    )
+    .await;
 }
 async fn check(scenario: &Scenario, modern: bool, sse: bool) {
     let directory = tempfile::tempdir().unwrap();
