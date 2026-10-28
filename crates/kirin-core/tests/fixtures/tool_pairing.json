@@ -1,0 +1,303 @@
+{
+  "reference_commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
+  "cases": [
+    {
+      "name": "plain",
+      "messages": [
+        {
+          "kind": "user",
+          "text": "text"
+        },
+        {
+          "kind": "assistant",
+          "calls": [],
+          "text": "assistant"
+        },
+        {
+          "kind": "context",
+          "text": "text"
+        },
+        {
+          "kind": "user",
+          "text": "text"
+        },
+        {
+          "kind": "assistant",
+          "calls": [],
+          "text": "assistant"
+        }
+      ],
+      "balanced": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "name": "single",
+      "messages": [
+        {
+          "kind": "user",
+          "text": "text"
+        },
+        {
+          "kind": "assistant",
+          "calls": [
+            "x"
+          ],
+          "text": "assistant"
+        },
+        {
+          "kind": "result",
+          "call": "x"
+        },
+        {
+          "kind": "assistant",
+          "calls": [],
+          "text": "assistant"
+        }
+      ],
+      "balanced": [
+        true,
+        true,
+        false,
+        true,
+        true
+      ]
+    },
+    {
+      "name": "parallel-reverse",
+      "messages": [
+        {
+          "kind": "user",
+          "text": "text"
+        },
+        {
+          "kind": "assistant",
+          "calls": [
+            "x",
+            "y",
+            "z"
+          ],
+          "text": "assistant"
+        },
+        {
+          "kind": "result",
+          "call": "z"
+        },
+        {
+          "kind": "result",
+          "call": "x"
+        },
+        {
+          "kind": "result",
+          "call": "y"
+        },
+        {
+          "kind": "assistant",
+          "calls": [],
+          "text": "assistant"
+        }
+      ],
+      "balanced": [
+        true,
+        true,
+        false,
+        false,
+        false,
+        true,
+        true
+      ]
+    },
+    {
+      "name": "adjacent-batches",
+      "messages": [
+        {
+          "kind": "assistant",
+          "calls": [
+            "x",
+            "y"
+          ],
+          "text": "assistant"
+        },
+        {
+          "kind": "result",
+          "call": "y"
+        },
+        {
+          "kind": "result",
+          "call": "x"
+        },
+        {
+          "kind": "assistant",
+          "calls": [
+            "z"
+          ],
+          "text": "assistant"
+        },
+        {
+          "kind": "result",
+          "call": "z"
+        }
+      ],
+      "balanced": [
+        true,
+        false,
+        false,
+        true,
+        false,
+        true
+      ]
+    },
+    {
+      "name": "mixed-prefix",
+      "messages": [
+        {
+          "kind": "context",
+          "text": "text"
+        },
+        {
+          "kind": "user",
+          "text": "text"
+        },
+        {
+          "kind": "assistant",
+          "calls": [],
+          "text": "assistant"
+        },
+        {
+          "kind": "assistant",
+          "calls": [
+            "x",
+            "y"
+          ],
+          "text": "assistant"
+        },
+        {
+          "kind": "result",
+          "call": "y"
+        },
+        {
+          "kind": "result",
+          "call": "x"
+        },
+        {
+          "kind": "user",
+          "text": "text"
+        },
+        {
+          "kind": "assistant",
+          "calls": [],
+          "text": "assistant"
+        }
+      ],
+      "balanced": [
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "name": "partially-settled",
+      "messages": [
+        {
+          "kind": "user",
+          "text": "text"
+        },
+        {
+          "kind": "assistant",
+          "calls": [
+            "x",
+            "y"
+          ],
+          "text": "assistant"
+        },
+        {
+          "kind": "result",
+          "call": "y"
+        }
+      ],
+      "balanced": [
+        true,
+        true,
+        false,
+        false
+      ]
+    },
+    {
+      "name": "pending-call",
+      "messages": [
+        {
+          "kind": "user",
+          "text": "text"
+        },
+        {
+          "kind": "assistant",
+          "calls": [
+            "x"
+          ],
+          "text": "assistant"
+        }
+      ],
+      "balanced": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "name": "separated-batches",
+      "messages": [
+        {
+          "kind": "assistant",
+          "calls": [
+            "x"
+          ],
+          "text": "assistant"
+        },
+        {
+          "kind": "result",
+          "call": "x"
+        },
+        {
+          "kind": "context",
+          "text": "text"
+        },
+        {
+          "kind": "assistant",
+          "calls": [
+            "y",
+            "z"
+          ],
+          "text": "assistant"
+        },
+        {
+          "kind": "result",
+          "call": "z"
+        },
+        {
+          "kind": "result",
+          "call": "y"
+        }
+      ],
+      "balanced": [
+        true,
+        false,
+        true,
+        true,
+        false,
+        false,
+        true
+      ]
+    }
+  ]
+}
