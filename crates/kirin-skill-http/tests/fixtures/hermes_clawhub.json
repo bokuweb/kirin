@@ -1,0 +1,328 @@
+{
+  "identifiers": [
+    {
+      "input": "research",
+      "expected": [
+        "research",
+        null
+      ]
+    },
+    {
+      "input": "clawhub/research",
+      "expected": [
+        "research",
+        null
+      ]
+    },
+    {
+      "input": "@Owner/research",
+      "expected": [
+        "research",
+        "Owner"
+      ]
+    },
+    {
+      "input": "clawhub/@Owner/research",
+      "expected": [
+        "research",
+        "Owner"
+      ]
+    },
+    {
+      "input": "Owner/skills/research",
+      "expected": [
+        "research",
+        "Owner"
+      ]
+    },
+    {
+      "input": " Owner/SKILLS/research/ ",
+      "expected": [
+        "research",
+        "Owner"
+      ]
+    },
+    {
+      "input": "@clawhub/research",
+      "expected": [
+        "research",
+        null
+      ]
+    },
+    {
+      "input": "research//",
+      "expected": [
+        "research",
+        null
+      ]
+    },
+    {
+      "input": "owner/repo/research",
+      "expected": null
+    },
+    {
+      "input": "owner/research",
+      "expected": null
+    },
+    {
+      "input": "../x",
+      "expected": null
+    },
+    {
+      "input": "@a/é",
+      "expected": null
+    },
+    {
+      "input": "",
+      "expected": null
+    }
+  ],
+  "fetch": [
+    {
+      "id": "missing",
+      "identifier": "research",
+      "responses": {},
+      "calls": [
+        {
+          "path": "skills/research",
+          "params": {}
+        }
+      ],
+      "expected": null
+    },
+    {
+      "id": "wrong-owner",
+      "identifier": "@alice/research",
+      "responses": {
+        "skills/research": {
+          "owner": "mallory",
+          "latestVersion": {
+            "version": "v1"
+          }
+        }
+      },
+      "calls": [
+        {
+          "path": "skills/research",
+          "params": {
+            "owner": "alice"
+          }
+        }
+      ],
+      "expected": null
+    },
+    {
+      "id": "wrapped-zip",
+      "identifier": "clawhub/@Owner/research",
+      "responses": {
+        "skills/research": {
+          "skill": {
+            "slug": "research"
+          },
+          "owner": {
+            "handle": "owner"
+          },
+          "latestVersion": {
+            "version": "1.2.3+build.4"
+          }
+        }
+      },
+      "calls": [
+        {
+          "path": "skills/research",
+          "params": {
+            "owner": "Owner"
+          }
+        },
+        {
+          "path": "download",
+          "params": {
+            "slug": "research",
+            "version": "1.2.3+build.4",
+            "owner": "Owner"
+          }
+        }
+      ],
+      "expected": {
+        "identifier": "@Owner/research",
+        "files": {
+          "SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md",
+          "references/guide.md": "Guide"
+        }
+      },
+      "version": "1.2.3+build.4",
+      "zip_files": {
+        "SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md",
+        "references/guide.md": "Guide"
+      }
+    },
+    {
+      "id": "tags-inline",
+      "identifier": "research",
+      "responses": {
+        "skills/research": {
+          "tags": {
+            "latest": "v1"
+          }
+        },
+        "skills/research/versions/v1": {
+          "files": {
+            "SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md",
+            "references/guide.md": "Guide"
+          }
+        }
+      },
+      "calls": [
+        {
+          "path": "skills/research",
+          "params": {}
+        },
+        {
+          "path": "download",
+          "params": {
+            "slug": "research",
+            "version": "v1"
+          }
+        },
+        {
+          "path": "skills/research/versions/v1",
+          "params": {}
+        }
+      ],
+      "expected": {
+        "identifier": "research",
+        "files": {
+          "SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md",
+          "references/guide.md": "Guide"
+        }
+      },
+      "version": "v1"
+    },
+    {
+      "id": "list-object",
+      "identifier": "@alice/research",
+      "responses": {
+        "skills/research": {},
+        "skills/research/versions": {
+          "items": [
+            {
+              "version": "v2"
+            }
+          ]
+        },
+        "skills/research/versions/v2": {
+          "version": {
+            "files": [
+              {
+                "path": "SKILL.md",
+                "content": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md"
+              },
+              {
+                "path": "references/guide.md",
+                "content": "Guide"
+              }
+            ]
+          }
+        }
+      },
+      "calls": [
+        {
+          "path": "skills/research",
+          "params": {
+            "owner": "alice"
+          }
+        },
+        {
+          "path": "skills/research/versions",
+          "params": {
+            "owner": "alice"
+          }
+        },
+        {
+          "path": "download",
+          "params": {
+            "slug": "research",
+            "version": "v2",
+            "owner": "alice"
+          }
+        },
+        {
+          "path": "skills/research/versions/v2",
+          "params": {
+            "owner": "alice"
+          }
+        }
+      ],
+      "expected": {
+        "identifier": "@alice/research",
+        "files": {
+          "SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md",
+          "references/guide.md": "Guide"
+        }
+      },
+      "version": "v2"
+    },
+    {
+      "id": "list-array",
+      "identifier": "@alice/research",
+      "responses": {
+        "skills/research": {},
+        "skills/research/versions": [
+          {
+            "version": "v2"
+          }
+        ],
+        "skills/research/versions/v2": {
+          "version": {
+            "files": [
+              {
+                "path": "SKILL.md",
+                "content": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md"
+              },
+              {
+                "path": "references/guide.md",
+                "content": "Guide"
+              }
+            ]
+          }
+        }
+      },
+      "calls": [
+        {
+          "path": "skills/research",
+          "params": {
+            "owner": "alice"
+          }
+        },
+        {
+          "path": "skills/research/versions",
+          "params": {
+            "owner": "alice"
+          }
+        },
+        {
+          "path": "download",
+          "params": {
+            "slug": "research",
+            "version": "v2",
+            "owner": "alice"
+          }
+        },
+        {
+          "path": "skills/research/versions/v2",
+          "params": {
+            "owner": "alice"
+          }
+        }
+      ],
+      "expected": {
+        "identifier": "@alice/research",
+        "files": {
+          "SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md",
+          "references/guide.md": "Guide"
+        }
+      },
+      "version": "v2"
+    }
+  ]
+}

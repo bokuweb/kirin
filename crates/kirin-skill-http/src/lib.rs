@@ -3,7 +3,9 @@
 mod address;
 mod browse_sh;
 mod central_index;
+mod clawhub;
 pub use central_index::HermesIndexHttp;
+pub use clawhub::{ClawHubEntry, ClawHubSkill, ClawHubSource};
 mod lobehub;
 mod skills_sh;
 pub use skills_sh::{SkillsShEntry, SkillsShSkill, SkillsShSource};

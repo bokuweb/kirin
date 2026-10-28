@@ -6155,3 +6155,64 @@ These are parser and activation tests, not live model or command-sandbox tests.
 The failed live acquisition recorded above has not yet been repeated with the
 updated executable, and scope enforcement remains outside this adapter.
 The `kirin-core` and `kirin-skills` library Clippy checks pass with warnings denied.
+
+## Direct owner-aware ClawHub inspection and acquisition
+
+The ClawHub adapter at Hermes commit
+[`dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734`](https://github.com/NousResearch/hermes-agent/blob/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734/tools/skills_hub_clawhub.py)
+provides the reference for direct identifier parsing, detail lookup, owner
+retention and version/file fallback. `scripts/check_clawhub_reference.py` verifies
+the source/model hashes and executes the actual pinned definitions over shared
+fixtures. Its HTTP, ZIP and raw-file boundaries are controlled; it does not test
+the upstream ZIP decoder, live registry or transport. Rust tests use the same
+identity/acquisition cases through local HTTP, including actual ZIP decoding.
+
+`kirin-skill-http` adds checked `ClawHubSkill`, `ClawHubEntry` and
+`ClawHubSource`. Fields remain private; deserialization uses checked constructors.
+Accepted identity forms include a bare slug, `clawhub/slug`, `@owner/slug`,
+`clawhub/@owner/slug` and `owner/skills/slug`. An explicit owner survives missing
+owner metadata and is propagated to every version/download request. A conflicting
+detail owner yields absence; a conflicting explicit slug or version-metadata
+owner/version fails integrity checks. Inspection can enrich a bare slug with the
+returned owner, which remains a declared identity rather than authentication.
+
+Fetch resolves `latestVersion.version`, then `tags.latest`, then the first
+version-list row (array or `items` envelope). It attempts `/download` first;
+missing/invalid ZIPs or ZIPs without `SKILL.md` can fall back to top-level or nested
+version files, inline content, or guarded raw URLs. Ordinary absence permits
+fallback; HTTP, integrity and cancellation failures stop. One overall deadline
+bounds every await. Acquisition shares DNS pinning, public-address checks,
+manual bounded redirects, no ambient proxies/credentials, no HTTPS downgrade and
+bounded responses with the existing HTTP transport.
+
+Packages retain the manifest name and exact accepted bytes. Their `clawhub`
+source identifier records owner, slug and resolved version; a registry label does
+not populate the immutable revision field. Existing content digests bind declared
+origin and acquired bytes. No remote metadata elevates community trust or bypasses
+the existing review/install path. The CLI exposes `inspect-clawhub` and
+`fetch-clawhub` without model configuration, with cancellation through Ctrl-C.
+
+This is acquisition coverage, not full ClawHub parity. Search, catalog walking,
+batch owner enrichment and ZIP/enrichment retry policies remain open. Non-string
+tag-array entries are rejected rather than coerced as in Python. Kirin applies
+its existing portable path, package/manifest and aggregate size validation, and
+rejects ambiguous duplicate paths rather than preserving Python's overwrite
+behavior. Live registry acquisition and model-driven MCP/skills execution remain
+unverified.
+
+ZIP metadata is checked before constructing the library's name-indexed archive:
+the decoder otherwise silently collapses exact duplicates. The bounded ordinary
+ZIP envelope requires a single disk and at most 4,096 central entries; ZIP64
+envelopes are unsupported. A duplicate-`SKILL.md` regression first reproduced the
+silent replacement before this check was added. No archive is extracted onto the
+filesystem. Portable paths, UTF-8, per-member and aggregate package bounds still
+apply after decoding. Actual decoded bytes, including discarded non-UTF-8
+members, share a 2,000,000-byte budget. A compressed binary-member regression
+first failed when these discarded bytes were not counted.
+
+Validation: the pinned Python comparison passes 13 identifier and six acquisition
+cases. The Rust run passes 111 tests (78 HTTP-source library, 26 CLI library and
+seven CLI HTTP integration tests), including a 96-case pure identifier property.
+The property tests identity normalization, not network histories. Both crates'
+all-target Clippy checks pass with warnings denied. These checks use local
+fixtures and do not establish live model or registry compatibility.

@@ -242,3 +242,32 @@ fn skills_sh_commands_require_no_model_configuration_and_reject_invalid_argument
         assert!(!String::from_utf8_lossy(&output.stderr).contains("model configuration"));
     }
 }
+
+#[test]
+fn clawhub_commands_require_no_model_configuration_and_reject_invalid_identifiers() {
+    for command in ["inspect-clawhub", "fetch-clawhub"] {
+        let help = Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .args(["skills", command, "--help"])
+            .output()
+            .unwrap();
+        assert!(
+            help.status.success(),
+            "{}",
+            String::from_utf8_lossy(&help.stderr)
+        );
+        assert!(
+            String::from_utf8(help.stdout)
+                .unwrap()
+                .contains("--identifier")
+        );
+        let bad = Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .args(["skills", command, "--identifier", "owner/repo/skill"])
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("DEEPSEEK_API_KEY")
+            .output()
+            .unwrap();
+        assert!(!bad.status.success());
+        assert!(bad.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&bad.stderr).contains("model configuration"));
+    }
+}

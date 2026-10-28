@@ -1422,12 +1422,35 @@ fallback. The package retains its GitHub source, commit, manifest name and bytes
 for review; registry metadata never elevates trust or installs instructions.
 The legacy `skills.sh/`, `skils-sh/` and `skils.sh/` input prefixes are accepted.
 Each search or fetch shares one bounded deadline and cancellation policy.
-skills.sh sitemap enumeration, HTML/title-token discovery, direct ClawHub APIs
-and authenticated publisher discovery remain separate work.
+skills.sh sitemap enumeration, HTML/title-token discovery and authenticated
+publisher discovery remain separate work.
 Fetched manifests must also pass Kirin's skill validation. Scoped `allowed-tools`
 declarations such as `Bash(cargo:*)` are preserved as advisory metadata, with the
 host retaining its tool policy. A registry search hit does not guarantee that
 the required tools are available or that the package passes all other checks.
+
+ClawHub identifiers can be inspected and acquired directly without model configuration:
+
+```sh
+kirin skills inspect-clawhub --identifier '@owner/research'
+kirin skills fetch-clawhub --identifier '@owner/research' > skill.json
+kirin skills inspect --bundle skill.json
+```
+
+Bare slugs, `clawhub/@owner/slug` and `owner/skills/slug` are also accepted.
+An explicit owner is retained through detail, version lookup, ZIP download and
+version-metadata fallback. A conflicting returned owner or slug cannot produce a
+package. Version resolution checks `latestVersion.version`, `tags.latest`, then
+the first version-list entry. Fetch accepts bounded UTF-8 ZIP members or inline
+and guarded raw-URL fallback files. The package keeps its manifest name and a
+`clawhub` source identifier containing the requested owner, slug and resolved
+version. A registry version is a declared label; the content digest identifies
+the acquired bytes. These commands emit metadata or a bundle for the existing
+review/install flow. They do not install or activate instructions.
+
+Direct ClawHub search, catalog walking, batch owner enrichment and ZIP/enrichment
+retry behavior remain unimplemented. The acquisition tests use local HTTP
+fixtures; live registry availability and model execution are unverified.
 
 Search several explicitly configured repositories with a JSON tap array:
 

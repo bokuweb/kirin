@@ -23,6 +23,7 @@ serde_json.workspace = true
 serde_yaml.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+zip = { version = "8.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 kirin-skill-hub = { path = "../kirin-skill-hub" }

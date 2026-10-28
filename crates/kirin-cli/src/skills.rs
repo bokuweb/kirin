@@ -6,8 +6,9 @@ use kirin_skill_github::{
 };
 use kirin_skill_guard::{SkillGuard, TrustLevel};
 use kirin_skill_http::{
-    BrowseShSkill, BrowseShSource, LobeHubSkill, LobeHubSource, SkillsShSkill, SkillsShSource,
-    UrlDraft, UrlSkill, UrlSource, WellKnownIndex, WellKnownSkill, WellKnownSource,
+    BrowseShSkill, BrowseShSource, ClawHubSkill, ClawHubSource, LobeHubSkill, LobeHubSource,
+    SkillsShSkill, SkillsShSource, UrlDraft, UrlSkill, UrlSource, WellKnownIndex, WellKnownSkill,
+    WellKnownSource,
 };
 use kirin_skill_store::{PackageSource, SkillPackage, SkillStore};
 use serde_json::json;
@@ -18,6 +19,16 @@ mod hub;
 
 #[derive(Subcommand)]
 pub(super) enum SkillsCommand {
+    /// Inspect community ClawHub metadata without installing instructions.
+    InspectClawhub {
+        #[arg(long)]
+        identifier: String,
+    },
+    /// Acquire a versioned ClawHub bundle for review.
+    FetchClawhub {
+        #[arg(long)]
+        identifier: String,
+    },
     /// Search configured skill registries concurrently, retaining partial results.
     SearchHub {
         /// Explicit registry configuration (128 KB max); independent of model config.
@@ -319,6 +330,26 @@ impl SkillsCommand {
                 identifier,
                 timeout_ms,
             } => index_command(sources, identifier, timeout_ms, hub::IndexAction::Fetch).await?,
+            Self::InspectClawhub { identifier } => {
+                let address = ClawHubSkill::try_new(identifier)?;
+                let source = ClawHubSource::try_new(std::time::Duration::from_secs(30))?;
+                let entry = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.inspect(&address, CancellationToken::new()) => result?,
+                }.ok_or_else(|| kirin_core::Error::Invalid("ClawHub skill unavailable".into()))?;
+                serde_json::to_value(entry)?
+            }
+            Self::FetchClawhub { identifier } => {
+                let address = ClawHubSkill::try_new(identifier)?;
+                let source = ClawHubSource::try_new(std::time::Duration::from_secs(30))?;
+                let package = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.fetch(&address, CancellationToken::new()) => result?,
+                }.ok_or_else(|| kirin_core::Error::Invalid("ClawHub skill unavailable".into()))?;
+                serde_json::to_value(package)?
+            }
             Self::SearchSkillsSh { query, limit } => {
                 let source = SkillsShSource::try_new(std::time::Duration::from_secs(30))?;
                 let entries = tokio::select! {

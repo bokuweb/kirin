@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 mod browse_sh;
 mod central_index;
+mod clawhub;
 mod lobehub;
 mod skills_sh;
 mod url_draft_stateful;
