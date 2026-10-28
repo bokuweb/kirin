@@ -2,6 +2,7 @@
 
 mod address;
 mod transport;
+mod url;
 pub use address::{WellKnownIndex, WellKnownSkill};
 use kirin_core::{Error, Result};
 use kirin_skill_store::{PackageSource, SkillPackage};
@@ -14,6 +15,7 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 use transport::Transfer;
+pub use url::{UrlEntry, UrlFetch, UrlSkill, UrlSource};
 
 /// Advertised metadata, checked independently of the instruction body.
 #[derive(Debug, Clone, Serialize, Deserialize)]

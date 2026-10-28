@@ -1,0 +1,473 @@
+{
+  "reference": "dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734",
+  "extraction": [
+    {
+      "id": "empty",
+      "text": "Just instructions.",
+      "hermes": [],
+      "kirin": []
+    },
+    {
+      "id": "support-directories",
+      "text": "references/LICENSE templates/form.md scripts/run.py assets/image.bin examples/demo.json",
+      "hermes": [
+        "assets/image.bin",
+        "examples/demo.json",
+        "references/LICENSE",
+        "scripts/run.py",
+        "templates/form.md"
+      ],
+      "kirin": [
+        "assets/image.bin",
+        "examples/demo.json",
+        "references/LICENSE",
+        "scripts/run.py",
+        "templates/form.md"
+      ]
+    },
+    {
+      "id": "quoted-and-deduplicated",
+      "text": "Read `references/a.md`, \"references/a.md\" and [a](references/a.md#part).",
+      "hermes": [
+        "references/a.md"
+      ],
+      "kirin": [
+        "references/a.md"
+      ]
+    },
+    {
+      "id": "boundaries",
+      "text": "xreferences/no.md https://host/assets/no.bin /scripts/no.py, assets/yes.bin",
+      "hermes": [
+        "assets/yes.bin"
+      ],
+      "kirin": [
+        "assets/yes.bin"
+      ]
+    },
+    {
+      "id": "normalization",
+      "text": "references//./guide.md references\\other.md",
+      "hermes": [
+        "references/guide.md",
+        "references/other.md"
+      ],
+      "kirin": [
+        "references/guide.md",
+        "references/other.md"
+      ]
+    },
+    {
+      "id": "concrete-query",
+      "text": "references/a.md?raw=1#part references/b.md?download references/c.md?%72aw&x=",
+      "hermes": [
+        "references/a.md",
+        "references/b.md",
+        "references/c.md"
+      ],
+      "kirin": [
+        "references/a.md",
+        "references/b.md",
+        "references/c.md"
+      ]
+    },
+    {
+      "id": "glob-query",
+      "text": "references/a?.md references/b?x.md references/c.md? references/d?=1 references/e?raw&",
+      "hermes": [],
+      "kirin": []
+    },
+    {
+      "id": "globs-placeholders",
+      "text": "references/*.md references/a[bc].md references/type-<name>.md references/name?.md",
+      "hermes": [],
+      "kirin": []
+    },
+    {
+      "id": "escaped-path",
+      "text": "references/%67uide%2Emd",
+      "hermes": [
+        "references/guide.md"
+      ],
+      "kirin": [
+        "references/guide.md"
+      ]
+    },
+    {
+      "id": "escaped-glob",
+      "text": "references/%2A.md references/a%3Fb.md",
+      "hermes": [],
+      "kirin": []
+    },
+    {
+      "id": "traversal",
+      "text": "references/../secret",
+      "hermes": null,
+      "kirin": null
+    },
+    {
+      "id": "encoded-traversal",
+      "text": "references/%2e%2e/secret",
+      "hermes": null,
+      "kirin": null
+    },
+    {
+      "id": "colon-component",
+      "text": "references/file.md:stream",
+      "hermes": null,
+      "kirin": null
+    },
+    {
+      "id": "same-directory",
+      "text": "[a](./A.md?raw=1#part) [b](B.json) [ext](https://other.example/C.md) [root](/D.md) [out](../E.md) [mail](mailto:F.md) [self](skill.md) [word](word)",
+      "hermes": [
+        "A.md",
+        "B.json"
+      ],
+      "kirin": [
+        "A.md",
+        "B.json"
+      ]
+    },
+    {
+      "id": "same-directory-only-explicit",
+      "text": "A.md `B.md` [yes](C.md)",
+      "hermes": [
+        "C.md"
+      ],
+      "kirin": [
+        "C.md"
+      ]
+    },
+    {
+      "id": "same-directory-encoded",
+      "text": "[a](%41.md) [b](./A.md) [self](%53KILL.md)",
+      "hermes": [
+        "A.md"
+      ],
+      "kirin": [
+        "A.md"
+      ]
+    },
+    {
+      "id": "same-directory-query",
+      "text": "[a](a.md?x.md)",
+      "hermes": [
+        "a.md"
+      ],
+      "kirin": [
+        "a.md"
+      ]
+    },
+    {
+      "id": "case-collision",
+      "text": "[a](A.md) [b](a.md)",
+      "hermes": [],
+      "kirin": null
+    },
+    {
+      "id": "file-directory-collision",
+      "text": "references/a.md references/a.md/child.md",
+      "hermes": [
+        "references/a.md",
+        "references/a.md/child.md"
+      ],
+      "kirin": null
+    },
+    {
+      "id": "portable-device",
+      "text": "references/CON.md",
+      "hermes": [
+        "references/CON.md"
+      ],
+      "kirin": null
+    },
+    {
+      "id": "portable-nonascii",
+      "text": "references/café.md",
+      "hermes": [
+        "references/café.md"
+      ],
+      "kirin": null
+    },
+    {
+      "id": "ignored-fragments",
+      "text": "[anchor](#a.md) references/a.md#part",
+      "hermes": [
+        "references/a.md"
+      ],
+      "kirin": [
+        "references/a.md"
+      ]
+    },
+    {
+      "id": "external-invalid-encoding",
+      "text": "[external](https://other.example/%FF.md) [name](%FF.md)",
+      "hermes": [],
+      "kirin": []
+    },
+    {
+      "id": "local-invalid-encoding",
+      "text": "references/%FF.md",
+      "hermes": [
+        "references/�.md"
+      ],
+      "kirin": null
+    }
+  ],
+  "fetch": [
+    {
+      "id": "binary-and-no-recursion",
+      "body": "---\nname: research\ndescription: Research things\n---\nRead assets/image.bin references/guide.md [format](FORMAT.md)",
+      "files": {
+        "assets/image.bin": {
+          "status": 200,
+          "bytes": [
+            0,
+            255,
+            128
+          ]
+        },
+        "references/guide.md": {
+          "status": 200,
+          "text": "Read references/unlisted.md"
+        },
+        "FORMAT.md": {
+          "status": 200,
+          "text": "Format"
+        }
+      },
+      "hermes": {
+        "ok": true,
+        "paths": [
+          "/research/SKILL.md",
+          "/research/FORMAT.md",
+          "/research/assets/image.bin",
+          "/research/references/guide.md"
+        ],
+        "files": [
+          "FORMAT.md",
+          "SKILL.md",
+          "assets/image.bin",
+          "references/guide.md"
+        ]
+      },
+      "kirin": {
+        "ok": true,
+        "paths": [
+          "/research/SKILL.md",
+          "/research/FORMAT.md",
+          "/research/assets/image.bin",
+          "/research/references/guide.md"
+        ],
+        "files": [
+          "FORMAT.md",
+          "SKILL.md",
+          "assets/image.bin",
+          "references/guide.md"
+        ],
+        "missing": []
+      }
+    },
+    {
+      "id": "missing-404",
+      "body": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md",
+      "files": {
+        "references/guide.md": {
+          "status": 404
+        }
+      },
+      "hermes": {
+        "ok": true,
+        "paths": [
+          "/research/SKILL.md",
+          "/research/references/guide.md"
+        ],
+        "files": [
+          "SKILL.md"
+        ]
+      },
+      "kirin": {
+        "ok": true,
+        "paths": [
+          "/research/SKILL.md",
+          "/research/references/guide.md"
+        ],
+        "files": [
+          "SKILL.md"
+        ],
+        "missing": [
+          "references/guide.md"
+        ]
+      }
+    },
+    {
+      "id": "missing-410",
+      "body": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md",
+      "files": {
+        "references/guide.md": {
+          "status": 410
+        }
+      },
+      "hermes": {
+        "ok": true,
+        "paths": [
+          "/research/SKILL.md",
+          "/research/references/guide.md"
+        ],
+        "files": [
+          "SKILL.md"
+        ]
+      },
+      "kirin": {
+        "ok": true,
+        "paths": [
+          "/research/SKILL.md",
+          "/research/references/guide.md"
+        ],
+        "files": [
+          "SKILL.md"
+        ],
+        "missing": [
+          "references/guide.md"
+        ]
+      }
+    },
+    {
+      "id": "upstream-error",
+      "body": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md",
+      "files": {
+        "references/guide.md": {
+          "status": 500
+        }
+      },
+      "hermes": {
+        "ok": true,
+        "paths": [
+          "/research/SKILL.md",
+          "/research/references/guide.md"
+        ],
+        "files": [
+          "SKILL.md"
+        ]
+      },
+      "kirin": {
+        "ok": false,
+        "paths": [
+          "/research/SKILL.md",
+          "/research/references/guide.md"
+        ]
+      }
+    },
+    {
+      "id": "invalid-frontmatter",
+      "body": "No frontmatter",
+      "files": {},
+      "hermes": {
+        "ok": true,
+        "paths": [
+          "/research/SKILL.md"
+        ],
+        "files": [
+          "SKILL.md"
+        ]
+      },
+      "kirin": {
+        "ok": false,
+        "paths": [
+          "/research/SKILL.md"
+        ]
+      }
+    },
+    {
+      "id": "invalid-name",
+      "body": "---\nname: ../outside\ndescription: Description\n---\nInstructions",
+      "files": {},
+      "hermes": {
+        "ok": true,
+        "paths": [
+          "/research/SKILL.md"
+        ],
+        "files": [
+          "SKILL.md"
+        ]
+      },
+      "kirin": {
+        "ok": false,
+        "paths": [
+          "/research/SKILL.md"
+        ]
+      }
+    },
+    {
+      "id": "unsafe-reference",
+      "body": "---\nname: research\ndescription: Research things\n---\nRead references/%2e%2e/secret",
+      "files": {},
+      "hermes": {
+        "ok": false,
+        "paths": [
+          "/research/SKILL.md"
+        ]
+      },
+      "kirin": {
+        "ok": false,
+        "paths": [
+          "/research/SKILL.md"
+        ]
+      }
+    },
+    {
+      "id": "case-collision",
+      "body": "---\nname: research\ndescription: Research things\n---\n[a](A.md) [b](a.md)",
+      "files": {},
+      "hermes": {
+        "ok": true,
+        "paths": [
+          "/research/SKILL.md"
+        ],
+        "files": [
+          "SKILL.md"
+        ]
+      },
+      "kirin": {
+        "ok": false,
+        "paths": [
+          "/research/SKILL.md"
+        ]
+      }
+    },
+    {
+      "id": "unadvertised",
+      "body": "---\nname: research\ndescription: Research things\n---\nNo attachments.",
+      "files": {
+        "assets/unlisted.bin": {
+          "status": 200,
+          "bytes": [
+            1,
+            2,
+            3
+          ]
+        }
+      },
+      "hermes": {
+        "ok": true,
+        "paths": [
+          "/research/SKILL.md"
+        ],
+        "files": [
+          "SKILL.md"
+        ]
+      },
+      "kirin": {
+        "ok": true,
+        "paths": [
+          "/research/SKILL.md"
+        ],
+        "files": [
+          "SKILL.md"
+        ],
+        "missing": []
+      }
+    }
+  ]
+}

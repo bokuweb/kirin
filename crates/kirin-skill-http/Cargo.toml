@@ -11,6 +11,9 @@ workspace = true
 [dependencies]
 kirin-core = { path = "../kirin-core" }
 kirin-skill-store = { path = "../kirin-skill-store" }
+kirin-skills = { path = "../kirin-skills" }
+regex.workspace = true
+percent-encoding.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

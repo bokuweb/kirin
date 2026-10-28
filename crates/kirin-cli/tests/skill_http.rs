@@ -2,7 +2,7 @@ use std::process::Command;
 
 #[test]
 fn http_acquisition_commands_are_exposed_without_runtime_configuration() {
-    for command in ["search-http", "fetch-http"] {
+    for command in ["search-http", "fetch-http", "inspect-url", "fetch-url"] {
         let output = Command::new(env!("CARGO_BIN_EXE_kirin"))
             .args(["skills", command, "--help"])
             .env_remove("OPENAI_API_KEY")
@@ -44,6 +44,13 @@ fn http_acquisition_rejects_invalid_selectors_without_printing_a_bundle() {
             "research",
         ],
         vec!["fetch-http", "--url", "https://skills.example.org"],
+        vec!["inspect-url", "--url", "http://127.0.0.1/SKILL.md"],
+        vec![
+            "fetch-url",
+            "--url",
+            "https://secret:credential@skills.example.org/SKILL.md",
+        ],
+        vec!["fetch-url", "--url", "https://skills.example.org/a.txt"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_kirin"))
             .arg("skills")

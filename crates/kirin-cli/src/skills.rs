@@ -5,7 +5,7 @@ use kirin_skill_github::{
     GitHubSearch, GitHubSkill, GitHubSkillRef, GitHubSource, GitHubTap, SkillQuery,
 };
 use kirin_skill_guard::{SkillGuard, TrustLevel};
-use kirin_skill_http::{WellKnownIndex, WellKnownSkill, WellKnownSource};
+use kirin_skill_http::{UrlSkill, UrlSource, WellKnownIndex, WellKnownSkill, WellKnownSource};
 use kirin_skill_store::{PackageSource, SkillPackage, SkillStore};
 use serde_json::json;
 use std::{collections::BTreeMap, path::PathBuf};
@@ -14,6 +14,16 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Subcommand)]
 pub(super) enum SkillsCommand {
+    /// Inspect a Markdown URL and its explicit support-file paths without downloading assets.
+    InspectUrl {
+        #[arg(long)]
+        url: String,
+    },
+    /// Download a Markdown URL and referenced files as a checked bundle for review.
+    FetchUrl {
+        #[arg(long)]
+        url: String,
+    },
     /// List advertised metadata from a well-known HTTP skill index.
     SearchHttp {
         /// Public HTTP(S) site/prefix or explicit index.json URL.
@@ -151,6 +161,8 @@ impl SkillsCommand {
         let compact = matches!(
             &self,
             Self::Pack { .. }
+                | Self::InspectUrl { .. }
+                | Self::FetchUrl { .. }
                 | Self::SearchHttp { .. }
                 | Self::FetchHttp { .. }
                 | Self::Fetch { .. }
@@ -159,6 +171,29 @@ impl SkillsCommand {
                 | Self::CheckUpdates { .. }
         );
         let value = match self {
+            Self::InspectUrl { url } => {
+                let address = UrlSkill::try_new(url)?;
+                let source = UrlSource::try_new(std::time::Duration::from_secs(30))?;
+                let entry = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.inspect(&address, CancellationToken::new()) => result?,
+                };
+                serde_json::to_value(entry)?
+            }
+            Self::FetchUrl { url } => {
+                let address = UrlSkill::try_new(url)?;
+                let source = UrlSource::try_new(std::time::Duration::from_secs(30))?;
+                let fetched = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.fetch(&address, CancellationToken::new()) => result?,
+                };
+                for path in fetched.missing() {
+                    eprintln!("Referenced support file unavailable (404/410): {path}");
+                }
+                serde_json::to_value(fetched.into_package())?
+            }
             Self::SearchHttp { url, limit } => {
                 let index = WellKnownIndex::try_new(url)?;
                 let source = WellKnownSource::try_new(std::time::Duration::from_secs(30))?;

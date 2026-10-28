@@ -1558,8 +1558,47 @@ each target rechecked; HTTPS cannot redirect to plaintext HTTP.
 This is a mutable registry: content can change between downloads. The approved
 digest records the exact observed origin, paths and bytes; no immutable upstream
 revision or authenticated publisher is inferred. There is no automatic install
-or well-known update scheduler. Direct standalone Markdown URLs and additional
-registry protocols remain separate work.
+or well-known update scheduler. Additional registry protocols remain separate work.
+
+### Direct Markdown URL acquisition
+
+A standalone public HTTP(S) Markdown URL can use the same package review flow:
+
+```sh
+kirin skills inspect-url --url https://skills.example.org/research/SKILL.md
+kirin skills fetch-url --url https://skills.example.org/research/SKILL.md > research.json
+kirin skills inspect --bundle research.json
+kirin skills scan --bundle research.json
+```
+
+Inspection downloads only the Markdown and reports its validated name,
+description and explicit support-file paths. Fetch reads the Markdown again,
+then downloads only those paths. References in the five directories
+`references/`, `templates/`, `scripts/`, `assets/` and `examples/`, plus explicit
+same-directory Markdown links such as `[Format](./FORMAT.md)`, are recognized.
+Query/fragment suffixes are removed from support references and percent-encoded
+paths are decoded before validation. Duplicate references are fetched once.
+Globs, prose placeholders, external links and links outside the skill directory
+are ignored. There is no directory enumeration or recursive dependency fetch.
+
+Missing support files (HTTP 404/410) are omitted and reported on stderr; stdout
+remains a compact package JSON accepted by `inspect`, `scan` and `install`.
+Other HTTP failures, incomplete bodies, unsafe paths, portable path collisions
+and size overflow fail the entire acquisition. Instructions require valid skill
+frontmatter; a URL slug is not used to fabricate missing metadata. Content is
+preserved exactly, including binary assets, and no downloaded files execute.
+
+Library hosts use checked `UrlSkill`, `UrlEntry`, `UrlFetch` and `UrlSource` in
+`kirin-skill-http`. `UrlFetch::missing` makes missing support paths explicit.
+Every constructor and deserialization validates its complete value. Root URLs
+may include a query, and their path must end in `.md` (case insensitive).
+Well-known URLs use the separate index adapter. The HTTP transport has the same
+public-DNS pinning, redirect, deadline and cancellation rules as the well-known
+adapter. Instructions are capped at 24 KB, references at 32 KB, other files at
+1 MB, and the complete declared package at 128 files / 2 MB. Support URLs are
+relative to the original selected Markdown URL, even if the root redirects.
+The origin is recorded as a mutable `url` source; the approved digest binds the
+observed origin, file paths and bytes rather than an upstream revision.
 
 ### Activation and refresh
 

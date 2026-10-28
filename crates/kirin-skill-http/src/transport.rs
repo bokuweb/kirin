@@ -13,7 +13,20 @@ impl<'a> Transfer<'a> {
             clients: BTreeMap::new(),
         }
     }
-    pub(super) async fn get(&mut self, mut url: Url, limit: usize) -> Result<Vec<u8>> {
+    pub(super) async fn get(&mut self, url: Url, limit: usize) -> Result<Vec<u8>> {
+        self.download(url, limit, false)
+            .await?
+            .ok_or(Error::Integrity)
+    }
+    pub(super) async fn get_optional(&mut self, url: Url, limit: usize) -> Result<Option<Vec<u8>>> {
+        self.download(url, limit, true).await
+    }
+    async fn download(
+        &mut self,
+        mut url: Url,
+        limit: usize,
+        optional: bool,
+    ) -> Result<Option<Vec<u8>>> {
         for hop in 0..=5 {
             url = super::address::checked_url(url.as_str())?;
             let key = url.origin().ascii_serialization();
@@ -78,6 +91,9 @@ impl<'a> Transfer<'a> {
                 url = super::address::checked_url(next.as_str())?;
                 continue;
             }
+            if optional && matches!(response.status().as_u16(), 404 | 410) {
+                return Ok(None);
+            }
             if response.status() != StatusCode::OK {
                 return Err(Error::Adapter("well-known HTTP status".into()));
             }
@@ -98,7 +114,7 @@ impl<'a> Transfer<'a> {
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            return Ok(bytes);
+            return Ok(Some(bytes));
         }
         Err(Error::Integrity)
     }

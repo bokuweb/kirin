@@ -17,6 +17,9 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[path = "url_tests.rs"]
+mod url_tests;
+
 const SKILL: &str =
     "---\nname: research\ndescription: Research things\n---\nRead references/guide.md";
 type Rows = Arc<Mutex<BTreeMap<String, (u16, Vec<u8>, Option<String>)>>>;
@@ -389,8 +392,15 @@ proptest! {
         1 => Just(Command::Reopen),
     ], 1..25)) {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for direct in [false, true] {
         runtime.block_on(async {
             let fixture = Fixture::new().await;
+            let url = direct.then(|| url_tests::url_fixture(&fixture));
+            let instructions = if direct { format!("{SKILL}\nRead assets/version.bin") } else { SKILL.into() };
+            let row = |path: &str, bytes: &[u8]| {
+                if direct { fixture.rows.lock().unwrap().insert(path.into(), (200, bytes.to_vec(), None)); }
+                else { fixture.row(path, bytes); }
+            };
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path().join("managed");
             let mut store = SkillStore::try_new(&root).unwrap();
@@ -400,18 +410,22 @@ proptest! {
                 match command {
                     Command::Acquire { version, fault } => {
                         fixture.manifest(json!({"skills":[{"name":"research","files":["SKILL.md","references/guide.md","assets/version.bin"]}]}));
-                        fixture.row("/research/SKILL.md", SKILL.as_bytes());
-                        fixture.row("/research/references/guide.md", b"Guide");
-                        fixture.row("/research/assets/version.bin", &[*version]);
+                        row("/research/SKILL.md", instructions.as_bytes());
+                        row("/research/references/guide.md", b"Guide");
+                        row("/research/assets/version.bin", &[*version]);
                         match fault {
+                            1 if direct => { fixture.rows.lock().unwrap().insert("/research/references/guide.md".into(), (500, vec![], None)); },
                             1 => { fixture.rows.lock().unwrap().remove("/.well-known/skills/research/references/guide.md"); },
-                            2 => fixture.row("/research/SKILL.md", b"---\nname: other\ndescription: Other\n---\nBody"),
+                            2 => row("/research/SKILL.md", b"---\nname: Bad\ndescription: Other\n---\nBody"),
+                            3 if direct => row("/research/SKILL.md", b"---\nname: research\ndescription: Other\n---\nRead references/%2e%2e/secret"),
                             3 => fixture.manifest(json!({"skills":[{"name":"research","files":["SKILL.md","../secret"]}]})),
                             _ => {},
                         }
                         let cancel = CancellationToken::new(); if *fault == 4 { cancel.cancel(); }
-                        let result = fixture.source.fetch(&fixture.address(), cancel).await;
-                        assert_eq!(result.is_ok(), *fault == 0, "step {step}: {command:?}, {model:?}: {result:?}");
+                        let result = if let Some((source, address)) = &url {
+                            source.fetch(address, cancel).await.map(UrlFetch::into_package)
+                        } else { fixture.source.fetch(&fixture.address(), cancel).await };
+                        assert_eq!(result.is_ok(), *fault == 0, "direct={direct}, step {step}: {command:?}, {model:?}: {result:?}");
                         if let Ok(package) = result { candidate = Some(package); model.candidate = Some(*version); }
                     }
                     Command::Install { stale, correct_digest } => {
@@ -449,10 +463,13 @@ proptest! {
                 if let Some(version) = model.installed {
                     assert_eq!(packages[0].name(), "research");
                     assert_eq!(packages[0].files()["assets/version.bin"], [version], "step {step}: {command:?}, {model:?}");
-                    assert_eq!(packages[0].source().provider(), "well-known");
+                    assert_eq!(packages[0].files()["SKILL.md"], instructions.as_bytes());
+                    assert_eq!(packages[0].files()["references/guide.md"], b"Guide");
+                    assert_eq!(packages[0].source().provider(), if direct { "url" } else { "well-known" });
                 }
             }
         });
+        }
     }
 }
 impl Drop for Fixture {

@@ -5603,3 +5603,77 @@ Direct Markdown URL acquisition, additional registry protocols, publisher
 authentication and automatic install/update policy remain open. This closes
 the well-known distribution gap for the tested protocol subset, not general
 skills parity.
+
+### Direct Markdown URL skill acquisition
+
+`kirin-skill-http` now inspects a standalone Markdown URL and acquires its
+explicitly referenced support files. `skills inspect-url` downloads instructions
+only and returns checked metadata; `skills fetch-url` reads fresh instructions
+and emits a package accepted by the existing review, scan and transactional
+install commands. Private-field `UrlSkill`, `UrlEntry`, `UrlFetch` and `UrlSource`
+instances have fallible constructors. Deserialization repeats validation,
+including the union of downloaded and missing paths. Binary content and the
+original selected URL are preserved; a redirect does not change the base for
+support URLs or the digest-bound provenance.
+
+The comparison uses `UrlSource` and `_referenced_support_paths` from the same
+Hermes commit
+[`dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734`](https://github.com/NousResearch/hermes-agent/tree/dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734).
+The shared fixture contains 24 extraction cases and nine acquisition cases.
+`scripts/check_url_skill_reference.py` checks the hashes of
+`tools/skills_hub_sources.py`, `tools/skills_hub_models.py` and `hermes_yaml.py`,
+then executes the actual parser, YAML helper and adapter definitions with a
+controlled HTTP boundary. It requires `ruamel.yaml` (tested with 0.18.16). Run:
+
+```sh
+python scripts/check_url_skill_reference.py \
+  /path/to/upstream/tools/skills_hub_sources.py \
+  /path/to/upstream/tools/skills_hub_models.py \
+  /path/to/upstream/hermes_yaml.py
+```
+
+Both implementations consume the same extraction and acquisition inputs.
+Assertions cover exact request paths, file sets and bytes, metadata and origin;
+Kirin additionally checks explicit 404/410 missing paths and serialization.
+Cases cover support directories, same-directory Markdown links, percent
+encoding, query/fragment suffixes, duplicate references, globs, placeholders,
+external links, traversal, collisions and unadvertised files. This comparison
+executes no live registry and does not establish the reference transport's SSRF
+behavior. Kirin's HTTP tests independently exercise redirects, pinned public
+DNS, byte limits, incomplete bodies, malformed chunking, cancellation and an
+operation deadline shared across the root and support requests.
+
+The fixture records deliberate differences required by checked package
+invariants. Invalid frontmatter or a missing/invalid skill name cannot become an
+installable package; the URL-slug fallback and unnamed `awaiting_name` draft flow
+remain unimplemented. Portable path collisions fail before support downloads,
+rather than silently dropping the colliding references. Only support-file
+404/410 responses are tolerated and reported; other status/transport failures
+fail acquisition, whereas the reference skips them. These differences are
+explicit remaining parity work or validation policy, not evidence of complete
+behavioral equivalence. An irrelevant external link containing invalid UTF-8
+percent escapes initially failed Kirin's shared test; filtering it before local
+path decoding repaired that regression.
+
+The stateful property now executes each of 32 generated histories against both
+HTTP adapters (64 history executions), with at most 24 mixed
+acquire/review/install/remove/reopen operations per history. An independent
+version/revision model predicts rejection, approval, stale writes, idempotence
+and removal. Every operation reloads the real managed store and checks revision,
+origin and all modeled file bytes. These sequential histories do not prove
+concurrent-writer safety. The existing 64-case selector property remains in the
+suite.
+
+The HTTP adapter's 24 tests pass, including the shared comparison fixture and
+both adapters' stateful histories. CLI validation passes 24 binary unit tests
+and two acquisition integration tests. The reference runners pass all 33 direct
+URL cases and the prior 18 well-known cases. CLI integration checks help and
+rejected selectors without model credentials; successful acquisition and store
+reloads are exercised through the library's controlled HTTP server, not a live
+CLI network endpoint. Workspace/all-target Clippy with warnings denied and the
+workspace formatting check pass.
+
+Publisher authentication, additional registries, automatic installation/update
+policy, the draft naming flow and the broader interpreter/sandbox integration
+remain open. Live inference with Gemma 4 31B or DeepSeek Flash 0731 is still
+unverified; HTTP skill fixtures do not establish model compatibility.
