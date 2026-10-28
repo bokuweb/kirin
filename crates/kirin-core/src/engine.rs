@@ -1,4 +1,6 @@
 use crate::*;
+mod history_size;
+use history_size::model_history_size;
 mod lifecycle;
 use lifecycle::StepUsage;
 use serde_json::json;
@@ -8,6 +10,10 @@ use std::{
 };
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
+
+#[cfg(test)]
+#[path = "engine/history_size_tests.rs"]
+mod history_size_tests;
 
 pub struct EngineOptions<'a> {
     pub model: &'a dyn Model,
@@ -78,17 +84,6 @@ struct RunState {
     prepared: BTreeMap<String, RenderedSkillInstructions>,
     steps: u32,
     step: Option<StepUsage>,
-}
-// Measure the model-facing history, not potentially much larger host-only evidence.
-// Byte reduction is a progress guard, not a provider token-count estimate.
-fn model_history_size(messages: &[Message]) -> Result<usize> {
-    let mut projected = messages.to_vec();
-    for message in &mut projected {
-        if let Message::Tool { result, .. } = message {
-            *result = ToolResult::text(result.model_content()?);
-        }
-    }
-    Ok(serde_json::to_vec(&projected)?.len())
 }
 struct AttemptObserver<'a> {
     sink: &'a dyn EventSink,

@@ -7228,3 +7228,41 @@ Formatting and diff checks passed. The final complete diff, including the new
 test file, was reviewed for wire parity, byte boundaries, immutable identity,
 context ownership and checked construction. No additional actionable issue was
 found in this increment.
+
+### Streaming model-history size measurement (2026-10-29)
+
+The forced context-overflow progress check formerly cloned the entire message
+history, including host-only tool evidence, before replacing tool results with
+their model projections. It also buffered the complete encoded history just to
+measure its length. A private engine module now serializes borrowed messages to
+a checked byte counter, constructing one checked projected tool result at a
+time. It reuses the existing Message serializer and retains every other field,
+including assistant replay, reasoning, catalogs and separately committed tool
+contexts. The count remains an exact encoded-byte progress guard, not a provider
+token estimate. No unchecked domain constructor or public API is added.
+
+Three tests passed before the production change and after it. They compare
+against ordinary complete JSON encoding over 1,024 fixed combinations and a
+128-case property covering all six message variants, optional tool fields,
+Unicode, escapes, assistant replay and reasoning. The property also checks that
+the input wire data and tool-result identities remain unchanged. A separate
+test retains 32 MiB of host evidence while counting its short model projection.
+
+For that exact test, macOS /usr/bin/time -l measured maximum RSS of 69,943,296
+bytes before and 36,454,400 bytes after; peak memory footprint was 68,551,112
+and 34,996,656 bytes respectively. This is one local process-wide experiment,
+not a portable memory bound or a CPU benchmark. Input construction and each
+returned tool projection still allocate.
+
+Public recovery, disk-reopen history and presentation regressions passed all
+14 tests, including the existing mixed-failure recovery and history-maintenance
+properties, with no failures or ignored tests. Together with the three new
+unit tests, 17 relevant tests passed with the two-thread setting above. These
+checks exercise actual recovery and persistence; they add no live-model or
+upstream-conformance evidence.
+
+Workspace all-target Clippy passed with warnings denied. Formatting and diff
+checks passed. The final complete diff, including new private modules and tests,
+was reviewed for exact Message serialization, checked size arithmetic, immutable
+input and unchanged forced-recovery behavior. No additional actionable issue was
+found in this increment.
