@@ -344,6 +344,14 @@ must be handled by the serving integration. The adapter's JSON/SSE, tool-call an
 reasoning-replay tests use local HTTP fixtures; they establish wire behavior,
 not model-specific inference quality or end-to-end compatibility.
 
+Use the complete Chat Completions URL in `model.endpoint`, for example
+`https://api.deepseek.com/chat/completions` for the official DeepSeek API or
+`http://127.0.0.1:8000/v1/chat/completions` for a local compatible server.
+As of 2026-10-28, DeepSeek's [API documentation](https://api-docs.deepseek.com/quick_start/agent_integrations/)
+states that retired V4 Flash model aliases route to V4.1 Flash. Testing that API
+does not establish compatibility with the exact 0731 checkpoint; use a serving
+endpoint pinned to that checkpoint when that distinction matters.
+
 For DeepSeek thinking mode, optional `model.thinking` accepts
 `{"type":"enabled"}` or `{"type":"disabled"}` and `model.reasoning_effort` accepts
 `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. These fields are omitted
@@ -1416,9 +1424,10 @@ The legacy `skills.sh/`, `skils-sh/` and `skils.sh/` input prefixes are accepted
 Each search or fetch shares one bounded deadline and cancellation policy.
 skills.sh sitemap enumeration, HTML/title-token discovery, direct ClawHub APIs
 and authenticated publisher discovery remain separate work.
-Fetched manifests must also pass Kirin's skill validation. Command-scoped
-`allowed-tools` selectors such as `Bash(cargo:*)` are currently unsupported and
-reject the package; a registry search hit does not guarantee an installable skill.
+Fetched manifests must also pass Kirin's skill validation. Scoped `allowed-tools`
+declarations such as `Bash(cargo:*)` are preserved as advisory metadata, with the
+host retaining its tool policy. A registry search hit does not guarantee that
+the required tools are available or that the package passes all other checks.
 
 Search several explicitly configured repositories with a JSON tap array:
 
@@ -2266,9 +2275,15 @@ instructions to the model even when model-initiated activation is disabled.
 Packages have lowercase slug names, descriptions and Markdown instructions.
 `allowed-tools` is an advisory compatibility declaration: every named tool must be
 available, but it does not expand or restrict the host's tool policy.
-Only plain tool names are supported; scoped selectors such as `Bash(cargo:*)`
-are rejected rather than stripped to a broader tool name. Scripts are
-not executed automatically; expose execution through an explicitly configured tool.
+Both plain names and scoped selectors such as `Bash(cargo:*)` and
+`Bash(git status:*)` are accepted. Their complete literal values survive activation
+and serialization; the base name is used only to check tool availability.
+Scopes are opaque advisory text: Kirin does not interpret shell patterns or enforce
+the declared command/path restriction. Host policy must authorize every call.
+Selectors are limited to 1024 bytes, with valid tool names and nonempty scopes;
+controls, whitespace other than spaces within scopes, and nested parentheses are
+rejected. Scripts are not executed automatically; expose execution through an
+explicitly configured tool.
 Package hashes cover instructions and references. Changed active packages require
 explicit reactivation. The registry refreshes at invocation start and before each
 model step, with atomic snapshots shared by its clones; additions, edits and removals

@@ -730,11 +730,16 @@ impl Engine<'_> {
             skills.activate_for_async(name, origin, token)
         })
         .await?;
-        if skill.allowed_tools.iter().any(|n| {
-            !catalog.iter().any(|t| &t.name == n)
-                && !self.with_controls(&[]).iter().any(|t| &t.name == n)
-        }) {
-            return Err(Error::Invalid("skill requires unavailable tool".into()));
+        for declaration in &skill.allowed_tools {
+            let selector = SkillToolSelector::try_new(declaration.as_str())?;
+            if !catalog.iter().any(|t| t.name == selector.tool_name())
+                && !self
+                    .with_controls(&[])
+                    .iter()
+                    .any(|t| t.name == selector.tool_name())
+            {
+                return Err(Error::Invalid("skill requires unavailable tool".into()));
+            }
         }
         Ok(skill)
     }

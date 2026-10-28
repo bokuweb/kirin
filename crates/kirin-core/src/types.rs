@@ -1967,7 +1967,7 @@ impl Validate for ActiveSkillData {
                 || self
                     .allowed_tools
                     .iter()
-                    .any(|n| !crate::valid_tool_name(n))
+                    .any(|n| crate::SkillToolSelector::try_new(n.as_str()).is_err())
                 || self.references.iter().any(|p| {
                     p.is_empty()
                         || std::path::Path::new(p)

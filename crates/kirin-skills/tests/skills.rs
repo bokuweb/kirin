@@ -52,6 +52,30 @@ fn rejects_duplicate_names_mismatched_directory_and_invalid_frontmatter() {
     fs::rename(a.path().join("research"), a.path().join("other")).unwrap();
     assert!(SkillRegistry::discover(&[a.path().into()]).is_err());
 }
+
+#[test]
+fn scoped_allowed_tools_survive_registry_activation_and_checked_replay() {
+    let root = tempfile::tempdir().unwrap();
+    install(root.path());
+    let path = root.path().join("research/SKILL.md");
+    let source = fs::read_to_string(&path).unwrap().replace(
+        "allowed-tools: read",
+        "allowed-tools: Bash(cargo:*) Read Bash(git status:*) Read",
+    );
+    fs::write(path, source).unwrap();
+    let registry = SkillRegistry::discover(&[root.path().into()]).unwrap();
+    let skill = registry.activate("research").unwrap();
+    assert_eq!(
+        skill.allowed_tools,
+        ["Bash(cargo:*)", "Bash(git status:*)", "Read"]
+    );
+    let wire = serde_json::to_value(&skill).unwrap();
+    let replay: ActiveSkill = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(replay.allowed_tools, skill.allowed_tools);
+    let mut invalid = wire;
+    invalid["allowed_tools"] = serde_json::json!(["Bash(cargo:*)junk"]);
+    assert!(serde_json::from_value::<ActiveSkill>(invalid).is_err());
+}
 #[cfg(unix)]
 #[test]
 fn symlinked_skill_or_reference_cannot_escape_root() {

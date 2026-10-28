@@ -126,15 +126,11 @@ pub fn parse_skill(source: &str) -> Result<ParsedSkill> {
     {
         return Err(Error::Invalid("skill metadata or instructions".into()));
     }
-    let mut allowed_tools = f
-        .allowed_tools
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    if allowed_tools.iter().any(|t| !valid_tool_name(t)) {
-        return Err(Error::Invalid("skill allowed-tools".into()));
-    }
+    let mut allowed_tools =
+        SkillToolSelector::parse_list(f.allowed_tools.as_deref().unwrap_or(""))?
+            .into_iter()
+            .map(|selector| selector.as_str().to_owned())
+            .collect::<Vec<_>>();
     allowed_tools.sort();
     allowed_tools.dedup();
     Ok(ParsedSkill {

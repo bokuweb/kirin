@@ -1106,6 +1106,77 @@ async fn skills_load_progressively_and_changed_active_packages_require_reactivat
     );
 }
 
+#[tokio::test]
+async fn scoped_skill_declarations_check_availability_without_changing_host_policy() {
+    struct ScopedSkill(&'static str);
+    impl SkillSource for ScopedSkill {
+        fn catalog(&self) -> Vec<SkillInfo> {
+            vec![
+                SkillInfo::try_new(SkillInfoData {
+                    display_name: None,
+                    name: "research".into(),
+                    description: "Research".into(),
+                    digest: digest(self.0),
+                    model_invocable: true,
+                    user_invocable: true,
+                })
+                .unwrap(),
+            ]
+        }
+        fn activate(&self, _: &str) -> Result<ActiveSkill> {
+            ActiveSkill::try_new(ActiveSkillData {
+                info: self.catalog().remove(0),
+                instructions: "Scoped instructions".into(),
+                resource_directory: None,
+                allowed_tools: vec![self.0.into()],
+                references: vec![],
+            })
+        }
+        fn reference(&self, _: &str, _: &str) -> Result<String> {
+            Err(Error::Integrity)
+        }
+    }
+    for declaration in ["write(value:*)", "read(/private/**)", "missing(command:*)"] {
+        let skills = ScopedSkill(declaration);
+        let model = Script::new(vec![call("write-1", "write", json!({"value":7}))]);
+        let tools = Tools::default();
+        let store = MemoryStore::default();
+        let engine = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &tools,
+            store: &store,
+            skills: Some(&skills),
+            events: &NoEvents,
+            budget: Budget::default(),
+            system: "Help".into(),
+        })
+        .unwrap();
+        let mut input = RunInput::try_prompt(scope(), "work").unwrap().into_data();
+        input.skills = vec!["research".into()];
+        let result = engine
+            .run(RunInput::try_new(input).unwrap(), CancellationToken::new())
+            .await;
+        if declaration.starts_with("missing") {
+            assert!(
+                matches!(result, Err(Error::Invalid(ref message)) if message == "skill requires unavailable tool")
+            );
+        } else {
+            // Declaring write does not preapprove it; declaring read does not hide write.
+            assert_eq!(result.unwrap().termination, Termination::ApprovalPending);
+            assert!(
+                store
+                    .load(&scope().key().unwrap())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .active_skills
+                    .contains_key("research")
+            );
+        }
+        assert!(tools.calls.lock().unwrap().is_empty());
+    }
+}
+
 struct PolicySkills {
     model: std::sync::atomic::AtomicBool,
     user: std::sync::atomic::AtomicBool,

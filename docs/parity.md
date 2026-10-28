@@ -6110,10 +6110,9 @@ installation, instruction execution or a model's tool handling.
 
 A follow-up live acquisition of that identifier was rejected with
 `invalid input: skill allowed-tools`: the published manifest declares scoped
-selectors including `Bash(cargo:*)`. Kirin currently accepts only plain tool names.
-This is an observed compatibility gap, not a successful acquisition smoke test.
-The selector is not silently widened to `Bash` or removed. Supporting scoped tool
-declarations across checked parsing, activation and host policy remains open.
+selectors including `Bash(cargo:*)`. At that commit Kirin accepted only plain tool
+names. That run remains a failed acquisition smoke test. The follow-up below
+addresses the observed parsing gap without changing the host's authorization policy.
 
 Validation: the full three-package run (`kirin-cli`, `kirin-skill-http`,
 `kirin-skill-hub`) passed 396 tests with two test threads. After additional test-only
@@ -6127,3 +6126,32 @@ encoded query parameters and checked metadata serialization round trips.
 The three-package all-target Clippy check passes with warnings denied.
 After the lint-only condition simplification, all 11 skills.sh tests passed again.
 The workspace formatting check and `git diff --check` pass.
+
+### Scoped skill tool declarations
+
+The follow-up adds a private-field `SkillToolSelector`, constructed through
+`try_new` and checked deserialization. It preserves plain names and literal
+`Name(scope)` forms, including `Bash(cargo:*)` and `Bash(git status:*)`.
+Frontmatter splitting respects spaces inside a scope. Selectors are bounded to
+1024 bytes and lists to 24000 bytes; empty scopes, nested/unbalanced parentheses,
+controls and non-space whitespace inside scopes are rejected. This is a bounded
+advisory syntax, not an implementation of every host's selector language.
+
+The [Agent Skills specification](https://agentskills.io/specification) includes
+scoped `allowed-tools` examples and describes the field as experimental.
+Kirin retains its existing advisory semantics: activation checks the base tool's
+availability, preserves the complete declarations in active-skill serialization,
+and leaves approval, visibility and execution policy to the host. It neither
+interprets the scope nor claims to enforce its command/path restriction. No tool
+aliases are automatically installed. A declaration cannot preapprove a mutation
+or hide another tool the host has exposed.
+
+Test-first evidence: the new registry activation/replay regression failed with
+`Invalid("skill allowed-tools")` before the implementation. Afterward the targeted
+run passed 39 tests: 23 engine, four selector and 12 registry tests. The engine
+case checks a scoped available tool, a missing tool and unchanged mutation approval;
+the pure properties cover literal/serde/list round trips and arbitrary strings.
+These are parser and activation tests, not live model or command-sandbox tests.
+The failed live acquisition recorded above has not yet been repeated with the
+updated executable, and scope enforcement remains outside this adapter.
+The `kirin-core` and `kirin-skills` library Clippy checks pass with warnings denied.
