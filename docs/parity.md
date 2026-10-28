@@ -7178,3 +7178,53 @@ diff was reviewed for inclusive limits, escaped wire size, checked restoration
 and compatibility with existing native tool-result/context checks. No additional
 actionable issue was found in this increment; broader open parity and live-model
 verification items remain as recorded above.
+
+### Borrowed tool-result presentation and bounded dispatch checks (2026-10-29)
+
+ToolResult::model_content formerly cloned its complete checked data, including
+separate host contexts, before removing contexts and serializing the model
+projection. It now serializes a private borrowed view of the same checked
+fields. Explicit model_text still returns its literal projection; native null,
+metadata and all other existing wire fields retain their previous meaning.
+Model projection still omits the turn-conclusion signal and separate contexts.
+No unchecked domain constructor or new dependency is introduced.
+
+Engine dispatch formerly cloned the complete result and allocated an encoded
+Vec only to test the presentation budget. It now streams the borrowed view
+through the shared bounded JSON writer. The budget still counts every serialized
+presentation field, including model_text and the conclusion flag, and excludes
+separate contexts. Accepted results retain their process identity. Rejected
+results move their checked contexts into the existing size-error result; they
+cannot conclude the turn. This avoids the intermediate deep copies and encoded
+budget buffer, while the caller's input and returned model string still allocate.
+
+Three tests were added and passed before changing production code. A 128-case
+property compares model projection with the complete legacy DTO wire contract
+across optional fields, errors, conclusions, native null and arbitrary Unicode,
+and checks that the original data and identity survive. A public Engine test
+covers 45 combinations at 8,191, 8,192 and 8,193 encoded bytes, using ASCII,
+escaped control characters and multibyte text with normal, explicit-model and
+concluding results. It verifies admission, retained identity, rejection and
+exactly-once separate context commitment even when the context alone exceeds
+the presentation budget. A third test projects a public 32-MiB result.
+
+For that exact large-result test, macOS /usr/bin/time -l reported maximum RSS
+of 105,152,512 bytes before and 105,005,056 bytes after, and peak memory footprint
+of 102,564,368 and 102,547,960 bytes respectively. These process-wide measurements
+do not establish a meaningful RSS reduction; no portable memory or CPU speedup
+is claimed. They include input construction and the returned model string.
+
+The initial focused run passed all 32 tests across contracts, tool conclusions,
+separate contexts, presentation and native result budgets. The complete core and
+model package run then passed 264 tests across 55 suites, including both model wire
+formats, context-overflow recovery, disk-reopen histories and compile-fail
+construction checks, with no failures or ignored tests. It used the same
+two-thread local setting recorded above. Open reference parity and live-model
+verification items remain unchanged.
+
+Workspace all-target Clippy passed with warnings denied after simplifying a
+test-only optional-null expression; all three presentation tests passed again.
+Formatting and diff checks passed. The final complete diff, including the new
+test file, was reviewed for wire parity, byte boundaries, immutable identity,
+context ownership and checked construction. No additional actionable issue was
+found in this increment.

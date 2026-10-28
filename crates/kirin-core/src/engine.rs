@@ -1376,13 +1376,9 @@ impl Engine<'_> {
         })))
     }
     fn bound_result(&self, result: ToolResult) -> ToolResult {
-        let mut presentation = result.to_data();
-        let contexts = std::mem::take(&mut presentation.additional_contexts);
-        if serde_json::to_vec(&presentation)
-            .map_or(true, |v| v.len() > self.budget.tool_result_chars)
-        {
+        if !result.presentation_within(self.budget.tool_result_chars) {
             ToolResult::error("TOOL_OUTPUT_TOO_LARGE: request a smaller result")
-                .try_with_contexts(contexts)
+                .try_with_contexts(result.into_data().additional_contexts)
                 .expect("contexts from an already checked result")
         } else {
             result

@@ -38,6 +38,25 @@ pub struct ToolResultData {
     #[serde(default)]
     pub is_error: bool,
 }
+
+// Borrow checked fields; host contexts never belong to the result presentation.
+// Keep wire parity with ToolResultData when additional_contexts is empty.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolPresentation<'a> {
+    content: &'a [Value],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    structured_content: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    meta: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_text: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    concludes_turn: bool,
+    is_error: bool,
+}
 fn present_json<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<Value>, D::Error> {
@@ -141,13 +160,22 @@ impl ToolResult {
     pub fn model_content(&self) -> Result<String> {
         match &self.model_text {
             Some(text) => Ok(text.clone()),
-            None => {
-                let mut data = self.to_data();
-                data.additional_contexts.clear();
-                data.concludes_turn = false;
-                Ok(serde_json::to_string(&data)?)
-            }
+            None => Ok(serde_json::to_string(&self.presentation(false))?),
         }
+    }
+    fn presentation(&self, concludes_turn: bool) -> ToolPresentation<'_> {
+        ToolPresentation {
+            content: &self.content,
+            structured_content: self.structured_content.as_ref(),
+            value: self.value.as_ref(),
+            meta: self.meta.as_ref(),
+            model_text: self.model_text.as_deref(),
+            concludes_turn,
+            is_error: self.is_error,
+        }
+    }
+    pub(crate) fn presentation_within(&self, bytes: usize) -> bool {
+        bounded_json_encoded(&self.presentation(self.concludes_turn), bytes)
     }
     pub fn try_with_contexts(self, contexts: Vec<super::ToolContext>) -> Result<Self> {
         Self::try_new(ToolResultData {
