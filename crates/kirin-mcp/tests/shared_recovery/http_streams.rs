@@ -1,5 +1,5 @@
 //! Raw SSE replay fixture. A resumed GET never accepts a second mutation.
-use super::{HttpScopes, Scenario, Wire, events, record, snapshot, wait_for};
+use super::{HttpScopes, Scenario, TerminalSettlement, Wire, events, record, snapshot, wait_for};
 use axum::{
     body::{Body, Bytes},
     extract::State,
@@ -347,8 +347,8 @@ pub(super) async fn check_stream(
             }
         }
         failure if failure.starts_with("get_") || failure.starts_with("post_fields_") => {
-            // The server supplies retry: 5. Completion must come from its
-            // bounded resumption policy, not the 3-second request deadline.
+            // The server supplies retry: 5. Observe bounded resumption before
+            // the 3-second request deadline can settle the RPC.
             let cancel = CancellationToken::new();
             let pending = tokio::spawn({
                 let hub = hub.clone();
@@ -370,7 +370,13 @@ pub(super) async fn check_stream(
                     }),
                 )
                 .await
-                .expect("SSE retry ignored the server interval");
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "SSE retry ignored the server interval in {}: {error}; events: {:?}",
+                        scenario.name,
+                        events(directory)
+                    )
+                });
                 tokio::time::sleep(Duration::from_millis(150)).await;
                 assert_eq!(
                     events(directory)
@@ -379,11 +385,35 @@ pub(super) async fn check_stream(
                         .count(),
                     scenario.resume_steps.len()
                 );
-                // The reference SDK leaves ordinary requests pending until their
-                // deadline after stream exhaustion. Observe quiescence first,
-                // then cancel; prompt EOF failure is a native adapter behavior.
-                cancel.cancel();
-                assert!(pending.await.unwrap().is_err());
+                assert!(
+                    !pending.is_finished(),
+                    "terminal GET settled the call before cancellation or its deadline"
+                );
+                match scenario.terminal_settlement {
+                    TerminalSettlement::Cancel => cancel.cancel(),
+                    TerminalSettlement::Deadline => {}
+                    TerminalSettlement::Dispose => {
+                        pending.abort();
+                        assert!(pending.await.unwrap_err().is_cancelled());
+                        scoped.close().await;
+                        tokio::time::timeout(
+                            Duration::from_millis(750),
+                            Arc::try_unwrap(hub)
+                                .unwrap_or_else(|_| panic!("request retained hub"))
+                                .close(),
+                        )
+                        .await
+                        .expect("terminal response prevented transport disposal");
+                        return None;
+                    }
+                }
+                assert!(
+                    tokio::time::timeout(Duration::from_secs(4), pending)
+                        .await
+                        .expect("terminal response ignored cancellation or deadline")
+                        .unwrap()
+                        .is_err()
+                );
             } else {
                 let result = tokio::time::timeout(Duration::from_millis(750), pending)
                     .await

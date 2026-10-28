@@ -418,7 +418,8 @@ for (const scenario of httpScenarios) {
             } finally { cancel.abort(); }
           } else if (scenario.failure.startsWith('get_') || scenario.failure.startsWith('post_fields_')) {
             const cancel = new AbortController();
-            const pending = execute({}, cancel.signal).then(value => ({ value }), error => ({ error }));
+            let settled = false;
+            const pending = execute({}, cancel.signal).then(value => ({ value }), error => ({ error })).then(outcome => { settled = true; return outcome; });
             let timeout;
             try {
               const check = async () => {
@@ -426,11 +427,13 @@ for (const scenario of httpScenarios) {
                   await waitFor(async () => (await events(directory)).filter(e => typeof e.get === 'string').length >= scenario.resume_steps.length);
                   await delay(150);
                   assert.equal((await events(directory)).filter(e => typeof e.get === 'string').length, scenario.resume_steps.length);
-                  cancel.abort();
+                  assert.equal(settled, false, 'terminal GET settled the call before cancellation or its deadline');
+                  if (scenario.terminal_settlement === 'dispose') await handle.dispose();
+                  else if (scenario.terminal_settlement !== 'deadline') cancel.abort();
                   assert.ok((await pending).error);
                 } else assert.deepEqual((await pending).value, { content: [], structuredContent: { generation: 1 } });
               };
-              await Promise.race([check(), new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('SSE retry ignored the server interval or exhausted budget')), 750); })]);
+              await Promise.race([check(), new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('SSE retry ignored the server interval or exhausted budget')), scenario.terminal_settlement === 'deadline' ? 4000 : 750); })]);
             } finally { clearTimeout(timeout); cancel.abort(); }
           } else if (['cancel', 'dispose', 'retry_cancel', 'retry_dispose'].includes(scenario.failure)) {
             const cancel = new AbortController();
@@ -450,7 +453,7 @@ for (const scenario of httpScenarios) {
           } else {
             assert.deepEqual(await execute(), { content: [], structuredContent: { generation: 1 } });
           }
-          if (!scenario.failure.endsWith('dispose')) {
+          if (!scenario.failure.endsWith('dispose') && scenario.terminal_settlement !== 'dispose') {
             snapshot(registered, handle, 1);
             await prompt.snapshot(1);
             assert.deepEqual(await registered.get('mcp__server__read').execute({}, { signal: new AbortController().signal }), { content: [], structuredContent: { generation: 1 } });
@@ -514,7 +517,7 @@ for (const scenario of httpScenarios) {
           }
           if (scenario.outcome === 'stream') {
             expected.push(...Array(streamCalls(scenario)).fill('tools/call'));
-            if (!scenario.failure.endsWith('dispose')) expected.push('tools/call');
+            if (!scenario.failure.endsWith('dispose') && scenario.terminal_settlement !== 'dispose') expected.push('tools/call');
           } else if (scenario.outcome === 'request_failed') expected.push('tools/call');
           if (['recovered', 'request_failed'].includes(scenario.outcome) && generation === scenario.expected_initializations) expected.push('tools/call');
           assert.deepEqual(generationRequests.map(request => request.method), expected);
@@ -530,7 +533,7 @@ for (const scenario of httpScenarios) {
           assert.equal(before.filter(e => e.event === 'cursorless-resume').length, scenario.cursorless_steps ?? 0);
           assert.equal(before.filter(e => e.event === 'mutation-accepted').length, streamCalls(scenario));
           expectedTrace.push(...(concurrent ? [[1, 'write', { slot: 'first' }], [1, 'write', { slot: 'second' }]] : Array.from({ length: streamCalls(scenario) }, () => [1, 'write', {}])));
-          if (!scenario.failure.endsWith('dispose')) expectedTrace.push([1, 'read', {}]);
+          if (!scenario.failure.endsWith('dispose') && scenario.terminal_settlement !== 'dispose') expectedTrace.push([1, 'read', {}]);
           if (concurrent) { const order = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)); trace.sort(order); expectedTrace.sort(order); }
         }
         if (scenario.outcome === 'request_failed') assert.equal(before.filter(e => e.event === 'mutation-accepted').length, 1);

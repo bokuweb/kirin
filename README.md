@@ -2873,9 +2873,13 @@ runners check exact resume cursors, one accepted mutation per invocation, respon
 correlation, retained tools/guidance and no traffic after disposal. Rust disposal
 abandons the borrowed request before consuming the hub; the reference disposes
 its shared handle with the request pending. Legacy cancellation may retain the open stream
-until disposal; both runners verify that disposal closes it. The reference can
-leave ordinary calls pending until their deadline after terminal GET failures;
-these cases check GET quiescence before cancelling the pending call. GET streams
+until disposal; both runners verify that disposal closes it. After terminal GET
+failures, ordinary calls remain pending until cancellation, their deadline or
+transport disposal. Thirty-six shared histories check this separation across
+HTTP 405, exhausted 503 retries and a malformed successful GET followed by 405,
+with legacy/modern negotiation and JSON/SSE catalogs. They verify GET quiescence
+before settlement; cancellation and deadline histories also verify a successful
+fresh read on the retained generation. GET streams
 parse successful response bodies with the bounded SSE decoder regardless of
 Content-Type, matching the pinned reference. Twenty-four response histories and
 twelve notification histories cover missing, plain-text, binary, JSON, mixed-case
@@ -2920,7 +2924,7 @@ multibyte text at 32,768 and 32,769 bytes. Trimming precedes the byte limit, inc
 large entirely blank bodies. Rejected bodies publish no tools and perform no
 tool discovery; disposal releases the process lease and scoped body.
 
-All 278 shared HTTP histories also observe the live connection through a registered
+All 302 shared HTTP histories also observe the live connection through a registered
 scope and its descendant, with empty global and sibling scopes. Held discovery
 keeps the configured server name and three resource tools visible while the body
 is absent; publication exposes exactly the current generation's guidance.

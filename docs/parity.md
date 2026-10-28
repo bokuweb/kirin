@@ -34,7 +34,7 @@ The inventory below is incomplete until the remaining subsystem review is done.
 
 | Area | Current evidence | Remaining acceptance work |
 | --- | --- | --- |
-| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI; explicit validated whole-configuration replacement with atomic publication, failure preservation and independent 96-history HTTP PBT; per-server differential updates with an additional independent 96-history HTTP PBT; opt-in CLI polling with independent 48-history file/wire PBT and nested stdio executable test; per-server required/optional/background startup with independent 64-history HTTP PBT and initial-crash stdio recovery; 32 shared legacy stdio/Streamable HTTP deadline/cancellation wire scenarios against the pinned SDK; ten shared legacy/modern stdio recovery histories, 24 shared HTTP startup recovery histories, 64 established HTTP failure histories, 168 SSE response resumption/cancellation/concurrent histories, including bounded POST/GET field decoding, GET rejection/exhaustion, server retry timing, backoff cancellation/disposal, session fallback, RPC errors, cursorless resumed streams, ignored-event IDs and shared retry preferences across completed responses, twenty-two standalone notification reconnect/exhaustion histories and nine shared disposable stdio and thirty shared HTTP negotiation scenarios through the actual pinned DeepSeek supervisor and SDK; admitted per-server protocol selection in library and CLI with watched reload and a native HTTP negotiation matrix | Further resumed-stream control/error, concurrent retry preference updates and additional notification error/disconnect interleavings; terminal call-settlement timing differs (see README) |
+| MCP tools and transports | Official SDK; negotiated duplex/stdio and HTTP tests; explicit allowlist; fresh atomic tool generations, automatic list-change notifications for connected clients and explicit refresh for attached clients; current canonical definition checked atomically with route selection; removed/stale definitions never dispatch; validated stable normalized identities, exact wire names and collision rejection; automatic bounded recovery with no mutation replay; validated per-server recovery overrides in library and CLI; explicit validated whole-configuration replacement with atomic publication, failure preservation and independent 96-history HTTP PBT; per-server differential updates with an additional independent 96-history HTTP PBT; opt-in CLI polling with independent 48-history file/wire PBT and nested stdio executable test; per-server required/optional/background startup with independent 64-history HTTP PBT and initial-crash stdio recovery; 32 shared legacy stdio/Streamable HTTP deadline/cancellation wire scenarios against the pinned SDK; ten shared legacy/modern stdio recovery histories, 24 shared HTTP startup recovery histories, 64 established HTTP failure histories, 168 SSE response resumption/cancellation/concurrent histories, including bounded POST/GET field decoding, GET rejection/exhaustion, server retry timing, backoff cancellation/disposal, session fallback, RPC errors, cursorless resumed streams, ignored-event IDs and shared retry preferences across completed responses, twenty-two standalone notification reconnect/exhaustion histories and nine shared disposable stdio and thirty shared HTTP negotiation scenarios through the actual pinned DeepSeek supervisor and SDK; admitted per-server protocol selection in library and CLI with watched reload and a native HTTP negotiation matrix | Further resumed-stream control/error, concurrent retry preference updates and additional notification error/disconnect interleavings; further terminal stream/control interleavings |
 | MCP resource access | Three shared tools, explicit configured server, no eager reads; text/binary canonical results; attributed model projection; exact resource/template page and aggregate item boundaries; interrupted HTTP pagination fails without replay across sessions; 24 shared legacy stdio/Streamable HTTP resource deadline/cancellation scenarios against the actual pinned SDK; host-bound global/ancestor/child resource providers with sibling isolation, exact-registration disposal, cache epochs and accepted-request retention; independent 64-history scoped registry PBT; ten shared resource mapping/projection fixtures; exclusive host parent-binding capability, atomic cycle rejection and live descendant inheritance with independent 96-history graph PBT and three shared upstream parent/merge histories; seven shared histories through actual hash-pinned Cordis, ToolRuntime, SystemPrompt, McpResourceRuntime and server-context registration, including real scope disposal and an accepted read during reparenting; shared skills/resource topology with three actual runtime histories and independent 64-history joint PBT; canonical resource JSON through the real Python bridge, negotiated duplex pagination and Engine/MemoryStore curated history, independent 24-history registration/Python PBT | Shared pagination timing, remaining read/disconnect interleavings and upstream agent/programmatic-tool runtime comparison |
 | MCP pagination and freshness | Resource pagination and raw fresh tool discovery; cycle detection, 64-page/2048-item/2 MB limits, duplicate-name rejection and no SDK cached fallback; independent two-server generation PBT and retained regression seed; independent resource/template pagination graph PBT; independent 96-history tool graph/publication PBT with exact request and execution traces; inclusive page/item/UTF-8 cursor/aggregate byte boundaries; malformed pages and dropped second-page refreshes never publish a partial generation; failed recovery discovery preserves the last complete snapshot; eight shared tool-generation scenarios executed against pinned DeepSeek `syncTools`; 36 shared resource/template pagination scenarios over stdio/JSON HTTP/SSE HTTP against the actual SDK, including first-page metadata and repeated failures; 48 shared tool-pagination histories through actual `syncTools` and SDK over all three transports with legacy/modern negotiation, repeated refresh, cache bypass and last-complete catalog/call retention | Shared pagination timing and notification/disconnect interleavings |
 | MCP instructions | Literal, server-labeled guidance; 32,768-byte per-server limit including label, aggregate limit; atomic attach, constructor/step validation and per-step guidance refresh; whole-configuration replacement publishes new guidance and removes retired guidance; 190 byte-exact actual-runtime MCP prompt snapshots across seven histories, per-server body visibility, literal text and UTF-16 server-name/body ordering; 66 shared exact-body cases cover ECMAScript trailing whitespace, attribution and UTF-8 admission boundaries before tool discovery; all 278 shared HTTP histories check scoped instruction publication, withdrawal, descendant inheritance, parent/sibling isolation and registration disposal through actual prompt assembly | Placement among non-MCP prompt sections; concurrent ancestry/recovery interleavings within scoped prompt assembly |
@@ -5507,3 +5507,44 @@ negotiation cases. Workspace/all-target Clippy with warnings denied passes.
 Terminal call-settlement timing, further stream/control/concurrent retry
 interleavings, interpreter persistence, sandbox/service integration and automatic
 CLI installation remain open.
+
+
+### Terminal resumed GETs preserve the ordinary call's lifetime
+
+Stopping response-stream GET resumption no longer synthesizes an immediate RPC
+failure. HTTP 405 and exhaustion of the two-attempt GET budget release the old
+response body and keep the stream idle until request cancellation, its deadline
+or transport disposal. GET resumption remains stopped; no POST is replayed and
+no connection generation is replaced. Completed RPCs, unprimed failures and
+bounded parser-limit failures keep their existing behavior.
+
+The prior shared terminal tests observed GET quiescence before cancelling but
+never checked whether the ordinary call had already settled. Adding that
+observation failed against Kirin and passed against the pinned reference SDK.
+The repaired adapter passes it. Twenty-four additional histories exercise
+natural request deadlines and disposal after the same terminal GET conditions:
+405, exhausted 503 retries, and a successful malformed body followed by a
+cursorless GET and 405. Together the 36 histories cover legacy/modern negotiation
+and JSON/SSE catalogs. Cancellation and deadline histories also perform a fresh
+read with the original complete catalog, guidance and scoped prompt; disposal
+histories join cleanup and check traffic stays stopped. All histories verify
+exact GET cursors, one accepted mutation, no repeated handshake and unique IDs.
+Rust disposal first abandons its borrowed request before consuming the hub; the
+reference disposes its shared handle while the request is pending.
+
+Regression coverage passes all 665 MCP tests across the initial run and the
+remaining-target rerun, including all 417 shared recovery/negotiation histories.
+The initial run hit the existing 750 ms GET-observation watchdog once; an
+isolated replay of all 36 terminal histories and the complete shared harness
+then passed without extending that watchdog. Timeout diagnostics now include
+the scenario and recorded traffic. The pinned reference runner passes all 302
+HTTP histories, 66 instruction cases, ten stdio recovery cases, nine stdio
+negotiation cases and thirty HTTP negotiation cases. All 48 model-adapter tests
+also pass against local fixtures; this does not verify live inference with any
+particular model. Workspace/all-target Clippy with warnings denied and the
+workspace formatting check pass.
+
+This closes the terminal GET settlement timing difference recorded above for
+these histories. Other premature-stream/control/concurrent retry interleavings,
+interpreter persistence, sandbox/service integration and automatic CLI
+installation remain open.

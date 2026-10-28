@@ -460,5 +460,81 @@
     "resume_steps": [
       0
     ]
+  },
+  {
+    "name": "sse_get_503_exhausted_deadline",
+    "failure": "get_503_exhausted",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0,
+      0
+    ],
+    "terminal_settlement": "deadline"
+  },
+  {
+    "name": "sse_get_405_deadline",
+    "failure": "get_405",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ],
+    "terminal_settlement": "deadline"
+  },
+  {
+    "name": "sse_get_content_invalid_deadline",
+    "failure": "get_content_invalid",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ],
+    "cursorless_steps": 1,
+    "terminal_settlement": "deadline"
+  },
+  {
+    "name": "sse_get_503_exhausted_dispose",
+    "failure": "get_503_exhausted",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0,
+      0
+    ],
+    "terminal_settlement": "dispose"
+  },
+  {
+    "name": "sse_get_405_dispose",
+    "failure": "get_405",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ],
+    "terminal_settlement": "dispose"
+  },
+  {
+    "name": "sse_get_content_invalid_dispose",
+    "failure": "get_content_invalid",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "stream",
+    "expected_initializations": 1,
+    "resume_steps": [
+      0
+    ],
+    "cursorless_steps": 1,
+    "terminal_settlement": "dispose"
   }
 ]

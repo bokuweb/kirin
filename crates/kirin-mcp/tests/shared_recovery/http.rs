@@ -44,8 +44,22 @@ struct Scenario {
     cursorless_steps: usize,
     #[serde(default)]
     get_tokens: Vec<Option<String>>,
+    #[serde(default)]
+    terminal_settlement: TerminalSettlement,
+}
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TerminalSettlement {
+    #[default]
+    Cancel,
+    Deadline,
+    Dispose,
 }
 impl Scenario {
+    fn disposes(&self) -> bool {
+        self.failure.ends_with("dispose")
+            || matches!(self.terminal_settlement, TerminalSettlement::Dispose)
+    }
     fn stream_calls(&self) -> usize {
         match self.failure.as_str() {
             "shared_retry_update" => 3,
@@ -345,6 +359,15 @@ pub async fn check_not_found() {
     )
     .await;
 }
+pub async fn check_terminal() {
+    check_scenarios(scenarios().into_iter().filter(|s| {
+        matches!(
+            s.failure.as_str(),
+            "get_405" | "get_503_exhausted" | "get_content_invalid"
+        )
+    }))
+    .await;
+}
 async fn check(scenario: &Scenario, modern: bool, sse: bool) {
     let directory = tempfile::tempdir().unwrap();
     let (url, task) = start(
@@ -501,7 +524,7 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
         }
         if scenario.outcome == "stream" {
             expected.extend(std::iter::repeat_n("tools/call", scenario.stream_calls()));
-            if !scenario.failure.ends_with("dispose") {
+            if !scenario.disposes() {
                 expected.push("tools/call");
             }
         } else if scenario.outcome == "request_failed" {

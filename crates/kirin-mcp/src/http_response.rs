@@ -114,12 +114,20 @@ fn reconnecting(
                         Err(error) => {
                             use rmcp::transport::streamable_http_client::StreamableHttpError;
                             if matches!(error, StreamableHttpError::ServerDoesNotSupportSse) {
-                                return None;
+                                // Stopping GET resumption does not settle the
+                                // RPC. Let its cancellation/deadline or transport
+                                // disposal do that, as in the reference SDK.
+                                drop(events);
+                                return std::future::pending().await;
                             }
                         }
                     }
                 }
-                events = resumed?;
+                let Some(resumed) = resumed else {
+                    drop(events);
+                    return std::future::pending().await;
+                };
+                events = resumed;
             }
         }
     })
