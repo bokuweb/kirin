@@ -19,6 +19,19 @@ mod hub;
 
 #[derive(Subcommand)]
 pub(super) enum SkillsCommand {
+    /// Search community ClawHub metadata without installing instructions.
+    SearchClawhub {
+        #[arg(long, default_value = "")]
+        query: String,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Walk ClawHub catalog pages, reporting whether the snapshot is complete.
+    CatalogClawhub {
+        /// Stop after a whole page reaches this count; zero requests a full walk.
+        #[arg(long, default_value_t = 200)]
+        max_items: usize,
+    },
     /// Inspect community ClawHub metadata without installing instructions.
     InspectClawhub {
         #[arg(long)]
@@ -271,6 +284,10 @@ impl SkillsCommand {
         let compact = matches!(
             &self,
             Self::Pack { .. }
+                | Self::SearchClawhub { .. }
+                | Self::CatalogClawhub { .. }
+                | Self::InspectClawhub { .. }
+                | Self::FetchClawhub { .. }
                 | Self::SearchHub { .. }
                 | Self::InspectIndex { .. }
                 | Self::FetchIndex { .. }
@@ -330,6 +347,24 @@ impl SkillsCommand {
                 identifier,
                 timeout_ms,
             } => index_command(sources, identifier, timeout_ms, hub::IndexAction::Fetch).await?,
+            Self::SearchClawhub { query, limit } => {
+                let source = ClawHubSource::try_new(std::time::Duration::from_secs(30))?;
+                let entries = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.search(&query, limit, CancellationToken::new()) => result?,
+                };
+                serde_json::to_value(entries)?
+            }
+            Self::CatalogClawhub { max_items } => {
+                let source = ClawHubSource::try_new(std::time::Duration::from_secs(30))?;
+                let report = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.catalog(max_items, CancellationToken::new()) => result?,
+                };
+                serde_json::to_value(report)?
+            }
             Self::InspectClawhub { identifier } => {
                 let address = ClawHubSkill::try_new(identifier)?;
                 let source = ClawHubSource::try_new(std::time::Duration::from_secs(30))?;

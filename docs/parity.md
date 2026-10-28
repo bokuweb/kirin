@@ -6192,8 +6192,8 @@ origin and acquired bytes. No remote metadata elevates community trust or bypass
 the existing review/install path. The CLI exposes `inspect-clawhub` and
 `fetch-clawhub` without model configuration, with cancellation through Ctrl-C.
 
-This is acquisition coverage, not full ClawHub parity. Search, catalog walking,
-batch owner enrichment and ZIP/enrichment retry policies remain open. Non-string
+At this acquisition stage, search, catalog walking, batch owner enrichment and
+ZIP/enrichment retry policies remained open. Non-string
 tag-array entries are rejected rather than coerced as in Python. Kirin applies
 its existing portable path, package/manifest and aggregate size validation, and
 rejects ambiguous duplicate paths rather than preserving Python's overwrite
@@ -6216,3 +6216,73 @@ seven CLI HTTP integration tests), including a 96-case pure identifier property.
 The property tests identity normalization, not network histories. Both crates'
 all-target Clippy checks pass with warnings denied. These checks use local
 fixtures and do not establish live model or registry compatibility.
+
+## ClawHub discovery and bounded catalog snapshots
+
+The same pinned Hermes adapter supplies the search/ranking and cursor-walk
+reference. Seven new shared cases execute its actual definitions with controlled
+HTTP and cold, disabled caches: multiword exact lookup before catalog access,
+opaque cursor encoding and duplicate rows, additive ranking plus an exact hit,
+listing-API fallback, punctuation fallback, normalized multiword candidates and
+an identifier-shaped miss. The comparator asserts both returned entries and
+ordered requests. Rust exercises those cases through real local HTTP. The
+comparison normalizes returned identities to slug plus owner: Kirin retains an
+advertised owner in the checked address, while Hermes listing metadata retains
+it separately. No live registry call is part of this evidence.
+
+`ClawHubSource::search` implements the direct-candidate order, ASCII query terms,
+additive name/slug/description score, stable tie ordering, case-insensitive final
+deduplication and listing fallback. Search limits are 1–100; raw queries are
+bounded to 1,024 bytes and reject controls before trimming. All network steps
+share the source deadline and cancellation boundary. Listing rows cannot create
+unchecked addresses or metadata. Invalid rows are skipped; malformed page
+envelopes fail instead of creating complete cached snapshots.
+
+`catalog` returns a checked `ClawHubCatalog` with private fields and checked
+deserialization. Zero requests a full walk; positive limits stop at page
+boundaries inside a twelve-second interactive budget. The walk requests 200 rows
+per page and bounds retained entries to 150,000 and their text to 64 MiB, with a
+750-page cap. Only cursor exhaustion (`exhausted`) is cached for six hours in the
+source instance. Size-limited, budget-limited, missing-page, repeated-cursor and
+page-cap outcomes retain explicit partial stop reasons. In particular, Kirin
+does not adopt the pinned implementation's treatment of a page-cap exit as a
+complete reusable snapshot. Aggregate size validation saturates rather than
+overflowing platform-sized arithmetic. No new field permits unchecked domain
+construction.
+
+The CLI adds `search-clawhub` and `catalog-clawhub` with Ctrl-C cancellation and
+no model configuration. The catalog command defaults to 200 entries and exposes
+the stop reason. `search-hub` accepts an explicit `clawhub: true` source, retains
+community trust and skips that registry before I/O for provider-only filters.
+Discovery emits metadata; acquisition and reviewed installation remain separate
+operations.
+
+A stateful property generates 48 histories of at most 24 commands: replace the
+origin with a complete or partial page, corrupt the origin JSON, read, pre-cancel
+a read and expire the cache. An independent model stores only origin count,
+partial status and cached count. Each read crosses the public catalog method and
+actual HTTP transport, checking returned slugs, completion status and request
+counts. Canceled reads must leave the snapshot and request count unchanged;
+partial/error results cannot replace a complete snapshot. The model uses no
+production transition or validator as its oracle.
+
+Additional local HTTP cases stall a catalog response and independently exercise
+the twelve-second walk budget, the source deadline and cancellation. Each is
+followed by a successful read on the same source, proving that interrupted
+requests did not publish a reusable snapshot. Constructor and deserialization
+cases reject duplicate identities, unknown fields, invalid stop reasons and
+individually valid entries whose aggregate text exceeds 64 MiB. All 48 generated
+histories passed without a counterexample in this run.
+
+Validation: 119 tests passed across the HTTP adapter library (85), CLI library
+(26) and CLI HTTP integration suite (8). The hash-pinned Python comparator passed
+13 identifier, six acquisition and seven discovery cases.
+Clippy passed for both packages with all targets and warnings denied. A separate
+model-adapter check passed all 19 HTTP, reasoning and streaming tests; these use
+local responses and do not establish live Gemma or DeepSeek compatibility.
+
+This closes the direct search/catalog route gap, not all ClawHub behavior.
+Persistent/shared catalog caches, per-query caches, batch owner enrichment,
+catalog-page retries and ZIP/enrichment retry policies still differ. The current
+in-memory snapshot does not survive a CLI process restart. Live registry and
+model-driven MCP/skills execution remain unverified.

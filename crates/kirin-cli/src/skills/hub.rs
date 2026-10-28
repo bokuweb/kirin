@@ -25,6 +25,8 @@ struct Config {
     browse_sh: bool,
     #[serde(default)]
     skills_sh: bool,
+    #[serde(default)]
+    clawhub: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -179,6 +181,7 @@ enum Kind {
     LobeHub(LobeHubSource),
     BrowseSh(BrowseShSource),
     SkillsSh(SkillsShSource),
+    ClawHub(ClawHubSource),
 }
 impl Registry {
     fn try_new(id: &str, kind: Kind) -> Result<Self> {
@@ -239,6 +242,12 @@ impl Config {
             sources.push(Arc::new(Registry::try_new(
                 "skills-sh",
                 Kind::SkillsSh(SkillsShSource::try_new(adapter_timeout)?),
+            )?));
+        }
+        if self.clawhub {
+            sources.push(Arc::new(Registry::try_new(
+                "clawhub",
+                Kind::ClawHub(ClawHubSource::try_new(adapter_timeout)?),
             )?));
         }
         if sources.is_empty() && self.hermes_index.is_none() {
@@ -349,6 +358,20 @@ impl SearchSource for Registry {
                         },
                         e.description(),
                         "lobehub",
+                        e.address().identifier(),
+                        None,
+                    )
+                })
+                .collect(),
+            Kind::ClawHub(source) => source
+                .search(request.query(), limit, cancel)
+                .await?
+                .iter()
+                .map(|e| {
+                    metadata(
+                        e.name(),
+                        e.description(),
+                        "clawhub",
                         e.address().identifier(),
                         None,
                     )
@@ -488,6 +511,7 @@ mod tests {
         for value in [
             json!({"browse_sh":true}),
             json!({"skills_sh":true}),
+            json!({"clawhub":true}),
             json!({"lobehub":true,"browse_sh":true}),
             json!({"well_known":"https://example.org"}),
         ] {
@@ -500,7 +524,7 @@ mod tests {
     #[tokio::test]
     async fn provider_filter_avoids_unlabelled_registry_network_calls() {
         let prepared = serde_json::from_value::<Config>(
-            json!({"lobehub":true,"browse_sh":true,"skills_sh":true,"well_known":"https://invalid.example.org"}),
+            json!({"lobehub":true,"browse_sh":true,"skills_sh":true,"clawhub":true,"well_known":"https://invalid.example.org"}),
         )
         .unwrap()
         .prepare(Duration::from_secs(1))
@@ -521,6 +545,7 @@ mod tests {
             .await
             .unwrap();
         assert!(report.entries().is_empty());
+        assert_eq!(report.observations().len(), 5);
         assert!(report.observations().iter().all(|o| matches!(
             o.outcome(),
             kirin_skill_hub::SearchOutcome::Completed { count: 0 }

@@ -1,5 +1,6 @@
 {
   "lobehub": true,
   "browse_sh": true,
-  "skills_sh": true
+  "skills_sh": true,
+  "clawhub": true
 }

@@ -3,6 +3,9 @@ use super::*;
 use serde_json::Value;
 use std::io::{Cursor, Read};
 
+mod discovery;
+pub use discovery::{ClawHubCatalog, ClawHubCatalogStop};
+
 const JSON_BYTES: usize = 4_000_000;
 const ZIP_BYTES: usize = 25 * 1024 * 1024;
 
@@ -170,12 +173,14 @@ impl ClawHubEntry {
 pub struct ClawHubSource {
     pub(super) http: WellKnownSource,
     pub(super) base: Url,
+    catalog_cache: std::sync::Mutex<Option<(tokio::time::Instant, ClawHubCatalog)>>,
 }
 impl ClawHubSource {
     pub fn try_new(deadline: Duration) -> Result<Self> {
         Ok(Self {
             http: WellKnownSource::try_new(deadline)?,
             base: Url::parse("https://clawhub.ai/api/v1/").map_err(|_| invalid())?,
+            catalog_cache: std::sync::Mutex::new(None),
         })
     }
     pub async fn inspect(

@@ -1,6 +1,8 @@
 use super::*;
 use std::io::{Cursor, Write};
 
+mod discovery;
+
 struct Registry {
     source: ClawHubSource,
     rows: Rows,

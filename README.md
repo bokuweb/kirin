@@ -1429,9 +1429,11 @@ declarations such as `Bash(cargo:*)` are preserved as advisory metadata, with th
 host retaining its tool policy. A registry search hit does not guarantee that
 the required tools are available or that the package passes all other checks.
 
-ClawHub identifiers can be inspected and acquired directly without model configuration:
+ClawHub can be searched, inspected and acquired without model configuration:
 
 ```sh
+kirin skills search-clawhub --query 'web research' --limit 10
+kirin skills catalog-clawhub --max-items 200
 kirin skills inspect-clawhub --identifier '@owner/research'
 kirin skills fetch-clawhub --identifier '@owner/research' > skill.json
 kirin skills inspect --bundle skill.json
@@ -1448,9 +1450,24 @@ version. A registry version is a declared label; the content digest identifies
 the acquired bytes. These commands emit metadata or a bundle for the existing
 review/install flow. They do not install or activate instructions.
 
-Direct ClawHub search, catalog walking, batch owner enrichment and ZIP/enrichment
-retry behavior remain unimplemented. The acquisition tests use local HTTP
-fixtures; live registry availability and model execution are unverified.
+Search tries exact candidates for multiword queries before walking the catalog,
+ranks name/slug/description matches, and falls back to the listing search API.
+Add `"clawhub": true` to the `search-hub` sources configuration to include it in
+cross-registry searches. Results retain any advertised owner and community trust.
+
+`catalog-clawhub` emits checked entries and a `stop` reason. Its default
+`--max-items 200` stops after a whole page reaches that count; `0` requests a full
+walk. A positive limit has a twelve-second walk budget; the command's overall
+deadline is thirty seconds. Cursor exhaustion is `exhausted`; `limit`, `budget`,
+`page_cap`, `repeated_cursor` and `unavailable` identify partial walks. A source
+instance caches only exhausted snapshots for six hours. The cache is in memory
+and is not shared between CLI invocations. Catalogs are bounded to 750 pages,
+150,000 checked entries and 64 MiB of retained text. Search returns at most its
+requested limit (1 through 100), even when the cached snapshot is larger.
+
+Persistent catalog/query caches, batch owner enrichment and page/ZIP/enrichment
+retry behavior remain work. Tests use local HTTP fixtures; live registry
+availability and model execution are unverified.
 
 Search several explicitly configured repositories with a JSON tap array:
 

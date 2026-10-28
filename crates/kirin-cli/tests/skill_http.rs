@@ -271,3 +271,43 @@ fn clawhub_commands_require_no_model_configuration_and_reject_invalid_identifier
         assert!(!String::from_utf8_lossy(&bad.stderr).contains("model configuration"));
     }
 }
+
+#[test]
+fn clawhub_discovery_commands_validate_limits_without_model_configuration() {
+    for (command, flag) in [
+        ("search-clawhub", "--query"),
+        ("catalog-clawhub", "--max-items"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .args(["skills", command, "--help"])
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("DEEPSEEK_API_KEY")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8(output.stdout).unwrap().contains(flag));
+    }
+    for args in [
+        vec!["search-clawhub", "--limit", "0"],
+        vec!["search-clawhub", "--limit", "101"],
+        vec!["search-clawhub", "--query", "invalid\nquery"],
+        vec!["catalog-clawhub", "--max-items", "150001"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .arg("skills")
+            .args(&args)
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("DEEPSEEK_API_KEY")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("ClawHub"), "{args:?}: {error}");
+        assert!(!error.contains("model configuration"));
+    }
+}

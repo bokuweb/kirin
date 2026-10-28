@@ -1,0 +1,295 @@
+[
+  {
+    "id": "multiword-direct-before-catalog",
+    "query": "Web Research",
+    "limit": 4,
+    "responses": {
+      "skills/web-research-agent": {
+        "slug": "web-research-agent",
+        "displayName": "Web Research",
+        "owner": {
+          "handle": "alice"
+        }
+      }
+    },
+    "expected": [
+      {
+        "slug": "web-research-agent",
+        "owner": "alice",
+        "name": "Web Research"
+      }
+    ],
+    "calls": [
+      "skills/web-research-agent"
+    ]
+  },
+  {
+    "id": "browse-pages-first-slug-wins",
+    "query": "",
+    "limit": 3,
+    "responses": {
+      "skills?limit=200": {
+        "items": [
+          {
+            "slug": "alpha",
+            "name": "Alpha"
+          },
+          {
+            "slug": "alpha",
+            "name": "Ignored"
+          },
+          {
+            "slug": "beta"
+          }
+        ],
+        "nextCursor": "next /+"
+      },
+      "skills?limit=200&cursor=next+%2F%2B": {
+        "items": [
+          {
+            "slug": "gamma"
+          },
+          {
+            "slug": "delta"
+          }
+        ]
+      }
+    },
+    "expected": [
+      {
+        "slug": "alpha",
+        "owner": null,
+        "name": "Alpha"
+      },
+      {
+        "slug": "beta",
+        "owner": null,
+        "name": "beta"
+      },
+      {
+        "slug": "gamma",
+        "owner": null,
+        "name": "gamma"
+      }
+    ],
+    "calls": [
+      "skills?limit=200",
+      "skills?limit=200&cursor=next+%2F%2B"
+    ]
+  },
+  {
+    "id": "catalog-rank-and-exact",
+    "query": "research",
+    "limit": 3,
+    "responses": {
+      "skills?limit=200": {
+        "items": [
+          {
+            "slug": "misc",
+            "summary": "research"
+          },
+          {
+            "slug": "research-agent",
+            "name": "Research Agent"
+          },
+          {
+            "slug": "notes-research",
+            "name": "Notes research"
+          },
+          {
+            "slug": "RESEARCH-AGENT",
+            "name": "Later duplicate"
+          },
+          {
+            "slug": "unrelated"
+          }
+        ]
+      },
+      "skills/research": {
+        "slug": "research",
+        "name": "Research",
+        "owner": "alice"
+      }
+    },
+    "expected": [
+      {
+        "slug": "research",
+        "owner": "alice",
+        "name": "Research"
+      },
+      {
+        "slug": "research-agent",
+        "owner": null,
+        "name": "Research Agent"
+      },
+      {
+        "slug": "notes-research",
+        "owner": null,
+        "name": "Notes research"
+      }
+    ],
+    "calls": [
+      "skills?limit=200",
+      "skills/research"
+    ]
+  },
+  {
+    "id": "catalog-to-listing",
+    "query": "deploy",
+    "limit": 2,
+    "responses": {
+      "skills?limit=200": {
+        "items": []
+      },
+      "skills?search=deploy&limit=2": {
+        "items": [
+          {
+            "slug": "deploy-cli",
+            "displayName": "Deploy CLI",
+            "tags": {
+              "latest": "v1",
+              "ops": true
+            }
+          },
+          {
+            "slug": "noise",
+            "summary": "deploy"
+          }
+        ]
+      }
+    },
+    "expected": [
+      {
+        "slug": "deploy-cli",
+        "owner": null,
+        "name": "Deploy CLI"
+      },
+      {
+        "slug": "noise",
+        "owner": null,
+        "name": "noise"
+      }
+    ],
+    "calls": [
+      "skills?limit=200",
+      "skills?search=deploy&limit=2",
+      "skills/deploy"
+    ]
+  },
+  {
+    "id": "punctuation-browse-fallback",
+    "query": "!!!",
+    "limit": 2,
+    "responses": {
+      "skills?limit=200": {
+        "items": [
+          {
+            "slug": "alpha"
+          },
+          {
+            "slug": "beta"
+          },
+          {
+            "slug": "gamma"
+          }
+        ]
+      }
+    },
+    "expected": [
+      {
+        "slug": "alpha",
+        "owner": null,
+        "name": "alpha"
+      },
+      {
+        "slug": "beta",
+        "owner": null,
+        "name": "beta"
+      }
+    ],
+    "calls": [
+      "skills?limit=200"
+    ]
+  },
+  {
+    "id": "normalized-name-ranking",
+    "query": "code review",
+    "limit": 3,
+    "responses": {
+      "skills?limit=200": {
+        "items": [
+          {
+            "slug": "lint",
+            "displayName": "Code Review"
+          },
+          {
+            "slug": "code-reviewer",
+            "displayName": "Review code"
+          },
+          {
+            "slug": "notes",
+            "summary": "code review tips"
+          }
+        ]
+      }
+    },
+    "expected": [
+      {
+        "slug": "lint",
+        "owner": null,
+        "name": "Code Review"
+      },
+      {
+        "slug": "code-reviewer",
+        "owner": null,
+        "name": "Review code"
+      },
+      {
+        "slug": "notes",
+        "owner": null,
+        "name": "notes"
+      }
+    ],
+    "calls": [
+      "skills/code-review-agent",
+      "skills/code-review-skill",
+      "skills/code-review-tool",
+      "skills/code-review-assistant",
+      "skills/code-review-playbook",
+      "skills/code-review",
+      "skills?limit=200",
+      "skills/code-review-agent",
+      "skills/code-review-skill",
+      "skills/code-review-tool",
+      "skills/code-review-assistant",
+      "skills/code-review-playbook",
+      "skills/code-review"
+    ]
+  },
+  {
+    "id": "identifier-without-matches",
+    "query": "absent",
+    "limit": 2,
+    "responses": {
+      "skills?limit=200": {
+        "items": [
+          {
+            "slug": "other"
+          }
+        ]
+      },
+      "skills?search=absent&limit=2": [
+        {
+          "slug": "other"
+        }
+      ]
+    },
+    "expected": [],
+    "calls": [
+      "skills?limit=200",
+      "skills/absent",
+      "skills?search=absent&limit=2",
+      "skills/absent"
+    ]
+  }
+]

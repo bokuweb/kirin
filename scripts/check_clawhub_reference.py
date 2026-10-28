@@ -1,9 +1,9 @@
-"""Compare shared owner/version acquisition cases against hash-pinned Hermes.
+"""Compare shared acquisition and discovery cases against hash-pinned Hermes.
 
 Pass tools/skills_hub_clawhub.py and tools/skills_hub_models.py from
 dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734. The actual adapter definitions run;
 HTTP, ZIP download and raw-file boundaries are controlled. This checks routing
-and metadata fallback, not live availability or upstream HTTP/ZIP transport.
+and metadata fallback/ranking, not live availability or upstream HTTP/ZIP transport.
 """
 import argparse
 import hashlib
@@ -12,6 +12,8 @@ import logging
 import re
 import sys
 import types
+import time
+from urllib.parse import urlencode
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +32,8 @@ def main():
     ns.update(dict(ABC=ABC, abstractmethod=abstractmethod, dataclass=dataclass,
                    field=field, hashlib=hashlib, re=re,
                    _get_json=lambda *args, **kwargs: None,
+                   time=time, _cached_metas=lambda key: None,
+                   _cache_metas=lambda key, rows: None,
                    logger=logging.Logger("reference", level=logging.CRITICAL)))
     exec(definitions(args.models, "59a5ed52cc2f596a6089051eb3721353d09053a227331cbc090542393085f835",
                      {"SkillMeta", "SkillBundle", "SkillSource", "GuardedFetchMixin"}), ns)
@@ -62,6 +66,25 @@ def main():
         assert observed == case["expected"], (case["id"], observed)
         assert calls == case["calls"], (case["id"], calls)
     print(f"Pinned Hermes ClawHub: {len(cases['identifiers'])} identifier and {len(cases['fetch'])} acquisition cases passed")
+    search_cases = json.loads((Path(__file__).resolve().parents[1] /
+        "crates/kirin-skill-http/tests/fixtures/hermes_clawhub_search.json").read_text())
+    for case in search_cases:
+        calls = []
+
+        def get(url, params=None, **kwargs):
+            key = url.removeprefix(source.BASE_URL + "/")
+            if params:
+                key += "?" + urlencode(params)
+            calls.append(key)
+            return case["responses"].get(key)
+
+        source._get_json = get
+        result = source.search(case["query"], case["limit"])
+        observed = [dict(slug=m.identifier.removeprefix("@" + m.extra.get("owner", "") + "/"),
+                         owner=m.extra.get("owner"), name=m.name) for m in result]
+        assert observed == case["expected"], (case["id"], observed)
+        assert calls == case["calls"], (case["id"], calls)
+    print(f"Pinned Hermes ClawHub: {len(search_cases)} discovery cases passed")
 
 
 if __name__ == "__main__":
