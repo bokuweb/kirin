@@ -155,13 +155,18 @@ impl ClawHubSource {
         let mut cursor: Option<String> = None;
         let mut bytes = 0;
         let mut stop = ClawHubCatalogStop::PageCap;
+        let mut failures = 0u32;
         for _ in 0..750 {
+            if budget.is_some_and(|end| Instant::now() >= end) {
+                stop = ClawHubCatalogStop::Budget;
+                break;
+            }
             let mut url = self.url(&["skills"], None)?;
             url.query_pairs_mut().append_pair("limit", "200");
             if let Some(cursor) = &cursor {
                 url.query_pairs_mut().append_pair("cursor", cursor);
             }
-            let page = get_json(transfer, url);
+            let page = super::retry::catalog_page(transfer, url);
             let data = if let Some(end) = budget {
                 match tokio::time::timeout_at(end, page).await {
                     Ok(data) => data?,
@@ -174,9 +179,28 @@ impl ClawHubSource {
                 page.await?
             };
             let Some(data) = data else {
-                stop = ClawHubCatalogStop::Unavailable;
-                break;
+                failures += 1;
+                if failures == 5 {
+                    stop = ClawHubCatalogStop::Unavailable;
+                    break;
+                }
+                let delay = if budget.is_some() {
+                    Duration::from_millis(500)
+                } else {
+                    Duration::from_secs((1u64 << failures).min(8))
+                };
+                let sleep = tokio::time::sleep(delay);
+                if let Some(end) = budget {
+                    if tokio::time::timeout_at(end, sleep).await.is_err() {
+                        stop = ClawHubCatalogStop::Budget;
+                        break;
+                    }
+                } else {
+                    sleep.await;
+                }
+                continue;
             };
+            failures = 0;
             let items = data
                 .get("items")
                 .and_then(Value::as_array)

@@ -97,7 +97,7 @@ async fn cursor_cycles_and_missing_pages_remain_uncached() {
     }
     assert_eq!(r.calls().len(), 4);
     r.row("skills?limit=200&cursor=next", 404, vec![]);
-    let report = r.source.catalog(0, CancellationToken::new()).await.unwrap();
+    let report = r.source.catalog(2, CancellationToken::new()).await.unwrap();
     assert_eq!(report.stop(), ClawHubCatalogStop::Unavailable);
     assert_eq!(report.entries().len(), 1);
 }

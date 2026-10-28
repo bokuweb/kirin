@@ -1465,9 +1465,17 @@ and is not shared between CLI invocations. Catalogs are bounded to 750 pages,
 150,000 checked entries and 64 MiB of retained text. Search returns at most its
 requested limit (1 through 100), even when the cached snapshot is larger.
 
-Persistent catalog/query caches, batch owner enrichment and page/ZIP/enrichment
-retry behavior remain work. Tests use local HTTP fixtures; live registry
-availability and model execution are unverified.
+Catalog page failures retry the same cursor up to five attempts. Interactive
+walks wait 500 ms between attempts; full walks back off by 2, 4, 8 and 8 seconds.
+A successful page resets the failure count. ZIP downloads retry only HTTP 429,
+up to three attempts, using numeric or HTTP-date `Retry-After` (five seconds by
+default, truncated to whole seconds and capped at fifteen). Other HTTP/transport
+failures use version-file fallback. URL, size and metadata validation failures
+remain errors. The operation deadline and cancellation also bound retry waits.
+
+Persistent catalog/query caches, batch owner enrichment and enrichment retries
+remain work. Tests use local HTTP fixtures; live registry availability and model
+execution are unverified.
 
 Search several explicitly configured repositories with a JSON tap array:
 

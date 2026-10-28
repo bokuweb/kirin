@@ -1,0 +1,393 @@
+{
+  "catalog": [
+    {
+      "id": "interactive_recovery",
+      "max_items": 1,
+      "rows": [
+        {
+          "status": 503
+        },
+        {
+          "status": 200,
+          "data": {
+            "items": [
+              {
+                "slug": "alpha"
+              }
+            ]
+          }
+        }
+      ],
+      "delays": [
+        0.5
+      ],
+      "slugs": [
+        "alpha"
+      ],
+      "stop": "exhausted"
+    },
+    {
+      "id": "offline_recovery",
+      "max_items": 0,
+      "rows": [
+        {
+          "status": 429
+        },
+        {
+          "status": 502
+        },
+        {
+          "status": 200,
+          "data": {
+            "items": [
+              {
+                "slug": "alpha"
+              }
+            ]
+          }
+        }
+      ],
+      "delays": [
+        2,
+        4
+      ],
+      "slugs": [
+        "alpha"
+      ],
+      "stop": "exhausted"
+    },
+    {
+      "id": "reset_after_page",
+      "max_items": 0,
+      "rows": [
+        {
+          "status": 500
+        },
+        {
+          "status": 200,
+          "data": {
+            "items": [
+              {
+                "slug": "alpha"
+              }
+            ],
+            "nextCursor": "next"
+          }
+        },
+        {
+          "status": 500
+        },
+        {
+          "status": 200,
+          "data": {
+            "items": [
+              {
+                "slug": "beta"
+              }
+            ]
+          }
+        }
+      ],
+      "delays": [
+        2,
+        2
+      ],
+      "slugs": [
+        "alpha",
+        "beta"
+      ],
+      "stop": "exhausted"
+    },
+    {
+      "id": "five_failures_partial",
+      "max_items": 1,
+      "rows": [
+        {
+          "status": 503
+        },
+        {
+          "status": 503
+        },
+        {
+          "status": 503
+        },
+        {
+          "status": 503
+        },
+        {
+          "status": 503
+        }
+      ],
+      "delays": [
+        0.5,
+        0.5,
+        0.5,
+        0.5
+      ],
+      "slugs": [],
+      "stop": "unavailable"
+    },
+    {
+      "id": "four_failures_recover",
+      "max_items": 1,
+      "rows": [
+        {
+          "status": 503
+        },
+        {
+          "status": 503
+        },
+        {
+          "status": 503
+        },
+        {
+          "status": 503
+        },
+        {
+          "status": 200,
+          "data": {
+            "items": [
+              {
+                "slug": "alpha"
+              }
+            ]
+          }
+        }
+      ],
+      "delays": [
+        0.5,
+        0.5,
+        0.5,
+        0.5
+      ],
+      "slugs": [
+        "alpha"
+      ],
+      "stop": "exhausted"
+    },
+    {
+      "id": "partial_then_fail",
+      "max_items": 0,
+      "rows": [
+        {
+          "status": 200,
+          "data": {
+            "items": [
+              {
+                "slug": "alpha"
+              }
+            ],
+            "nextCursor": "next"
+          }
+        },
+        {
+          "status": 503
+        },
+        {
+          "status": 503
+        },
+        {
+          "status": 503
+        },
+        {
+          "status": 503
+        },
+        {
+          "status": 503
+        }
+      ],
+      "delays": [
+        2,
+        4,
+        8,
+        8
+      ],
+      "slugs": [
+        "alpha"
+      ],
+      "stop": "unavailable"
+    },
+    {
+      "id": "missing_page_recovers",
+      "max_items": 1,
+      "rows": [
+        {
+          "status": 404
+        },
+        {
+          "status": 200,
+          "data": {
+            "items": [
+              {
+                "slug": "alpha"
+              }
+            ]
+          }
+        }
+      ],
+      "delays": [
+        0.5
+      ],
+      "slugs": [
+        "alpha"
+      ],
+      "stop": "exhausted"
+    }
+  ],
+  "zip": [
+    {
+      "id": "success",
+      "rows": [
+        {
+          "status": 200
+        }
+      ],
+      "delays": [],
+      "success": true
+    },
+    {
+      "id": "default_delay",
+      "rows": [
+        {
+          "status": 429
+        },
+        {
+          "status": 200
+        }
+      ],
+      "delays": [
+        5
+      ],
+      "success": true
+    },
+    {
+      "id": "capped_delay",
+      "rows": [
+        {
+          "status": 429,
+          "retry_after": "120"
+        },
+        {
+          "status": 200
+        }
+      ],
+      "delays": [
+        15
+      ],
+      "success": true
+    },
+    {
+      "id": "fractional_delay",
+      "rows": [
+        {
+          "status": 429,
+          "retry_after": "2.9"
+        },
+        {
+          "status": 200
+        }
+      ],
+      "delays": [
+        2
+      ],
+      "success": true
+    },
+    {
+      "id": "negative_delay",
+      "rows": [
+        {
+          "status": 429,
+          "retry_after": "-1"
+        },
+        {
+          "status": 200
+        }
+      ],
+      "delays": [
+        0
+      ],
+      "success": true
+    },
+    {
+      "id": "malformed_delay",
+      "rows": [
+        {
+          "status": 429,
+          "retry_after": "unknown"
+        },
+        {
+          "status": 200
+        }
+      ],
+      "delays": [
+        5
+      ],
+      "success": true
+    },
+    {
+      "id": "past_http_date",
+      "rows": [
+        {
+          "status": 429,
+          "retry_after": "Wed, 21 Oct 2015 07:28:00 GMT"
+        },
+        {
+          "status": 200
+        }
+      ],
+      "delays": [
+        0
+      ],
+      "success": true
+    },
+    {
+      "id": "three_attempt_limit",
+      "rows": [
+        {
+          "status": 429
+        },
+        {
+          "status": 429
+        },
+        {
+          "status": 429
+        }
+      ],
+      "delays": [
+        5,
+        5
+      ],
+      "success": false
+    },
+    {
+      "id": "server_failure_no_retry",
+      "rows": [
+        {
+          "status": 503
+        }
+      ],
+      "delays": [],
+      "success": false
+    },
+    {
+      "id": "not_found_no_retry",
+      "rows": [
+        {
+          "status": 404
+        }
+      ],
+      "delays": [],
+      "success": false
+    },
+    {
+      "id": "transport_no_retry",
+      "rows": [
+        {
+          "status": 0
+        }
+      ],
+      "delays": [],
+      "success": false
+    }
+  ]
+}

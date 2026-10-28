@@ -2,6 +2,43 @@ use super::*;
 use reqwest::{Client, StatusCode, header};
 use std::net::{IpAddr, SocketAddr};
 
+/// Preserve typed retry information internally, while legacy callers keep the
+/// same sanitized domain errors. Guard/validation failures are never transient.
+pub(super) enum FetchFailure {
+    Status {
+        status: StatusCode,
+        retry_after: Option<Duration>,
+    },
+    Transport(Error),
+    Rejected(Error),
+}
+impl From<Error> for FetchFailure {
+    fn from(error: Error) -> Self {
+        Self::Rejected(error)
+    }
+}
+impl FetchFailure {
+    fn into_error(self) -> Error {
+        match self {
+            Self::Status { .. } => Error::Adapter("well-known HTTP status".into()),
+            Self::Transport(error) | Self::Rejected(error) => error,
+        }
+    }
+}
+fn retry_after(headers: &header::HeaderMap) -> Option<Duration> {
+    let raw = headers.get(header::RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(seconds) = raw.parse::<f64>() {
+        return seconds
+            .is_finite()
+            .then(|| Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or(Duration::MAX));
+    }
+    let at = httpdate::parse_http_date(raw).ok()?;
+    Some(
+        at.duration_since(std::time::SystemTime::now())
+            .unwrap_or_default(),
+    )
+}
+
 pub(super) struct Transfer<'a> {
     source: &'a WellKnownSource,
     clients: BTreeMap<String, Client>,
@@ -15,16 +52,27 @@ impl<'a> Transfer<'a> {
     }
     pub(super) async fn get(&mut self, url: Url, limit: usize) -> Result<Vec<u8>> {
         self.download(url, limit, false, false)
-            .await?
+            .await
+            .map_err(FetchFailure::into_error)?
             .ok_or(Error::Integrity)
     }
     pub(super) async fn get_optional(&mut self, url: Url, limit: usize) -> Result<Option<Vec<u8>>> {
-        self.download(url, limit, true, false).await
+        self.get_observed(url, limit)
+            .await
+            .map_err(FetchFailure::into_error)
     }
     pub(super) async fn get_identity(&mut self, url: Url, limit: usize) -> Result<Vec<u8>> {
         self.download(url, limit, false, true)
-            .await?
+            .await
+            .map_err(FetchFailure::into_error)?
             .ok_or(Error::Integrity)
+    }
+    pub(super) async fn get_observed(
+        &mut self,
+        url: Url,
+        limit: usize,
+    ) -> std::result::Result<Option<Vec<u8>>, FetchFailure> {
+        self.download(url, limit, true, false).await
     }
     async fn download(
         &mut self,
@@ -32,7 +80,7 @@ impl<'a> Transfer<'a> {
         limit: usize,
         optional: bool,
         identity: bool,
-    ) -> Result<Option<Vec<u8>>> {
+    ) -> std::result::Result<Option<Vec<u8>>, FetchFailure> {
         for hop in 0..=5 {
             url = super::address::checked_url(url.as_str())?;
             let key = url.origin().ascii_serialization();
@@ -56,7 +104,9 @@ impl<'a> Transfer<'a> {
                 } else {
                     let addresses = tokio::net::lookup_host((host, port))
                         .await
-                        .map_err(|_| Error::Adapter("well-known DNS lookup".into()))?
+                        .map_err(|_| {
+                            FetchFailure::Transport(Error::Adapter("well-known DNS lookup".into()))
+                        })?
                         .take(33)
                         .collect();
                     checked_addresses(addresses)?
@@ -79,13 +129,12 @@ impl<'a> Transfer<'a> {
             } else {
                 request
             };
-            let mut response = request
-                .send()
-                .await
-                .map_err(|_| Error::Adapter("well-known HTTP request".into()))?;
+            let mut response = request.send().await.map_err(|_| {
+                FetchFailure::Transport(Error::Adapter("well-known HTTP request".into()))
+            })?;
             if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
                 if hop == 5 {
-                    return Err(Error::Adapter("well-known redirect limit".into()));
+                    return Err(Error::Adapter("well-known redirect limit".into()).into());
                 }
                 let location = response
                     .headers()
@@ -96,7 +145,7 @@ impl<'a> Transfer<'a> {
                 // Credentials cannot be introduced on a subsequent hop. HTTPS
                 // downloads cannot be redirected onto plaintext transport.
                 if url.scheme() == "https" && next.scheme() != "https" {
-                    return Err(invalid_url());
+                    return Err(invalid_url().into());
                 }
                 url = super::address::checked_url(next.as_str())?;
                 continue;
@@ -105,28 +154,29 @@ impl<'a> Transfer<'a> {
                 return Ok(None);
             }
             if response.status() != StatusCode::OK {
-                return Err(Error::Adapter("well-known HTTP status".into()));
+                return Err(FetchFailure::Status {
+                    status: response.status(),
+                    retry_after: retry_after(response.headers()),
+                });
             }
             if response
                 .content_length()
                 .is_some_and(|size| size > limit as u64)
             {
-                return Err(Error::Invalid("well-known response size".into()));
+                return Err(Error::Invalid("well-known response size".into()).into());
             }
             let mut bytes = Vec::new();
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|_| Error::Adapter("well-known response body".into()))?
-            {
+            while let Some(chunk) = response.chunk().await.map_err(|_| {
+                FetchFailure::Transport(Error::Adapter("well-known response body".into()))
+            })? {
                 if chunk.len() > limit.saturating_sub(bytes.len()) {
-                    return Err(Error::Invalid("well-known response size".into()));
+                    return Err(Error::Invalid("well-known response size".into()).into());
                 }
                 bytes.extend_from_slice(&chunk);
             }
             return Ok(Some(bytes));
         }
-        Err(Error::Integrity)
+        Err(Error::Integrity.into())
     }
 }
 

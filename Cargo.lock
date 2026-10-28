@@ -1424,6 +1424,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "httpdate",
  "kirin-core",
  "kirin-skill-github",
  "kirin-skill-hub",

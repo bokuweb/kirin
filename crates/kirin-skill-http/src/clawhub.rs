@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::io::{Cursor, Read};
 
 mod discovery;
+mod retry;
 pub use discovery::{ClawHubCatalog, ClawHubCatalogStop};
 
 const JSON_BYTES: usize = 4_000_000;
@@ -221,7 +222,7 @@ impl ClawHubSource {
                     .append_pair("slug", address.slug())
                     .append_pair("version", &version);
                 add_owner(&mut url, address.owner());
-                let mut files = match transfer.get_optional(url, ZIP_BYTES).await? {
+                let mut files = match retry::zip(&mut transfer, url).await? {
                     Some(bytes) => unzip(bytes)?,
                     None => BTreeMap::new(),
                 };
@@ -379,13 +380,7 @@ async fn get_json(transfer: &mut Transfer<'_>, url: Url) -> Result<Option<Value>
     transfer
         .get_optional(url, JSON_BYTES)
         .await?
-        .map(|bytes| {
-            let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-            if !value.is_object() && !value.is_array() {
-                return Err(invalid());
-            }
-            Ok(value)
-        })
+        .map(|bytes| decode_json(&bytes))
         .transpose()
 }
 fn insert(files: &mut BTreeMap<String, Vec<u8>>, path: String, bytes: Vec<u8>) -> Result<()> {
@@ -547,4 +542,12 @@ async fn extract_files(
 }
 fn invalid() -> Error {
     Error::Invalid("ClawHub identifier, metadata or package bounds".into())
+}
+
+fn decode_json(bytes: &[u8]) -> Result<Value> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    if !value.is_object() && !value.is_array() {
+        return Err(invalid());
+    }
+    Ok(value)
 }

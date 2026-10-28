@@ -6286,3 +6286,69 @@ Persistent/shared catalog caches, per-query caches, batch owner enrichment,
 catalog-page retries and ZIP/enrichment retry policies still differ. The current
 in-memory snapshot does not survive a CLI process restart. Live registry and
 model-driven MCP/skills execution remain unverified.
+
+
+### ClawHub catalog and ZIP retries (2026-10-28)
+
+The pinned Hermes `dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734` adapter retries
+catalog holes up to five attempts at the same cursor, resets its consecutive
+failure counter after a successful page, and retries ZIP downloads only for
+HTTP 429 (three attempts). Kirin now implements these policies. Interactive
+catalog backoffs are 500 ms; full walks wait 2, 4, 8 and 8 seconds. The 750
+catalog iteration cap counts attempts, including retries. A failed walk retains
+its checked partial entries and `unavailable` status without publishing a cache.
+
+The transport exposes typed internal HTTP status, transport and rejection
+failures. Existing well-known callers retain their sanitized domain errors.
+ClawHub catalog transport/status holes retry; ZIP transport/non-429 status
+failures permit checked version-file fallback. URL/DNS-address policy,
+redirect-limit, size and JSON/metadata validation failures remain terminal,
+without retries. No error-message matching decides whether a failure retries.
+The outer cancellation and operation deadline include all backoff waits, and
+interactive catalog retries also share the twelve-second walk budget.
+
+ZIP `Retry-After` accepts numeric seconds and HTTP dates; negative values and
+past dates clamp to zero, fractional seconds truncate, waits cap at fifteen
+seconds and absent/malformed values use five seconds. Nonfinite numeric values
+are treated as malformed rather than allowing the pinned Python implementation's
+integer conversion to raise or behave inconsistently. Finite values too large
+for a duration saturate before applying the fifteen-second ZIP cap.
+
+`scripts/check_clawhub_retries.py` executes the actual hash-verified catalog and
+ZIP methods plus `agent/retry_utils.py::parse_retry_after_seconds`, with HTTP,
+cache and clock boundaries controlled. The additional retry utility snapshot's
+SHA-256 is `06bedffb67a2439a1b40d0a17e8638c36810a80b508dcda8c636d032cc913397`
+after removing trailing newlines. Eighteen shared histories cover recovery,
+failure-counter reset, attempt exhaustion, same-cursor retries, missing pages,
+partial-result cache exclusion and ZIP delay/fallback decisions. Rust runs the
+same cases through actual local HTTP and checks results, attempt counts, retry
+URLs, timing bounds and subsequent cache behavior. This establishes controlled
+retry behavior, not live registry availability.
+
+A further stateful property generates 48 histories of up to 24 public operations:
+read after zero to five HTTP/transport failures, return complete or partial data,
+corrupt JSON, pre-cancel and expire the cache. Its independent model stores only
+the last complete version. Every read asserts request counts, unconsumed script
+rows, returned identities and stop reason. The public catalog method crosses
+actual loopback HTTP; the model uses no production parsing or transition helpers.
+Focused cases interrupt a retry wait through cancellation or the overall
+deadline, check that no later request is dispatched, then recover on the same
+source. URL/size/JSON failures are checked for no retry and no cache publication;
+exhausted ZIP retries and other HTTP/transport failures exercise successful
+checked version-file fallback.
+
+Persistent/shared catalog caches, per-query caches, batch owner enrichment and
+its retry policy still differ. Live model-driven MCP/skills execution remains
+unverified, including Gemma 4 31B and DeepSeek-V4-Flash-0731. This increment does
+not prove complete harness parity.
+
+Validation: all 127 relevant tests passed (HTTP adapter library 93, CLI library
+26, CLI HTTP integration eight). The original 13 identifier, six acquisition
+and seven discovery cases still pass against the pinned Python source; the new
+comparator passes seven catalog and eleven ZIP retry histories. The additional
+48-history retry/cache property found no counterexample. Both the interactive
+budget across repeated failure resets and malformed/nonfinite/extreme
+`Retry-After` cases passed.
+Clippy passed for both packages with all targets and warnings denied, and
+workspace formatting passed. The implementation and fixture checks above do not
+remove the remaining gaps listed in this section.
