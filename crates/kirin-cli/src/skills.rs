@@ -5,6 +5,7 @@ use kirin_skill_github::{
     GitHubSearch, GitHubSkill, GitHubSkillRef, GitHubSource, GitHubTap, SkillQuery,
 };
 use kirin_skill_guard::{SkillGuard, TrustLevel};
+use kirin_skill_http::{WellKnownIndex, WellKnownSkill, WellKnownSource};
 use kirin_skill_store::{PackageSource, SkillPackage, SkillStore};
 use serde_json::json;
 use std::{collections::BTreeMap, path::PathBuf};
@@ -13,6 +14,21 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Subcommand)]
 pub(super) enum SkillsCommand {
+    /// List advertised metadata from a well-known HTTP skill index.
+    SearchHttp {
+        /// Public HTTP(S) site/prefix or explicit index.json URL.
+        #[arg(long)]
+        url: String,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Download a well-known skill as a checked bundle for review.
+    FetchHttp {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        name: String,
+    },
     /// Search 1–32 configured GitHub taps; include an outcome for each tap.
     SearchTaps {
         /// JSON array of validated revision selectors and optional bucket labels (128 KB max).
@@ -135,12 +151,34 @@ impl SkillsCommand {
         let compact = matches!(
             &self,
             Self::Pack { .. }
+                | Self::SearchHttp { .. }
+                | Self::FetchHttp { .. }
                 | Self::Fetch { .. }
                 | Self::Search { .. }
                 | Self::SearchTaps { .. }
                 | Self::CheckUpdates { .. }
         );
         let value = match self {
+            Self::SearchHttp { url, limit } => {
+                let index = WellKnownIndex::try_new(url)?;
+                let source = WellKnownSource::try_new(std::time::Duration::from_secs(30))?;
+                let entries = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.catalog(&index, limit, CancellationToken::new()) => result?,
+                };
+                serde_json::to_value(entries)?
+            }
+            Self::FetchHttp { url, name } => {
+                let address = WellKnownSkill::try_new(WellKnownIndex::try_new(url)?, name)?;
+                let source = WellKnownSource::try_new(std::time::Duration::from_secs(30))?;
+                let package = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.fetch(&address, CancellationToken::new()) => result?,
+                };
+                serde_json::to_value(package)?
+            }
             Self::SearchTaps {
                 taps,
                 default_taps,

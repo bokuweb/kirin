@@ -1,0 +1,23 @@
+[package]
+name = "kirin-skill-http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kirin-core = { path = "../kirin-core" }
+kirin-skill-store = { path = "../kirin-skill-store" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+proptest.workspace = true
+tempfile.workspace = true

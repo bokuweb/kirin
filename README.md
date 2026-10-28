@@ -1262,8 +1262,9 @@ without deleting retained versions; garbage collection is not implemented.
 
 The managed directory and its parents must be locally trusted. Link checks detect
 unexpected filesystem entries; they are not an OS sandbox against concurrent
-malicious filesystem replacement. Remote catalog search and publisher
-authentication remain separate adapters to implement.
+malicious filesystem replacement. GitHub and well-known HTTP catalog search
+are available through separate acquisition adapters. Publisher authentication
+remains open.
 
 ### Static skill scanning
 
@@ -1511,9 +1512,54 @@ and 8 MB of raw candidate bytes; request and acquisition bounds also apply.
 
 Git object checks bind downloaded bytes to API metadata. They do not authenticate
 a publisher or make a malware verdict, and no source name automatically grants
-trust. Signed provenance, remote catalog search, scheduled update installation,
-other registries remain open. Acquired packages require the
+trust. Signed provenance, scheduled update installation and additional
+registries remain open. Acquired packages require the
 same host review as local packages.
+
+### Well-known HTTP skill acquisition
+
+Sites can advertise bundles in `/.well-known/skills/index.json`:
+
+```json
+{"skills":[{"name":"research","description":"Research a topic",
+  "files":["SKILL.md","references/guide.md","assets/example.bin"]}]}
+```
+
+The files live below `/.well-known/skills/research/`. Omitted or empty `files`
+means just `SKILL.md`. List metadata, download a checked bundle, then use the
+same review and approval workflow:
+
+```sh
+kirin skills search-http --url https://skills.example.org --limit 10
+kirin skills fetch-http --url https://skills.example.org --name research > research.json
+kirin skills inspect --bundle research.json
+kirin skills scan --bundle research.json
+kirin skills install --store ./managed-skills --bundle research.json \
+  --approve-digest <digest-from-inspect> --expected-revision 0
+```
+
+`--url` also accepts a site prefix or an explicit `index.json` URL. Discovery
+fetches only that index. Every acquisition reads a fresh index, checks all names
+and file paths before requesting files, then validates the complete package.
+Duplicate names/paths, portable path collisions, invalid instruction metadata,
+missing files and a frontmatter name differing from the requested name fail
+acquisition. Binary assets retain their exact bytes; no files execute.
+
+The `kirin-skill-http` crate exposes checked `WellKnownIndex`, `WellKnownSkill`
+and `WellKnownEntry` types. Operations have a shared deadline and cancellation
+token. Catalogs are limited to 1 MB and 1,000 entries; `--limit` accepts 1–100.
+Package/file/reference limits are the same as local packages. HTTP(S) URLs must
+have no credentials; index selectors also reject query strings, fragments and
+ambiguous encoded/dot paths. Each origin's DNS answers must all be public
+unicast addresses and are pinned for that operation. Ambient proxies and
+automatic retries are disabled. At most five redirects are followed, with
+each target rechecked; HTTPS cannot redirect to plaintext HTTP.
+
+This is a mutable registry: content can change between downloads. The approved
+digest records the exact observed origin, paths and bytes; no immutable upstream
+revision or authenticated publisher is inferred. There is no automatic install
+or well-known update scheduler. Direct standalone Markdown URLs and additional
+registry protocols remain separate work.
 
 ### Activation and refresh
 

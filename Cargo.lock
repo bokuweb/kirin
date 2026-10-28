@@ -1208,6 +1208,7 @@ dependencies = [
  "kirin-skill-cache",
  "kirin-skill-github",
  "kirin-skill-guard",
+ "kirin-skill-http",
  "kirin-skill-shell",
  "kirin-skill-store",
  "kirin-skills",
@@ -1393,6 +1394,22 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "kirin-skill-http"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "kirin-core",
+ "kirin-skill-store",
+ "proptest",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

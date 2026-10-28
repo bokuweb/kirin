@@ -1,0 +1,370 @@
+{
+  "normalization": [
+    {
+      "input": "https://skills.example.org",
+      "index": "https://skills.example.org/.well-known/skills/index.json"
+    },
+    {
+      "input": "https://skills.example.org/",
+      "index": "https://skills.example.org/.well-known/skills/index.json"
+    },
+    {
+      "input": "https://skills.example.org/docs",
+      "index": "https://skills.example.org/docs/.well-known/skills/index.json"
+    },
+    {
+      "input": "https://skills.example.org/custom/index.json",
+      "index": "https://skills.example.org/custom/index.json"
+    },
+    {
+      "input": "https://skills.example.org/.well-known/skills/research/SKILL.md",
+      "index": "https://skills.example.org/.well-known/skills/index.json"
+    }
+  ],
+  "fetch": [
+    {
+      "id": "default-files",
+      "skills": [
+        {
+          "name": "research"
+        }
+      ],
+      "files": {
+        "research/SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md"
+      },
+      "hermes": {
+        "ok": true,
+        "paths": [
+          "/index.json",
+          "/research/SKILL.md"
+        ]
+      },
+      "kirin": {
+        "ok": true,
+        "paths": [
+          "/index.json",
+          "/research/SKILL.md"
+        ]
+      }
+    },
+    {
+      "id": "empty-files-default",
+      "skills": [
+        {
+          "name": "research",
+          "files": []
+        }
+      ],
+      "files": {
+        "research/SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md"
+      },
+      "hermes": {
+        "ok": true,
+        "paths": [
+          "/index.json",
+          "/research/SKILL.md"
+        ]
+      },
+      "kirin": {
+        "ok": true,
+        "paths": [
+          "/index.json",
+          "/research/SKILL.md"
+        ]
+      }
+    },
+    {
+      "id": "explicit-files",
+      "skills": [
+        {
+          "name": "research",
+          "files": [
+            "SKILL.md",
+            "references/guide.md",
+            "scripts/run.sh"
+          ]
+        }
+      ],
+      "files": {
+        "research/SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md",
+        "research/references/guide.md": "Guide",
+        "research/scripts/run.sh": "echo untouched"
+      },
+      "hermes": {
+        "ok": true,
+        "paths": [
+          "/index.json",
+          "/research/SKILL.md",
+          "/research/references/guide.md",
+          "/research/scripts/run.sh"
+        ]
+      },
+      "kirin": {
+        "ok": true,
+        "paths": [
+          "/index.json",
+          "/research/SKILL.md",
+          "/research/references/guide.md",
+          "/research/scripts/run.sh"
+        ]
+      }
+    },
+    {
+      "id": "absent-entry",
+      "skills": [
+        {
+          "name": "other"
+        }
+      ],
+      "files": {
+        "research/SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md"
+      },
+      "hermes": {
+        "ok": false,
+        "paths": [
+          "/index.json"
+        ]
+      },
+      "kirin": {
+        "ok": false,
+        "paths": [
+          "/index.json"
+        ]
+      }
+    },
+    {
+      "id": "missing-support",
+      "skills": [
+        {
+          "name": "research",
+          "files": [
+            "SKILL.md",
+            "references/missing.md"
+          ]
+        }
+      ],
+      "files": {
+        "research/SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md"
+      },
+      "hermes": {
+        "ok": false,
+        "paths": [
+          "/index.json",
+          "/research/SKILL.md",
+          "/research/references/missing.md"
+        ]
+      },
+      "kirin": {
+        "ok": false,
+        "paths": [
+          "/index.json",
+          "/research/SKILL.md",
+          "/research/references/missing.md"
+        ]
+      }
+    },
+    {
+      "id": "unsafe-first-path",
+      "skills": [
+        {
+          "name": "research",
+          "files": [
+            "../escape",
+            "SKILL.md"
+          ]
+        }
+      ],
+      "files": {
+        "research/SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md"
+      },
+      "hermes": {
+        "ok": false,
+        "paths": [
+          "/index.json"
+        ]
+      },
+      "kirin": {
+        "ok": false,
+        "paths": [
+          "/index.json"
+        ]
+      }
+    },
+    {
+      "id": "unsafe-late-path",
+      "skills": [
+        {
+          "name": "research",
+          "files": [
+            "SKILL.md",
+            "../escape"
+          ]
+        }
+      ],
+      "files": {
+        "research/SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md"
+      },
+      "hermes": {
+        "ok": false,
+        "paths": [
+          "/index.json",
+          "/research/SKILL.md"
+        ]
+      },
+      "kirin": {
+        "ok": false,
+        "paths": [
+          "/index.json"
+        ]
+      }
+    },
+    {
+      "id": "missing-instructions",
+      "skills": [
+        {
+          "name": "research",
+          "files": [
+            "references/guide.md"
+          ]
+        }
+      ],
+      "files": {
+        "research/references/guide.md": "Guide"
+      },
+      "hermes": {
+        "ok": false,
+        "paths": [
+          "/index.json",
+          "/research/references/guide.md"
+        ]
+      },
+      "kirin": {
+        "ok": false,
+        "paths": [
+          "/index.json"
+        ]
+      }
+    },
+    {
+      "id": "duplicate-skill",
+      "skills": [
+        {
+          "name": "research"
+        },
+        {
+          "name": "research"
+        }
+      ],
+      "files": {
+        "research/SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md"
+      },
+      "hermes": {
+        "ok": true,
+        "paths": [
+          "/index.json",
+          "/research/SKILL.md"
+        ]
+      },
+      "kirin": {
+        "ok": false,
+        "paths": [
+          "/index.json"
+        ]
+      }
+    },
+    {
+      "id": "wrong-files-type",
+      "skills": [
+        {
+          "name": "research",
+          "files": false
+        }
+      ],
+      "files": {
+        "research/SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md"
+      },
+      "hermes": {
+        "ok": true,
+        "paths": [
+          "/index.json",
+          "/research/SKILL.md"
+        ]
+      },
+      "kirin": {
+        "ok": false,
+        "paths": [
+          "/index.json"
+        ]
+      }
+    },
+    {
+      "id": "mismatched-frontmatter",
+      "skills": [
+        {
+          "name": "research"
+        }
+      ],
+      "files": {
+        "research/SKILL.md": "---\nname: other\ndescription: Research things\n---\nRead references/guide.md"
+      },
+      "hermes": {
+        "ok": true,
+        "paths": [
+          "/index.json",
+          "/research/SKILL.md"
+        ]
+      },
+      "kirin": {
+        "ok": false,
+        "paths": [
+          "/index.json",
+          "/research/SKILL.md"
+        ]
+      }
+    },
+    {
+      "id": "invalid-frontmatter",
+      "skills": [
+        {
+          "name": "research"
+        }
+      ],
+      "files": {
+        "research/SKILL.md": "No metadata"
+      },
+      "hermes": {
+        "ok": true,
+        "paths": [
+          "/index.json",
+          "/research/SKILL.md"
+        ]
+      },
+      "kirin": {
+        "ok": false,
+        "paths": [
+          "/index.json",
+          "/research/SKILL.md"
+        ]
+      }
+    },
+    {
+      "id": "empty-skills",
+      "skills": [],
+      "files": {
+        "research/SKILL.md": "---\nname: research\ndescription: Research things\n---\nRead references/guide.md"
+      },
+      "hermes": {
+        "ok": false,
+        "paths": [
+          "/index.json"
+        ]
+      },
+      "kirin": {
+        "ok": false,
+        "paths": [
+          "/index.json"
+        ]
+      }
+    }
+  ]
+}
