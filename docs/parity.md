@@ -6966,3 +6966,19 @@ full Session implementation, summary quality, provider overflow recovery, token/
 accounting or persistent event-log conformance. The reference counts outstanding
 calls; all shared identities are valid, so this does not compare ID correlation.
 The existing Engine/FileStore PBT continues to cover persistence separately.
+
+### Nested model configuration admission (2026-10-29)
+
+Protocol selection previously buffered nested settings through ordinary JSON
+values. This rejected duplicate top-level fields but silently kept the last
+`thinking.type` or `thinking.budget_tokens`, allowing an invalid or contradictory
+earlier setting to disappear before checked model construction. Configuration
+buffering now rejects duplicate object keys recursively before selecting the
+protocol; escaped spellings of the same decoded key are also duplicates.
+
+The public configuration regressions first reproduced the overwrite, then check
+legacy and explicit Chat Completions selection, Messages selection after the
+nested value, identical duplicates and escaped keys. Positive cases preserve
+null thinking, enabled/disabled modes, numeric budgets, beta arrays and stream
+settings through serialization and `ConfiguredModel::try_new`. This changes
+local configuration admission only; it adds no live-provider acceptance evidence.

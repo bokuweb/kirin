@@ -3,6 +3,54 @@ use serde::{
     Deserialize, Serialize,
     de::{MapAccess, Visitor},
 };
+use std::collections::BTreeMap;
+
+// Retain duplicate object entries until they have been checked. Going through
+// serde_json::Value directly would silently discard nested duplicates before
+// the protocol-specific configuration can validate them.
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum ConfigValue {
+    Null(()),
+    Bool(bool),
+    Number(serde_json::Number),
+    String(String),
+    Array(Vec<ConfigValue>),
+    Object(ConfigFields),
+}
+
+#[derive(Serialize)]
+#[serde(transparent)]
+struct ConfigFields(BTreeMap<String, ConfigValue>);
+
+impl<'de> Deserialize<'de> for ConfigFields {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct ConfigMap;
+        impl<'de> Visitor<'de> for ConfigMap {
+            type Value = ConfigFields;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a model configuration object with unique fields")
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut fields = BTreeMap::new();
+                while let Some((key, value)) = map.next_entry::<String, ConfigValue>()? {
+                    if fields.insert(key, value).is_some() {
+                        return Err(serde::de::Error::custom(
+                            "duplicate model configuration field",
+                        ));
+                    }
+                }
+                Ok(ConfigFields(fields))
+            }
+        }
+        deserializer.deserialize_map(ConfigMap)
+    }
+}
 
 /// Explicit wire protocol selection; absence of protocol retains legacy configs.
 #[derive(Clone, Serialize)]
@@ -15,28 +63,8 @@ impl<'de> Deserialize<'de> for ModelConfig {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        struct ConfigMap;
-        impl<'de> Visitor<'de> for ConfigMap {
-            type Value = serde_json::Map<String, Value>;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a model configuration object with unique fields")
-            }
-            fn visit_map<A: MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                let mut fields = serde_json::Map::new();
-                while let Some((key, value)) = map.next_entry::<String, Value>()? {
-                    if fields.insert(key, value).is_some() {
-                        return Err(serde::de::Error::custom(
-                            "duplicate model configuration field",
-                        ));
-                    }
-                }
-                Ok(fields)
-            }
-        }
-        let mut value = Value::Object(deserializer.deserialize_map(ConfigMap)?);
+        let mut value = serde_json::to_value(ConfigFields::deserialize(deserializer)?)
+            .map_err(serde::de::Error::custom)?;
         let object = value
             .as_object_mut()
             .ok_or_else(|| serde::de::Error::custom("model configuration must be an object"))?;
