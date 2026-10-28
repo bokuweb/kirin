@@ -1455,6 +1455,8 @@ ClawHub can be searched, inspected and acquired without model configuration:
 ```sh
 kirin skills search-clawhub --query 'web research' --limit 10
 kirin skills catalog-clawhub --max-items 200
+kirin skills catalog-clawhub --max-items 0 --catalog-cache .cache/clawhub.sqlite
+kirin skills search-clawhub --query 'web research' --catalog-cache .cache/clawhub.sqlite
 kirin skills catalog-clawhub --max-items 200 --enrich-owners --owner-budget-ms 10000
 kirin skills inspect-clawhub --identifier '@owner/research'
 kirin skills fetch-clawhub --identifier '@owner/research' > skill.json
@@ -1482,9 +1484,19 @@ cross-registry searches. Results retain any advertised owner and community trust
 walk. A positive limit has a twelve-second walk budget; the command's overall
 deadline is thirty seconds. Cursor exhaustion is `exhausted`; `limit`, `budget`,
 `page_cap`, `repeated_cursor` and `unavailable` identify partial walks. A source
-instance caches only exhausted snapshots for six hours. The cache is in memory
-and is not shared between CLI invocations. Catalogs are bounded to 750 pages,
-150,000 checked entries and 64 MiB of retained text. Search returns at most its
+instance caches only exhausted snapshots for six hours. Add `--catalog-cache PATH`
+to either discovery command to reuse complete catalog metadata across processes.
+Use a separate SQLite file from the GitHub and central-index caches. It retains
+at most 64 endpoint-scoped snapshots and 64 MiB of serialized payloads, evicting
+the oldest observation first. Reopening or reading does not renew the original
+observation time. Stale, future-dated and malformed snapshots are cache misses;
+partial walks never replace a complete snapshot. Cache read/write failures fall
+back to normal discovery, while an invalid cache file fails command setup.
+Catalog persistence is optional through the Rust cache adapter as well. It does
+not cache per-query results, enrichments or executable skill bundles. Nonempty
+searches can still request exact-match details even with a warm catalog.
+Catalogs are bounded to 750 pages, 150,000 checked entries and 64 MiB of retained
+text. Search returns at most its
 requested limit (1 through 100), even when the cached snapshot is larger.
 
 Catalog page failures retry the same cursor up to five attempts. Interactive

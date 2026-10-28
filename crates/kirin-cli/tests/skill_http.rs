@@ -313,6 +313,62 @@ fn clawhub_discovery_commands_validate_limits_without_model_configuration() {
 }
 
 #[test]
+fn clawhub_discovery_commands_reuse_a_checked_catalog_across_processes() {
+    use kirin_skill_http::{
+        CachedClawHubCatalog, ClawHubCatalog, ClawHubCatalogCache, ClawHubCatalogStop,
+        ClawHubEntry, ClawHubSkill, ClawHubSource,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("catalog.sqlite");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let source = ClawHubSource::try_new(std::time::Duration::from_secs(30)).unwrap();
+        let cache = kirin_skill_cache::SqliteClawHubCache::try_new(&path).unwrap();
+        let entry = ClawHubEntry::try_new(
+            ClawHubSkill::try_new("saved").unwrap(),
+            "Saved".into(),
+            String::new(),
+            vec![],
+        )
+        .unwrap();
+        let catalog = ClawHubCatalog::try_new(vec![entry], ClawHubCatalogStop::Exhausted).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        cache
+            .store(
+                &source.catalog_cache_key().unwrap(),
+                &CachedClawHubCatalog::try_new(now, catalog).unwrap(),
+            )
+            .await
+            .unwrap();
+    });
+    for command in ["catalog-clawhub", "search-clawhub"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .args(["skills", command, "--catalog-cache"])
+            .arg(&path)
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("DEEPSEEK_API_KEY")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let entries = if command == "catalog-clawhub" {
+            assert_eq!(json["stop"], "exhausted");
+            &json["entries"]
+        } else {
+            &json
+        };
+        assert_eq!(entries[0]["address"], "saved");
+    }
+}
+
+#[test]
 fn clawhub_owner_enrichment_flags_and_limits_are_checked_before_networking() {
     let help = Command::new(env!("CARGO_BIN_EXE_kirin"))
         .args(["skills", "catalog-clawhub", "--help"])

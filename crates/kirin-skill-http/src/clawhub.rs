@@ -3,7 +3,9 @@ use super::*;
 use serde_json::Value;
 use std::io::{Cursor, Read};
 
+mod cache;
 mod discovery;
+pub use cache::{CachedClawHubCatalog, ClawHubCatalogCache};
 mod owners;
 mod retry;
 pub use discovery::{ClawHubCatalog, ClawHubCatalogStop};
@@ -177,6 +179,7 @@ pub struct ClawHubSource {
     pub(super) http: WellKnownSource,
     pub(super) base: Url,
     catalog_cache: std::sync::Mutex<Option<(tokio::time::Instant, ClawHubCatalog)>>,
+    persistent_catalog_cache: Option<std::sync::Arc<dyn ClawHubCatalogCache>>,
 }
 impl ClawHubSource {
     pub fn try_new(deadline: Duration) -> Result<Self> {
@@ -184,6 +187,7 @@ impl ClawHubSource {
             http: WellKnownSource::try_new(deadline)?,
             base: Url::parse("https://clawhub.ai/api/v1/").map_err(|_| invalid())?,
             catalog_cache: std::sync::Mutex::new(None),
+            persistent_catalog_cache: None,
         })
     }
     pub async fn inspect(

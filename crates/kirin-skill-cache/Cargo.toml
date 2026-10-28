@@ -12,6 +12,7 @@ workspace = true
 kirin-core = { path = "../kirin-core" }
 kirin-skill-github = { path = "../kirin-skill-github" }
 kirin-skill-index = { path = "../kirin-skill-index" }
+kirin-skill-http = { path = "../kirin-skill-http" }
 async-trait.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true

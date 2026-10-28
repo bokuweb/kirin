@@ -6,8 +6,8 @@ mod central_index;
 mod clawhub;
 pub use central_index::HermesIndexHttp;
 pub use clawhub::{
-    ClawHubCatalog, ClawHubCatalogStop, ClawHubEntry, ClawHubOwnerOptions, ClawHubOwnerReport,
-    ClawHubOwnerStop, ClawHubSkill, ClawHubSource,
+    CachedClawHubCatalog, ClawHubCatalog, ClawHubCatalogCache, ClawHubCatalogStop, ClawHubEntry,
+    ClawHubOwnerOptions, ClawHubOwnerReport, ClawHubOwnerStop, ClawHubSkill, ClawHubSource,
 };
 mod lobehub;
 mod skills_sh;

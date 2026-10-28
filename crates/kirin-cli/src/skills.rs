@@ -25,12 +25,18 @@ pub(super) enum SkillsCommand {
         query: String,
         #[arg(long, default_value_t = 10)]
         limit: usize,
+        /// Optional SQLite file for complete catalog metadata (six-hour TTL).
+        #[arg(long)]
+        catalog_cache: Option<PathBuf>,
     },
     /// Walk ClawHub catalog pages, reporting whether the snapshot is complete.
     CatalogClawhub {
         /// Stop after a whole page reaches this count; zero requests a full walk.
         #[arg(long, default_value_t = 200)]
         max_items: usize,
+        /// Optional SQLite file shared with search-clawhub; partial walks are not saved.
+        #[arg(long)]
+        catalog_cache: Option<PathBuf>,
         /// Fill missing owners within a separate budget, returning an enrichment report.
         #[arg(long)]
         enrich_owners: bool,
@@ -356,8 +362,12 @@ impl SkillsCommand {
                 identifier,
                 timeout_ms,
             } => index_command(sources, identifier, timeout_ms, hub::IndexAction::Fetch).await?,
-            Self::SearchClawhub { query, limit } => {
-                let source = ClawHubSource::try_new(std::time::Duration::from_secs(30))?;
+            Self::SearchClawhub {
+                query,
+                limit,
+                catalog_cache,
+            } => {
+                let source = clawhub_discovery_source(catalog_cache).await?;
                 let entries = tokio::select! {
                     biased;
                     signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
@@ -367,6 +377,7 @@ impl SkillsCommand {
             }
             Self::CatalogClawhub {
                 max_items,
+                catalog_cache,
                 enrich_owners,
                 owner_workers,
                 owner_budget_ms,
@@ -379,7 +390,7 @@ impl SkillsCommand {
                         )
                     })
                     .transpose()?;
-                let source = ClawHubSource::try_new(std::time::Duration::from_secs(30))?;
+                let source = clawhub_discovery_source(catalog_cache).await?;
                 let operation = async {
                     let catalog = source.catalog(max_items, CancellationToken::new()).await?;
                     if let Some(options) = options {
@@ -770,6 +781,20 @@ fn github_source() -> Result<GitHubSource> {
         Err(_) => return Err(kirin_core::Error::Invalid("GitHub token encoding".into())),
     };
     GitHubSource::try_new(token.as_deref())
+}
+
+async fn clawhub_discovery_source(cache: Option<PathBuf>) -> Result<ClawHubSource> {
+    let source = ClawHubSource::try_new(std::time::Duration::from_secs(30))?;
+    if let Some(path) = cache {
+        let cache = tokio::task::spawn_blocking(move || {
+            kirin_skill_cache::SqliteClawHubCache::try_new(path)
+        })
+        .await
+        .map_err(|_| kirin_core::Error::Adapter("ClawHub cache setup".into()))??;
+        source.try_with_catalog_cache(std::sync::Arc::new(cache))
+    } else {
+        Ok(source)
+    }
 }
 
 fn github_search_source(cache: Option<PathBuf>) -> Result<GitHubSource> {

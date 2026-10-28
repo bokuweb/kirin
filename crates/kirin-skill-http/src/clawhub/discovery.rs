@@ -3,7 +3,7 @@ use tokio::time::Instant;
 
 const CATALOG_ITEMS: usize = 150_000;
 const CATALOG_BYTES: usize = 64 * 1024 * 1024;
-const CATALOG_TTL: Duration = Duration::from_secs(21_600);
+pub(super) const CATALOG_TTL: Duration = Duration::from_secs(21_600);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -148,6 +148,10 @@ impl ClawHubSource {
                 return Ok(report.clone());
             }
         }
+        if let Some((at, catalog)) = self.persisted_catalog().await {
+            *self.catalog_cache.lock().map_err(|_| invalid())? = Some((at, catalog.clone()));
+            return Ok(catalog);
+        }
         let budget = (max_items > 0).then(|| Instant::now() + Duration::from_secs(12));
         let mut entries = vec![];
         let mut seen = BTreeSet::new();
@@ -238,8 +242,9 @@ impl ClawHubSource {
         }
         let report = ClawHubCatalog::try_new(entries, stop)?;
         if stop == ClawHubCatalogStop::Exhausted {
-            *self.catalog_cache.lock().map_err(|_| invalid())? =
-                Some((Instant::now(), report.clone()));
+            let observed = Instant::now();
+            self.persist_catalog(&report).await;
+            *self.catalog_cache.lock().map_err(|_| invalid())? = Some((observed, report.clone()));
         }
         Ok(report)
     }

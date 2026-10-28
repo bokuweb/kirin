@@ -1372,6 +1372,7 @@ dependencies = [
  "async-trait",
  "kirin-core",
  "kirin-skill-github",
+ "kirin-skill-http",
  "kirin-skill-index",
  "proptest",
  "rusqlite",
@@ -1423,8 +1424,8 @@ name = "kirin-skill-http"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "futures",
  "axum",
+ "futures",
  "httpdate",
  "kirin-core",
  "kirin-skill-github",

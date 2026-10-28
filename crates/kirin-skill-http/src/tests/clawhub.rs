@@ -1,6 +1,7 @@
 use super::*;
 use std::io::{Cursor, Write};
 
+mod cache;
 mod discovery;
 mod owners;
 mod retries;

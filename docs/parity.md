@@ -6399,7 +6399,8 @@ owners, request counts, untouched input, catalog stop reason, consumed scripts
 and checked report round trips against a three-entry model. It does not use
 production parsing or transition helpers to compute expected owners.
 
-Persistent/shared catalog caches and per-query caches remain work. Live registry
+At this stage, persistent/shared catalog caches and per-query caches remained
+work; complete catalog persistence is added below. Live registry
 availability and model-driven MCP/skills execution remain unverified, including
 Gemma 4 31B and DeepSeek-V4-Flash-0731. These comparisons do not prove complete
 harness parity.
@@ -6589,3 +6590,69 @@ Linux CI and live Gemma 4 31B / exact DeepSeek-V4-Flash-0731 inference, includin
 model-driven MCP and skill use, were not run locally. This review establishes
 the tested boundary and portability fixes, not complete migration parity or
 the absence of possible improvements elsewhere.
+
+## Persistent ClawHub catalog metadata (2026-10-29)
+
+The pinned Hermes `skills_hub_clawhub.py` method `_load_catalog_index` reads and
+writes the shared `clawhub_catalog_v1` key through `_cached_metas`/`_cache_metas`.
+The cache facade in `skills_hub.py` uses a one-hour TTL. Kirin intentionally
+retains its existing six-hour catalog TTL and admits only cursor-exhausted
+snapshots; Hermes also treats its page-cap result as non-partial. This is a
+reviewed design comparison with commit
+`dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734`, not a claim of identical storage or
+freshness policy.
+
+`CachedClawHubCatalog` has private fields and checked construction/deserialization.
+It rejects partial catalogs and timestamps outside SQLite's nonnegative signed
+integer range. The optional `ClawHubCatalogCache` adapter persists metadata;
+`SqliteClawHubCache::try_new` checks database identity, version and exact schema.
+The adapter uses a separate database, endpoint-scoped versioned digest keys,
+atomic timestamp/payload upserts, at most 64 rows and 64 MiB of serialized
+payloads, and oldest-observation eviction. Concurrent writes use last-committer
+semantics; no monotonic freshness ordering between writers is promised.
+Ancestor path aliases are resolved before SQLite `NOFOLLOW` opening, while a
+terminal symlink is rejected. The parent directory remains host-trusted.
+
+The source rejects stale or future observations, preserves the original age
+when populating memory, and treats malformed rows or adapter failures as misses.
+Only exhausted walks are saved. Optional cache reads and writes share the
+source's deadline and cancellation. An already-started SQLite blocking worker
+may finish a metadata transaction after its awaiting future is dropped.
+`search-clawhub` and `catalog-clawhub` accept `--catalog-cache PATH`; invalid
+database setup is an explicit command error. Per-query caches, hub configuration
+wiring, persistent enriched snapshots and executable-bundle caches are not added.
+
+Adversarial review found that taking the memory timestamp after a slow persistent
+write extended its TTL by the write latency. A public catalog regression first
+failed with the stale `remote` snapshot instead of the new `next` snapshot; the
+timestamp is now captured before persistence. Separate regressions cover
+original-age expiry, future/stale/error fallback, partial-write exclusion,
+deadline/cancellation, checked deserialization and endpoint isolation. Real
+SQLite tests exercise reopen, corrupt rows and timestamp mismatches, schema
+rejection, row and serialized-byte eviction, ancestor/final symlinks and
+concurrent independent connections observing whole timestamp/catalog pairs.
+The byte-bound regression includes JSON NUL escaping and verifies that an
+oversized replacement leaves the previous snapshot intact.
+A stateful property runs 48 shrinkable histories of
+1–24 save/read/corrupt/reopen commands over four keys. An independent model
+checks every key's slug and observation time after every command. Freshness is
+tested separately through the HTTP source with virtual time. A CLI subprocess
+test reuses one prepopulated database across both discovery commands without
+model credentials and asserts that the saved entry is returned. The source
+integration test separately asserts zero HTTP requests on a warm cache.
+
+Local verification passed all 1,989 tests reported by the standard summaries
+and six additional stdio lifecycle cases, with no failures. One controlled
+environment subprocess helper is intentionally ignored by the parent runner.
+Workspace all-target Clippy with warnings denied also passed. The hash-pinned
+Hermes comparison passed eight cache TTL/encoding cases, thirteen identifiers,
+six acquisition cases and seven discovery cases. These are bounded comparisons,
+not complete harness conformance or live model inference.
+
+The preceding Linux CI run failed while linking a test binary with
+`ld terminated with signal 7 [Bus error]`; formatting and Clippy had passed.
+The root cause was not established. CI now limits parallel compilation to two
+jobs, disables incremental compilation and debug information, and reports disk
+and target sizes on failure to reduce resource pressure and improve diagnostics.
+Actual Linux verification and live Gemma 4 31B / exact DeepSeek-V4-Flash-0731
+model-driven MCP/skills execution remain separate acceptance work.

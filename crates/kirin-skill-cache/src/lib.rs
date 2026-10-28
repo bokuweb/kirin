@@ -1,6 +1,8 @@
 //! Bounded, optional SQLite persistence for discovery metadata, never executable bundles.
 mod central_index;
+mod clawhub;
 pub use central_index::SqliteIndexCache;
+pub use clawhub::SqliteClawHubCache;
 use kirin_core::{Error, Result};
 use kirin_skill_github::{CatalogCache, CatalogCacheKey, GitHubCatalog};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
