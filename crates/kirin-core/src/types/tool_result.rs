@@ -1,5 +1,5 @@
 //! Immutable tool results, canonical values and dispatch-local result identity.
-use super::{Error, Result, Validate, invalid_if};
+use super::{Error, MAX_JSON_DEPTH, Result, Validate, bounded_json_depth, invalid_if};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -168,13 +168,12 @@ impl ToolResult {
     }
 }
 
-// Bound native payloads before serialization/recursive schema evaluation. Depth
-// leaves space for the result and checkpoint envelopes under serde's limit.
+// Bound native payloads before serialization/recursive schema evaluation.
 pub(super) fn bounded_tool_json(value: &Value) -> bool {
     let mut pending = vec![(value, 0usize)];
     let mut budget = 2_000_000usize;
     while let Some((value, depth)) = pending.pop() {
-        if depth > 64 {
+        if depth > MAX_JSON_DEPTH {
             return false;
         }
         let cost = match value {
@@ -232,7 +231,8 @@ impl Validate for ToolResultData {
                     .chain(self.meta.iter())
                     .any(|v| !bounded_tool_json(v))
                 || self.content.iter().any(|v| {
-                    v.get("type").and_then(Value::as_str).is_none()
+                    !bounded_json_depth(v)
+                        || v.get("type").and_then(Value::as_str).is_none()
                         || v.get("type") == Some(&json!("text"))
                             && v.get("text").and_then(Value::as_str).is_none()
                 })
@@ -243,7 +243,7 @@ impl Validate for ToolResultData {
                 || self
                     .structured_content
                     .as_ref()
-                    .is_some_and(|v| !v.is_object()),
+                    .is_some_and(|v| !v.is_object() || !bounded_json_depth(v)),
             "tool result",
         )
     }

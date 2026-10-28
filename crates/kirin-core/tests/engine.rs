@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use kirin_core::*;
-use kirin_store::MemoryStore;
+use kirin_store::{FileStore, MemoryStore};
 use proptest::prelude::*;
 use serde_json::json;
 use std::{
@@ -512,6 +512,59 @@ async fn a_failed_readback_pauses_remaining_mutations_and_keeps_the_obligation()
     let checkpoint = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
     validate_messages(&checkpoint.messages, false).unwrap();
     assert_eq!(checkpoint.verifications.len(), 1);
+}
+
+#[tokio::test]
+async fn excessive_binding_depth_preserves_the_verification_without_replaying_a_mutation() {
+    struct DeepVerificationTools(Mutex<Vec<String>>);
+    #[async_trait]
+    impl Toolbox for DeepVerificationTools {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            let read = ToolSpec::try_read("read", json!({"type":"object"}))?;
+            let mut write = ToolSpec::try_read("write", json!({"type":"object"}))?.into_data();
+            write.policy = ToolPolicy::Mutation {
+                approval: false,
+                verification: Verification::try_new(VerificationData {
+                    tool: "read".into(),
+                    arguments: json!({"payload":{"$args":""}}),
+                    expected: [("".into(), json!(null))].into(),
+                })?,
+            };
+            Ok(vec![read, ToolSpec::try_new(write)?])
+        }
+        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            self.0.lock().unwrap().push(call.name.clone());
+            Ok(ToolResult::text("done"))
+        }
+    }
+    let arguments = (0..64).fold(json!(null), |v, _| json!({"child":v}));
+    let tools = DeepVerificationTools(Mutex::new(vec![]));
+    let dir = tempfile::tempdir().unwrap();
+    for (index, prompt) in ["write", "resume after reopen"].into_iter().enumerate() {
+        let mut responses = vec![];
+        if index == 0 {
+            responses.push(call("mutation", "write", arguments.clone()));
+        }
+        // Two blocked completion attempts exhaust the no-progress budget;
+        // the third response supplies the final partial-result summary.
+        responses.extend([done(), done(), done()]);
+        let model = Script::new(responses);
+        let store = FileStore::try_new(dir.path()).unwrap();
+        let result = engine(&model, &tools, &store)
+            .run(
+                RunInput::try_prompt(scope(), prompt).unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::NoProgress);
+        assert!(result.pending.is_empty());
+        assert_eq!(result.verifications.len(), 1);
+        let checkpoint = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        validate_messages(&checkpoint.messages, false).unwrap();
+        assert_eq!(checkpoint.verifications.len(), 1);
+        assert_eq!(*tools.0.lock().unwrap(), ["write"]);
+    }
 }
 
 proptest! {

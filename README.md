@@ -2854,6 +2854,10 @@ data and require `try_new`, `TryFrom` or validated deserialization. To change on
 modify `to_data()`/`into_data()` and call `try_new` again. Invalid transitions never
 modify the original instance. Valid defaults and text-result helpers also pass through
 the checked constructors. Compile-fail tests enforce field privacy and immutability.
+JSON payloads in tool calls, results, schemas and verification, plus each host
+extension value, have a maximum depth of 64 to leave room for durable checkpoint
+envelopes. Verification bindings also check the depth after inserting referenced
+values. Existing byte limits are separate and unchanged.
 
 Checkpoints are committed before tool dispatch. A recovered `Started` call receives
 `TOOL_OUTCOME_UNKNOWN`; an `Unstarted` call receives `TOOL_NOT_STARTED`. Approval and

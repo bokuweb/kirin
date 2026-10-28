@@ -1,3 +1,4 @@
+use crate::types::{MAX_JSON_DEPTH, bounded_json_depth, bounded_json_depth_at};
 use crate::*;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -103,6 +104,9 @@ pub fn validate_arguments(tool: &ToolSpec, args: &Value) -> Result<()> {
     if !args.is_object() {
         return Err(Error::Invalid("tool arguments must be object".into()));
     }
+    if !bounded_json_depth(args) {
+        return Err(Error::Invalid("tool arguments depth".into()));
+    }
     let validator = jsonschema::validator_for(&tool.input_schema)
         .map_err(|_| Error::Invalid("tool schema".into()))?;
     if !validator.is_valid(args) {
@@ -131,6 +135,17 @@ pub fn validate_output(tool: &ToolSpec, result: &ToolResult) -> Result<()> {
 }
 /// Resolve only explicit, single-key references. Ordinary literals are preserved.
 pub fn bind_value(value: &Value, args: &Value, result: Option<&Value>) -> Result<Value> {
+    bind_at_depth(value, args, result, 0)
+}
+fn bind_at_depth(
+    value: &Value,
+    args: &Value,
+    result: Option<&Value>,
+    depth: usize,
+) -> Result<Value> {
+    if depth > MAX_JSON_DEPTH {
+        return Err(Error::Invalid("verification binding depth".into()));
+    }
     if let Some(obj) = value.as_object() {
         if obj.len() == 1 {
             for (key, source) in [("$args", Some(args)), ("$result", result)] {
@@ -138,23 +153,26 @@ pub fn bind_value(value: &Value, args: &Value, result: Option<&Value>) -> Result
                     let pointer = pointer
                         .as_str()
                         .ok_or_else(|| Error::Invalid("binding pointer".into()))?;
-                    return source
+                    let bound = source
                         .and_then(|s| s.pointer(pointer))
-                        .cloned()
-                        .ok_or_else(|| Error::Invalid("unresolved verification binding".into()));
+                        .ok_or_else(|| Error::Invalid("unresolved verification binding".into()))?;
+                    if !bounded_json_depth_at(bound, depth) {
+                        return Err(Error::Invalid("verification binding depth".into()));
+                    }
+                    return Ok(bound.clone());
                 }
             }
         }
         return obj
             .iter()
-            .map(|(k, v)| Ok((k.clone(), bind_value(v, args, result)?)))
+            .map(|(k, v)| Ok((k.clone(), bind_at_depth(v, args, result, depth + 1)?)))
             .collect::<Result<serde_json::Map<_, _>>>()
             .map(Value::Object);
     }
     if let Some(a) = value.as_array() {
         return a
             .iter()
-            .map(|v| bind_value(v, args, result))
+            .map(|v| bind_at_depth(v, args, result, depth + 1))
             .collect::<Result<Vec<_>>>()
             .map(Value::Array);
     }
@@ -163,6 +181,11 @@ pub fn bind_value(value: &Value, args: &Value, result: Option<&Value>) -> Result
 pub(crate) fn validate_spec_data(tool: &ToolSpecData) -> Result<()> {
     if !valid_tool_name(&tool.name)
         || !tool.input_schema.is_object()
+        || !bounded_json_depth(&tool.input_schema)
+        || tool
+            .output_schema
+            .as_ref()
+            .is_some_and(|v| !bounded_json_depth(v))
         || tool.input_schema.get("type").is_some_and(|v| v != "object")
     {
         return Err(Error::Invalid("tool spec".into()));

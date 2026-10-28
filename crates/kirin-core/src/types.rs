@@ -58,6 +58,8 @@ macro_rules! validated_type {
 }
 mod tool_failure;
 pub use tool_failure::*;
+mod json_depth;
+pub(crate) use json_depth::{MAX_JSON_DEPTH, bounded_json_depth, bounded_json_depth_at};
 mod tool_result;
 pub use tool_result::*;
 mod tool_context;
@@ -1661,6 +1663,7 @@ impl Validate for ToolCallData {
                 || self.id.len() > 256
                 || !crate::valid_tool_name(&self.name)
                 || !self.arguments.is_object()
+                || !bounded_json_depth(&self.arguments)
                 || serde_json::to_vec(&self.arguments)?.len() > 1_000_000,
             "tool call",
         )
@@ -1671,10 +1674,14 @@ impl Validate for VerificationData {
         invalid_if(
             !crate::valid_tool_name(&self.tool)
                 || !self.arguments.is_object()
+                || !bounded_json_depth(&self.arguments)
                 || self.expected.is_empty()
                 || self.expected.keys().any(|p| !valid_pointer(p))
                 || !valid_bindings(&self.arguments)
-                || self.expected.values().any(|v| !valid_bindings(v)),
+                || self
+                    .expected
+                    .values()
+                    .any(|v| !bounded_json_depth(v) || !valid_bindings(v)),
             "verification",
         )
     }
@@ -1744,13 +1751,19 @@ impl Validate for PendingVerificationData {
         invalid_if(
             self.mutation_id.is_empty()
                 || self.mutation_id.len() > 256
-                || !self.arguments.is_object(),
+                || !self.arguments.is_object()
+                || !bounded_json_depth(&self.arguments)
+                || self.result.as_ref().is_some_and(|v| !bounded_json_depth(v)),
             "pending verification",
         )
     }
 }
 impl Validate for CheckpointData {
     fn check(&self) -> Result<()> {
+        invalid_if(
+            self.extensions.values().any(|v| !bounded_json_depth(v)),
+            "checkpoint extension depth",
+        )?;
         if let Some(scope) = &self.session_scope {
             scope.validate()?;
         }
@@ -1818,6 +1831,10 @@ impl Validate for ProgressData {
 }
 impl Validate for RunResultData {
     fn check(&self) -> Result<()> {
+        invalid_if(
+            self.extensions.values().any(|v| !bounded_json_depth(v)),
+            "run extension depth",
+        )?;
         for p in &self.pending {
             p.validate()?;
         }

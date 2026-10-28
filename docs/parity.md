@@ -7003,3 +7003,46 @@ that EOF does not trigger another GET and transport cancellation ends the idle
 stream. This establishes tolerance of these irregular result/error events; it
 does not expand live-provider acceptance or cover all concurrent notification,
 control-request, retry-preference or network-disconnect interleavings.
+
+### Tool-result presentation depth admission (2026-10-29)
+
+`ToolResult::try_new` and checked deserialization now enforce the existing
+64-level JSON nesting limit on each content block and on structured content.
+Native values and metadata already had this limit; the legacy presentation paths
+could admit deeper JSON than a durable checkpoint could later deserialize.
+The check happens before a validated result is created and uses bounded recursion
+without allocating a traversal stack proportional to the payload's width.
+
+Regression tests failed first for constructor and deserialization admission.
+They now reject object/array nesting at depths 65, 128 and 256 through construction,
+reject depth 65 through checked deserialization, and save/reopen real FileStore
+checkpoints at the inclusive depth-64 boundary. Large text and structured text
+above 2 MB remain accepted for existing output processing and spill behavior;
+this correction adds a depth bound, not a new legacy presentation byte limit.
+This covers result presentation payloads only, not every JSON-bearing domain type.
+
+### Durable domain JSON depth admission (2026-10-29)
+
+The same depth-64 admission guard now also covers tool-call arguments, verification
+arguments and expected values, pending-verification arguments and results, input
+and output schemas, and individual checkpoint/run-result extension values. These
+checks run before serialization, recursive binding validation or schema compilation.
+The bounded-depth walker is shared with result presentation admission; native
+result values and metadata retain their existing depth and byte budgets.
+
+Constructor and checked-deserialization regressions failed first for all nine
+payload locations. They now reject object/array payloads at depths 65, 128 and 256
+through constructors and depth 65 through deserialization. Depth 64 round-trips
+through each domain type; a real FileStore checkpoint also reopens with boundary
+tool arguments, verification arguments/expectations/results and extension values.
+Recursive schema keywords and raw argument validation have explicit boundary tests.
+Shallow legacy payloads above 2 MB remain accepted where they were previously
+accepted, and tool-call arguments retain their existing 1,000,000-byte limit.
+
+Verification reference expansion accounts for the insertion path: a depth-64 source
+cannot be inserted one level below the binding root. A rejected expansion leaves
+the mutation's verification obligation pending. An engine regression saves and
+reopens this state, reports NoProgress and neither dispatches the oversized
+read-back nor replays the already-executed mutation. Unused sources do not affect
+literal binding results. This is an admission/persistence correction, not a claim
+of broader upstream or live-model parity.
