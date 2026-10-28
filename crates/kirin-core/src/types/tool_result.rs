@@ -1,5 +1,7 @@
 //! Immutable tool results, canonical values and dispatch-local result identity.
-use super::{Error, MAX_JSON_DEPTH, Result, Validate, bounded_json_depth, invalid_if};
+use super::{
+    Error, MAX_JSON_DEPTH, Result, Validate, bounded_json_depth, bounded_json_encoded, invalid_if,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -206,20 +208,7 @@ pub(super) fn bounded_tool_json(value: &Value) -> bool {
     visit(value, 0, &mut 2_000_000) && bounded_tool_encoded(value)
 }
 pub(super) fn bounded_tool_encoded(value: &(impl Serialize + ?Sized)) -> bool {
-    struct Limit(usize);
-    impl std::io::Write for Limit {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_sub(bytes.len())
-                .ok_or_else(|| std::io::Error::other("tool JSON size"))?;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    serde_json::to_writer(Limit(2_000_000), value).is_ok()
+    bounded_json_encoded(value, 2_000_000)
 }
 impl Validate for ToolResultData {
     fn check(&self) -> Result<()> {

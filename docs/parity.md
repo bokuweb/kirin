@@ -4556,6 +4556,18 @@ newer Unicode tables can fail under older Python versions. Floating-point
 `Literal` members also remain advisory rather than universally accepted by
 Python static checkers. No broader Python-version compatibility is claimed.
 
+After checked domain construction gained its depth-64 limit, Rust SDK admission
+continues to compare all 38 raw schema projections and the eight admissible
+complete prompts. The upstream `array-nesting-cap` (182 array wrappers) and
+`deep-object-class-cap-and-collisions` (96 object wrappers) prompt fixtures are
+retained unchanged but must be rejected before constructing a ToolSpec. The
+reference runner still compares all ten upstream prompts and parses/compiles their Python
+declarations; that evidence does not imply that out-of-domain tools are admitted
+by the Rust SDK. Explicit input/output schema tests accept depth 64 through
+construction, serialized restoration and SDK projection, and reject depth 65
+through both construction and deserialization. Raw-schema conversion retains
+its separate deep-array and iterative union tests.
+
 The independent sequential scoped-registry model now mixes captures in both
 languages over 96 histories of up to 60 register/dispose/restrict/capture/dispatch
 operations. Every step checks both current projections, every prior immutable
@@ -7104,3 +7116,65 @@ Validation: all 80 model-adapter tests passed, including the eight new regressio
 and property tests. Workspace all-target Clippy passed with warnings denied;
 formatting and diff checks passed. The workspace test suite is delegated to CI;
 the local run above covers the complete changed adapter package.
+
+### Allocation-bounded argument and replay admission (2026-10-29)
+
+ToolCall construction formerly serialized the complete argument object into a
+temporary Vec before checking its one-million-byte limit. Rejected oversized
+input therefore caused another allocation proportional to its encoded size.
+The checked constructor now counts actual JSON bytes through a bounded writer,
+shared with native tool-result and context admission. It does not allocate an
+encoded copy. Argument shape, depth 64 and the inclusive 1,000,000-byte limit
+remain unchanged, including escaped control characters and multibyte text.
+Validated deserialization uses the same check; rejected data never produces a
+ToolCall instance. This does not bound the caller's original Value allocation.
+
+Tests were added before the correction to pin existing admission behavior.
+Forty-five boundary combinations cover 999,999, 1,000,000 and 1,000,001 bytes,
+plain/escaped/Unicode text, nested arrays and escaped object keys, through both
+construction and deserialization. A 96-case property compares admission with
+ordinary JSON encoding, including generated nested payloads and padding around
+the byte limit, and round-trips accepted calls. A separate 32-MiB string case
+exercises rejection through the public constructor. Running that exact test
+before and after the correction with macOS /usr/bin/time -l changed maximum RSS
+from 103,858,176 to 70,238,208 bytes and peak memory footprint from 102,269,408 to
+68,698,568 bytes. These local measurements include input construction and are
+not portable performance thresholds or claims about CPU-time improvements.
+
+AssistantReplay admission uses the same bounded writer for its complete
+4,000,000-byte envelope, including format, model, block tags, signatures and
+embedded checked calls. It formerly built a complete temporary encoded copy
+before rejecting oversized data. The existing nonempty/block-count/identity
+checks are unchanged. Sixty boundary combinations cover 3,999,999, 4,000,000
+and 4,000,001 bytes across text, reasoning text, signatures and redacted data,
+with the same escaped and Unicode units as the argument tests. A 48-case
+property combines those blocks with an embedded call and padding near the byte
+limit, compares constructor and deserializer admission to ordinary JSON size,
+and checks accepted serialized round-trips. These tests and a public 32-MiB
+rejection case passed against the old implementation before changing admission.
+
+The first local default-parallel workspace test attempt hit the existing
+ten-second child-process deadline in
+`executable_discovers_ranked_defaults_from_a_nested_worktree_cwd`. Its isolated
+rerun passed in 2.69 seconds. Local workspace verification therefore uses
+`RUST_TEST_THREADS=2`; application limits and the test deadline are unchanged.
+
+For the replay rejection case, rebuilding the same core-only test configuration
+and running the same exact test with macOS /usr/bin/time -l changed maximum RSS
+from 69,877,760 to 36,372,480 bytes and peak memory footprint from 68,567,496 to
+34,963,888 bytes. The same local-measurement limitations apply.
+
+Workspace verification with the two-thread setting completed with 2,072 passed,
+zero failed and one ignored subprocess helper; its controlled child-process
+invocation is exercised by its parent test. The SDK regression was reproduced
+before correcting fixture admission; its package then passed all 12 tests, and
+passed again in the complete workspace run. The pinned actual Python reference
+runner also passed all 38 schema projections and ten upstream prompts, including
+CPython 3.12 parse/compile checks; the two inadmissible Rust ToolSpecs remain
+rejected.
+
+Workspace all-target Clippy passed with warnings denied. The final admission
+diff was reviewed for inclusive limits, escaped wire size, checked restoration
+and compatibility with existing native tool-result/context checks. No additional
+actionable issue was found in this increment; broader open parity and live-model
+verification items remain as recorded above.

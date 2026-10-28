@@ -60,6 +60,8 @@ mod tool_failure;
 pub use tool_failure::*;
 mod json_depth;
 pub(crate) use json_depth::{MAX_JSON_DEPTH, bounded_json_depth, bounded_json_depth_at};
+mod json_budget;
+use json_budget::bounded_json_encoded;
 mod tool_result;
 pub use tool_result::*;
 mod tool_context;
@@ -1012,7 +1014,7 @@ impl Validate for AssistantReplayData {
                 || self.model.chars().any(char::is_control)
                 || self.blocks.is_empty()
                 || self.blocks.len() > 1024
-                || serde_json::to_vec(self)?.len() > 4_000_000,
+                || !bounded_json_encoded(self, 4_000_000),
             "assistant replay",
         )?;
         let mut ids = BTreeSet::new();
@@ -1664,7 +1666,7 @@ impl Validate for ToolCallData {
                 || !crate::valid_tool_name(&self.name)
                 || !self.arguments.is_object()
                 || !bounded_json_depth(&self.arguments)
-                || serde_json::to_vec(&self.arguments)?.len() > 1_000_000,
+                || !bounded_json_encoded(&self.arguments, 1_000_000),
             "tool call",
         )
     }

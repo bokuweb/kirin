@@ -8,11 +8,19 @@ fn wrap(mut value: Value, depth: usize) -> Value {
     }
     value
 }
-fn spec(name: &str, description: &str, input: Value, output: Option<Value>) -> ToolSpec {
-    let mut data = ToolSpec::try_read(name, input).unwrap().into_data();
+fn try_spec(
+    name: &str,
+    description: &str,
+    input: Value,
+    output: Option<Value>,
+) -> kirin_core::Result<ToolSpec> {
+    let mut data = ToolSpec::try_read(name, input)?.into_data();
     data.description = description.into();
     data.output_schema = output;
-    ToolSpec::try_new(data).unwrap()
+    ToolSpec::try_new(data)
+}
+fn spec(name: &str, description: &str, input: Value, output: Option<Value>) -> ToolSpec {
+    try_spec(name, description, input, output).unwrap()
 }
 #[test]
 fn actual_reference_python_schema_and_prompt_fixtures() {
@@ -30,6 +38,8 @@ fn actual_reference_python_schema_and_prompt_fixtures() {
             case["name"]
         );
     }
+    let mut admitted = 0;
+    let mut rejected = 0;
     for case in fixture["prompts"].as_array().unwrap() {
         let mut tools = case["tools"].as_array().unwrap().clone();
         if let Some(raw) = case["output_json"].as_str() {
@@ -55,16 +65,61 @@ fn actual_reference_python_schema_and_prompt_fixtures() {
         let tools = tools
             .iter()
             .map(|tool| {
-                spec(
+                try_spec(
                     tool["name"].as_str().unwrap(),
                     tool["description"].as_str().unwrap(),
                     tool["parameters"].clone(),
                     Some(tool["output"].clone()),
                 )
             })
-            .collect();
-        let sdk = PythonSdk::try_new(tools).unwrap();
+            .collect::<kirin_core::Result<Vec<_>>>();
+        // These upstream fixtures exceed the checked domain's depth-64 limit.
+        // Keep the golden data intact and require rejection before SDK creation.
+        match case["name"].as_str().unwrap() {
+            "array-nesting-cap" | "deep-object-class-cap-and-collisions" => {
+                assert!(tools.is_err(), "{}", case["name"]);
+                rejected += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let sdk = PythonSdk::try_new(tools.unwrap()).unwrap();
         assert_eq!(sdk.render(), case["expected"], "{}", case["name"]);
+        admitted += 1;
+    }
+    assert_eq!((admitted, rejected), (8, 2));
+}
+#[test]
+fn schema_depth_boundary_preserves_checked_sdk_construction_and_roundtrip() {
+    for output in [false, true] {
+        for depth in [64, 65] {
+            let schema = json!({"type":"object","properties":{
+                "deep":wrap(json!({"type":"string"}), depth - 3)
+            }});
+            let mut data = ToolSpec::try_read("probe", json!({"type":"object"}))
+                .unwrap()
+                .into_data();
+            if output {
+                data.output_schema = Some(schema);
+            } else {
+                data.input_schema = schema;
+            }
+            let wire = serde_json::to_vec(&data).unwrap();
+            let constructed = ToolSpec::try_new(data);
+            let decoded = serde_json::from_slice::<ToolSpec>(&wire);
+            assert_eq!(constructed.is_ok(), depth == 64, "output={output}");
+            assert_eq!(decoded.is_ok(), depth == 64, "output={output}");
+            if depth == 64 {
+                let sdk = PythonSdk::try_new(vec![constructed.unwrap()]).unwrap();
+                let restored = PythonSdk::try_new(vec![decoded.unwrap()]).unwrap();
+                assert_eq!(sdk.render(), restored.render());
+                assert!(sdk.render().contains(&format!(
+                    "{}str{}",
+                    "list[".repeat(61),
+                    "]".repeat(61)
+                )));
+            }
+        }
     }
 }
 #[test]
