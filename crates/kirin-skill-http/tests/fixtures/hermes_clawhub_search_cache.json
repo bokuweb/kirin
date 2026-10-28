@@ -1,0 +1,153 @@
+[
+  {
+    "id": "catalog-result-reuse",
+    "cache": [],
+    "steps": [
+      {
+        "query": "notes",
+        "limit": 2,
+        "responses": {
+          "skills?limit=200": {
+            "items": [
+              {
+                "slug": "notes"
+              }
+            ]
+          },
+          "skills/notes": {
+            "slug": "notes",
+            "displayName": "Original"
+          }
+        },
+        "expected": [
+          {
+            "slug": "notes",
+            "owner": null,
+            "name": "Original"
+          }
+        ],
+        "calls": [
+          "skills?limit=200",
+          "skills/notes"
+        ]
+      },
+      {
+        "query": " notes ",
+        "limit": 2,
+        "responses": {
+          "skills/notes": {
+            "slug": "notes",
+            "displayName": "Updated"
+          }
+        },
+        "expected": [
+          {
+            "slug": "notes",
+            "owner": null,
+            "name": "Original"
+          }
+        ],
+        "calls": []
+      }
+    ]
+  },
+  {
+    "id": "listing-revalidation-after-empty-catalog-hit",
+    "cache": [
+      {
+        "kind": "catalog",
+        "query": "notes",
+        "limit": 2,
+        "items": []
+      }
+    ],
+    "steps": [
+      {
+        "query": "notes",
+        "limit": 2,
+        "responses": {
+          "skills?search=notes&limit=2": {
+            "items": [
+              {
+                "slug": "notes"
+              }
+            ]
+          },
+          "skills/notes": {
+            "slug": "notes",
+            "displayName": "Original"
+          }
+        },
+        "expected": [
+          {
+            "slug": "notes",
+            "owner": null,
+            "name": "Original"
+          }
+        ],
+        "calls": [
+          "skills?search=notes&limit=2",
+          "skills/notes"
+        ]
+      },
+      {
+        "query": "notes",
+        "limit": 2,
+        "responses": {
+          "skills/notes": {
+            "slug": "notes",
+            "displayName": "Updated"
+          }
+        },
+        "expected": [
+          {
+            "slug": "notes",
+            "owner": null,
+            "name": "Updated"
+          }
+        ],
+        "calls": [
+          "skills/notes"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "multiword-direct-before-cache",
+    "cache": [
+      {
+        "kind": "catalog",
+        "query": "multi word",
+        "limit": 2,
+        "items": [
+          {
+            "slug": "saved",
+            "displayName": "Saved"
+          }
+        ]
+      }
+    ],
+    "steps": [
+      {
+        "query": "multi word",
+        "limit": 2,
+        "responses": {
+          "skills/multi-word-agent": {
+            "slug": "multi-word-agent",
+            "displayName": "Direct"
+          }
+        },
+        "expected": [
+          {
+            "slug": "multi-word-agent",
+            "owner": null,
+            "name": "Direct"
+          }
+        ],
+        "calls": [
+          "skills/multi-word-agent"
+        ]
+      }
+    ]
+  }
+]

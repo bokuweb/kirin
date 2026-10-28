@@ -5,6 +5,7 @@ mod cache;
 mod discovery;
 mod owners;
 mod retries;
+mod search_cache;
 
 struct Registry {
     source: ClawHubSource,

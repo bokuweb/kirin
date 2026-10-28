@@ -103,19 +103,36 @@ impl ClawHubSource {
                 {
                     return Ok(vec![exact]);
                 }
-                let catalog = self
-                    .load_catalog(if query.is_empty() { limit } else { 0 }, &mut transfer)
-                    .await?;
                 let entries = if query.is_empty() {
-                    dedupe(catalog.entries)
-                } else if catalog.entries.is_empty() {
-                    vec![]
+                    dedupe(self.load_catalog(limit, &mut transfer).await?.entries)
+                } else if let Some(entries) = self
+                    .persisted_search(query, limit, ClawHubSearchKind::Catalog)
+                    .await
+                {
+                    entries
                 } else {
-                    self.finalize(query, catalog.entries, limit, &mut transfer)
-                        .await?
+                    let catalog = self.load_catalog(0, &mut transfer).await?;
+                    if catalog.entries.is_empty() {
+                        vec![]
+                    } else {
+                        let entries = self
+                            .finalize(query, catalog.entries, limit, &mut transfer)
+                            .await?;
+                        self.persist_search(query, limit, ClawHubSearchKind::Catalog, &entries)
+                            .await;
+                        entries
+                    }
                 };
                 if !entries.is_empty() {
                     return Ok(entries.into_iter().take(limit).collect());
+                }
+                if let Some(entries) = self
+                    .persisted_search(query, limit, ClawHubSearchKind::Listing)
+                    .await
+                {
+                    // Listing hits are finalized again, including current detail
+                    // lookups. Catalog-result hits above are already finalized.
+                    return self.finalize(query, entries, limit, &mut transfer).await;
                 }
                 let mut url = self.url(&["skills"], None)?;
                 url.query_pairs_mut()
@@ -131,7 +148,10 @@ impl ClawHubSource {
                     .filter(|rows| rows.len() <= 20_000)
                     .ok_or_else(invalid)?;
                 let entries = items.iter().take(limit).filter_map(list_entry).collect();
-                self.finalize(query, entries, limit, &mut transfer).await
+                let entries = self.finalize(query, entries, limit, &mut transfer).await?;
+                self.persist_search(query, limit, ClawHubSearchKind::Listing, &entries)
+                    .await;
+                Ok(entries)
             })
             .await
     }

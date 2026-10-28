@@ -388,6 +388,81 @@ fn clawhub_discovery_commands_reuse_a_checked_catalog_across_processes() {
 }
 
 #[test]
+fn clawhub_search_commands_reuse_query_rows_across_processes() {
+    use kirin_skill_http::{
+        CachedClawHubSearch, ClawHubCatalogCache, ClawHubEntry, ClawHubSearchKind, ClawHubSkill,
+        ClawHubSource,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("queries.sqlite");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let source = ClawHubSource::try_new(std::time::Duration::from_secs(30)).unwrap();
+        let cache = kirin_skill_cache::SqliteClawHubCache::try_new(&path).unwrap();
+        let entry = ClawHubEntry::try_new(
+            ClawHubSkill::try_new("saved").unwrap(),
+            "Saved query".into(),
+            String::new(),
+            vec![],
+        )
+        .unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        // Seed only a query row: neither command can fall back to a saved catalog.
+        cache
+            .store_search(
+                &source
+                    .search_cache_key("notes", 2, ClawHubSearchKind::Catalog)
+                    .unwrap(),
+                &CachedClawHubSearch::try_new(now, vec![entry]).unwrap(),
+            )
+            .await
+            .unwrap();
+    });
+    let sources = root.path().join("sources.json");
+    std::fs::write(
+        &sources,
+        serde_json::to_vec(&serde_json::json!({
+            "clawhub": true, "clawhub_catalog_cache": path,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    for command in ["search-clawhub", "search-hub"] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kirin"));
+        child.args(["skills", command, "--query", "notes", "--limit", "2"]);
+        if command == "search-hub" {
+            child
+                .args(["--per-source-limit", "2"])
+                .arg("--sources")
+                .arg(&sources);
+        } else {
+            child.arg("--catalog-cache").arg(&path);
+        }
+        let output = child
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("DEEPSEEK_API_KEY")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        if command == "search-hub" {
+            assert_eq!(json["entries"][0]["identifier"], "saved");
+            assert_eq!(json["entries"][0]["source"], "clawhub");
+        } else {
+            assert_eq!(json[0]["address"], "saved");
+            assert_eq!(json[0]["name"], "Saved query");
+        }
+    }
+}
+
+#[test]
 fn clawhub_owner_enrichment_flags_and_limits_are_checked_before_networking() {
     let help = Command::new(env!("CARGO_BIN_EXE_kirin"))
         .args(["skills", "catalog-clawhub", "--help"])

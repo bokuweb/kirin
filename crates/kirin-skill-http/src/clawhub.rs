@@ -5,7 +5,9 @@ use std::io::{Cursor, Read};
 
 mod cache;
 mod discovery;
-pub use cache::{CachedClawHubCatalog, ClawHubCatalogCache};
+pub use cache::{
+    CachedClawHubCatalog, CachedClawHubSearch, ClawHubCatalogCache, ClawHubSearchKind,
+};
 mod owners;
 mod retry;
 pub use discovery::{ClawHubCatalog, ClawHubCatalogStop};

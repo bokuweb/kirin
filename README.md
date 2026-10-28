@@ -1492,14 +1492,20 @@ deadline is thirty seconds. Cursor exhaustion is `exhausted`; `limit`, `budget`,
 instance caches only exhausted snapshots for six hours. Add `--catalog-cache PATH`
 to either discovery command to reuse complete catalog metadata across processes.
 Use a separate SQLite file from the GitHub and central-index caches. It retains
-at most 64 endpoint-scoped snapshots and 64 MiB of serialized payloads, evicting
-the oldest observation first. Reopening or reading does not renew the original
-observation time. Stale, future-dated and malformed snapshots are cache misses;
+at most 64 catalog and search-result rows combined and 64 MiB of serialized
+payloads, evicting the oldest observation first. Reopening or reading does not
+renew the original observation time. Stale, future-dated and malformed snapshots are cache misses;
 partial walks never replace a complete snapshot. Cache read/write failures fall
 back to normal discovery, while an invalid cache file fails command setup.
-Catalog persistence is optional through the Rust cache adapter as well. It does
-not cache per-query results, enrichments or executable skill bundles. Nonempty
-searches can still request exact-match details even with a warm catalog.
+Metadata persistence is optional through the Rust cache adapter as well. Query
+keys include the endpoint, trimmed query, requested limit and catalog/listing
+search path. Catalog-result hits reuse finalized metadata; listing-result hits
+repeat finalization, including current exact-match details. Multiword direct
+lookups still precede query-cache reads. Empty catalog-result hits skip the
+catalog walk and fall through to listing discovery. Search rows retain the
+same six-hour lifetime. Enrichments and executable skill bundles are not cached.
+Existing version-one ClawHub databases upgrade atomically to version two,
+preserving catalog rows. Older binaries cannot reopen the upgraded database.
 Catalogs are bounded to 750 pages, 150,000 checked entries and 64 MiB of retained
 text. Search returns at most its
 requested limit (1 through 100), even when the cached snapshot is larger.

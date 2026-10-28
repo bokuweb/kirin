@@ -86,6 +86,41 @@ def main():
         assert calls == case["calls"], (case["id"], calls)
     print(f"Pinned Hermes ClawHub: {len(search_cases)} discovery cases passed")
 
+    # Cache histories share fixtures with the Rust HTTP adapter. Keep the
+    # pinned implementation's cache naming here; public Rust keys also scope
+    # to the endpoint and use a versioned SHA-256 digest.
+    from copy import deepcopy
+    cache_cases = json.loads((Path(__file__).resolve().parents[1] /
+        "crates/kirin-skill-http/tests/fixtures/hermes_clawhub_search_cache.json").read_text())
+    for case in cache_cases:
+        source = ns["ClawHubSource"]()
+        saved = {}
+        ns["_cached_metas"] = lambda key: deepcopy(saved.get(key))
+        ns["_cache_metas"] = lambda key, rows: saved.update({key: deepcopy(rows)})
+        for row in case["cache"]:
+            query, limit = row["query"], row["limit"]
+            key = ("clawhub_search_catalog_v1_" + hashlib.md5(f"{query}|{limit}".encode()).hexdigest()
+                   if row["kind"] == "catalog" else
+                   f"clawhub_search_listing_v1_{hashlib.md5(query.encode()).hexdigest()}_{limit}")
+            saved[key] = [source._item_to_meta(item) for item in row["items"]]
+        for step in case["steps"]:
+            calls = []
+
+            def get(url, params=None, **kwargs):
+                key = url.removeprefix(source.BASE_URL + "/")
+                if params:
+                    key += "?" + urlencode(params)
+                calls.append(key)
+                return deepcopy(step["responses"].get(key))
+
+            source._get_json = get
+            result = source.search(step["query"], step["limit"])
+            observed = [dict(slug=m.identifier.removeprefix("@" + m.extra.get("owner", "") + "/"),
+                             owner=m.extra.get("owner"), name=m.name) for m in result]
+            assert observed == step["expected"], (case["id"], observed)
+            assert calls == step["calls"], (case["id"], calls)
+    print(f"Pinned Hermes ClawHub: {len(cache_cases)} query-cache histories passed")
+
 
 if __name__ == "__main__":
     main()

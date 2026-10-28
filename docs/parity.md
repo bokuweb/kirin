@@ -6700,4 +6700,53 @@ anchors the interval at the beginning of the enrichment operation, retaining
 the 22–23-second assertion, two-request count and successful replacement owner.
 No production timeout or retry policy changed. All 106 HTTP library tests,
 including the injected-delay regression and stateful properties, passed locally
-after the fix. Linux verification of the corrected test remains pending.
+after the fix. Linux run `40723440952` subsequently passed formatting, workspace
+all-target Clippy and the full workspace tests at commit `6534779`.
+
+### Persistent ClawHub query results (2026-10-29)
+
+Catalog and listing search results now have separate persistent query keys scoped
+to endpoint, trimmed query, requested limit and a format version. Catalog-result
+hits reuse finalized metadata; listing-result hits repeat finalization and can
+observe current exact-match details. Multiword direct lookup still runs first.
+An empty catalog-result hit skips the catalog walk and falls through to listing
+search. The optional adapter's new methods default to misses/no-op writes so
+existing catalog-only implementations remain compatible. Search snapshots use
+Kirin's existing six-hour lifetime rather than the reference's one-hour lifetime;
+cache errors remain best effort and reading never renews observation time.
+
+`CachedClawHubSearch` requires checked construction and deserialization: timestamps
+fit signed SQLite integers, at most 100 entries are admitted, and case-folded slug
+identities are unique. SQLite schema two stores query rows separately from
+complete catalogs while enforcing one combined 64-row / 64-MiB serialized budget.
+The version-one migration checks the original schema before changing it and
+publishes the new table/version atomically. Existing catalogs survive migration;
+older binaries reject the upgraded file. Malformed rows and mismatched indexed
+and payload timestamps are misses. Executable bundles and enrichment snapshots
+remain outside this cache.
+
+The first query-cache HTTP tests failed when reads/writes were ignored; the
+SQLite tests then failed while search persistence was still absent. The minimized
+PBT counterexample was one search save followed by observation; its regression
+seed is retained. The independent 48-history model exercises mixed catalog/query
+save, corruption, read and real close/reopen, checking all eight identities after
+every command. Separate tests exercise migration rollback, mixed-table row and
+serialized-byte eviction (including JSON escaping), malformed rows and concurrent
+independent SQLite connections. HTTP tests cover exact-lookup precedence, cache
+expiry/future rejection, endpoint/limit/kind key isolation, empty cached catalog
+results and listing re-finalization.
+
+Three shared query-cache histories now execute the hash-pinned Hermes adapter's
+actual search implementation with controlled HTTP/cache boundaries. The same
+fixture runs against Kirin and compares returned metadata and HTTP paths across
+five searches, including a reopened source. This adds bounded discovery evidence;
+it does not execute the reference's filesystem cache backend. The executable
+regression seeds only a checked SQLite query row and launches both standalone
+and composed search commands as fresh processes without model credentials.
+
+Diff review found JSON restoration had moved outside the SQLite blocking worker
+in this refactor. JSON serialization and checked deserialization now run within
+the worker with database access, keeping large conversions off the async executor.
+An already-started blocking worker can still finish after its awaiting future is
+dropped, as documented for the optional cache. Persistent enriched snapshots,
+broader harness comparisons and credentialed live model acceptance remain open.

@@ -50,8 +50,115 @@ impl CachedClawHubCatalog {
 pub trait ClawHubCatalogCache: Send + Sync {
     async fn load(&self, key: &CatalogCacheKey) -> Result<Option<CachedClawHubCatalog>>;
     async fn store(&self, key: &CatalogCacheKey, value: &CachedClawHubCatalog) -> Result<()>;
+    /// Adapters written before search persistence remain catalog-only.
+    async fn load_search(&self, _: &CatalogCacheKey) -> Result<Option<CachedClawHubSearch>> {
+        Ok(None)
+    }
+    async fn store_search(&self, _: &CatalogCacheKey, _: &CachedClawHubSearch) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClawHubSearchKind {
+    Catalog,
+    Listing,
+}
+
+/// Finalized, bounded discovery results, never executable bundle contents.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "SearchData")]
+pub struct CachedClawHubSearch {
+    observed_at: u64,
+    entries: Vec<ClawHubEntry>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchData {
+    observed_at: u64,
+    entries: Vec<ClawHubEntry>,
+}
+impl TryFrom<SearchData> for CachedClawHubSearch {
+    type Error = Error;
+    fn try_from(value: SearchData) -> Result<Self> {
+        Self::try_new(value.observed_at, value.entries)
+    }
+}
+impl CachedClawHubSearch {
+    pub fn try_new(observed_at: u64, entries: Vec<ClawHubEntry>) -> Result<Self> {
+        let mut seen = BTreeSet::new();
+        if observed_at > i64::MAX as u64
+            || entries.len() > 100
+            || entries
+                .iter()
+                .any(|entry| !seen.insert(entry.address().slug().to_lowercase()))
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            observed_at,
+            entries,
+        })
+    }
+    pub fn observed_at(&self) -> u64 {
+        self.observed_at
+    }
+    pub fn entries(&self) -> &[ClawHubEntry] {
+        &self.entries
+    }
 }
 impl ClawHubSource {
+    pub(super) async fn persisted_search(
+        &self,
+        query: &str,
+        limit: usize,
+        kind: ClawHubSearchKind,
+    ) -> Option<Vec<ClawHubEntry>> {
+        let cache = self.persistent_catalog_cache.as_ref()?;
+        let value = cache
+            .load_search(&self.search_cache_key(query, limit, kind).ok()?)
+            .await
+            .ok()??;
+        let age = now()?.checked_sub(value.observed_at())?;
+        (age <= super::discovery::CATALOG_TTL.as_secs()).then_some(value.entries)
+    }
+    pub(super) async fn persist_search(
+        &self,
+        query: &str,
+        limit: usize,
+        kind: ClawHubSearchKind,
+        entries: &[ClawHubEntry],
+    ) {
+        if let (Some(cache), Ok(key), Some(at)) = (
+            &self.persistent_catalog_cache,
+            self.search_cache_key(query, limit, kind),
+            now(),
+        ) && let Ok(value) = CachedClawHubSearch::try_new(at, entries.to_vec())
+        {
+            let _ = cache.store_search(&key, &value).await;
+        }
+    }
+    pub fn search_cache_key(
+        &self,
+        query: &str,
+        limit: usize,
+        kind: ClawHubSearchKind,
+    ) -> Result<CatalogCacheKey> {
+        if query.len() > 1024 || query.chars().any(char::is_control) || !(1..=100).contains(&limit)
+        {
+            return Err(invalid());
+        }
+        CatalogCacheKey::try_new(kirin_core::digest(&serde_json::to_vec(
+            &serde_json::json!([
+                "kirin-clawhub-search-v1",
+                self.base.as_str(),
+                kind,
+                query.trim(),
+                limit
+            ]),
+        )?))
+    }
     pub fn try_with_catalog_cache(mut self, cache: Arc<dyn ClawHubCatalogCache>) -> Result<Self> {
         self.persistent_catalog_cache = Some(cache);
         Ok(self)
