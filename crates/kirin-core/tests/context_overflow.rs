@@ -11,6 +11,9 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[path = "context_overflow/history.rs"]
+mod history;
+
 #[derive(Default)]
 struct Tools {
     trace: Mutex<Vec<String>>,
@@ -55,6 +58,7 @@ enum Summary {
     Cancel,
 }
 struct Script<'a> {
+    run: usize,
     summary: Summary,
     write: bool,
     repeated: bool,
@@ -94,7 +98,11 @@ impl Model for Script<'_> {
         };
         if self.write && next == 0 {
             return ModelResponse::try_new(ModelResponseData {
-                calls: vec![ToolCall::try_call("write-once", "write", json!({}))?],
+                calls: vec![ToolCall::try_call(
+                    &format!("write-{}", self.run),
+                    "write",
+                    json!({}),
+                )?],
                 ..Default::default()
             });
         }
@@ -144,6 +152,7 @@ async fn exercise_budget(
     .unwrap();
     let cancel = CancellationToken::new();
     let model = Script {
+        run: 0,
         summary,
         write,
         repeated,
@@ -331,6 +340,7 @@ async fn failed_recovery_commit_prevents_the_next_model_request() {
     })
     .unwrap();
     let model = Script {
+        run: 0,
         summary: Summary::Good,
         write: true,
         repeated: false,
@@ -407,6 +417,7 @@ async fn catalog_republication_cannot_masquerade_as_context_reduction() {
     })
     .unwrap();
     let model = Script {
+        run: 0,
         summary: Summary::Good,
         write: false,
         repeated: true,

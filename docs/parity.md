@@ -6912,3 +6912,15 @@ admission now precedes recovery and forced compaction retains the latest catalog
 Both tests failed before those corrections. Smaller-history rejection leaves the
 original checkpoint messages intact. Shared execution against an upstream
 context assembler and live provider token/cache behavior remain unverified.
+
+An additional independent 32-history property exercises the real Engine and
+FileStore across recovery success, unavailable summaries, unrelated model errors,
+cancellation during recovery and disk reopen. Each history has a five-command
+prefix covering all outcomes and reopen, followed by one to eight shrinkable
+commands (at most thirteen total). After every command, it checks exact mutation
+and verification traces, retained goals, unique/settled tool-call pairs, published
+revision progress, immutable-head agreement and reopen equality. Successful
+recovery must make the captured model input smaller. The oracle predicts public
+run outcomes and side effects without calling production transition or message
+validation helpers. This extends mixed-history coverage; it did not reveal a new
+production defect and does not prove concurrent-writer or live provider behavior.
