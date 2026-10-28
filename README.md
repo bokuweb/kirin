@@ -372,6 +372,12 @@ Older assistant messages without reasoning retain their existing serialized form
 Compaction excludes reasoning from the summary prompt; retained assistant/tool
 pairs keep their original reasoning. Final output contains answer text only.
 
+Older read-result pruning only shortens plain text without an explicit
+`model_text`, result `meta` or extra text-block fields such as annotations.
+Those adapter-authored presentations remain intact in retained history, including
+an explicitly empty projection or null metadata. Whole-history compaction can
+still replace older messages with a summary; FileStore retains prior revisions.
+
 For the Messages protocol, use [messages-config.json](examples/messages-config.json)
 and set `model.protocol` to `"messages"`. `endpoint` is the complete Messages URL;
 Kirin does not append a path. Both model protocols reject blank, control-containing

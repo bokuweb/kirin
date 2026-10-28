@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 pub fn truncate_chars(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
-/// Only prune successful, older, text-only read results; commit useful savings as one unit.
+/// Only prune successful, older, plain-text read results without adapter presentation.
+/// Commit useful savings as one unit; retain metadata and explicit model projections.
 pub fn prune_results(messages: &mut Vec<Message>, budget: &Budget) -> usize {
     let mut candidate = messages.clone();
     let mut reclaimed = 0usize;
@@ -19,12 +20,16 @@ pub fn prune_results(messages: &mut Vec<Message>, budget: &Budget) -> usize {
             if result.is_error
                 || result.structured_content.is_some()
                 || result.value.is_some()
+                || result.meta.is_some()
+                || result.model_text.is_some()
                 || !result.additional_contexts.is_empty()
                 || result.concludes_turn
-                || result
-                    .content
-                    .iter()
-                    .any(|c| c.get("type").and_then(|v| v.as_str()) != Some("text"))
+                || result.content.iter().any(|c| {
+                    c.get("type").and_then(|v| v.as_str()) != Some("text")
+                        || c.as_object().is_none_or(|fields| {
+                            fields.keys().any(|key| key != "type" && key != "text")
+                        })
+                })
             {
                 continue;
             }

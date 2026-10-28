@@ -135,3 +135,81 @@ fn pruning_requires_useful_savings_and_preserves_recent_and_mutation_results() {
     assert_eq!(&messages[5..], &original[5..]);
     assert!(validate_messages(&messages, false).is_ok());
 }
+
+#[test]
+fn pruning_preserves_explicit_presentations_and_text_block_metadata() {
+    let plain = ToolResult::text("文😀".repeat(1000));
+    let mut protected = vec![];
+    for model_text in [Some("concise model evidence".into()), Some(String::new())] {
+        protected.push(
+            ToolResult::try_new(ToolResultData {
+                model_text,
+                ..plain.to_data()
+            })
+            .unwrap(),
+        );
+    }
+    for meta in [json!(null), json!({"view":"table"})] {
+        protected.push(
+            ToolResult::try_new(ToolResultData {
+                meta: Some(meta),
+                ..plain.to_data()
+            })
+            .unwrap(),
+        );
+    }
+    for field in ["annotations", "_meta", "extension"] {
+        let mut data = plain.to_data();
+        data.content[0][field] = json!({"source":"retained evidence"});
+        protected.push(ToolResult::try_new(data).unwrap());
+    }
+    let mut messages = vec![];
+    for (i, result) in protected.iter().chain([&plain]).enumerate() {
+        let id = i.to_string();
+        messages.push(Message::Assistant {
+            replay: None,
+            reasoning: None,
+            text: String::new(),
+            calls: vec![ToolCall::try_call(&id, "read", json!({})).unwrap()],
+        });
+        messages.push(Message::Tool {
+            call_id: id,
+            result: result.clone(),
+            read_only: true,
+        });
+    }
+    messages.extend((0..4).map(|_| Message::User {
+        text: "recent".into(),
+    }));
+    let budget = Budget::try_new(BudgetData {
+        prune_threshold: 200,
+        prune_head: 50,
+        prune_tail: 20,
+        prune_min_reclaim: 100,
+        ..Default::default()
+    })
+    .unwrap();
+
+    let reclaimed = prune_results(&mut messages, &budget);
+    for (i, expected) in protected.iter().enumerate() {
+        let Message::Tool { result, .. } = &messages[i * 2 + 1] else {
+            panic!("missing tool result");
+        };
+        assert_eq!(result, expected);
+        assert_eq!(result.identity(), expected.identity());
+        assert_eq!(
+            result.model_content().unwrap(),
+            expected.model_content().unwrap()
+        );
+    }
+    let Message::Tool { result, .. } = &messages[protected.len() * 2 + 1] else {
+        panic!("missing plain result");
+    };
+    assert!(result.text_content().contains("older read result omitted"));
+    assert_eq!(
+        reclaimed,
+        plain.text_content().chars().count() - result.text_content().chars().count()
+    );
+    assert_eq!(prune_results(&mut messages, &budget), 0);
+    validate_messages(&messages, false).unwrap();
+}

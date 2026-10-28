@@ -262,6 +262,138 @@ async fn adapter_guidance_is_literal_and_compaction_uses_model_projections() {
     assert!(Engine::try_new(options(&oversized)).is_err());
 }
 
+#[tokio::test]
+async fn pruning_keeps_adapter_presentations_through_engine_and_file_store_reopen() {
+    struct Inspect {
+        expected: ToolResult,
+        calls: AtomicUsize,
+    }
+    #[async_trait]
+    impl Model for Inspect {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            assert!(!request.system.starts_with("Summarize"));
+            let results = request
+                .messages
+                .iter()
+                .filter_map(|message| match message {
+                    Message::Tool { result, .. } => Some(result),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(results.len(), 2);
+            assert_eq!(results[0], &self.expected);
+            assert_eq!(results[0].model_content()?, "concise evidence");
+            assert!(
+                results[1]
+                    .text_content()
+                    .contains("older read result omitted")
+            );
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(done())
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let store = kirin_store::FileStore::try_new(root.path()).unwrap();
+    let key = scope().key().unwrap();
+    let protected = ToolResult::try_new(ToolResultData {
+        model_text: Some("concise evidence".into()),
+        meta: Some(json!({"view":"evidence", "source":"read"})),
+        ..ToolResult::text("retained canonical text ".repeat(100)).into_data()
+    })
+    .unwrap();
+    let mut messages = vec![Message::User {
+        text: "read evidence".into(),
+    }];
+    for (id, result) in [
+        ("protected", protected.clone()),
+        ("plain", ToolResult::text("plain old text ".repeat(100))),
+    ] {
+        messages.push(Message::Assistant {
+            replay: None,
+            reasoning: None,
+            text: String::new(),
+            calls: vec![ToolCall::try_call(id, "read", json!({})).unwrap()],
+        });
+        messages.push(Message::Tool {
+            call_id: id.into(),
+            result,
+            read_only: true,
+        });
+    }
+    messages.extend((0..4).map(|_| Message::User {
+        text: "recent history".into(),
+    }));
+    store
+        .save(
+            &key,
+            0,
+            &Checkpoint::try_new(CheckpointData {
+                messages,
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let model = Inspect {
+        expected: protected.clone(),
+        calls: AtomicUsize::new(0),
+    };
+    let tools = Tools::default();
+    let engine = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &tools,
+        store: &store,
+        skills: None,
+        events: &NoEvents,
+        budget: Budget::try_new(BudgetData {
+            prune_threshold: 200,
+            prune_head: 50,
+            prune_tail: 20,
+            prune_min_reclaim: 100,
+            ..Default::default()
+        })
+        .unwrap(),
+        system: "Help".into(),
+    })
+    .unwrap();
+    let result = engine
+        .run(
+            RunInput::try_prompt(scope(), "continue").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.compactions, 0);
+    assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+    assert!(tools.calls.lock().unwrap().is_empty());
+    drop(store);
+
+    let reopened = kirin_store::FileStore::try_new(root.path()).unwrap();
+    let checkpoint = reopened.load(&key).await.unwrap().unwrap();
+    checkpoint.validate().unwrap();
+    let results = checkpoint
+        .messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::Tool { result, .. } => Some(result),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results[0], &protected);
+    assert!(
+        results[1]
+            .text_content()
+            .contains("older read result omitted")
+    );
+}
+
 struct BatchTools {
     tools: Tools,
     approve_second: bool,
