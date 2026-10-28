@@ -142,6 +142,33 @@ impl WellKnownSource {
         })
         .await
     }
+    /// Validate the whole catalog, then filter metadata before applying top-N.
+    pub async fn search(
+        &self,
+        index: &WellKnownIndex,
+        query: &str,
+        limit: usize,
+        cancel: CancellationToken,
+    ) -> Result<Vec<WellKnownEntry>> {
+        if query.len() > 1024 || query.chars().any(char::is_control) || !(1..=100).contains(&limit)
+        {
+            return Err(Error::Invalid("well-known search bounds".into()));
+        }
+        self.run(cancel, async {
+            let entries = self.index(index, &mut Transfer::new(self)).await?;
+            let query = query.to_lowercase();
+            Ok(entries
+                .into_iter()
+                .filter(|entry| {
+                    format!("{} {}", entry.address().name(), entry.description())
+                        .to_lowercase()
+                        .contains(&query)
+                })
+                .take(limit)
+                .collect())
+        })
+        .await
+    }
     pub async fn fetch(
         &self,
         address: &WellKnownSkill,

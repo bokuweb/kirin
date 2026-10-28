@@ -1,0 +1,1178 @@
+[
+  {
+    "kind": "routing",
+    "id": "select-False-all",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": false
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "all",
+    "query": "search",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official",
+        "hermes-index",
+        "skills-sh",
+        "well-known",
+        "url",
+        "github",
+        "clawhub",
+        "lobehub",
+        "browse-sh"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "select-False-github",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": false
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "github",
+    "query": "search",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official",
+        "github"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "select-False-browse-sh",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": false
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "browse-sh",
+    "query": "search",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official",
+        "browse-sh"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "select-False-official",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": false
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "official",
+    "query": "search",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "select-False-missing",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": false
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "missing",
+    "query": "search",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "select-False-openai",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": false
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "openai",
+    "query": "search",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official",
+        "hermes-index",
+        "skills-sh",
+        "well-known",
+        "url",
+        "github",
+        "clawhub",
+        "lobehub",
+        "browse-sh"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "select-False-nvidia",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": false
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "nvidia",
+    "query": "search",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official",
+        "hermes-index",
+        "skills-sh",
+        "well-known",
+        "url",
+        "github",
+        "clawhub",
+        "lobehub",
+        "browse-sh"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "select-True-all",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": true
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "all",
+    "query": "search",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official",
+        "hermes-index",
+        "url",
+        "browse-sh"
+      ],
+      "fallback": [
+        "skills-sh",
+        "well-known",
+        "clawhub",
+        "lobehub"
+      ]
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "select-True-github",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": true
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "github",
+    "query": "search",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official",
+        "github"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "select-True-browse-sh",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": true
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "browse-sh",
+    "query": "search",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official",
+        "browse-sh"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "select-True-official",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": true
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "official",
+    "query": "search",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "select-True-missing",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": true
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "missing",
+    "query": "search",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "select-True-openai",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": true
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "openai",
+    "query": "search",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official",
+        "hermes-index",
+        "url",
+        "browse-sh"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "select-True-nvidia",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": true
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "nvidia",
+    "query": "search",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official",
+        "hermes-index",
+        "url",
+        "browse-sh"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "fallback-14",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": true
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "all",
+    "query": "",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official",
+        "hermes-index",
+        "url",
+        "browse-sh"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "fallback-15",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": true
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "all",
+    "query": "   ",
+    "counts": {
+      "hermes-index": 0
+    },
+    "expected": {
+      "active": [
+        "official",
+        "hermes-index",
+        "url",
+        "browse-sh"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "fallback-16",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": true
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "all",
+    "query": "search",
+    "counts": {},
+    "expected": {
+      "active": [
+        "official",
+        "hermes-index",
+        "url",
+        "browse-sh"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "routing",
+    "id": "fallback-17",
+    "sources": [
+      {
+        "id": "official",
+        "available": false
+      },
+      {
+        "id": "hermes-index",
+        "available": true
+      },
+      {
+        "id": "skills-sh",
+        "available": false
+      },
+      {
+        "id": "well-known",
+        "available": false
+      },
+      {
+        "id": "url",
+        "available": false
+      },
+      {
+        "id": "github",
+        "available": false
+      },
+      {
+        "id": "clawhub",
+        "available": false
+      },
+      {
+        "id": "lobehub",
+        "available": false
+      },
+      {
+        "id": "browse-sh",
+        "available": false
+      }
+    ],
+    "filter": "all",
+    "query": "search",
+    "counts": {
+      "hermes-index": 2
+    },
+    "expected": {
+      "active": [
+        "official",
+        "hermes-index",
+        "url",
+        "browse-sh"
+      ],
+      "fallback": []
+    }
+  },
+  {
+    "kind": "merge",
+    "id": "trust-merge-1",
+    "entries": [
+      {
+        "name": "first",
+        "description": "first-position",
+        "source": "github",
+        "identifier": "same",
+        "trust_level": "community"
+      },
+      {
+        "name": "same name",
+        "description": "second-position",
+        "source": "github",
+        "identifier": "different",
+        "trust_level": "trusted"
+      },
+      {
+        "name": "replacement",
+        "description": "upgraded-in-place",
+        "source": "github",
+        "identifier": "same",
+        "trust_level": "builtin"
+      },
+      {
+        "name": "same name",
+        "description": "same-name-distinct-id",
+        "source": "github",
+        "identifier": "third",
+        "trust_level": "community"
+      },
+      {
+        "name": "tie",
+        "description": "tie-loses",
+        "source": "github",
+        "identifier": "same",
+        "trust_level": "builtin"
+      }
+    ],
+    "limit": 1,
+    "expected": [
+      "upgraded-in-place"
+    ]
+  },
+  {
+    "kind": "merge",
+    "id": "trust-merge-2",
+    "entries": [
+      {
+        "name": "first",
+        "description": "first-position",
+        "source": "github",
+        "identifier": "same",
+        "trust_level": "community"
+      },
+      {
+        "name": "same name",
+        "description": "second-position",
+        "source": "github",
+        "identifier": "different",
+        "trust_level": "trusted"
+      },
+      {
+        "name": "replacement",
+        "description": "upgraded-in-place",
+        "source": "github",
+        "identifier": "same",
+        "trust_level": "builtin"
+      },
+      {
+        "name": "same name",
+        "description": "same-name-distinct-id",
+        "source": "github",
+        "identifier": "third",
+        "trust_level": "community"
+      },
+      {
+        "name": "tie",
+        "description": "tie-loses",
+        "source": "github",
+        "identifier": "same",
+        "trust_level": "builtin"
+      }
+    ],
+    "limit": 2,
+    "expected": [
+      "upgraded-in-place",
+      "second-position"
+    ]
+  },
+  {
+    "kind": "merge",
+    "id": "trust-merge-10",
+    "entries": [
+      {
+        "name": "first",
+        "description": "first-position",
+        "source": "github",
+        "identifier": "same",
+        "trust_level": "community"
+      },
+      {
+        "name": "same name",
+        "description": "second-position",
+        "source": "github",
+        "identifier": "different",
+        "trust_level": "trusted"
+      },
+      {
+        "name": "replacement",
+        "description": "upgraded-in-place",
+        "source": "github",
+        "identifier": "same",
+        "trust_level": "builtin"
+      },
+      {
+        "name": "same name",
+        "description": "same-name-distinct-id",
+        "source": "github",
+        "identifier": "third",
+        "trust_level": "community"
+      },
+      {
+        "name": "tie",
+        "description": "tie-loses",
+        "source": "github",
+        "identifier": "same",
+        "trust_level": "builtin"
+      }
+    ],
+    "limit": 10,
+    "expected": [
+      "upgraded-in-place",
+      "second-position",
+      "same-name-distinct-id"
+    ]
+  },
+  {
+    "kind": "merge",
+    "id": "equal-trust-first-wins",
+    "entries": [
+      {
+        "name": "name",
+        "description": "first",
+        "source": "github",
+        "identifier": "one",
+        "trust_level": "trusted"
+      },
+      {
+        "name": "other",
+        "description": "second",
+        "source": "github",
+        "identifier": "one",
+        "trust_level": "trusted"
+      },
+      {
+        "name": "name",
+        "description": "third",
+        "source": "github",
+        "identifier": "two",
+        "trust_level": "trusted"
+      }
+    ],
+    "limit": 10,
+    "expected": [
+      "first",
+      "third"
+    ]
+  }
+]

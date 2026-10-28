@@ -1,0 +1,22 @@
+[package]
+name = "kirin-skill-hub"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kirin-core = { path = "../kirin-core" }
+async-trait.workspace = true
+futures.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+proptest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

@@ -1209,6 +1209,7 @@ dependencies = [
  "kirin-skill-github",
  "kirin-skill-guard",
  "kirin-skill-http",
+ "kirin-skill-hub",
  "kirin-skill-shell",
  "kirin-skill-store",
  "kirin-skills",
@@ -1412,6 +1413,20 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "kirin-skill-hub"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "kirin-core",
+ "proptest",
+ "serde",
+ "serde_json",
  "tokio",
  "tokio-util",
 ]

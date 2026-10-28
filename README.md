@@ -1321,6 +1321,39 @@ corrupt blobs, cancellation and deadline failures return no partial results.
 Queries permit up to 1,024 bytes without control characters and limits of 1–100.
 The same fixed-origin credentials and retry policy as acquisition apply. Remote
 metadata grants no trust; use the review/scan/approval workflow before installation.
+
+Search several registries together with a checked configuration:
+
+```sh
+kirin skills search-hub --sources examples/skill-hub-sources.json --query research --limit 10
+kirin skills search-hub --sources examples/skill-hub-sources.json --source browse-sh
+```
+
+The configuration accepts `lobehub` and `browse_sh` booleans, an optional
+`well_known` public index URL, and optional `github` settings with `default_taps`
+and a `taps` array using the format below. At least one source must be enabled.
+`--source` selects a registry; `--provider` selects a publisher label and is
+mutually exclusive with `--source`. Only the GitHub adapter currently advertises
+provider labels. Unlabelled registries return no results for a provider filter.
+
+`kirin-skill-hub` bounds discovery to eight concurrent sources and one overall
+deadline (`--timeout-ms`, default 30000). The JSON report contains `entries` and
+an observation for each configured source: completed with a count, failed,
+timed out, or skipped. A failed or slow source leaves other completed results
+available. Results merge by identifier, keeping the highest host-assigned trust;
+ties retain completion order. Different identifiers with the same name survive.
+All four CLI adapters assign community trust, including publisher-labelled
+entries. GitHub tap failures mark that registry failed; its partial results are
+omitted. Queries permit up to 1024 bytes, while `--limit` and
+`--per-source-limit` accept 1–100. Adapters filter before their result limit.
+
+Search metadata cannot authorize fetching, execution or installation. Use the
+existing source-specific acquisition and review commands for any selected skill.
+The hub core also supports an injected central-index source and Hermes-compatible
+source selection and empty-index fallback. The CLI has no central-index network
+adapter yet; skills.sh, ClawHub and authenticated publisher discovery remain
+separate work.
+
 Search several explicitly configured repositories with a JSON tap array:
 
 ```json

@@ -102,6 +102,42 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn search_filters_the_entire_checked_catalog_before_limiting() {
+    let fixture = Fixture::new().await;
+    fixture.manifest(json!({"skills":[
+        {"name":"first", "description":"Other", "files":["SKILL.md"]},
+        {"name":"research", "description":"Late UNIQUE match", "files":["SKILL.md"]}
+    ]}));
+    let entries = fixture
+        .source
+        .search(&fixture.index, "unique", 1, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].address().name(), "research");
+    fixture.manifest(json!({"skills":[
+        {"name":"research", "description":"match", "files":["SKILL.md"]},
+        {"name":"bad", "description":"unrelated", "files":["../escape"]}
+    ]}));
+    assert!(
+        fixture
+            .source
+            .search(&fixture.index, "match", 1, CancellationToken::new())
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.calls().len(), 2);
+    assert!(
+        fixture
+            .source
+            .search(&fixture.index, "bad\n", 1, CancellationToken::new())
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.calls().len(), 2);
+}
+
+#[tokio::test]
 async fn shared_pinned_reference_normalization_and_fetch_cases() {
     let cases: Value =
         serde_json::from_str(include_str!("../tests/fixtures/hermes_well_known.json")).unwrap();

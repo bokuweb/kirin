@@ -14,9 +14,28 @@ use serde_json::json;
 use std::{collections::BTreeMap, path::PathBuf};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
+mod hub;
 
 #[derive(Subcommand)]
 pub(super) enum SkillsCommand {
+    /// Search configured skill registries concurrently, retaining partial results.
+    SearchHub {
+        /// Explicit registry configuration (128 KB max); independent of model config.
+        #[arg(long)]
+        sources: PathBuf,
+        #[arg(long, default_value = "")]
+        query: String,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+        #[arg(long, default_value_t = 50)]
+        per_source_limit: usize,
+        #[arg(long, conflicts_with = "provider")]
+        source: Option<String>,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long, default_value_t = 30_000)]
+        timeout_ms: u64,
+    },
     /// Search the official community browse.sh catalog without installing instructions.
     SearchBrowseSh {
         #[arg(long, default_value = "")]
@@ -211,6 +230,7 @@ impl SkillsCommand {
         let compact = matches!(
             &self,
             Self::Pack { .. }
+                | Self::SearchHub { .. }
                 | Self::SearchBrowseSh { .. }
                 | Self::InspectBrowseSh { .. }
                 | Self::FetchBrowseSh { .. }
@@ -228,6 +248,35 @@ impl SkillsCommand {
                 | Self::CheckUpdates { .. }
         );
         let value = match self {
+            Self::SearchHub {
+                sources,
+                query,
+                limit,
+                per_source_limit,
+                source,
+                provider,
+                timeout_ms,
+            } => {
+                let filter = match (source, provider) {
+                    (Some(id), None) => kirin_skill_hub::SearchFilter::try_new_source(id)?,
+                    (None, Some(name)) => kirin_skill_hub::SearchFilter::try_new_provider(name)?,
+                    (None, None) => kirin_skill_hub::SearchFilter::all(),
+                    _ => return Err(kirin_core::Error::Invalid("skill hub filters".into())),
+                };
+                let request = kirin_skill_hub::SearchRequest::try_new(
+                    query,
+                    limit,
+                    per_source_limit,
+                    filter,
+                )?;
+                let search = hub::search(sources, request, timeout_ms);
+                let report = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = search => result?,
+                };
+                serde_json::to_value(report)?
+            }
             Self::SearchBrowseSh { query, limit } => {
                 let source = BrowseShSource::try_new(std::time::Duration::from_secs(30))?;
                 let entries = tokio::select! {
@@ -570,6 +619,36 @@ mod tests {
     struct FetchArgs {
         #[command(subcommand)]
         command: SkillsCommand,
+    }
+
+    #[test]
+    fn hub_search_requires_sources_and_exclusive_filters() {
+        assert!(FetchArgs::try_parse_from(["skills", "search-hub"]).is_err());
+        assert!(
+            FetchArgs::try_parse_from([
+                "skills",
+                "search-hub",
+                "--sources",
+                "hub.json",
+                "--source",
+                "github",
+                "--provider",
+                "OpenAI"
+            ])
+            .is_err()
+        );
+        let SkillsCommand::SearchHub {
+            limit,
+            per_source_limit,
+            timeout_ms,
+            ..
+        } = FetchArgs::try_parse_from(["skills", "search-hub", "--sources", "hub.json"])
+            .unwrap()
+            .command
+        else {
+            panic!("wrong command")
+        };
+        assert_eq!((limit, per_source_limit, timeout_ms), (10, 50, 30_000));
     }
 
     #[test]
