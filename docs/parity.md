@@ -6792,3 +6792,33 @@ workspace formatting check passed. A fresh review of this increment found no
 further actionable issue. The predecessor's Linux workspace CI exposed an
 independent concurrent scoped-registration capacity failure; that failure remains
 under investigation and is not counted as a passing workspace run.
+
+### Atomic scope reservation publication follow-up (2026-10-29)
+
+The predecessor's [Linux CI run](https://github.com/bokuweb/kirin/actions/runs/40730792592)
+failed `concurrent_equal_appends_respect_capacity_and_exact_receipts`: only one
+of two registrations was accepted despite both registry and owner capacity being
+two. A successful publication inserted its record under the owner lock, but its
+reservation remained pending until the ticket's later destructor. A concurrent
+admission could count the same registration twice. Before-close hook publication
+had the same gap.
+
+Both paths now transfer the reservation to its published record or hook under
+the same lock. Published tickets no longer release that reservation again;
+unpublished tickets still join rollback and closing cleanup. No adapter callback
+or provider destructor has moved under the owner lock.
+
+The value race now covers 160 simultaneous-start rounds across five combinations
+of registry and owner capacity, retaining exact receipt disposal and topology
+revision checks. Another 96 rounds mix hooks and values competing for one owner,
+then check accepted capacity, hook execution and disposal. These are concurrent
+regressions, not exhaustive scheduling proofs. The existing independent stateful
+properties also ran: 96 anonymous-value histories, 64 ownership histories and 64
+effect histories, each with up to 80 operations.
+
+Validation: all 166 runtime package tests passed, with no failures or ignored
+tests. Workspace/all-target Clippy with warnings denied and workspace formatting
+passed. A fresh review of the complete increment found no further actionable
+issue. The Linux failure has been fixed locally; CI on the new commit still needs
+to confirm it on Linux. The earlier 334-test CLI run predates this runtime fix
+and is not represented as a full workspace run on the new commit.

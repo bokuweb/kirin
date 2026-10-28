@@ -30,7 +30,7 @@ impl RuntimeScope {
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        let ticket = self.0.reserve()?;
+        let mut ticket = self.0.reserve()?;
         let executor = Handle::try_current()
             .map_err(|_| Error::Invalid("before-close hook requires a Tokio executor".into()))?;
         let hook = Hook {
@@ -41,6 +41,8 @@ impl RuntimeScope {
             let mut state = self.0.state.lock().map_err(|_| Error::Integrity)?;
             if matches!(state.phase, Phase::Open) {
                 state.before_close.push(hook);
+                state.pending -= 1;
+                ticket.published = true;
                 return Ok(());
             }
         }

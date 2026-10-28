@@ -127,6 +127,67 @@ fn before_close_is_checked_bounded_and_requires_an_executor() {
     });
 }
 
+#[test]
+fn concurrent_hooks_and_values_share_capacity_without_double_counting() {
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for capacity in [1, 2, 4] {
+        for attempt in 0..32 {
+            let (runtime, scope) = owner(capacity);
+            let values = runtime.try_anonymous_registry::<usize>(4).unwrap();
+            let hooks_run = Arc::new(AtomicUsize::new(0));
+            let barrier = Arc::new(std::sync::Barrier::new(5));
+            let workers: Vec<_> = (0..4)
+                .map(|index| {
+                    let scope = scope.clone();
+                    let values = values.clone();
+                    let hooks_run = hooks_run.clone();
+                    let barrier = barrier.clone();
+                    let handle = executor.handle().clone();
+                    std::thread::spawn(move || {
+                        let _entered = handle.enter();
+                        barrier.wait();
+                        let hook = index % 2 == 0;
+                        let result = if hook {
+                            scope.try_before_close(move || async move {
+                                hooks_run.fetch_add(1, Ordering::SeqCst);
+                                Ok(())
+                            })
+                        } else {
+                            scope.append_value(&values, Arc::new(index)).map(|_| ())
+                        };
+                        (hook, result)
+                    })
+                })
+                .collect();
+            barrier.wait();
+            let results: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+            assert_eq!(
+                results.iter().filter(|(_, r)| r.is_ok()).count(),
+                capacity,
+                "capacity={capacity}, attempt={attempt}: {results:?}"
+            );
+            assert!(
+                results
+                    .iter()
+                    .all(|(_, r)| r.is_ok() || matches!(r, Err(Error::Invalid(_))))
+            );
+            let accepted_hooks = results
+                .iter()
+                .filter(|(hook, r)| *hook && r.is_ok())
+                .count();
+            let view = values.view(&scope).unwrap();
+            assert_eq!(view.snapshot().unwrap().len(), capacity - accepted_hooks);
+            assert_eq!(hooks_run.load(Ordering::SeqCst), 0);
+            executor.block_on(scope.dispose()).unwrap();
+            assert_eq!(hooks_run.load(Ordering::SeqCst), accepted_hooks);
+            assert!(view.snapshot().unwrap().is_empty());
+        }
+    }
+}
+
 #[tokio::test]
 async fn final_owner_drop_retains_records_until_its_hook_finishes() {
     let (runtime, scope) = owner(2);

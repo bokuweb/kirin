@@ -276,14 +276,18 @@ fn trait_objects_and_panicking_reentrant_destructors_use_common_cleanup() {
 
 #[test]
 fn concurrent_equal_appends_respect_capacity_and_exact_receipts() {
-    for capacity in [1, 2] {
-        for _ in 0..32 {
+    for (registry_capacity, owner_capacity) in [(1, 2), (2, 2), (4, 4), (4, 2), (2, 4)] {
+        let capacity = registry_capacity.min(owner_capacity);
+        let worker_count = registry_capacity.max(owner_capacity);
+        for attempt in 0..32 {
             let runtime = ScopedRuntime::try_new(1, 0).unwrap();
-            let registry = runtime.try_anonymous_registry::<usize>(capacity).unwrap();
-            let owner = runtime.try_scope(layer("a"), 2).unwrap();
+            let registry = runtime
+                .try_anonymous_registry::<usize>(registry_capacity)
+                .unwrap();
+            let owner = runtime.try_scope(layer("a"), owner_capacity).unwrap();
             let value = Arc::new(7);
-            let barrier = Arc::new(std::sync::Barrier::new(3));
-            let workers: Vec<_> = (0..2)
+            let barrier = Arc::new(std::sync::Barrier::new(worker_count + 1));
+            let workers: Vec<_> = (0..worker_count)
                 .map(|_| {
                     let values = registry.clone();
                     let owner = owner.clone();
@@ -302,7 +306,8 @@ fn concurrent_equal_appends_respect_capacity_and_exact_receipts() {
                 .collect();
             assert_eq!(
                 results.iter().filter(|result| result.is_ok()).count(),
-                capacity
+                capacity,
+                "registry={registry_capacity}, owner={owner_capacity}, attempt={attempt}"
             );
             assert!(
                 results

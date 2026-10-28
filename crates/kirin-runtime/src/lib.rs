@@ -338,6 +338,7 @@ impl ScopeRegistration {
             owner,
             id: self.id,
             failed: false,
+            published: false,
         };
         let result = entry.dispose();
         ticket.failed = result.is_err();
@@ -368,6 +369,7 @@ struct Ticket {
     owner: Arc<Owner>,
     id: u64,
     failed: bool,
+    published: bool,
 }
 impl Ticket {
     fn publish(mut self, entry: Entry) -> Result<ScopeRegistration> {
@@ -375,6 +377,11 @@ impl Ticket {
             let mut state = self.owner.state.lock().map_err(|_| Error::Integrity)?;
             if matches!(state.phase, Phase::Open) {
                 state.records.insert(self.id, entry);
+                // Transfer this reservation under the same lock as publication.
+                // Otherwise another admission can count both the new record and
+                // its still-pending ticket, spuriously exhausting capacity.
+                state.pending -= 1;
+                self.published = true;
                 return Ok(ScopeRegistration {
                     owner: Arc::downgrade(&self.owner),
                     id: self.id,
@@ -390,6 +397,9 @@ impl Ticket {
 }
 impl Drop for Ticket {
     fn drop(&mut self) {
+        if self.published {
+            return;
+        }
         let completion = {
             let mut state = self
                 .owner
@@ -425,6 +435,7 @@ impl Owner {
             owner: self.clone(),
             id: 0,
             failed: false,
+            published: false,
         }))
     }
     fn detach_parent(&self) {
@@ -449,6 +460,7 @@ impl Owner {
             owner: self.clone(),
             id: 0,
             failed: false,
+            published: false,
         };
         if let Err(error) = child.start_dispose() {
             join.failed = true;
@@ -491,6 +503,7 @@ impl Owner {
             owner: self.clone(),
             id,
             failed: false,
+            published: false,
         })
     }
     fn start_dispose(self: &Arc<Self>) -> Result<()> {
@@ -513,6 +526,7 @@ impl Owner {
                 owner: self.clone(),
                 id: 0,
                 failed: false,
+                published: false,
             }),
         );
         Ok(())
