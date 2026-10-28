@@ -1357,7 +1357,8 @@ ties retain completion order. Different identifiers with the same name survive.
 All CLI adapters assign community trust, including publisher-labelled
 entries. GitHub tap failures mark that registry failed; its partial results are
 omitted. Queries permit up to 1024 bytes, while `--limit` and
-`--per-source-limit` accept 1–100. Adapters filter before their result limit.
+`--per-source-limit` accept 1–100. Catalog adapters filter before their result
+limit; direct skills.sh preserves API ranking by slicing before rejecting invalid rows.
 
 Search metadata cannot authorize execution or installation. Inspect a central-index
 identifier or explicitly fetch its checked bundle with the same index configuration:
@@ -1393,8 +1394,31 @@ Rows that violate checked metadata bounds are excluded and counted; oversized or
 malformed documents fail. Remote trust labels never elevate community trust.
 `kirin-skill-index` contains the checked catalog, cache/transport traits and explicit acquisition routing;
 `kirin-skill-http` acquires it and `kirin-skill-cache` persists it in a separate
-single-slot SQLite database. Direct skills.sh and ClawHub APIs, and authenticated
-publisher discovery remain separate work.
+single-slot SQLite database.
+
+Direct skills.sh query search and GitHub acquisition are also available:
+
+```sh
+kirin skills search-skills-sh --query "research" --limit 10
+kirin skills fetch-skills-sh --identifier skills-sh/owner/repository/skill > skill.json
+kirin skills inspect --bundle skill.json
+```
+
+Enable `"skills_sh": true` in a `search-hub` sources configuration to include this
+API. It requires a nonblank query; empty-query sitemap enumeration is not yet
+supported. Search requires no GitHub or model credential. Fetch resolves the
+underlying repository once and tries the advertised path, `skills/`,
+`.agents/skills/`, then `.claude/skills/`. A pinned-tree directory/sole generic
+skill lookup follows when these paths are absent. Only a missing manifest permits
+fallback. The package retains its GitHub source, commit, manifest name and bytes
+for review; registry metadata never elevates trust or installs instructions.
+The legacy `skills.sh/`, `skils-sh/` and `skils.sh/` input prefixes are accepted.
+Each search or fetch shares one bounded deadline and cancellation policy.
+skills.sh sitemap enumeration, HTML/title-token discovery, direct ClawHub APIs
+and authenticated publisher discovery remain separate work.
+Fetched manifests must also pass Kirin's skill validation. Command-scoped
+`allowed-tools` selectors such as `Bash(cargo:*)` are currently unsupported and
+reject the package; a registry search hit does not guarantee an installable skill.
 
 Search several explicitly configured repositories with a JSON tap array:
 
@@ -2241,7 +2265,9 @@ instructions to the model even when model-initiated activation is disabled.
 
 Packages have lowercase slug names, descriptions and Markdown instructions.
 `allowed-tools` is an advisory compatibility declaration: every named tool must be
-available, but it does not expand or restrict the host's tool policy. Scripts are
+available, but it does not expand or restrict the host's tool policy.
+Only plain tool names are supported; scoped selectors such as `Bash(cargo:*)`
+are rejected rather than stripped to a broader tool name. Scripts are
 not executed automatically; expose execution through an explicitly configured tool.
 Package hashes cover instructions and references. Changed active packages require
 explicit reactivation. The registry refreshes at invocation start and before each

@@ -1407,6 +1407,7 @@ dependencies = [
  "async-trait",
  "axum",
  "kirin-core",
+ "kirin-skill-github",
  "kirin-skill-hub",
  "kirin-skill-index",
  "kirin-skill-store",

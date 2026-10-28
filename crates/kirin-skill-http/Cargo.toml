@@ -13,6 +13,7 @@ kirin-core = { path = "../kirin-core" }
 kirin-skill-store = { path = "../kirin-skill-store" }
 kirin-skills = { path = "../kirin-skills" }
 kirin-skill-index = { path = "../kirin-skill-index" }
+kirin-skill-github = { path = "../kirin-skill-github" }
 async-trait.workspace = true
 regex.workspace = true
 percent-encoding.workspace = true

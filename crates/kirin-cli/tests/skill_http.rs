@@ -202,3 +202,43 @@ fn browse_sh_commands_require_no_model_configuration_and_reject_invalid_argument
         assert!(!String::from_utf8_lossy(&output.stderr).contains("model configuration"));
     }
 }
+
+#[test]
+fn skills_sh_commands_require_no_model_configuration_and_reject_invalid_arguments() {
+    for command in ["search-skills-sh", "fetch-skills-sh"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .args(["skills", command, "--help"])
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("DEEPSEEK_API_KEY")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8(output.stdout).unwrap().contains(
+            if command == "search-skills-sh" {
+                "--query"
+            } else {
+                "--identifier"
+            }
+        ));
+    }
+    for args in [
+        vec!["search-skills-sh", "--query", "tools", "--limit", "0"],
+        vec!["search-skills-sh", "--query", ""],
+        vec!["fetch-skills-sh", "--identifier", "a/b/../outside"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .arg("skills")
+            .args(&args)
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("DEEPSEEK_API_KEY")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("model configuration"));
+    }
+}

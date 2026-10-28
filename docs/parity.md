@@ -6058,5 +6058,72 @@ four-package run passed with two test threads. The four-package all-target Clipp
 check passes with warnings denied, and the workspace formatting check passes.
 This is local fixture evidence.
 
-Direct skills.sh/ClawHub APIs, bundled-source acquisition, broader installation
-conformance and live model tool/MCP/skills execution remain unaudited.
+At that stage, direct skills.sh/ClawHub APIs, bundled-source acquisition, broader
+installation conformance and live model tool/MCP/skills execution remained unaudited.
+
+## Direct skills.sh query search and pinned GitHub acquisition
+
+The same Hermes commit now runs 11 shared API-search and 25 standard-path fetch
+cases through `scripts/check_skills_sh_reference.py`. The runner hash-checks and
+executes the actual `SkillsShSource` and GitHub identifier splitter, with controlled
+HTTP, cache and GitHub boundaries. It covers API ID precedence, source/skillId
+fallback, name fallback, install counts and comma formatting, Unicode query text,
+slice-before-invalid-row filtering, legacy input prefixes, nested paths, each
+standard directory and absence. These cases do not test the live skills.sh API or
+upstream transport. The Rust fixture uses the shared guarded HTTP transport.
+
+`kirin-skill-http` exports checked `SkillsShSkill`, `SkillsShEntry` and
+`SkillsShSource` types. Deserialization uses their checked constructors. A raw API
+ID is canonical; only caller identifiers strip one registry prefix, so a real
+GitHub owner named `skills-sh` is not mistaken for an alias. Query parameters use
+URL encoding. The direct API requires a nonblank query, a 1–100 limit and bounded
+metadata/response sizes. Malformed envelopes, HTTP failures and cancellation stay
+errors rather than successful empty results. Rows with invalid identifiers or
+metadata are excluded after slicing, matching the reference ordering. Remote
+trust labels cannot elevate the CLI's community trust.
+
+Acquisition resolves the underlying repository once, then tries the literal path,
+`skills/`, `.agents/skills/` and `.claude/skills/` in that order. If all are absent,
+the existing pinned-tree locator can find the slug directory or a sole generic
+skill. Every read shares the original commit and one overall deadline. Only an
+absent manifest permits fallback; transport/integrity errors stop. Cancellation
+is checked after backend callbacks. Located repository/commit and package
+source/revision must match. Repeated locations are not fetched twice. The result
+retains actual GitHub origin, manifest name, commit and bytes rather than Hermes'
+registry relabelling and generic-wrapper renaming.
+
+The CLI adds `search-skills-sh` and `fetch-skills-sh`, independently of model
+configuration. `"skills_sh": true` includes the direct API in `search-hub`, where
+existing central-index suppression and miss fallback apply. Fetch emits a package
+for the existing explicit review/install workflow.
+
+This slice intentionally leaves sitemap/featured enumeration, HTML detail-page
+metadata, title/token matching and alternate-repository discovery, direct ClawHub
+APIs, broader installation conformance and live model tool/MCP/skills execution
+open. An empty query is rejected explicitly rather than presented as a full catalog.
+
+A read-only live smoke check on 2026-10-28 ran
+`kirin skills search-skills-sh --query rust --limit 1` and returned one checked
+identifier, `skills-sh/apollographql/skills/rust-best-practices`. This checks current
+API reachability and the CLI search path; it does not verify acquisition,
+installation, instruction execution or a model's tool handling.
+
+A follow-up live acquisition of that identifier was rejected with
+`invalid input: skill allowed-tools`: the published manifest declares scoped
+selectors including `Bash(cargo:*)`. Kirin currently accepts only plain tool names.
+This is an observed compatibility gap, not a successful acquisition smoke test.
+The selector is not silently widened to `Bash` or removed. Supporting scoped tool
+declarations across checked parsing, activation and host policy remains open.
+
+Validation: the full three-package run (`kirin-cli`, `kirin-skill-http`,
+`kirin-skill-hub`) passed 396 tests with two test threads. After additional test-only
+hardening, all 63 `kirin-skill-http` library tests passed. The new routing PBT runs
+96 cases across four standard-path hits, a located hit and absence, using slugs up
+to 26 ASCII characters. It checks call order, one resolution and immutable package
+origin; it is a single-acquisition property, not a stateful or concurrency claim.
+Focused cases also cover a repeated located path, forged repository/commit,
+post-callback cancellation, a shared deadline spanning resolution and fetch,
+encoded query parameters and checked metadata serialization round trips.
+The three-package all-target Clippy check passes with warnings denied.
+After the lint-only condition simplification, all 11 skills.sh tests passed again.
+The workspace formatting check and `git diff --check` pass.

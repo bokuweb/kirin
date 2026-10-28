@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 mod browse_sh;
 mod central_index;
 mod lobehub;
+mod skills_sh;
 mod url_draft_stateful;
 #[path = "url_tests.rs"]
 mod url_tests;

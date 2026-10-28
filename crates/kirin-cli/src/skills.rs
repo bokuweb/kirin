@@ -6,8 +6,8 @@ use kirin_skill_github::{
 };
 use kirin_skill_guard::{SkillGuard, TrustLevel};
 use kirin_skill_http::{
-    BrowseShSkill, BrowseShSource, LobeHubSkill, LobeHubSource, UrlDraft, UrlSkill, UrlSource,
-    WellKnownIndex, WellKnownSkill, WellKnownSource,
+    BrowseShSkill, BrowseShSource, LobeHubSkill, LobeHubSource, SkillsShSkill, SkillsShSource,
+    UrlDraft, UrlSkill, UrlSource, WellKnownIndex, WellKnownSkill, WellKnownSource,
 };
 use kirin_skill_store::{PackageSource, SkillPackage, SkillStore};
 use serde_json::json;
@@ -53,6 +53,18 @@ pub(super) enum SkillsCommand {
         identifier: String,
         #[arg(long, default_value_t = 30_000)]
         timeout_ms: u64,
+    },
+    /// Query skills.sh without model configuration or installing instructions.
+    SearchSkillsSh {
+        #[arg(long)]
+        query: String,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Acquire a skills.sh result from GitHub at one immutable commit for review.
+    FetchSkillsSh {
+        #[arg(long)]
+        identifier: String,
     },
     /// Search the official community browse.sh catalog without installing instructions.
     SearchBrowseSh {
@@ -307,6 +319,26 @@ impl SkillsCommand {
                 identifier,
                 timeout_ms,
             } => index_command(sources, identifier, timeout_ms, hub::IndexAction::Fetch).await?,
+            Self::SearchSkillsSh { query, limit } => {
+                let source = SkillsShSource::try_new(std::time::Duration::from_secs(30))?;
+                let entries = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.search(&query, limit, CancellationToken::new()) => result?,
+                };
+                serde_json::to_value(entries)?
+            }
+            Self::FetchSkillsSh { identifier } => {
+                let address = SkillsShSkill::try_new(identifier)?;
+                let source = SkillsShSource::try_new(std::time::Duration::from_secs(30))?;
+                let github = github_source()?;
+                let package = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.fetch(&address, &github, CancellationToken::new()) => result?,
+                }.ok_or_else(|| kirin_core::Error::Invalid("skills.sh skill unavailable".into()))?;
+                serde_json::to_value(package)?
+            }
             Self::SearchBrowseSh { query, limit } => {
                 let source = BrowseShSource::try_new(std::time::Duration::from_secs(30))?;
                 let entries = tokio::select! {

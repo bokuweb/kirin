@@ -1,0 +1,494 @@
+{
+  "search": [
+    {
+      "id": "normal",
+      "response": {
+        "skills": [
+          {
+            "id": "a/b/research",
+            "name": "Research",
+            "installs": 12345
+          }
+        ]
+      },
+      "query": "tools",
+      "limit": 10,
+      "expected": [
+        {
+          "identifier": "skills-sh/a/b/research",
+          "name": "Research",
+          "description": "Indexed by skills.sh from a/b · 12,345 installs",
+          "installs": 12345
+        }
+      ]
+    },
+    {
+      "id": "fallback",
+      "response": {
+        "skills": [
+          {
+            "source": "c/d",
+            "skillId": "research"
+          }
+        ]
+      },
+      "query": "research",
+      "limit": 10,
+      "expected": [
+        {
+          "identifier": "skills-sh/c/d/research",
+          "name": "research",
+          "description": "Indexed by skills.sh from c/d",
+          "installs": null
+        }
+      ]
+    },
+    {
+      "id": "zero",
+      "response": {
+        "skills": [
+          {
+            "id": "a/b/research",
+            "installs": 0
+          }
+        ]
+      },
+      "query": "tools",
+      "limit": 10,
+      "expected": [
+        {
+          "identifier": "skills-sh/a/b/research",
+          "name": "research",
+          "description": "Indexed by skills.sh from a/b · 0 installs",
+          "installs": 0
+        }
+      ]
+    },
+    {
+      "id": "missing-name",
+      "response": {
+        "skills": [
+          {
+            "id": "a/b/tools/research",
+            "name": ""
+          }
+        ]
+      },
+      "query": "tools",
+      "limit": 10,
+      "expected": [
+        {
+          "identifier": "skills-sh/a/b/tools/research",
+          "name": "research",
+          "description": "Indexed by skills.sh from a/b",
+          "installs": null
+        }
+      ]
+    },
+    {
+      "id": "rank-before-skip",
+      "response": {
+        "skills": [
+          null,
+          {
+            "id": "a/b/research"
+          }
+        ]
+      },
+      "query": "tools",
+      "limit": 1,
+      "expected": []
+    },
+    {
+      "id": "skip-nondict",
+      "response": {
+        "skills": [
+          null,
+          0,
+          "x",
+          {
+            "id": "a/b/research"
+          }
+        ]
+      },
+      "query": "tools",
+      "limit": 10,
+      "expected": [
+        {
+          "identifier": "skills-sh/a/b/research",
+          "name": "research",
+          "description": "Indexed by skills.sh from a/b",
+          "installs": null
+        }
+      ]
+    },
+    {
+      "id": "invalid-id-fallback",
+      "response": {
+        "skills": [
+          {
+            "id": "short",
+            "source": "c/d",
+            "skillId": "research",
+            "name": "Research"
+          }
+        ]
+      },
+      "query": "tools",
+      "limit": 10,
+      "expected": [
+        {
+          "identifier": "skills-sh/c/d/research",
+          "name": "Research",
+          "description": "Indexed by skills.sh from c/d",
+          "installs": null
+        }
+      ]
+    },
+    {
+      "id": "unicode-query",
+      "response": {
+        "skills": [
+          {
+            "id": "a/b/research",
+            "name": "調査"
+          }
+        ]
+      },
+      "query": "日本語 &limit=100#token",
+      "limit": 10,
+      "expected": [
+        {
+          "identifier": "skills-sh/a/b/research",
+          "name": "調査",
+          "description": "Indexed by skills.sh from a/b",
+          "installs": null
+        }
+      ]
+    },
+    {
+      "id": "slice",
+      "response": {
+        "skills": [
+          {
+            "id": "a/b/first"
+          },
+          {
+            "id": "a/b/second"
+          }
+        ]
+      },
+      "query": "tools",
+      "limit": 1,
+      "expected": [
+        {
+          "identifier": "skills-sh/a/b/first",
+          "name": "first",
+          "description": "Indexed by skills.sh from a/b",
+          "installs": null
+        }
+      ]
+    },
+    {
+      "id": "empty",
+      "response": {
+        "skills": []
+      },
+      "query": "tools",
+      "limit": 10,
+      "expected": []
+    },
+    {
+      "id": "prefix-owner",
+      "response": {
+        "skills": [
+          {
+            "id": "skills-sh/repository/research"
+          }
+        ]
+      },
+      "query": "tools",
+      "limit": 10,
+      "expected": [
+        {
+          "identifier": "skills-sh/skills-sh/repository/research",
+          "name": "research",
+          "description": "Indexed by skills.sh from skills-sh/repository",
+          "installs": null
+        }
+      ]
+    }
+  ],
+  "fetch": [
+    {
+      "id": "prefix-0-hit-0",
+      "identifier": "a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/research",
+      "expected_calls": [
+        "a/b/research"
+      ]
+    },
+    {
+      "id": "prefix-0-hit-1",
+      "identifier": "a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/skills/research",
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-0-hit-2",
+      "identifier": "a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/.agents/skills/research",
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research",
+        "a/b/.agents/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-0-hit-3",
+      "identifier": "a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/.claude/skills/research",
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research",
+        "a/b/.agents/skills/research",
+        "a/b/.claude/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-0-hit-4",
+      "identifier": "a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": null,
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research",
+        "a/b/.agents/skills/research",
+        "a/b/.claude/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-1-hit-0",
+      "identifier": "skills-sh/a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/research",
+      "expected_calls": [
+        "a/b/research"
+      ]
+    },
+    {
+      "id": "prefix-1-hit-1",
+      "identifier": "skills-sh/a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/skills/research",
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-1-hit-2",
+      "identifier": "skills-sh/a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/.agents/skills/research",
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research",
+        "a/b/.agents/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-1-hit-3",
+      "identifier": "skills-sh/a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/.claude/skills/research",
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research",
+        "a/b/.agents/skills/research",
+        "a/b/.claude/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-1-hit-4",
+      "identifier": "skills-sh/a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": null,
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research",
+        "a/b/.agents/skills/research",
+        "a/b/.claude/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-2-hit-0",
+      "identifier": "skills.sh/a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/research",
+      "expected_calls": [
+        "a/b/research"
+      ]
+    },
+    {
+      "id": "prefix-2-hit-1",
+      "identifier": "skills.sh/a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/skills/research",
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-2-hit-2",
+      "identifier": "skills.sh/a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/.agents/skills/research",
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research",
+        "a/b/.agents/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-2-hit-3",
+      "identifier": "skills.sh/a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/.claude/skills/research",
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research",
+        "a/b/.agents/skills/research",
+        "a/b/.claude/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-2-hit-4",
+      "identifier": "skills.sh/a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": null,
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research",
+        "a/b/.agents/skills/research",
+        "a/b/.claude/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-3-hit-0",
+      "identifier": "skils-sh/a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/research",
+      "expected_calls": [
+        "a/b/research"
+      ]
+    },
+    {
+      "id": "prefix-3-hit-1",
+      "identifier": "skils-sh/a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/skills/research",
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-3-hit-2",
+      "identifier": "skils-sh/a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/.agents/skills/research",
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research",
+        "a/b/.agents/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-3-hit-3",
+      "identifier": "skils-sh/a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": "a/b/.claude/skills/research",
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research",
+        "a/b/.agents/skills/research",
+        "a/b/.claude/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-3-hit-4",
+      "identifier": "skils-sh/a/b/research",
+      "canonical": "skills-sh/a/b/research",
+      "hit": null,
+      "expected_calls": [
+        "a/b/research",
+        "a/b/skills/research",
+        "a/b/.agents/skills/research",
+        "a/b/.claude/skills/research"
+      ]
+    },
+    {
+      "id": "prefix-4-hit-0",
+      "identifier": "skils.sh/a/b/tools/research",
+      "canonical": "skills-sh/a/b/tools/research",
+      "hit": "a/b/tools/research",
+      "expected_calls": [
+        "a/b/tools/research"
+      ]
+    },
+    {
+      "id": "prefix-4-hit-1",
+      "identifier": "skils.sh/a/b/tools/research",
+      "canonical": "skills-sh/a/b/tools/research",
+      "hit": "a/b/skills/tools/research",
+      "expected_calls": [
+        "a/b/tools/research",
+        "a/b/skills/tools/research"
+      ]
+    },
+    {
+      "id": "prefix-4-hit-2",
+      "identifier": "skils.sh/a/b/tools/research",
+      "canonical": "skills-sh/a/b/tools/research",
+      "hit": "a/b/.agents/skills/tools/research",
+      "expected_calls": [
+        "a/b/tools/research",
+        "a/b/skills/tools/research",
+        "a/b/.agents/skills/tools/research"
+      ]
+    },
+    {
+      "id": "prefix-4-hit-3",
+      "identifier": "skils.sh/a/b/tools/research",
+      "canonical": "skills-sh/a/b/tools/research",
+      "hit": "a/b/.claude/skills/tools/research",
+      "expected_calls": [
+        "a/b/tools/research",
+        "a/b/skills/tools/research",
+        "a/b/.agents/skills/tools/research",
+        "a/b/.claude/skills/tools/research"
+      ]
+    },
+    {
+      "id": "prefix-4-hit-4",
+      "identifier": "skils.sh/a/b/tools/research",
+      "canonical": "skills-sh/a/b/tools/research",
+      "hit": null,
+      "expected_calls": [
+        "a/b/tools/research",
+        "a/b/skills/tools/research",
+        "a/b/.agents/skills/tools/research",
+        "a/b/.claude/skills/tools/research"
+      ]
+    }
+  ]
+}

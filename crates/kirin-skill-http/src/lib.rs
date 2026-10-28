@@ -5,6 +5,8 @@ mod browse_sh;
 mod central_index;
 pub use central_index::HermesIndexHttp;
 mod lobehub;
+mod skills_sh;
+pub use skills_sh::{SkillsShEntry, SkillsShSkill, SkillsShSource};
 mod transport;
 mod url;
 pub use address::{WellKnownIndex, WellKnownSkill};
