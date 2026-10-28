@@ -142,7 +142,11 @@ impl ChatStream {
             .get("delta")
             .and_then(Value::as_object)
             .ok_or_else(malformed)?;
-        if delta.get("role").is_some_and(|v| v != "assistant") {
+        if delta
+            .get("role")
+            .is_some_and(|v| !v.is_null() && v != "assistant")
+            || delta.get("function_call").is_some_and(|v| !v.is_null())
+        {
             return Err(malformed());
         }
         // Unsupported rich/replay formats cannot be silently dropped.
@@ -175,7 +179,7 @@ impl ChatStream {
             }
             _ => return Err(malformed()),
         }
-        if let Some(raw) = delta.get("tool_calls") {
+        if let Some(raw) = delta.get("tool_calls").filter(|raw| !raw.is_null()) {
             for part in raw
                 .as_array()
                 .filter(|a| a.len() <= 128)
@@ -185,7 +189,10 @@ impl ChatStream {
                     .as_u64()
                     .filter(|n| *n < 128)
                     .ok_or_else(malformed)? as u32;
-                if part.get("type").is_some_and(|v| v != "function") {
+                if part
+                    .get("type")
+                    .is_some_and(|v| !v.is_null() && v != "function")
+                {
                     return Err(malformed());
                 }
                 let id = match part.get("id") {
@@ -193,17 +200,18 @@ impl ChatStream {
                     Some(Value::String(s)) => Some(s.clone()),
                     _ => return Err(malformed()),
                 };
-                let function = part
-                    .get("function")
-                    .and_then(Value::as_object)
-                    .ok_or_else(malformed)?;
-                let name = match function.get("name") {
+                let function = match part.get("function") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Object(function)) => Some(function),
+                    _ => return Err(malformed()),
+                };
+                let name = match function.and_then(|function| function.get("name")) {
                     None | Some(Value::Null) => None,
                     Some(Value::String(s)) if s.is_empty() => None,
                     Some(Value::String(s)) => Some(s.clone()),
                     _ => return Err(malformed()),
                 };
-                let arguments = match function.get("arguments") {
+                let arguments = match function.and_then(|function| function.get("arguments")) {
                     None | Some(Value::Null) => String::new(),
                     Some(Value::String(s)) => s.clone(),
                     _ => return Err(malformed()),
@@ -276,6 +284,9 @@ impl ChatStream {
         ModelResponse::try_new(response)
     }
 }
+
+#[cfg(test)]
+mod nullable_tests;
 
 #[cfg(test)]
 mod tests {

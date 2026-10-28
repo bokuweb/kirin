@@ -178,7 +178,14 @@ fn filtered_and_unknown_outputs_cannot_become_a_final_response() {
         assert!(decode_response(response).is_err(), "{reason}");
     }
     for reason in ["stop", "tool_calls"] {
-        let response = json!({"choices":[{"finish_reason":reason,"message":{"content":"answer"}}]});
+        let mut message = json!({"content":"answer"});
+        if reason == "tool_calls" {
+            message["tool_calls"] = json!([{
+                "id":"call-1", "type":"function",
+                "function":{"name":"read","arguments":"{}"}
+            }]);
+        }
+        let response = json!({"choices":[{"finish_reason":reason,"message":message}]});
         assert!(decode_response(response).is_ok(), "{reason}");
     }
 }

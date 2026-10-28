@@ -344,6 +344,13 @@ must be handled by the serving integration. The adapter's JSON/SSE, tool-call an
 reasoning-replay tests use local HTTP fixtures; they establish wire behavior,
 not model-specific inference quality or end-to-end compatibility.
 
+Chat Completions accepts `tool_calls: null` as no calls. SSE also accepts
+nullable role and function metadata while accumulating a call; the completed
+call still requires a valid ID, name and JSON object arguments. Explicit
+`stop`/`tool_calls` finish reasons must agree with the completed calls. A
+`length` finish discards every call. Non-null legacy `function_call` responses
+are rejected because this adapter uses the modern `tools` protocol.
+
 Use the complete Chat Completions URL in `model.endpoint`, for example
 `https://api.deepseek.com/chat/completions` for the official DeepSeek API or
 `http://127.0.0.1:8000/v1/chat/completions` for a local compatible server.

@@ -128,6 +128,13 @@ pub fn decode_response(value: Value) -> Result<ModelResponse> {
         .get("message")
         .and_then(Value::as_object)
         .ok_or_else(invalid)?;
+    if message.get("role").is_some_and(|role| role != "assistant")
+        || message
+            .get("function_call")
+            .is_some_and(|call| !call.is_null())
+    {
+        return Err(invalid());
+    }
     for field in ["reasoning", "refusal", "audio"] {
         if message.get(field).is_some_and(|v| !v.is_null() && v != "") {
             return Err(Error::Adapter("unsupported model response content".into()));
@@ -148,7 +155,7 @@ pub fn decode_response(value: Value) -> Result<ModelResponse> {
         _ => return Err(invalid()),
     };
     let mut calls = vec![];
-    if let Some(raw) = message.get("tool_calls") {
+    if let Some(raw) = message.get("tool_calls").filter(|raw| !raw.is_null()) {
         for call in raw
             .as_array()
             .filter(|a| a.len() <= 128)
@@ -184,6 +191,13 @@ pub fn decode_response(value: Value) -> Result<ModelResponse> {
             }
             calls.push(ToolCall::try_call(id, name, args)?);
         }
+    }
+    if !truncated
+        && choices[0]
+            .get("finish_reason")
+            .is_some_and(|reason| (reason == "tool_calls") != !calls.is_empty())
+    {
+        return Err(invalid());
     }
     let usage = decode_usage(&value)?;
     ModelResponse::try_new(ModelResponseData {

@@ -6412,3 +6412,45 @@ methods, and the 48-history stateful property found no counterexample. An
 additional red/green regression rejects completed reports marked as budget
 exhausted. Clippy passed for both changed packages with all targets and warnings
 denied. These tests use local HTTP fixtures, not live model inference.
+
+### Chat Completions nullable metadata and finish consistency
+
+The JSON adapter accepts `tool_calls: null` as no calls. The SSE adapter accepts
+null role/tool-call metadata and null or omitted function fragments without
+publishing an executable call early. Non-null malformed fields still fail.
+This follows the optional fields in the official OpenAI
+[message type](https://github.com/openai/openai-python/blob/main/src/openai/types/chat/chat_completion_message.py)
+and [chunk type](https://github.com/openai/openai-python/blob/main/src/openai/types/chat/chat_completion_chunk.py).
+This is a protocol comparison, not an executed differential test of that SDK.
+
+Both paths require explicit `stop` and `tool_calls` finish reasons to agree with
+the presence of calls. JSON responses that omit the finish reason or role keep
+their existing compatible-gateway behavior. A supplied JSON role must be
+`assistant`; a nullable SSE role is metadata rather than a final message role.
+Non-null deprecated `function_call` fields are rejected instead of being
+silently dropped. The `length` path continues to discard every call, preserving
+safe text and reasoning. Final calls still pass checked constructors, including
+identity, name, object-argument and duplicate-ID validation.
+
+Regression tests first reproduced rejection of valid null fields and acceptance
+of contradictory finishes. Loopback HTTP tests exercise JSON and byte-split SSE
+with Unicode, reasoning, split arguments, omitted/null function metadata,
+malformed metadata and unsupported legacy calls. An independent stateful
+property runs 128 histories of up to 32 commands, mixing answer/reasoning/value
+fragments, nullable no-ops and metadata-only slots. It checks observer output
+after every command against logical string accumulation, then either verifies a
+validated complete call after the terminal marker or rejects an injected bad
+role, tool list, function, type or legacy call. Byte widths from one through 32
+exercise transport fragmentation. The command vector and width shrink together.
+The property exercises the stream parser; separate HTTP tests cover the actual
+adapter boundary. No concurrency or live-model inference claim follows from it.
+
+Gemma 4 31B and DeepSeek-V4-Flash-0731 live inference, including model-driven
+MCP/skills execution, remains unverified. These changes improve compatible API
+handling without establishing compatibility with any exact checkpoint.
+
+Validation: all 53 model tests and 66 selected CLI tests passed, including the
+new 128-history property with no counterexample. The CLI run covers its library,
+`cli_stream`, `model_messages` and `streaming` integration targets. Clippy passed
+for both packages with all targets and warnings denied; workspace formatting
+checks passed. The entire workspace test suite was not rerun for this change.
