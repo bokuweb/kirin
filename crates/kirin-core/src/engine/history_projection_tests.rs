@@ -144,7 +144,7 @@ fn history(items: Vec<(String, u8)>) -> Vec<Message> {
 #[test]
 fn empty_and_escaped_histories_keep_both_exact_projections() {
     assert_eq!(model_history_size(&[]).unwrap(), 2);
-    assert_eq!(summary_history_json(&[]).unwrap(), "[]");
+    assert_eq!(summary_history_json(&[], usize::MAX).unwrap(), "[]");
     for text in ["", "ascii", "\"\\\n\t\u{0000}", "文😀"] {
         for flags in 0..=u8::MAX {
             let messages = history(vec![(text.into(), flags)]);
@@ -153,7 +153,7 @@ fn empty_and_escaped_histories_keep_both_exact_projections() {
                 expected_size(&messages)
             );
             assert_eq!(
-                summary_history_json(&messages).unwrap(),
+                summary_history_json(&messages, usize::MAX).unwrap(),
                 expected_summary(&messages)
             );
         }
@@ -167,6 +167,7 @@ proptest! {
         items in prop::collection::vec(
             (prop::collection::vec(any::<char>(), 0..48), any::<u8>()), 0..12,
         ),
+        limit in 0usize..2000,
     ) {
         let messages = history(items.into_iter().map(|(chars, flags)| {
             (chars.into_iter().collect(), flags)
@@ -177,7 +178,9 @@ proptest! {
             _ => None,
         }).collect();
         prop_assert_eq!(model_history_size(&messages).unwrap(), expected_size(&messages));
-        prop_assert_eq!(summary_history_json(&messages).unwrap(), expected_summary(&messages));
+        let expected = expected_summary(&messages);
+        prop_assert_eq!(summary_history_json(&messages, usize::MAX).unwrap(), expected.as_str());
+        prop_assert_eq!(summary_history_json(&messages, limit).unwrap(), expected.chars().take(limit).collect::<String>());
         prop_assert_eq!(serde_json::to_vec(&messages).unwrap(), before);
         let after: Vec<_> = messages.iter().filter_map(|message| match message {
             Message::Tool { result, .. } => Some(result.identity()),
@@ -210,7 +213,7 @@ fn large_host_evidence_does_not_inflate_projected_history() {
         expected_size(&messages)
     );
     assert_eq!(
-        summary_history_json(&messages).unwrap(),
+        summary_history_json(&messages, usize::MAX).unwrap(),
         expected_summary(&messages)
     );
     let Message::Tool { result, .. } = &messages[0] else {
@@ -220,4 +223,39 @@ fn large_host_evidence_does_not_inflate_projected_history() {
         result.content[0]["text"].as_str().unwrap().len(),
         32 * 1024 * 1024
     );
+}
+
+#[test]
+fn summary_prefix_matches_every_character_boundary() {
+    let messages = history(vec![("é文😀\"\\\n\t\u{0000}".into(), u8::MAX)]);
+    let expected = expected_summary(&messages);
+    for limit in 0..=expected.chars().count() + 1 {
+        assert_eq!(
+            summary_history_json(&messages, limit).unwrap(),
+            expected.chars().take(limit).collect::<String>(),
+            "limit {limit}",
+        );
+    }
+    assert_eq!(summary_history_json(&[], 0).unwrap(), "");
+    assert_eq!(summary_history_json(&[], 1).unwrap(), "[");
+    assert_eq!(summary_history_json(&[], 2).unwrap(), "[]");
+}
+
+#[test]
+fn large_semantic_history_keeps_only_the_requested_summary_prefix() {
+    let text = "文😀".repeat(2 * 1024 * 1024);
+    let messages = [Message::Context { text }];
+    let prefix = summary_history_json(&messages, 128).unwrap();
+    assert_eq!(
+        prefix,
+        format!("[{{\"role\":\"context\",\"text\":\"{}", "文😀".repeat(128))
+            .chars()
+            .take(128)
+            .collect::<String>()
+    );
+    assert_eq!(prefix.chars().count(), 128);
+    let Message::Context { text } = &messages[0] else {
+        unreachable!()
+    };
+    assert_eq!(text.len(), 14 * 1024 * 1024);
 }

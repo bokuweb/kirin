@@ -7323,10 +7323,10 @@ module now writes one projected message at a time to either the encoded-size
 counter or the summary JSON buffer. Model-size accounting retains native replay
 and reasoning; summary preparation omits both while retaining assistant text and
 calls. Both modes preserve ordinary Message serialization and checked tool-result
-presentation. Other message variants are borrowed. Summary JSON is still fully
-buffered before the existing character truncation, and semantic assistant fields
-and projected tool content still allocate; this establishes no bounded-buffer or
-zero-allocation claim.
+presentation. Other message variants are borrowed. At this increment, summary JSON was still
+fully buffered before character truncation. The bounded-prefix follow-up below
+removes that complete encoding buffer; semantic assistant fields and projected
+tool content still allocate, so neither increment establishes zero allocation.
 
 Before optimizing, the unchanged summary algorithm was extracted and the three
 history projection tests were expanded to cover both projections. They passed on
@@ -7357,3 +7357,60 @@ Workspace all-target Clippy passed with warnings denied; formatting and diff
 checks passed. A fresh complete-diff review checked both projection modes, exact
 Message encoding, private replay exclusion, checked UTF-8 conversion and unchanged
 recovery/commit behavior. No additional actionable finding remains in this increment.
+
+
+### Bounded summary JSON prefix (2026-10-29)
+
+Summary preparation now retains only the configured number of JSON characters,
+instead of buffering the complete encoding and then truncating it. The private
+writer counts UTF-8 leading bytes and keeps continuation bytes across write
+boundaries, including when the last retained character spans several writes.
+The result remains exactly the ordinary summary JSON followed by character
+truncation, including truncation inside JSON escapes. Serialization continues
+after the prefix fills, preserving error propagation from later messages.
+Model-size accounting, public APIs, checked domain construction, original history
+and summary privacy rules are unchanged.
+
+The character-limit parameter was first introduced with the original full-buffer
+implementation. The expanded five history tests passed on that baseline before
+optimizing. A new large-history fixture initially expected the wrong Message tag
+(`kind` instead of the established `role`); its expectation was corrected and the
+baseline rerun passed before the production optimization. Fixed coverage checks
+every character limit through a complete escaped/multibyte history, empty history
+at limits zero/one/two, and an unlimited limit. The existing 128-case history
+serialization property now also compares random limits against materialized
+ordinary JSON followed by `chars().take(limit)`, while retaining input-wire and
+tool-identity checks. A separate 128-case writer property splits arbitrary Unicode
+text into byte chunks and checks the same character-prefix oracle. Fixed writer
+coverage includes empty writes, one-byte writes and all chunk sizes for text with
+one-, two-, three- and four-byte characters. These are serialization properties,
+not state-machine or live-provider conformance proofs.
+
+The same isolated test retains 128 characters from a 14-MiB semantic context and
+checks that the original context is intact. macOS /usr/bin/time -l measured maximum
+RSS of 32,210,944 bytes before and 17,612,800 bytes after; peak memory footprint
+was 30,818,736 and 16,073,112 bytes. These are local process-wide measurements,
+not portable bounds or CPU claims. The encoded prefix buffer grows with the
+character limit rather than the complete history; semantic assistant projections
+and tool model-content preparation can still allocate, and serialization still
+visits the complete history. Broader upstream parity and live Gemma/DeepSeek
+acceptance remain open.
+
+
+The complete core test run passed 194 tests across 36 suites, with no failures
+or ignored tests, using two threads and the configured Node runtime. This includes
+the new prefix properties, Engine summary privacy, context-overflow and disk-reopen
+recovery, skills publication and checked construction/deserialization.
+
+
+Review found that `write_all(&[])` need not call the underlying writer, so the
+fixed test was strengthened to call `write(&[])` directly before and between
+chunks, including after saturation. Production code was unchanged after the
+complete core run. All seven projection tests passed again after this test-only
+change, with no failures or ignored tests.
+
+
+After that test-only change, workspace all-target Clippy passed with warnings
+denied. Formatting and diff checks also passed. Review covers UTF-8 boundaries,
+continued serialization, privacy projections, unchanged public APIs and retained
+history; live-model acceptance remains unverified.

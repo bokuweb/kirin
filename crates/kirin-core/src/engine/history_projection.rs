@@ -69,11 +69,103 @@ pub(super) fn model_history_size(messages: &[Message]) -> Result<usize> {
     Ok(size.0)
 }
 
-// Summaries use semantic content, with no clone of discarded host evidence or
-// private reasoning. The final JSON buffer and semantic projections still allocate.
-pub(super) fn summary_history_json(messages: &[Message]) -> Result<String> {
-    let mut encoded = Vec::new();
-    write_projected_history(messages, Projection::Summary, &mut encoded)?;
-    String::from_utf8(encoded)
+// JSON writes may split a UTF-8 code point across calls. Count leading bytes and
+// retain continuation bytes until the next code point starts, even at the limit.
+struct EncodedPrefix {
+    encoded: Vec<u8>,
+    remaining_chars: usize,
+    full: bool,
+}
+
+impl Write for EncodedPrefix {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.full {
+            return Ok(bytes.len());
+        }
+        let mut end = bytes.len();
+        for (index, byte) in bytes.iter().enumerate() {
+            if byte & 0xc0 != 0x80 {
+                if self.remaining_chars == 0 {
+                    end = index;
+                    self.full = true;
+                    break;
+                }
+                self.remaining_chars -= 1;
+            }
+        }
+        self.encoded.extend_from_slice(&bytes[..end]);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+// Keep only the requested JSON character prefix. Continue serialization after
+// filling it so later projection/serialization errors are still propagated.
+// Semantic assistant fields and projected tool content still allocate.
+pub(super) fn summary_history_json(messages: &[Message], limit: usize) -> Result<String> {
+    let mut prefix = EncodedPrefix {
+        encoded: Vec::new(),
+        remaining_chars: limit,
+        full: false,
+    };
+    write_projected_history(messages, Projection::Summary, &mut prefix)?;
+    String::from_utf8(prefix.encoded)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn utf8_prefix_handles_every_split_of_multibyte_text() {
+        for text in ["", "aé文😀z"] {
+            for limit in 0..=text.chars().count() + 1 {
+                for chunk_size in 1..=text.len() + 1 {
+                    let mut prefix = EncodedPrefix {
+                        encoded: Vec::new(),
+                        remaining_chars: limit,
+                        full: false,
+                    };
+                    assert_eq!(prefix.write(&[]).unwrap(), 0);
+                    for chunk in text.as_bytes().chunks(chunk_size) {
+                        prefix.write_all(chunk).unwrap();
+                        assert_eq!(prefix.write(&[]).unwrap(), 0);
+                    }
+                    assert_eq!(
+                        String::from_utf8(prefix.encoded).unwrap(),
+                        text.chars().take(limit).collect::<String>(),
+                        "limit {limit}, chunk size {chunk_size}",
+                    );
+                }
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+        #[test]
+        fn utf8_prefix_survives_arbitrary_write_boundaries(
+            chars in prop::collection::vec(any::<char>(), 0..256),
+            limit in 0usize..260,
+            chunk_size in 1usize..32,
+        ) {
+            let text: String = chars.into_iter().collect();
+            let mut prefix = EncodedPrefix {
+                encoded: Vec::new(),
+                remaining_chars: limit,
+                full: false,
+            };
+            for chunk in text.as_bytes().chunks(chunk_size) {
+                prop_assert_eq!(prefix.write(chunk).unwrap(), chunk.len());
+                prefix.flush().unwrap();
+            }
+            let actual = String::from_utf8(prefix.encoded).unwrap();
+            prop_assert_eq!(actual, text.chars().take(limit).collect::<String>());
+        }
+    }
 }
