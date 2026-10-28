@@ -344,10 +344,24 @@ fn clawhub_discovery_commands_reuse_a_checked_catalog_across_processes() {
             .await
             .unwrap();
     });
-    for command in ["catalog-clawhub", "search-clawhub"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_kirin"))
-            .args(["skills", command, "--catalog-cache"])
-            .arg(&path)
+    let sources = root.path().join("sources.json");
+    std::fs::write(
+        &sources,
+        serde_json::to_vec(&serde_json::json!({
+            "clawhub": true, "clawhub_catalog_cache": path,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    for command in ["catalog-clawhub", "search-clawhub", "search-hub"] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kirin"));
+        child.args(["skills", command]);
+        if command == "search-hub" {
+            child.arg("--sources").arg(&sources);
+        } else {
+            child.arg("--catalog-cache").arg(&path);
+        }
+        let output = child
             .env_remove("OPENAI_API_KEY")
             .env_remove("DEEPSEEK_API_KEY")
             .output()
@@ -358,6 +372,11 @@ fn clawhub_discovery_commands_reuse_a_checked_catalog_across_processes() {
             String::from_utf8_lossy(&output.stderr)
         );
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        if command == "search-hub" {
+            assert_eq!(json["entries"][0]["identifier"], "saved");
+            assert_eq!(json["entries"][0]["source"], "clawhub");
+            continue;
+        }
         let entries = if command == "catalog-clawhub" {
             assert_eq!(json["stop"], "exhausted");
             &json["entries"]

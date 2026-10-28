@@ -785,6 +785,13 @@ fn github_source() -> Result<GitHubSource> {
 
 async fn clawhub_discovery_source(cache: Option<PathBuf>) -> Result<ClawHubSource> {
     let source = ClawHubSource::try_new(std::time::Duration::from_secs(30))?;
+    clawhub_with_catalog_cache(source, cache).await
+}
+
+async fn clawhub_with_catalog_cache(
+    source: ClawHubSource,
+    cache: Option<PathBuf>,
+) -> Result<ClawHubSource> {
     if let Some(path) = cache {
         let cache = tokio::task::spawn_blocking(move || {
             kirin_skill_cache::SqliteClawHubCache::try_new(path)

@@ -1477,7 +1477,12 @@ review/install flow. They do not install or activate instructions.
 Search tries exact candidates for multiword queries before walking the catalog,
 ranks name/slug/description matches, and falls back to the listing search API.
 Add `"clawhub": true` to the `search-hub` sources configuration to include it in
-cross-registry searches. Results retain any advertised owner and community trust.
+cross-registry searches. Add `"clawhub_catalog_cache": ".cache/clawhub.sqlite"`
+alongside it to share the same catalog cache with the discovery commands.
+The cache setting requires ClawHub to be enabled. Selecting another source or a
+provider filter skips opening the ClawHub cache. Paths are checked before any
+cache file is created; a selected cache that cannot be initialized fails setup.
+Results retain any advertised owner and community trust.
 
 `catalog-clawhub` emits checked entries and a `stop` reason. Its default
 `--max-items 200` stops after a whole page reaches that count; `0` requests a full

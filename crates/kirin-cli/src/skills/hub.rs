@@ -27,6 +27,29 @@ struct Config {
     skills_sh: bool,
     #[serde(default)]
     clawhub: bool,
+    #[serde(default)]
+    clawhub_catalog_cache: Option<ClawHubCachePath>,
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "PathBuf")]
+struct ClawHubCachePath(PathBuf);
+impl TryFrom<PathBuf> for ClawHubCachePath {
+    type Error = Error;
+    fn try_from(path: PathBuf) -> Result<Self> {
+        Self::try_new(path)
+    }
+}
+impl ClawHubCachePath {
+    fn try_new(path: PathBuf) -> Result<Self> {
+        if path.file_name().is_none()
+            || path.as_os_str().len() > 4096
+            || path.to_string_lossy().chars().any(char::is_control)
+        {
+            return Err(Error::Invalid("ClawHub cache path".into()));
+        }
+        Ok(Self(path))
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,6 +115,7 @@ impl IndexConfig {
 struct Prepared {
     sources: Vec<Arc<dyn SearchSource>>,
     index: Option<IndexConfig>,
+    clawhub: Option<(ClawHubSource, Option<ClawHubCachePath>)>,
 }
 #[derive(serde::Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -119,6 +143,19 @@ impl Prepared {
     ) -> Result<(SkillHub, Option<IndexObservation>)> {
         let started = tokio::time::Instant::now();
         let mut observation = None;
+        if let Some((source, cache)) = self.clawhub {
+            let selected =
+                request.source().is_none_or(|s| s == "clawhub") && request.provider().is_none();
+            let source = if selected {
+                clawhub_with_catalog_cache(source, cache.map(|p| p.0)).await?
+            } else {
+                source
+            };
+            self.sources.push(Arc::new(Registry::try_new(
+                "clawhub",
+                Kind::ClawHub(source),
+            )?));
+        }
         if let Some(index) = self.index {
             if request.source().is_some_and(|s| s != "hermes-index") {
                 observation = Some(IndexObservation::Skipped);
@@ -192,6 +229,14 @@ impl Registry {
     }
 }
 impl Config {
+    fn validate_clawhub(&self) -> Result<()> {
+        if self.clawhub_catalog_cache.is_some() && !self.clawhub {
+            return Err(Error::Invalid(
+                "ClawHub cache requires enabled source".into(),
+            ));
+        }
+        Ok(())
+    }
     fn prepare(self, timeout: Duration) -> Result<Prepared> {
         if timeout.is_zero() || timeout > Duration::from_secs(300) {
             return Err(Error::Invalid("skill hub deadline".into()));
@@ -199,6 +244,7 @@ impl Config {
         if let Some(index) = &self.hermes_index {
             index.validate()?;
         }
+        self.validate_clawhub()?;
         let adapter_timeout = timeout.min(Duration::from_secs(120));
         let mut sources: Vec<Arc<dyn SearchSource>> = vec![];
         if let Some(config) = self.github {
@@ -244,18 +290,21 @@ impl Config {
                 Kind::SkillsSh(SkillsShSource::try_new(adapter_timeout)?),
             )?));
         }
-        if self.clawhub {
-            sources.push(Arc::new(Registry::try_new(
-                "clawhub",
-                Kind::ClawHub(ClawHubSource::try_new(adapter_timeout)?),
-            )?));
-        }
-        if sources.is_empty() && self.hermes_index.is_none() {
+        let clawhub = if self.clawhub {
+            Some((
+                ClawHubSource::try_new(adapter_timeout)?,
+                self.clawhub_catalog_cache,
+            ))
+        } else {
+            None
+        };
+        if sources.is_empty() && self.hermes_index.is_none() && clawhub.is_none() {
             return Err(Error::Invalid("skill hub sources".into()));
         }
         Ok(Prepared {
             sources,
             index: self.hermes_index,
+            clawhub,
         })
     }
 }
@@ -467,6 +516,7 @@ pub(super) async fn index(
             return Err(Error::Invalid("skill hub configuration size".into()));
         }
         let config: Config = serde_json::from_slice(&bytes)?;
+        config.validate_clawhub()?;
         if let Some(github) = &config.github {
             github.request(&SearchRequest::try_new(String::new(),10,50,kirin_skill_hub::SearchFilter::all())?)?;
         }
@@ -494,6 +544,126 @@ pub(super) async fn index(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clawhub_cache_settings_are_checked_before_io() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("not-created/catalog.sqlite");
+        for value in [
+            json!({"lobehub":true,"clawhub_catalog_cache":path}),
+            json!({"clawhub":false,"clawhub_catalog_cache":path}),
+            json!({"clawhub":true,"clawhub_catalog_cache":"/"}),
+            json!({"clawhub":true,"clawhub_catalog_cache":""}),
+            json!({"clawhub":true,"clawhub_catalog_cache":"a\nb"}),
+            json!({"clawhub":true,"clawhub_catalog_cache":"a".repeat(4097)}),
+        ] {
+            assert!(
+                serde_json::from_value::<Config>(value)
+                    .map_err(Error::from)
+                    .and_then(|c| c.prepare(Duration::from_secs(1)))
+                    .is_err()
+            );
+        }
+        serde_json::from_value::<Config>(json!({"clawhub":true,"clawhub_catalog_cache":path}))
+            .unwrap()
+            .prepare(Duration::from_secs(1))
+            .unwrap();
+        assert!(!path.parent().unwrap().exists());
+    }
+
+    #[tokio::test]
+    async fn hub_reuses_the_shared_clawhub_catalog() {
+        use kirin_skill_http::{
+            CachedClawHubCatalog, ClawHubCatalog, ClawHubCatalogCache, ClawHubCatalogStop,
+            ClawHubEntry, ClawHubSkill,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("catalog.sqlite");
+        let source = ClawHubSource::try_new(Duration::from_secs(1)).unwrap();
+        let cache = kirin_skill_cache::SqliteClawHubCache::try_new(&path).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        cache
+            .store(
+                &source.catalog_cache_key().unwrap(),
+                &CachedClawHubCatalog::try_new(
+                    now,
+                    ClawHubCatalog::try_new(
+                        vec![
+                            ClawHubEntry::try_new(
+                                ClawHubSkill::try_new("saved").unwrap(),
+                                "Saved".into(),
+                                String::new(),
+                                vec![],
+                            )
+                            .unwrap(),
+                        ],
+                        ClawHubCatalogStop::Exhausted,
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        drop(cache);
+        let config = root.path().join("sources.json");
+        tokio::fs::write(
+            &config,
+            serde_json::to_vec(&json!({"clawhub":true,"clawhub_catalog_cache":path})).unwrap(),
+        )
+        .await
+        .unwrap();
+        let request =
+            SearchRequest::try_new(String::new(), 10, 10, kirin_skill_hub::SearchFilter::all())
+                .unwrap();
+        let report = search(config, request, 5000).await.unwrap();
+        assert_eq!(report.search.entries().len(), 1);
+        assert_eq!(report.search.entries()[0].name(), "Saved");
+    }
+
+    #[tokio::test]
+    async fn filtered_clawhub_does_not_open_its_cache() {
+        let root = tempfile::tempdir().unwrap();
+        for filter in [
+            kirin_skill_hub::SearchFilter::try_new_source("lobehub").unwrap(),
+            kirin_skill_hub::SearchFilter::try_new_provider("openai").unwrap(),
+        ] {
+            let prepared = serde_json::from_value::<Config>(
+                json!({"clawhub":true,"lobehub":true,"clawhub_catalog_cache":root.path()}),
+            )
+            .unwrap()
+            .prepare(Duration::from_secs(1))
+            .unwrap();
+            let request = SearchRequest::try_new(String::new(), 10, 10, filter).unwrap();
+            prepared
+                .into_hub(Duration::from_secs(1), &request, CancellationToken::new())
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn selected_clawhub_reports_cache_setup_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let prepared = serde_json::from_value::<Config>(
+            json!({"clawhub":true,"clawhub_catalog_cache":root.path()}),
+        )
+        .unwrap()
+        .prepare(Duration::from_secs(1))
+        .unwrap();
+        let request =
+            SearchRequest::try_new(String::new(), 10, 10, kirin_skill_hub::SearchFilter::all())
+                .unwrap();
+        assert!(
+            prepared
+                .into_hub(Duration::from_secs(1), &request, CancellationToken::new())
+                .await
+                .is_err()
+        );
+    }
+
     #[test]
     fn configuration_checks_all_selectors_before_searching() {
         for value in [

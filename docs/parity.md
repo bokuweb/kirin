@@ -6656,3 +6656,32 @@ jobs, disables incremental compilation and debug information, and reports disk
 and target sizes on failure to reduce resource pressure and improve diagnostics.
 Actual Linux verification and live Gemma 4 31B / exact DeepSeek-V4-Flash-0731
 model-driven MCP/skills execution remain separate acceptance work.
+
+### Shared ClawHub cache in composed discovery (2026-10-29)
+
+The `search-hub` configuration now accepts `clawhub_catalog_cache` alongside
+`clawhub: true`. Existing boolean source settings remain compatible. This uses
+the same checked HTTP/SQLite adapters and endpoint cache key as the standalone
+discovery commands; freshness and completeness rules do not change.
+
+The path is admitted through `try_new` and checked deserialization. Missing
+filenames, control characters and paths over 4096 bytes are rejected before
+cache I/O. A cache setting with ClawHub disabled also fails configuration
+validation. Preparation performs no cache I/O. Composed discovery opens the
+cache only when ClawHub is selected and there is no provider filter, because
+ClawHub has no checked provider labels. An unusable selected cache fails setup;
+the same path does not prevent a search explicitly selecting another source.
+Setup shares the existing outer search deadline. As with standalone discovery,
+an already-started SQLite blocking worker can finish after its awaiting future
+is dropped.
+
+Four new tests first failed against the unsupported configuration field, then
+passed after wiring the adapter. They cover pre-I/O validation, reuse through
+the config-file search entry point, filtered cache exclusion and selected cache
+setup failure. The existing CLI subprocess regression now also runs `search-hub`
+against the same saved catalog, checking its source and identifier separately.
+CLI validation passed 332 distinct cases: 322 in the unchanged test targets
+and all ten HTTP/registry CLI cases after correcting the new subprocess
+assertion's identifier expectation. Workspace all-target Clippy passed with
+warnings denied. The complete diff was reviewed again after the correction.
+Per-query result caches and persistent enriched snapshots remain separate work.
