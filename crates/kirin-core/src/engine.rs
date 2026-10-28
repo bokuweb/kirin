@@ -1,3 +1,4 @@
+use crate::context::compacted_messages;
 use crate::*;
 mod history_projection;
 use history_projection::{model_history_size, summary_history_json};
@@ -1585,9 +1586,8 @@ impl Engine<'_> {
         if cancel.is_cancelled() {
             return Ok(false);
         }
-        let mut candidate = s.cp.messages.clone();
-        compact_messages(
-            &mut candidate,
+        let mut candidate = compacted_messages(
+            &s.cp.messages,
             if force {
                 (s.cp.messages.len() / 2)
                     .min(self.budget.history_messages / 2)

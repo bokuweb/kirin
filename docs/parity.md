@@ -7414,3 +7414,42 @@ After that test-only change, workspace all-target Clippy passed with warnings
 denied. Formatting and diff checks also passed. Review covers UTF-8 boundaries,
 continued serialization, privacy projections, unchanged public APIs and retained
 history; live-model acceptance remains unverified.
+
+
+### Copy only the retained compaction suffix (2026-10-29)
+
+Engine compaction now builds its candidate from the summary and retained suffix,
+instead of cloning the entire checkpoint history before discarding its prefix.
+The public in-place function and internal candidate builder share the existing
+validated batch-boundary selection. Pending or invalid histories remain unchanged;
+a non-shrinking forced candidate is still rejected before checkpoint replacement.
+Catalog restoration, persistence, public signatures and summary text are unchanged.
+The no-op candidate path still clones its input, and validation still scans it.
+
+The candidate helper was first wired with the previous clone-then-compact behavior.
+Four new tests passed on that baseline before optimizing. A 96-case stateful
+property mixes singleton appends, complete batches of one to three tool calls,
+compaction and JSON restore, with up to 39 commands. Its independent reference
+model retains whole groups that fit the suffix capacity; it stores observable
+roles, text and call IDs rather than production Message objects or boundary
+indices. Every operation checks observations and history validity. Compaction
+also checks the borrowed source wire and result identities, equivalence with the
+public in-place API, and retained result identities. Fixed tests cover zero,
+one, batch-interior boundaries, history length, usize::MAX and pending batches.
+This is sequential compaction/serialization coverage, not a disk durability proof.
+
+The same isolated 32-MiB discarded-context test passed before and after the
+optimization. macOS /usr/bin/time -l measured maximum RSS of 70,139,904 bytes
+before and 36,503,552 after; peak memory footprint was 68,567,496 and 34,963,888
+bytes. These are local process-wide measurements, not portable memory bounds.
+All eleven core unit tests passed after optimizing. Engine-level disk reopen,
+overflow recovery and summary privacy are exercised by the broader core suite.
+Broader harness parity and live Gemma/DeepSeek acceptance remain open.
+
+
+The complete core run passed 198 tests across 36 suites, with zero failures or
+ignored tests. This includes Engine summary privacy, context maintenance and
+overflow recovery across FileStore reopen, catalog restoration, skills and checked
+construction/deserialization. Production code and tests were unchanged after this
+run. The new property supplements those integration tests; it does not establish
+live-provider compatibility or complete upstream harness parity.
