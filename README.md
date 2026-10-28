@@ -1597,6 +1597,49 @@ execute the result. The recorded `lobehub` origin and exact reviewed digest
 identify observed content; publisher identity is not authenticated. Live registry
 availability and live model inference are outside the controlled tests.
 
+### browse.sh browser skills
+
+Search the official browse.sh community catalog and acquire a site's `SKILL.md`
+through its advertised content URL:
+
+```sh
+kirin skills search-browse-sh --query research --limit 10
+kirin skills inspect-browse-sh --identifier browse-sh/example.org/research-abc
+kirin skills fetch-browse-sh --identifier browse-sh/example.org/research-abc > research.json
+kirin skills inspect --bundle research.json
+kirin skills scan --bundle research.json
+kirin skills install --store ./managed-skills --bundle research.json \
+  --approve-digest <digest-from-inspect> --expected-revision 0
+```
+
+Replace the illustrative identifier with a slug returned by search. Identifiers
+accept an optional `browse-sh/` prefix and checked slash-separated portable
+segments. Every operation reads the catalog at `https://browse.sh/api/skills`
+without model configuration or credentials. Search matches name, title,
+description, hostname, category and tags without case sensitivity, preserves
+catalog order and accepts 1–100 results. Search and inspect preview descriptions
+at 1,024 Unicode characters. Missing descriptions use the title or name for
+display; matching uses the original search fields. Inspect and fetch return JSON
+`null` for absent slugs.
+
+The whole catalog is checked before filtering: unsafe or duplicate slugs,
+nonportable names and malformed metadata reject acquisition. Catalogs are
+limited to 16 MB and 20,000 entries, queries to 4,096 bytes and detail JSON to
+1 MB. Fetch requests `/api/skills/{slug}`, then downloads `skillMdUrl`, preserving
+the exact bytes as the package's only `SKILL.md`. If that field is absent or
+null, only a `sourceUrl` on the exact host `raw.githubusercontent.com` is accepted
+as a fallback. Invalid supplied URLs fail; GitHub HTML pages are not converted.
+The body must fit the checked skill's 24,000-byte limit, contain valid metadata
+and have the advertised skill name.
+
+Public DNS pinning, bounded redirects, HTTPS downgrade rejection, cancellation
+and the 30-second CLI deadline apply across the complete operation. Acquisition
+does not execute instructions. Registry hints about proxies or recommended
+methods are metadata only. Review binds the `browse-sh` origin, canonical slug
+and exact observed bytes; no publisher authentication or immutable upstream
+revision is inferred. Updating an installed name from another origin is rejected;
+changing its origin requires explicit removal first.
+
 ### Direct Markdown URL acquisition
 
 A standalone public HTTP(S) Markdown URL can use the same package review flow:

@@ -446,7 +446,6 @@ async fn direct_redirects_keep_original_base_and_recheck_support_targets() {
 async fn direct_support_wire(
     response: Vec<u8>,
     stall: bool,
-    delay: Duration,
     cancel_after_headers: bool,
 ) -> Result<UrlFetch> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -473,7 +472,6 @@ async fn direct_support_wire(
                     .unwrap()
                     .to_owned(),
             );
-            tokio::time::sleep(delay).await;
             if support {
                 socket.write_all(&response).await.unwrap();
                 let _ = sent.send(());
@@ -494,12 +492,7 @@ async fn direct_support_wire(
                 .unwrap();
         }
     });
-    let mut source = UrlSource::try_new(if delay.is_zero() {
-        Duration::from_secs(5)
-    } else {
-        Duration::from_millis(500)
-    })
-    .unwrap();
+    let mut source = UrlSource::try_new(Duration::from_secs(5)).unwrap();
     source.http.test_addresses = Some(BTreeMap::from([(
         "skills.example.org".into(),
         vec![socket_address],
@@ -534,29 +527,109 @@ async fn direct_support_wire(
 }
 
 #[tokio::test]
-async fn direct_support_truncation_cancellation_and_whole_operation_deadline() {
+async fn direct_support_truncation_and_cancellation() {
     let short = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\na".to_vec();
     assert!(
-        direct_support_wire(short.clone(), false, Duration::ZERO, false)
+        direct_support_wire(short.clone(), false, false)
             .await
             .is_err()
     );
     let malformed =
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nbad\r\n0\r\n\r\n".to_vec();
-    assert!(
-        direct_support_wire(malformed, false, Duration::ZERO, false)
-            .await
-            .is_err()
-    );
+    assert!(direct_support_wire(malformed, false, false).await.is_err());
     assert!(matches!(
-        direct_support_wire(short, true, Duration::ZERO, true).await,
+        direct_support_wire(short, true, true).await,
         Err(Error::Cancelled)
     ));
-    let complete = b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na".to_vec();
+}
+
+#[tokio::test(start_paused = true)]
+async fn direct_support_shares_the_whole_operation_deadline() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Keep paused time from auto-advancing while real loopback I/O is pending.
+    let clock_guard = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socket_address = listener.local_addr().unwrap();
+    let (root_sent, root_received) = tokio::sync::oneshot::channel();
+    let (release_root, root_released) = tokio::sync::oneshot::channel();
+    let (support_sent, support_received) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut root_sent = Some(root_sent);
+        let mut root_released = Some(root_released);
+        for path in ["/research/SKILL.md", "/research/references/guide.md"] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let mut chunk = [0; 4096];
+                let count = socket.read(&mut chunk).await.unwrap();
+                assert!(count > 0);
+                request.extend_from_slice(&chunk[..count]);
+            }
+            assert!(request.starts_with(format!("GET {path} HTTP/1.1\r\n").as_bytes()));
+            if path.ends_with("guide.md") {
+                support_sent.send(()).unwrap();
+                // Leave the support response pending beyond the operation deadline.
+                std::future::pending::<()>().await;
+                return;
+            }
+            root_sent.take().unwrap().send(()).unwrap();
+            root_released.take().unwrap().await.unwrap();
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{SKILL}",
+                        SKILL.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let mut source = UrlSource::try_new(Duration::from_millis(500)).unwrap();
+    source.http.test_addresses = Some(BTreeMap::from([(
+        "skills.example.org".into(),
+        vec![socket_address],
+    )]));
+    let address = UrlSkill::try_new(format!(
+        "http://skills.example.org:{}/research/SKILL.md",
+        socket_address.port()
+    ))
+    .unwrap();
+    let fetch = tokio::spawn(async move { source.fetch(&address, CancellationToken::new()).await });
+    root_received.await.unwrap();
+    tokio::time::advance(Duration::from_millis(300)).await;
+    release_root.send(()).unwrap();
+    support_received.await.unwrap();
+    tokio::time::advance(Duration::from_millis(199)).await;
+    tokio::task::yield_now().await;
     assert!(
-        matches!(direct_support_wire(complete, false, Duration::from_millis(300), false).await,
-        Err(Error::Adapter(message)) if message == "URL skill acquisition deadline")
+        !fetch.is_finished(),
+        "the operation must remain pending before 500 ms"
     );
+    tokio::time::advance(Duration::from_millis(2)).await;
+    for _ in 0..16 {
+        if fetch.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    server.abort();
+    clock_guard.abort();
+    assert!(
+        fetch.is_finished(),
+        "support acquisition must not reset the 500 ms deadline"
+    );
+    assert!(
+        matches!(fetch.await.unwrap(), Err(Error::Adapter(message)) if message == "URL skill acquisition deadline")
+    );
+    let _ = server.await;
+    let _ = clock_guard.await;
 }
 
 #[tokio::test]

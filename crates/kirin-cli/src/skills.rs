@@ -6,8 +6,8 @@ use kirin_skill_github::{
 };
 use kirin_skill_guard::{SkillGuard, TrustLevel};
 use kirin_skill_http::{
-    LobeHubSkill, LobeHubSource, UrlDraft, UrlSkill, UrlSource, WellKnownIndex, WellKnownSkill,
-    WellKnownSource,
+    BrowseShSkill, BrowseShSource, LobeHubSkill, LobeHubSource, UrlDraft, UrlSkill, UrlSource,
+    WellKnownIndex, WellKnownSkill, WellKnownSource,
 };
 use kirin_skill_store::{PackageSource, SkillPackage, SkillStore};
 use serde_json::json;
@@ -17,6 +17,23 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Subcommand)]
 pub(super) enum SkillsCommand {
+    /// Search the official community browse.sh catalog without installing instructions.
+    SearchBrowseSh {
+        #[arg(long, default_value = "")]
+        query: String,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Inspect advertised browse.sh metadata.
+    InspectBrowseSh {
+        #[arg(long)]
+        identifier: String,
+    },
+    /// Fetch a checked browse.sh package for review.
+    FetchBrowseSh {
+        #[arg(long)]
+        identifier: String,
+    },
     /// Search the official community LobeHub catalog without installing instructions.
     SearchLobehub {
         #[arg(long, default_value = "")]
@@ -194,6 +211,9 @@ impl SkillsCommand {
         let compact = matches!(
             &self,
             Self::Pack { .. }
+                | Self::SearchBrowseSh { .. }
+                | Self::InspectBrowseSh { .. }
+                | Self::FetchBrowseSh { .. }
                 | Self::SearchLobehub { .. }
                 | Self::InspectLobehub { .. }
                 | Self::FetchLobehub { .. }
@@ -208,6 +228,35 @@ impl SkillsCommand {
                 | Self::CheckUpdates { .. }
         );
         let value = match self {
+            Self::SearchBrowseSh { query, limit } => {
+                let source = BrowseShSource::try_new(std::time::Duration::from_secs(30))?;
+                let entries = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.search(&query, limit, CancellationToken::new()) => result?,
+                };
+                serde_json::to_value(entries)?
+            }
+            Self::InspectBrowseSh { identifier } => {
+                let address = BrowseShSkill::try_new(identifier)?;
+                let source = BrowseShSource::try_new(std::time::Duration::from_secs(30))?;
+                let entry = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.inspect(&address, CancellationToken::new()) => result?,
+                };
+                serde_json::to_value(entry)?
+            }
+            Self::FetchBrowseSh { identifier } => {
+                let address = BrowseShSkill::try_new(identifier)?;
+                let source = BrowseShSource::try_new(std::time::Duration::from_secs(30))?;
+                let package = tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
+                    result = source.fetch(&address, CancellationToken::new()) => result?,
+                };
+                serde_json::to_value(package)?
+            }
             Self::SearchLobehub { query, limit } => {
                 let source = LobeHubSource::try_new(std::time::Duration::from_secs(30))?;
                 let entries = tokio::select! {

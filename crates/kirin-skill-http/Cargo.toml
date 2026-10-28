@@ -25,3 +25,4 @@ tokio-util.workspace = true
 axum.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

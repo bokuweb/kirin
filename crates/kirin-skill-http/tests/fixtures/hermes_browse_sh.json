@@ -1,0 +1,633 @@
+{
+  "search": [
+    {
+      "id": "field-0",
+      "query": "research",
+      "limit": 1,
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "expected": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "source_url": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommended_method": "browser",
+          "proxies": true,
+          "install_count": 7
+        }
+      ]
+    },
+    {
+      "id": "field-1",
+      "query": "EVIDENCE",
+      "limit": 1,
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "expected": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "source_url": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommended_method": "browser",
+          "proxies": true,
+          "install_count": 7
+        }
+      ]
+    },
+    {
+      "id": "field-2",
+      "query": "facts",
+      "limit": 1,
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "expected": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "source_url": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommended_method": "browser",
+          "proxies": true,
+          "install_count": 7
+        }
+      ]
+    },
+    {
+      "id": "field-3",
+      "query": "EXAMPLE.ORG",
+      "limit": 1,
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "expected": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "source_url": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommended_method": "browser",
+          "proxies": true,
+          "install_count": 7
+        }
+      ]
+    },
+    {
+      "id": "field-4",
+      "query": "EDUCATION",
+      "limit": 1,
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "expected": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "source_url": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommended_method": "browser",
+          "proxies": true,
+          "install_count": 7
+        }
+      ]
+    },
+    {
+      "id": "field-5",
+      "query": "SCIENCE",
+      "limit": 1,
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "expected": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "source_url": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommended_method": "browser",
+          "proxies": true,
+          "install_count": 7
+        }
+      ]
+    },
+    {
+      "id": "field-6",
+      "query": "日本語",
+      "limit": 1,
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "expected": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "source_url": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommended_method": "browser",
+          "proxies": true,
+          "install_count": 7
+        }
+      ]
+    },
+    {
+      "id": "field-7",
+      "query": "search find",
+      "limit": 1,
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "expected": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "source_url": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommended_method": "browser",
+          "proxies": true,
+          "install_count": 7
+        }
+      ]
+    },
+    {
+      "id": "order-and-limit",
+      "query": "",
+      "limit": 1,
+      "catalog": [
+        {
+          "slug": "other.org/research-xyz",
+          "name": "research",
+          "title": "Other research",
+          "description": "Another source",
+          "tags": [],
+          "hostname": "other.org",
+          "category": "work"
+        },
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "expected": [
+        {
+          "slug": "other.org/research-xyz",
+          "name": "research",
+          "description": "Another source",
+          "tags": [],
+          "hostname": "other.org",
+          "category": "work",
+          "source_url": "",
+          "recommended_method": "",
+          "proxies": false,
+          "install_count": 0
+        }
+      ]
+    },
+    {
+      "id": "no-match",
+      "query": "absent",
+      "limit": 10,
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "expected": []
+    },
+    {
+      "id": "description-fallback",
+      "query": "minimal",
+      "limit": 10,
+      "catalog": [
+        {
+          "slug": "minimal",
+          "name": "minimal",
+          "title": "Title fallback"
+        }
+      ],
+      "expected": [
+        {
+          "slug": "minimal",
+          "name": "minimal",
+          "description": "Title fallback",
+          "tags": [],
+          "hostname": "",
+          "category": "",
+          "source_url": "",
+          "recommended_method": "",
+          "proxies": false,
+          "install_count": 0
+        }
+      ]
+    },
+    {
+      "id": "unicode-preview",
+      "query": "界",
+      "limit": 10,
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "expected": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "description": "界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界...",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "source_url": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommended_method": "browser",
+          "proxies": true,
+          "install_count": 7
+        }
+      ]
+    },
+    {
+      "id": "missing-description-does-not-duplicate-title-search",
+      "query": "fallback title",
+      "limit": 10,
+      "catalog": [
+        {
+          "slug": "minimal",
+          "name": "minimal",
+          "title": "Title fallback"
+        }
+      ],
+      "expected": []
+    }
+  ],
+  "fetch": [
+    {
+      "id": "direct-cdn",
+      "identifier": "example.org/research-abc",
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "detail": {
+        "skillMdUrl": "http://cdn.example.org/content.md"
+      },
+      "text_url": "http://cdn.example.org/content.md",
+      "body": "---\nname: research\ndescription: Find facts\n---\nCheck evidence 0.\n"
+    },
+    {
+      "id": "optional-prefix",
+      "identifier": "browse-sh/example.org/research-abc",
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "detail": {
+        "skillMdUrl": "http://cdn.example.org/content.md"
+      },
+      "text_url": "http://cdn.example.org/content.md",
+      "body": "---\nname: research\ndescription: Find facts\n---\nCheck evidence 0.\n"
+    },
+    {
+      "id": "raw-fallback",
+      "identifier": "example.org/research-abc",
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "http://raw.githubusercontent.com/example/skills/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "detail": {},
+      "text_url": "http://raw.githubusercontent.com/example/skills/main/SKILL.md",
+      "body": "---\nname: research\ndescription: Find facts\n---\nCheck evidence 0.\n"
+    },
+    {
+      "id": "raw-null-fallback",
+      "identifier": "example.org/research-abc",
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "http://raw.githubusercontent.com/example/skills/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "detail": {
+        "skillMdUrl": null
+      },
+      "text_url": "http://raw.githubusercontent.com/example/skills/main/SKILL.md",
+      "body": "---\nname: research\ndescription: Find facts\n---\nCheck evidence 0.\n"
+    },
+    {
+      "id": "extensionless-cdn",
+      "identifier": "example.org/research-abc",
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "detail": {
+        "skillMdUrl": "http://cdn.example.org/blob/123"
+      },
+      "text_url": "http://cdn.example.org/blob/123",
+      "body": "---\nname: research\ndescription: Find facts\n---\nCheck evidence 0.\n"
+    },
+    {
+      "id": "unknown",
+      "identifier": "missing",
+      "catalog": [
+        {
+          "slug": "example.org/research-abc",
+          "name": "research",
+          "title": "Evidence search",
+          "description": "Find facts",
+          "tags": [
+            "Science",
+            "日本語"
+          ],
+          "hostname": "example.org",
+          "category": "education",
+          "sourceUrl": "https://github.com/example/skills/blob/main/SKILL.md",
+          "recommendedMethod": "browser",
+          "proxies": true,
+          "installCount": 7
+        }
+      ],
+      "detail": null,
+      "text_url": null,
+      "body": null
+    }
+  ]
+}
