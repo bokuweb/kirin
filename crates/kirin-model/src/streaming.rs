@@ -98,7 +98,7 @@ impl ChatStream {
                     self.done = true;
                 } else {
                     self.accept_json(
-                        serde_json::from_str(&data).map_err(|_| malformed())?,
+                        crate::json::from_str(&data).map_err(|_| malformed())?,
                         observer,
                     )?;
                 }

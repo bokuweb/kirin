@@ -7068,3 +7068,39 @@ A 96-case property test compares admission with independently counted depth and
 serialized size across mixed containers, scalar values and escaped Unicode text,
 and checks round trips for accepted values. This changes admission resource use,
 not the legacy presentation byte policy or upstream/live-provider coverage.
+
+### Unambiguous model response JSON (2026-10-29)
+
+Chat Completions and Messages previously decoded response JSON and completed
+tool arguments with last-key-wins object semantics. Duplicate argument keys
+could silently replace an earlier value before checked ToolCall construction;
+duplicate terminal reasons could replace a truncation reason with tool execution.
+Public HTTP regressions reproduced acceptance of twelve ambiguous argument
+cases across JSON/SSE and both protocols before the correction.
+
+Both adapters now use a shared recursive JSON decoder that rejects duplicate
+decoded object keys before inserting a second value. This applies to whole
+HTTP response bodies, individual SSE events and completed argument strings,
+including Messages initial tool input and assembled input_json_delta fragments.
+Decoded escape aliases and identical repeated values are duplicates. Errors
+contain neither rejected keys nor argument values. Existing transport size,
+domain size and nesting guards remain in force; no unchecked domain instance
+is introduced. Public decoders receiving an already-built JSON Value cannot
+recover duplicates that an external caller has already discarded.
+
+Actual loopback HTTP tests cover twelve duplicate argument cases, four conflicting
+terminal-reason cases and initial Messages stream input. Positive cases preserve
+nested objects, repeated keys in separate objects, Unicode, escaped strings,
+integer extremes and distinct Unicode spellings. Depth 64 is accepted and depth
+65 rejected across all four routes. Character-fragmented streaming arguments
+cross the real adapters. Truncated argument strings still produce
+MaxTokens without calls; nonstreaming Messages input belongs to the outer JSON
+and must itself be unambiguous. Two 128-case properties exercise public Chat
+decoding against standard JSON meaning for unique values and reject generated
+nested duplicate keys with escaped aliases. This is stricter local admission,
+not evidence of new upstream parity or live Gemma/DeepSeek compatibility.
+
+Validation: all 80 model-adapter tests passed, including the eight new regression
+and property tests. Workspace all-target Clippy passed with warnings denied;
+formatting and diff checks passed. The workspace test suite is delegated to CI;
+the local run above covers the complete changed adapter package.

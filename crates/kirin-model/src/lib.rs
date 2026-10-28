@@ -6,6 +6,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 mod configured;
 mod http_error;
+mod json;
 pub use configured::*;
 mod messages;
 mod streaming;
@@ -198,7 +199,7 @@ pub fn decode_response(value: Value) -> Result<ModelResponse> {
                 .as_str()
                 .filter(|s| s.len() <= 1_000_000)
                 .ok_or_else(invalid)?;
-            let args: Value = serde_json::from_str(raw).map_err(|_| invalid())?;
+            let args = json::from_str(raw).map_err(|_| invalid())?;
             if !args.is_object() {
                 return Err(invalid());
             }
@@ -312,7 +313,7 @@ impl Model for OpenAiModel {
                 bytes.extend_from_slice(&chunk);
             }
             decode_response(
-                serde_json::from_slice(&bytes)
+                json::from_slice(&bytes)
                     .map_err(|_| Error::Adapter("invalid model JSON".into()))?,
             )
         };

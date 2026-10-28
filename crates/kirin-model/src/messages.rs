@@ -465,7 +465,7 @@ impl Model for MessagesModel {
             }
             decode_messages_response(
                 &self.config.model,
-                serde_json::from_slice(&bytes).map_err(|_| invalid())?,
+                crate::json::from_slice(&bytes).map_err(|_| invalid())?,
             )
         };
         let result = tokio::select! { biased; _=cancel.cancelled()=>Err(Error::Cancelled), result=operation=>result };

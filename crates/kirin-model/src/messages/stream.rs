@@ -89,7 +89,7 @@ impl MessagesStream {
                 return Ok(());
             }
             data.pop();
-            let value: Value = serde_json::from_str(&data).map_err(|_| invalid())?;
+            let value = crate::json::from_str(&data).map_err(|_| invalid())?;
             if value["type"] != event {
                 return Err(invalid());
             }
@@ -162,7 +162,7 @@ impl MessagesStream {
                 for block in &mut self.blocks {
                     if block.partial {
                         block.value["input"] =
-                            serde_json::from_str(&block.json).map_err(|_| invalid())?;
+                            crate::json::from_str(&block.json).map_err(|_| invalid())?;
                         if !block.value["input"].is_object() {
                             return Err(invalid());
                         }

@@ -354,6 +354,11 @@ call still requires a valid ID, name and JSON object arguments. Explicit
 `length` finish discards every call. Non-null legacy `function_call` responses
 are rejected because this adapter uses the modern `tools` protocol.
 
+Both model protocols reject duplicate JSON object keys in response bodies,
+SSE events and completed tool arguments, including nested and escaped spellings
+of the same key. Ambiguous control fields or arguments cannot become an
+executable response. Truncated argument strings remain tentative and are discarded.
+
 Use the complete Chat Completions URL in `model.endpoint`, for example
 `https://api.deepseek.com/chat/completions` for the official DeepSeek API or
 `http://127.0.0.1:8000/v1/chat/completions` for a local compatible server.
