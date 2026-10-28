@@ -148,6 +148,11 @@ async fn post_preserves_sdk_json_status_auth_headers_and_discovery() {
                 (403, None, b"forbidden".to_vec()),
                 (500, None, b"failed".to_vec()),
             ] {
+                // Attached 404 intentionally follows the TypeScript SDK rather
+                // than rmcp's SessionExpired; the dedicated matrix checks it.
+                if attached && status == 404 {
+                    continue;
+                }
                 cases.push((outgoing.clone(), attached, status, ct, None, body));
             }
         }
@@ -189,6 +194,53 @@ async fn reserved_post_headers_are_rejected_before_io() {
         assert!(
             matches!(result, Err(StreamableHttpError::ReservedHeaderConflict(ref rejected)) if rejected == name)
         );
+    }
+}
+
+#[tokio::test]
+async fn attached_post_404_is_request_local_regardless_of_body_or_message() {
+    let messages = [
+        json!({"jsonrpc":"2.0","id":7,"method":"ping"}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":7,"result":{}}),
+        json!({"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"failed"}}),
+        json!({"jsonrpc":"2.0","id":7,"method":"server/discover","params":null}),
+    ];
+    let result = json!({"jsonrpc":"2.0","id":7,"result":{}});
+    let error = json!({"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"missing"}});
+    for message in messages {
+        for (ct, body) in [
+            (None, Vec::new()),
+            (Some("text/plain"), b"missing".to_vec()),
+            (Some("application/json"), b"{".to_vec()),
+            (
+                Some("application/json"),
+                serde_json::to_vec(&result).unwrap(),
+            ),
+            (
+                Some("application/json"),
+                serde_json::to_vec(&error).unwrap(),
+            ),
+            (
+                Some("text/event-stream"),
+                format!("data: {result}\n\n").into_bytes(),
+            ),
+        ] {
+            let (uri, calls, task) = server(404, ct, None, body, message.clone(), true).await;
+            let client = CancellableClient::new(reqwest::Client::new(), CancellationToken::new());
+            let actual = invoke(&client, uri, message.clone(), true, 4096).await;
+            assert!(
+                matches!(actual, Err(StreamableHttpError::UnexpectedServerResponse(ref body)) if body.starts_with("HTTP 404")),
+                "{message}/{ct:?}: {actual:?}"
+            );
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "404 must not replay POST or start GET"
+            );
+            task.abort();
+            let _ = task.await;
+        }
     }
 }
 

@@ -229,7 +229,7 @@ impl Fixture {
                             let method = message
                                 .as_ref()
                                 .and_then(|value| value["method"].as_str().map(str::to_owned));
-                            // An explicit lost-session reply must reach the client before
+                            // A lost-response fault must reach the client before
                             // subsequent recovery handshakes are rejected.
                             if reject.load(Ordering::SeqCst)
                                 && !(method.as_deref() == Some("tools/call")
@@ -276,8 +276,16 @@ impl Fixture {
                                 // Model a mutation accepted by the server whose response was lost.
                                 if lose_reply.swap(false, Ordering::SeqCst) {
                                     return axum::response::Response::builder()
-                                        .status(404)
-                                        .body(axum::body::Body::empty())
+                                        .status(200)
+                                        .header("content-type", "application/json")
+                                        .body(axum::body::Body::from_stream(futures::stream::once(
+                                            async {
+                                                Err::<axum::body::Bytes, _>(std::io::Error::new(
+                                                    std::io::ErrorKind::ConnectionReset,
+                                                    "accepted call response disconnected",
+                                                ))
+                                            },
+                                        )))
                                         .unwrap();
                                 }
                             }
@@ -780,6 +788,9 @@ async fn differential_topology_isolates_withdrawal_and_retains_live_supervisors(
         1
     );
     assert_eq!(retained.generations.load(Ordering::SeqCst), 1);
+    // Closing a server session alone produces a request-local HTTP 404.
+    // Interrupt the response connection to exercise the retained supervisor.
+    retained.lose_reply.store(true, Ordering::SeqCst);
     retained.disconnect().await;
     assert!(
         hub.execute(&call("server__read"), CancellationToken::new())

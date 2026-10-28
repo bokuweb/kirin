@@ -1,4 +1,4 @@
-//! Preserve the SDK's HTTP/JSON semantics while sharing the bounded SSE decoder.
+//! Adapt HTTP/JSON semantics while sharing the bounded SSE decoder.
 use super::{HttpResult, get, response::Request, sse};
 use reqwest::{
     StatusCode,
@@ -57,9 +57,6 @@ pub(super) async fn send(
     if matches!(status, StatusCode::ACCEPTED | StatusCode::NO_CONTENT) {
         return Ok(Reply::Accepted);
     }
-    if status == StatusCode::NOT_FOUND && request.session_id.is_some() {
-        return Err(StreamableHttpError::SessionExpired);
-    }
     let content_type = response
         .headers()
         .get(CONTENT_TYPE)
@@ -83,9 +80,13 @@ pub(super) async fn send(
         {
             return Ok(reply);
         }
-        if content_type
-            .as_deref()
-            .is_some_and(|ct| ct.starts_with("application/json"))
+        // The pinned TypeScript client rejects a POST 404 without closing its
+        // transport, regardless of the body. Do not report rmcp's SessionExpired:
+        // its worker would clear the session and our supervisor would reconnect.
+        if status != StatusCode::NOT_FOUND
+            && content_type
+                .as_deref()
+                .is_some_and(|ct| ct.starts_with("application/json"))
             && let Ok(error @ ServerJsonRpcMessage::Error(_)) = serde_json::from_str(&body)
         {
             return Ok(Reply::Json(error, session));

@@ -27,7 +27,7 @@ mod response;
 mod sse;
 
 /// A rejected POST or invalid reply does not establish that its session closed.
-/// Keep the SDK's typed session-expiry and channel errors on the recovery path.
+/// Channel and other transport failures retain the recovery path.
 pub(super) fn is_request_local(error: &rmcp::transport::DynamicTransportError) -> bool {
     use super::transport::TransportError;
     let Some(TransportError::Inner(error)) = error

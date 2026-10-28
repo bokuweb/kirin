@@ -188,6 +188,32 @@ async fn receive(
                 );
                 return match wire.scenario.failure.as_str() {
                     "http" => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    kind if kind.starts_with("not_found_") => {
+                        let (content_type, body) = match kind {
+                            "not_found_empty" => ("text/plain", String::new()),
+                            "not_found_text" => ("text/plain", "missing session".into()),
+                            "not_found_invalid_json" => ("application/json", "{".into()),
+                            "not_found_json_error" => (
+                                "application/json",
+                                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"missing session"}}).to_string(),
+                            ),
+                            "not_found_json_result" => (
+                                "application/json",
+                                json!({"jsonrpc":"2.0","id":id,"result":{"content":[]}}).to_string(),
+                            ),
+                            "not_found_sse" => (
+                                "text/event-stream",
+                                format!("data: {}\n\n", json!({"jsonrpc":"2.0","id":id,"result":{"content":[]}})),
+                            ),
+                            _ => panic!("unexpected 404 fixture: {kind}"),
+                        };
+                        (
+                            StatusCode::NOT_FOUND,
+                            [("content-type", content_type)],
+                            body,
+                        )
+                            .into_response()
+                    }
                     "malformed_body" => {
                         ([("content-type", "application/json")], "{").into_response()
                     }
@@ -308,6 +334,14 @@ pub async fn check_content_types() {
         scenarios()
             .into_iter()
             .filter(|s| s.name.contains("_content_")),
+    )
+    .await;
+}
+pub async fn check_not_found() {
+    check_scenarios(
+        scenarios()
+            .into_iter()
+            .filter(|s| s.failure.starts_with("not_found_")),
     )
     .await;
 }

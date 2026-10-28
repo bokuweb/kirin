@@ -30,5 +30,101 @@
     "rejected_generations": [],
     "outcome": "request_failed",
     "expected_initializations": 1
+  },
+  {
+    "name": "request_404_empty",
+    "failure": "not_found_empty",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
+  },
+  {
+    "name": "request_404_empty_recovery_disabled",
+    "failure": "not_found_empty",
+    "enabled": false,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
+  },
+  {
+    "name": "request_404_text",
+    "failure": "not_found_text",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
+  },
+  {
+    "name": "request_404_text_recovery_disabled",
+    "failure": "not_found_text",
+    "enabled": false,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
+  },
+  {
+    "name": "request_404_invalid_json",
+    "failure": "not_found_invalid_json",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
+  },
+  {
+    "name": "request_404_invalid_json_recovery_disabled",
+    "failure": "not_found_invalid_json",
+    "enabled": false,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
+  },
+  {
+    "name": "request_404_json_error",
+    "failure": "not_found_json_error",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
+  },
+  {
+    "name": "request_404_json_error_recovery_disabled",
+    "failure": "not_found_json_error",
+    "enabled": false,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
+  },
+  {
+    "name": "request_404_json_result",
+    "failure": "not_found_json_result",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
+  },
+  {
+    "name": "request_404_json_result_recovery_disabled",
+    "failure": "not_found_json_result",
+    "enabled": false,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
+  },
+  {
+    "name": "request_404_sse",
+    "failure": "not_found_sse",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
+  },
+  {
+    "name": "request_404_sse_recovery_disabled",
+    "failure": "not_found_sse",
+    "enabled": false,
+    "rejected_generations": [],
+    "outcome": "request_failed",
+    "expected_initializations": 1
   }
 ]

@@ -168,8 +168,10 @@ An omitted response session header retains the
 request session. A response ending before any event ID fails without resuming.
 A successful GET starts a new cursor scope: if that stream ends without a new
 event ID, the next GET omits `Last-Event-ID`. IDs on ignored event types still
-advance the cursor. Completed responses stop resumption. An HTTP 404 response to
-a POST still starts session recovery without replaying the uncertain call.
+advance the cursor. Completed responses stop resumption. A POST HTTP 404 fails
+that request while retaining the current session, catalog and guidance; it does
+not start recovery or replay the uncertain call. This applies regardless of the
+response body and whether recovery is enabled.
 Recovery does not replay tool calls. Exhausted or disabled initial recovery needs
 an explicit full reload or an effective entry change to start again.
 
@@ -2839,8 +2841,8 @@ discovery. Barriers verify that incomplete tools and guidance are never publishe
 Both runners check exact request order and IDs, the recovered generation's read
 result and no further traffic after disposal.
 
-Sixteen shared established HTTP request histories cover an accepted mutation with
-an HTTP 503, invalid JSON reply or RPC error, plus disabled recovery, across
+Sixty-four shared established HTTP request histories cover an accepted mutation with
+an HTTP 404/503, invalid JSON reply or RPC error, plus disabled recovery, across
 legacy/modern and JSON/SSE. They verify unchanged tools/guidance, exactly one
 mutation, a subsequent read on the same generation, no additional handshake,
 unique request IDs and quiescence after disposal.
@@ -2858,10 +2860,13 @@ followed by EOF before any data block on POST responses and resumed GET streams.
 POST cases also cover a UTF-8 BOM, multibyte comments and malformed UTF-8 in
 an ignored extension. They use the same raw server with the
 actual pinned DeepSeek supervisor/SDK and Kirin.
-A separate 104-case POST comparison against the Rust SDK preserves authentication
-challenges, headers, session expiry, legacy discovery rejection correlation, JSON
-responses and malformed-body diagnostics. A primed oversized POST stream stops
-without another POST or GET; the shared decoder also has chunk-boundary PBT.
+A separate 102-case POST comparison against the Rust SDK preserves authentication
+challenges, headers, legacy discovery rejection correlation, JSON responses and
+malformed-body diagnostics. Attached POST 404 deliberately follows the pinned
+TypeScript SDK: a separate 30-case wire matrix checks request-local rejection
+across outgoing requests, notifications, results and errors, regardless of body.
+A primed oversized POST stream stops without another POST or GET; the shared
+decoder also has chunk-boundary PBT.
 After disposal, backoff histories wait beyond the next retry deadline to verify
 that GET traffic stays stopped; successful retries check the server delay. Both
 runners check exact resume cursors, one accepted mutation per invocation, response
@@ -2915,7 +2920,7 @@ multibyte text at 32,768 and 32,769 bytes. Trimming precedes the byte limit, inc
 large entirely blank bodies. Rejected bodies publish no tools and perform no
 tool discovery; disposal releases the process lease and scoped body.
 
-All 230 shared HTTP histories also observe the live connection through a registered
+All 278 shared HTTP histories also observe the live connection through a registered
 scope and its descendant, with empty global and sibling scopes. Held discovery
 keeps the configured server name and three resource tools visible while the body
 is absent; publication exposes exactly the current generation's guidance.
@@ -2951,10 +2956,14 @@ deadlines, including a fresh corrective-request deadline, matching the SDK defau
 HTTP uses the same discovery deadline and gives legacy initialization a fresh
 deadline. HTTP timeouts fail without fallback, while stdio retains its disposable
 probe fallback.
-Established HTTP request rejection now has shared coverage. Session expiry remains
-an intentional difference: Kirin recovers from HTTP 404 without replaying the call,
-while the pinned supervisor does not reconnect on a POST error alone. Further
-resumed-stream control/error interleavings, concurrent retry preference updates,
+Established HTTP request rejection now has shared coverage. Forty-eight histories
+check POST 404 with empty, plain-text, malformed JSON, JSON-RPC error/result and
+SSE bodies, recovery enabled/disabled, legacy/modern negotiation and JSON/SSE
+catalogs. Both clients fail only that request, retain the current session and
+guidance, perform exactly one accepted mutation and read the same generation
+afterward without another handshake. Actual response disconnects still exercise
+recovery, atomic publication and no mutation replay in native lifecycle tests.
+Further resumed-stream control/error interleavings, concurrent retry preference updates,
 and additional notification-stream error/disconnect interleavings remain open
 comparisons.
 
