@@ -1,5 +1,7 @@
-//! Checked central-index metadata and pure search. No acquisition or installation authority.
+//! Checked central-index discovery and explicit, commit-pinned acquisition. No installation.
+mod acquisition;
 mod loading;
+pub use acquisition::*;
 use async_trait::async_trait;
 use kirin_core::{Error, Result};
 use kirin_skill_hub::{DiscoveryTrust, SearchRequest, SearchSource, SkillMeta, SourceDescriptor};
@@ -20,21 +22,32 @@ fn invalid() -> Error {
 pub struct IndexEntry {
     metadata: SkillMeta,
     tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    location: Option<IndexLocation>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EntryData {
     metadata: SkillMeta,
     tags: Vec<String>,
+    #[serde(default)]
+    location: Option<IndexLocation>,
 }
 impl TryFrom<EntryData> for IndexEntry {
     type Error = Error;
     fn try_from(d: EntryData) -> Result<Self> {
-        Self::try_new(d.metadata, d.tags)
+        Self::try_new_with_location(d.metadata, d.tags, d.location)
     }
 }
 impl IndexEntry {
     pub fn try_new(metadata: SkillMeta, tags: Vec<String>) -> Result<Self> {
+        Self::try_new_with_location(metadata, tags, None)
+    }
+    pub fn try_new_with_location(
+        metadata: SkillMeta,
+        tags: Vec<String>,
+        location: Option<IndexLocation>,
+    ) -> Result<Self> {
         if metadata.trust_level() != DiscoveryTrust::Community
             || tags.len() > 256
             || tags
@@ -43,13 +56,20 @@ impl IndexEntry {
         {
             return Err(invalid());
         }
-        Ok(Self { metadata, tags })
+        Ok(Self {
+            metadata,
+            tags,
+            location,
+        })
     }
     pub fn metadata(&self) -> &SkillMeta {
         &self.metadata
     }
     pub fn tags(&self) -> &[String] {
         &self.tags
+    }
+    pub fn location(&self) -> Option<&IndexLocation> {
+        self.location.as_ref()
     }
 }
 
@@ -88,6 +108,12 @@ struct RemoteEntry {
     tags: Vec<String>,
     #[serde(default)]
     extra: Option<RemoteExtra>,
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    resolved_github_id: Option<String>,
 }
 #[derive(Deserialize)]
 struct RemoteExtra {
@@ -129,6 +155,8 @@ impl IndexCatalog {
             let entry = serde_json::from_value::<RemoteEntry>(raw)
                 .map_err(|_| invalid())
                 .and_then(|raw| {
+                    let location =
+                        IndexLocation::from_remote(raw.repo, raw.path, raw.resolved_github_id)?;
                     let source = if raw.source == "skills.sh" {
                         "skills-sh".into()
                     } else {
@@ -143,7 +171,7 @@ impl IndexCatalog {
                         DiscoveryTrust::Community,
                         provider,
                     )?;
-                    IndexEntry::try_new(meta, raw.tags)
+                    IndexEntry::try_new_with_location(meta, raw.tags, location)
                 });
             match entry {
                 Ok(entry) => entries.push(entry),
@@ -157,6 +185,19 @@ impl IndexCatalog {
     }
     pub fn rejected_entries(&self) -> usize {
         self.rejected_entries
+    }
+    /// Exact identifiers take precedence over earlier aliases. Strip at most one
+    /// known source prefix, preserving case and index order.
+    pub fn lookup(&self, identifier: &IndexIdentifier) -> Option<&IndexEntry> {
+        self.entries
+            .iter()
+            .find(|e| e.metadata.identifier() == identifier.as_str())
+            .or_else(|| {
+                self.entries.iter().find(|e| {
+                    acquisition::unprefixed(e.metadata.identifier())
+                        == acquisition::unprefixed(identifier.as_str())
+                })
+            })
     }
     /// Provider filtering precedes ranking and the top-N cut. Stable ties preserve index order.
     pub fn search(&self, request: &SearchRequest) -> Vec<SkillMeta> {

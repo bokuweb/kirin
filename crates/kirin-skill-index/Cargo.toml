@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 kirin-core = { path = "../kirin-core" }
 kirin-skill-hub = { path = "../kirin-skill-hub" }
+kirin-skill-github = { path = "../kirin-skill-github" }
+kirin-skill-store = { path = "../kirin-skill-store" }
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true

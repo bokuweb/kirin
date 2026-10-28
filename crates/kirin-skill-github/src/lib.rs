@@ -4,6 +4,7 @@ mod catalog;
 pub use cache::{CatalogCache, CatalogCacheKey};
 mod default_taps;
 mod groupings;
+mod locate;
 mod refs;
 mod taps;
 pub use catalog::{GitHubCatalog, GitHubCatalogEntry, SkillQuery};
@@ -187,14 +188,30 @@ impl GitHubSource {
         address: &GitHubSkill,
         cancel: CancellationToken,
     ) -> Result<SkillPackage> {
+        self.fetch_if_present(address, cancel)
+            .await?
+            .ok_or(Error::Integrity)
+    }
+    /// Missing SKILL.md is a discovery miss. Transport, tree and byte-integrity
+    /// failures remain errors and must never trigger substitution with another skill.
+    pub async fn fetch_if_present(
+        &self,
+        address: &GitHubSkill,
+        cancel: CancellationToken,
+    ) -> Result<Option<SkillPackage>> {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(Error::Cancelled),
-            result = tokio::time::timeout(self.deadline, self.acquire(address)) =>
+            result = tokio::time::timeout(self.deadline, self.acquire_if_present(address)) =>
                 result.map_err(|_| Error::Adapter("GitHub acquisition deadline exceeded".into()))?,
         }
     }
     async fn acquire(&self, address: &GitHubSkill) -> Result<SkillPackage> {
+        self.acquire_if_present(address)
+            .await?
+            .ok_or(Error::Integrity)
+    }
+    async fn acquire_if_present(&self, address: &GitHubSkill) -> Result<Option<SkillPackage>> {
         let tree: Tree = serde_json::from_slice(
             &self
                 .get(
@@ -250,7 +267,7 @@ impl GitHubSource {
             }
         }
         if !members.contains_key("SKILL.md") {
-            return Err(Error::Integrity);
+            return Ok(None);
         }
         let mut files = BTreeMap::new();
         for (path, (hash, size)) in members {
@@ -271,7 +288,7 @@ impl GitHubSource {
             }
             files.insert(path, bytes);
         }
-        SkillPackage::try_new_at_revision(address.source()?, files, &address.commit)
+        SkillPackage::try_new_at_revision(address.source()?, files, &address.commit).map(Some)
     }
     async fn get(
         &self,

@@ -14,6 +14,9 @@ use std::sync::{Arc, Mutex};
 #[path = "cache_tests.rs"]
 mod cache_tests;
 
+#[path = "locate_tests.rs"]
+mod locate_tests;
+
 fn blob(bytes: &[u8]) -> String {
     let mut hasher = Sha1::new();
     hasher.update(format!("blob {}\0", bytes.len()));

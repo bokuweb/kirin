@@ -6006,8 +6006,8 @@ model reasoning tests also pass using local HTTP fixtures. All-target Clippy for
 the five affected packages passes with warnings denied, and workspace formatting
 passes its check.
 
-Direct skills.sh/ClawHub APIs, bundled sources, central-index identifier
-inspect/fetch translation and broader installation conformance remain unaudited.
+At this stage, direct skills.sh/ClawHub APIs, bundled sources, central-index
+identifier inspect/fetch translation and broader installation conformance remained unaudited.
 On 2026-10-28, live CLI validation reopened a public-index cache with 102,266 accepted rows and
 three rejected rows, returning three community-trust research results. A separate
 cold acquisition on the same connection returned unavailable: an independent
@@ -6017,3 +6017,46 @@ SQLite work already running on blocking workers may finish after cancellation.
 
 Neither this slice nor local model wire fixtures establish live Gemma 4 31B or
 DeepSeek-V4-Flash-0731 tool/MCP/skills execution end to end.
+
+## Central-index identifier inspection and acquisition
+
+The same pinned Hermes source now runs 11 additional identifier lookup cases and
+12 acquisition-routing cases through `scripts/check_skill_index_reference.py`.
+They cover exact-before-alias lookup, one known prefix removal, stable first alias,
+case sensitivity, resolved paths, original repository paths, unresolved skills.sh
+slugs, unavailable entries and distinct repositories. The runner invokes the
+actual hash-checked `HermesIndexSource` with a controlled GitHub boundary; it does
+not establish upstream GitHub transport compatibility.
+
+Checked index entries retain optional GitHub locations. Older cached entries
+without them still deserialize for discovery. Mutable reference selectors cannot
+be embedded in locations. `inspect-index` returns metadata and freshness without
+GitHub requests; `fetch-index` emits a checked bundle for the existing review and
+installation commands. Each repository is resolved once per acquisition and every
+candidate is fetched at that commit, with one overall deadline and cancellation.
+Only an absent skill permits fallback. Malformed trees, transport errors, byte
+integrity failures and backend repository/commit mismatches stop acquisition.
+
+For skills.sh rows, a missing advertised path can locate the requested directory
+in the pinned tree. Otherwise only a sole root or generic `skills`, `.agents/skills`
+or `.claude/skills` directory qualifies. Concrete GitHub rows do not substitute
+another directory. Symlink manifests and link ancestors cannot become packages.
+Kirin deliberately retains the package's actual GitHub origin, commit, manifest
+name and byte digest; Hermes rebinds bundle source/identifier to index metadata and
+can rename a generic wrapper to the requested slug. The acquired result exposes
+original index metadata separately, so labels never grant package provenance.
+
+Four affected packages pass 428 unit and integration tests. The new pure routing
+property generates 96 acquisitions over six independent presence/source/repository
+flags and checks an independent priority oracle, resolve counts and exact package
+origin. No counterexample was found. Fixed adversarial adapters cover cancellation
+at every boundary, noncooperative deadline expiry and source/commit mismatches.
+The CLI subprocess tests reopen real SQLite locations and verify alias inspection,
+missing-target failure and validation before configuration I/O. An initial default
+parallel GitHub run hit an existing three-second fixture deadline; the complete
+four-package run passed with two test threads. The four-package all-target Clippy
+check passes with warnings denied, and the workspace formatting check passes.
+This is local fixture evidence.
+
+Direct skills.sh/ClawHub APIs, bundled-source acquisition, broader installation
+conformance and live model tool/MCP/skills execution remain unaudited.

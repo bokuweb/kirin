@@ -397,6 +397,54 @@ pub(super) async fn search(
     .map_err(|_| Error::Adapter("skill hub deadline".into()))?
 }
 
+pub(super) enum IndexAction {
+    Inspect,
+    Fetch,
+}
+
+pub(super) async fn index(
+    path: PathBuf,
+    identifier: kirin_skill_index::IndexIdentifier,
+    timeout_ms: u64,
+    action: IndexAction,
+) -> Result<serde_json::Value> {
+    if !(1..=300_000).contains(&timeout_ms) {
+        return Err(Error::Invalid("central index deadline".into()));
+    }
+    let timeout = Duration::from_millis(timeout_ms);
+    let cancel = CancellationToken::new();
+    let _guard = cancel.clone().drop_guard();
+    tokio::time::timeout(timeout, async {
+        let mut bytes = vec![];
+        tokio::fs::File::open(path).await?.take(128_001).read_to_end(&mut bytes).await?;
+        if bytes.len() > 128_000 {
+            return Err(Error::Invalid("skill hub configuration size".into()));
+        }
+        let config: Config = serde_json::from_slice(&bytes)?;
+        if let Some(github) = &config.github {
+            github.request(&SearchRequest::try_new(String::new(),10,50,kirin_skill_hub::SearchFilter::all())?)?;
+        }
+        let index = config.hermes_index.ok_or_else(|| Error::Invalid("central index configuration".into()))?;
+        index.validate()?;
+        let loaded = index.load(timeout.min(Duration::from_secs(15)),cancel.child_token()).await?;
+        match action {
+            IndexAction::Inspect => Ok(json!({
+                "central_index": IndexObservation::Loaded { observation: loaded.observation().clone() },
+                "entry": loaded.catalog().lookup(&identifier),
+            })),
+            IndexAction::Fetch => {
+                if loaded.catalog().lookup(&identifier).and_then(|e| e.location()).is_none() {
+                    return Err(Error::Invalid("central index acquisition target".into()));
+                }
+                let acquirer = kirin_skill_index::IndexAcquirer::try_new(Arc::new(github_source()?),timeout)?;
+                let acquired = acquirer.fetch(loaded.catalog(),&identifier,cancel.child_token()).await?
+                    .ok_or_else(|| Error::Invalid("central index skill unavailable".into()))?;
+                serde_json::to_value(acquired.into_package()).map_err(Error::from)
+            }
+        }
+    }).await.map_err(|_| Error::Adapter("central index deadline".into()))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

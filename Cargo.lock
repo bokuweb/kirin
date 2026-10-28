@@ -1443,7 +1443,9 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "kirin-core",
+ "kirin-skill-github",
  "kirin-skill-hub",
+ "kirin-skill-store",
  "proptest",
  "serde",
  "serde_json",

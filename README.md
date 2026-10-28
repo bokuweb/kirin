@@ -1359,8 +1359,27 @@ entries. GitHub tap failures mark that registry failed; its partial results are
 omitted. Queries permit up to 1024 bytes, while `--limit` and
 `--per-source-limit` accept 1–100. Adapters filter before their result limit.
 
-Search metadata cannot authorize fetching, execution or installation. Use the
-existing source-specific acquisition and review commands for any selected skill.
+Search metadata cannot authorize execution or installation. Inspect a central-index
+identifier or explicitly fetch its checked bundle with the same index configuration:
+
+```sh
+kirin skills inspect-index --sources examples/skill-hub-index-sources.json --identifier skills-sh/owner/repository/skill
+kirin skills fetch-index --sources examples/skill-hub-index-sources.json --identifier skills-sh/owner/repository/skill > skill.json
+kirin skills inspect --bundle skill.json
+```
+
+Inspection returns local index metadata and its freshness observation, without
+GitHub calls. Lookup prefers an exact identifier, then removes one known source
+prefix. Acquisition tries the advertised resolved GitHub path before the original
+repository/path. Only an absent `SKILL.md` permits fallback; integrity or transport
+failures stop acquisition. For unresolved skills.sh rows only, a matching directory
+or sole generic/root skill can be located in the pinned repository tree. Each
+repository resolves once per acquisition, so fallback cannot mix mutable heads.
+The emitted package preserves GitHub origin, commit, name and bytes; index source
+labels and aliases never replace package provenance. Fetching does not install.
+Metadata-only rows and old caches without acquisition locations remain searchable
+but cannot be fetched through this command until refreshed. Both index commands
+share one overall `--timeout-ms` budget (default 30000, range 1–300000).
 An available central index initially suppresses covered direct registries. A
 nonblank query without source/provider filters that misses the index retries
 covered registries except GitHub, within eight seconds and the original deadline.
@@ -1372,10 +1391,10 @@ The fixed HTTPS index uses the same DNS/redirect guards as the HTTP adapters and
 requests identity encoding. Acquisition is bounded to 64 MB and 200,000 rows.
 Rows that violate checked metadata bounds are excluded and counted; oversized or
 malformed documents fail. Remote trust labels never elevate community trust.
-`kirin-skill-index` contains the checked catalog and cache/transport traits;
+`kirin-skill-index` contains the checked catalog, cache/transport traits and explicit acquisition routing;
 `kirin-skill-http` acquires it and `kirin-skill-cache` persists it in a separate
-single-slot SQLite database. Central-index inspect/fetch translation, direct
-skills.sh, ClawHub and authenticated publisher discovery remain separate work.
+single-slot SQLite database. Direct skills.sh and ClawHub APIs, and authenticated
+publisher discovery remain separate work.
 
 Search several explicitly configured repositories with a JSON tap array:
 

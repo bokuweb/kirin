@@ -36,6 +36,24 @@ pub(super) enum SkillsCommand {
         #[arg(long, default_value_t = 30_000)]
         timeout_ms: u64,
     },
+    /// Inspect checked metadata for an identifier in the configured central index.
+    InspectIndex {
+        #[arg(long)]
+        sources: PathBuf,
+        #[arg(long)]
+        identifier: String,
+        #[arg(long, default_value_t = 30_000)]
+        timeout_ms: u64,
+    },
+    /// Fetch a central-index result as a commit-pinned bundle for review.
+    FetchIndex {
+        #[arg(long)]
+        sources: PathBuf,
+        #[arg(long)]
+        identifier: String,
+        #[arg(long, default_value_t = 30_000)]
+        timeout_ms: u64,
+    },
     /// Search the official community browse.sh catalog without installing instructions.
     SearchBrowseSh {
         #[arg(long, default_value = "")]
@@ -231,6 +249,8 @@ impl SkillsCommand {
             &self,
             Self::Pack { .. }
                 | Self::SearchHub { .. }
+                | Self::InspectIndex { .. }
+                | Self::FetchIndex { .. }
                 | Self::SearchBrowseSh { .. }
                 | Self::InspectBrowseSh { .. }
                 | Self::FetchBrowseSh { .. }
@@ -277,6 +297,16 @@ impl SkillsCommand {
                 };
                 serde_json::to_value(report)?
             }
+            Self::InspectIndex {
+                sources,
+                identifier,
+                timeout_ms,
+            } => index_command(sources, identifier, timeout_ms, hub::IndexAction::Inspect).await?,
+            Self::FetchIndex {
+                sources,
+                identifier,
+                timeout_ms,
+            } => index_command(sources, identifier, timeout_ms, hub::IndexAction::Fetch).await?,
             Self::SearchBrowseSh { query, limit } => {
                 let source = BrowseShSource::try_new(std::time::Duration::from_secs(30))?;
                 let entries = tokio::select! {
@@ -585,6 +615,20 @@ impl SkillsCommand {
         stdout.write_all(&bytes).await?;
         stdout.flush().await?;
         Ok(())
+    }
+}
+
+async fn index_command(
+    path: PathBuf,
+    identifier: String,
+    timeout_ms: u64,
+    action: hub::IndexAction,
+) -> Result<serde_json::Value> {
+    let identifier = kirin_skill_index::IndexIdentifier::try_new(identifier)?;
+    tokio::select! {
+        biased;
+        signal = tokio::signal::ctrl_c() => { signal?; Err(kirin_core::Error::Cancelled) },
+        result = hub::index(path, identifier, timeout_ms, action) => result,
     }
 }
 

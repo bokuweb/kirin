@@ -1,0 +1,394 @@
+{
+  "lookup": [
+    {
+      "id": "strip-skills-sh",
+      "rows": [
+        {
+          "name": "selected",
+          "identifier": "skills-sh/owner/repo/research",
+          "source": "github"
+        }
+      ],
+      "identifier": "owner/repo/research",
+      "expected": "selected"
+    },
+    {
+      "id": "strip-skills.sh",
+      "rows": [
+        {
+          "name": "selected",
+          "identifier": "skills.sh/owner/repo/research",
+          "source": "github"
+        }
+      ],
+      "identifier": "owner/repo/research",
+      "expected": "selected"
+    },
+    {
+      "id": "strip-official",
+      "rows": [
+        {
+          "name": "selected",
+          "identifier": "official/owner/repo/research",
+          "source": "github"
+        }
+      ],
+      "identifier": "owner/repo/research",
+      "expected": "selected"
+    },
+    {
+      "id": "strip-github",
+      "rows": [
+        {
+          "name": "selected",
+          "identifier": "github/owner/repo/research",
+          "source": "github"
+        }
+      ],
+      "identifier": "owner/repo/research",
+      "expected": "selected"
+    },
+    {
+      "id": "strip-clawhub",
+      "rows": [
+        {
+          "name": "selected",
+          "identifier": "clawhub/owner/repo/research",
+          "source": "github"
+        }
+      ],
+      "identifier": "owner/repo/research",
+      "expected": "selected"
+    },
+    {
+      "id": "exact-precedes-earlier-alias",
+      "rows": [
+        {
+          "name": "alias",
+          "identifier": "github/owner/repo/research",
+          "source": "github"
+        },
+        {
+          "name": "exact",
+          "identifier": "owner/repo/research",
+          "source": "github"
+        }
+      ],
+      "identifier": "owner/repo/research",
+      "expected": "exact"
+    },
+    {
+      "id": "first-alias-wins",
+      "rows": [
+        {
+          "name": "first",
+          "identifier": "skills-sh/x",
+          "source": "github"
+        },
+        {
+          "name": "second",
+          "identifier": "official/x",
+          "source": "github"
+        }
+      ],
+      "identifier": "clawhub/x",
+      "expected": "first"
+    },
+    {
+      "id": "one-prefix-only",
+      "rows": [
+        {
+          "name": "nested",
+          "identifier": "github/official/x",
+          "source": "github"
+        }
+      ],
+      "identifier": "x",
+      "expected": null
+    },
+    {
+      "id": "case-sensitive",
+      "rows": [
+        {
+          "name": "upper",
+          "identifier": "github/Owner/Repo/x",
+          "source": "github"
+        }
+      ],
+      "identifier": "owner/repo/x",
+      "expected": null
+    },
+    {
+      "id": "unknown-prefix-preserved",
+      "rows": [
+        {
+          "name": "other",
+          "identifier": "lobehub/x",
+          "source": "github"
+        }
+      ],
+      "identifier": "x",
+      "expected": null
+    },
+    {
+      "id": "unknown-identifier",
+      "rows": [
+        {
+          "name": "known",
+          "identifier": "known",
+          "source": "github"
+        }
+      ],
+      "identifier": "missing",
+      "expected": null
+    }
+  ],
+  "fetch": [
+    {
+      "id": "resolved-first",
+      "row": {
+        "name": "research",
+        "identifier": "skills-sh/owner/repo/research",
+        "source": "skills.sh",
+        "repo": "owner/repo",
+        "path": "research",
+        "resolved_github_id": "owner/repo/deep/research"
+      },
+      "identifier": "skills-sh/owner/repo/research",
+      "found": {
+        "owner/repo/deep/research": true
+      },
+      "located": null,
+      "calls": [
+        "resolve:owner/repo",
+        "fetch:owner/repo/deep/research"
+      ],
+      "ok": true
+    },
+    {
+      "id": "fallback-repo-path",
+      "row": {
+        "name": "research",
+        "identifier": "skills-sh/owner/repo/research",
+        "source": "skills.sh",
+        "repo": "owner/repo",
+        "path": "research",
+        "resolved_github_id": "owner/repo/deep/research"
+      },
+      "identifier": "skills-sh/owner/repo/research",
+      "found": {
+        "owner/repo/research": true
+      },
+      "located": null,
+      "calls": [
+        "resolve:owner/repo",
+        "fetch:owner/repo/deep/research",
+        "fetch:owner/repo/research"
+      ],
+      "ok": true
+    },
+    {
+      "id": "unresolved-slug-discovery",
+      "row": {
+        "name": "research",
+        "identifier": "skills-sh/owner/repo/research",
+        "source": "skills.sh",
+        "repo": "owner/repo",
+        "path": "research",
+        "resolved_github_id": "owner/repo/deep/research"
+      },
+      "identifier": "skills-sh/owner/repo/research",
+      "found": {
+        "owner/repo/nested/research": true
+      },
+      "located": "nested/research",
+      "calls": [
+        "resolve:owner/repo",
+        "fetch:owner/repo/deep/research",
+        "fetch:owner/repo/research",
+        "locate:owner/repo/research",
+        "fetch:owner/repo/nested/research"
+      ],
+      "ok": true
+    },
+    {
+      "id": "no-skill",
+      "row": {
+        "name": "research",
+        "identifier": "skills-sh/owner/repo/research",
+        "source": "skills.sh",
+        "repo": "owner/repo",
+        "path": "research",
+        "resolved_github_id": "owner/repo/deep/research"
+      },
+      "identifier": "skills-sh/owner/repo/research",
+      "found": {},
+      "located": null,
+      "calls": [
+        "resolve:owner/repo",
+        "fetch:owner/repo/deep/research",
+        "fetch:owner/repo/research",
+        "locate:owner/repo/research"
+      ],
+      "ok": false
+    },
+    {
+      "id": "located-but-missing",
+      "row": {
+        "name": "research",
+        "identifier": "skills-sh/owner/repo/research",
+        "source": "skills.sh",
+        "repo": "owner/repo",
+        "path": "research",
+        "resolved_github_id": "owner/repo/deep/research"
+      },
+      "identifier": "skills-sh/owner/repo/research",
+      "found": {},
+      "located": "nested/research",
+      "calls": [
+        "resolve:owner/repo",
+        "fetch:owner/repo/deep/research",
+        "fetch:owner/repo/research",
+        "locate:owner/repo/research",
+        "fetch:owner/repo/nested/research"
+      ],
+      "ok": false
+    },
+    {
+      "id": "concrete-github-never-substitutes",
+      "row": {
+        "name": "research",
+        "identifier": "skills-sh/owner/repo/research",
+        "source": "github",
+        "repo": "owner/repo",
+        "path": "research",
+        "resolved_github_id": "owner/repo/deep/research"
+      },
+      "identifier": "skills-sh/owner/repo/research",
+      "found": {},
+      "located": "unrelated",
+      "calls": [
+        "resolve:owner/repo",
+        "fetch:owner/repo/deep/research",
+        "fetch:owner/repo/research"
+      ],
+      "ok": false
+    },
+    {
+      "id": "official-path",
+      "row": {
+        "name": "research",
+        "identifier": "official/research",
+        "source": "official",
+        "repo": "owner/repo",
+        "path": "optional/research"
+      },
+      "identifier": "research",
+      "found": {
+        "owner/repo/optional/research": true
+      },
+      "located": null,
+      "calls": [
+        "resolve:owner/repo",
+        "fetch:owner/repo/optional/research"
+      ],
+      "ok": true
+    },
+    {
+      "id": "different-repositories-pin-independently",
+      "row": {
+        "name": "research",
+        "identifier": "skills-sh/owner/repo/research",
+        "source": "skills.sh",
+        "repo": "owner/repo",
+        "path": "research",
+        "resolved_github_id": "other/repo/research"
+      },
+      "identifier": "skills-sh/owner/repo/research",
+      "found": {
+        "owner/repo/research": true
+      },
+      "located": null,
+      "calls": [
+        "resolve:other/repo",
+        "fetch:other/repo/research",
+        "resolve:owner/repo",
+        "fetch:owner/repo/research"
+      ],
+      "ok": true
+    },
+    {
+      "id": "resolved-root",
+      "row": {
+        "name": "research",
+        "identifier": "root",
+        "source": "github",
+        "repo": "owner/repo",
+        "path": "",
+        "resolved_github_id": "owner/repo/"
+      },
+      "identifier": "root",
+      "found": {
+        "owner/repo/": true
+      },
+      "located": null,
+      "calls": [
+        "resolve:owner/repo",
+        "fetch:owner/repo/"
+      ],
+      "ok": true
+    },
+    {
+      "id": "no-github-location",
+      "row": {
+        "name": "remote",
+        "identifier": "remote",
+        "source": "clawhub"
+      },
+      "identifier": "remote",
+      "found": {},
+      "located": null,
+      "calls": [],
+      "ok": false
+    },
+    {
+      "id": "unknown-id",
+      "row": {
+        "name": "research",
+        "identifier": "skills-sh/owner/repo/research",
+        "source": "skills.sh",
+        "repo": "owner/repo",
+        "path": "research",
+        "resolved_github_id": "owner/repo/deep/research"
+      },
+      "identifier": "not-present",
+      "found": {},
+      "located": null,
+      "calls": [],
+      "ok": false
+    },
+    {
+      "id": "skills-sh-source-alias",
+      "row": {
+        "name": "research",
+        "identifier": "skills-sh/owner/repo/research",
+        "source": "skills-sh",
+        "repo": "owner/repo",
+        "path": "research",
+        "resolved_github_id": null
+      },
+      "identifier": "skills-sh/owner/repo/research",
+      "found": {
+        "owner/repo/skills": true
+      },
+      "located": "skills",
+      "calls": [
+        "resolve:owner/repo",
+        "fetch:owner/repo/research",
+        "locate:owner/repo/research",
+        "fetch:owner/repo/skills"
+      ],
+      "ok": true
+    }
+  ]
+}
