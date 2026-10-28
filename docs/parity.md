@@ -7266,3 +7266,51 @@ checks passed. The final complete diff, including new private modules and tests,
 was reviewed for exact Message serialization, checked size arithmetic, immutable
 input and unchanged forced-recovery behavior. No additional actionable issue was
 found in this increment.
+
+### Selective atomic read-result pruning (2026-10-29)
+
+Read-result pruning formerly cloned the entire message history even when every
+result was protected or no useful savings could be committed. It now borrows the
+history while collecting only checked shortened-result candidates, and replaces
+those results together after reaching the existing minimum-reclaim threshold.
+The four most recent messages, mutations, errors, adapter presentations, native
+values, metadata, rich/annotated content, separate contexts and conclusions retain
+the same exclusion rules. A failed savings threshold leaves original data and
+process identities unchanged. Text joining, Unicode character limits, the omission
+marker and the reported reclaimed character count retain their existing meaning.
+
+A 96-case command-sequence property exercises appending checked call/result
+batches, pruning with changing checked budgets and restoring through JSON, over
+sequences of up to 39 commands. Its independent model stores only text blocks and
+the input admission category. After every command it checks text, message validity
+and count; each pruning call also checks exact savings, unchanged wire data and
+retained identities outside the replacement set. Ordinary eligible reads receive
+higher generator weight, while nine protected categories and mutation results
+remain reachable. This is a sequential public-API property with a serialization
+round trip, not a concurrent-writer or disk-durability proof.
+
+A fixed test checks minimum-reclaim minus one, exact equality and plus one with
+multibyte text, including no partial update below the threshold. Another test
+retains a protected 32-MiB result when pruning cannot change anything. The initial
+property failed because its new fixture omitted the required context source kind;
+the fixture was corrected and its saved seed replayed successfully before the
+production change. All three new tests passed on both implementations.
+
+For the exact protected-result test, macOS /usr/bin/time -l measured maximum RSS
+of 70,254,592 bytes before and 36,651,008 bytes after; peak memory footprint was
+68,551,112 and 34,980,272 bytes. This local process-wide measurement establishes
+no portable bound or CPU claim. Eligible results still allocate joined text and
+checked replacement data.
+
+The new tests plus existing contract and separate-context suites passed all
+20 tests with no failures or ignored tests using the two-thread setting above.
+Broader harness parity and live Gemma/DeepSeek inference remain open.
+
+The complete core test run passed 190 tests across 36 suites with no failures
+or ignored tests, using two test threads. The public function-pointer signature
+is retained and checked explicitly by the threshold-boundary test.
+
+Workspace all-target Clippy passed with warnings denied. Formatting and diff
+checks passed. A fresh complete-diff review checked exclusion rules, atomic
+thresholds, checked replacements, retained identities and public API compatibility;
+no additional actionable finding remains in this increment.

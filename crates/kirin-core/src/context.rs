@@ -6,11 +6,15 @@ pub fn truncate_chars(text: &str, limit: usize) -> String {
 }
 /// Only prune successful, older, plain-text read results without adapter presentation.
 /// Commit useful savings as one unit; retain metadata and explicit model projections.
+#[allow(
+    clippy::ptr_arg,
+    reason = "Preserve the public function-pointer signature"
+)]
 pub fn prune_results(messages: &mut Vec<Message>, budget: &Budget) -> usize {
-    let mut candidate = messages.clone();
+    let mut replacements = vec![];
     let mut reclaimed = 0usize;
-    let end = candidate.len().saturating_sub(4);
-    for message in &mut candidate[..end] {
+    let end = messages.len().saturating_sub(4);
+    for (index, message) in messages[..end].iter().enumerate() {
         if let Message::Tool {
             result,
             read_only: true,
@@ -47,11 +51,15 @@ pub fn prune_results(messages: &mut Vec<Message>, budget: &Budget) -> usize {
                 "{head}\n[older read result omitted; call again for fresh evidence]\n{tail}"
             );
             reclaimed += count.saturating_sub(shortened.chars().count());
-            *result = ToolResult::text(shortened);
+            replacements.push((index, ToolResult::text(shortened)));
         }
     }
     if reclaimed >= budget.prune_min_reclaim && reclaimed > 0 {
-        *messages = candidate;
+        for (index, replacement) in replacements {
+            if let Message::Tool { result, .. } = &mut messages[index] {
+                *result = replacement;
+            }
+        }
         reclaimed
     } else {
         0
