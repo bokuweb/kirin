@@ -361,9 +361,10 @@ endpoint pinned to that checkpoint when that distinction matters.
 
 For DeepSeek thinking mode, optional `model.thinking` accepts
 `{"type":"enabled"}` or `{"type":"disabled"}` and `model.reasoning_effort` accepts
-`minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. These fields are omitted
-unless configured; support and effort mapping depend on the endpoint. Textual
-`reasoning_content` is validated separately from answer text, saved with each
+`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. Explicit
+`"none"` is sent as configured; omitted or null effort leaves the field absent.
+`thinking` is also omitted unless configured. Support and effort mapping depend
+on the endpoint. Textual `reasoning_content` is validated separately from answer text, saved with each
 assistant message and replayed verbatim on subsequent requests, including after
 tool suspension and host restart. This follows DeepSeek's
 [thinking/tool replay contract](https://api-docs.deepseek.com/guides/thinking_mode/).
@@ -373,8 +374,11 @@ pairs keep their original reasoning. Final output contains answer text only.
 
 For the Messages protocol, use [messages-config.json](examples/messages-config.json)
 and set `model.protocol` to `"messages"`. `endpoint` is the complete Messages URL;
-Kirin does not append a path. Optional `auth` selects `api_key` (the default,
-`x-api-key`) or `bearer` (`Authorization`); `api_key_env` names the credential
+Kirin does not append a path. Both model protocols reject blank, control-containing
+or over-256-byte model identifiers at construction. Configured API keys must be
+nonblank and valid for their authentication header; invalid credentials fail
+`try_new` with a redacted configuration error before any request.
+Optional `auth` selects `api_key` (the default, `x-api-key`) or `bearer` (`Authorization`); `api_key_env` names the credential
 variable. Requests include `anthropic-version: 2023-06-01`; optional `beta` lists
 header tokens. `thinking` accepts `{"type":"enabled"}`, optionally with
 `budget_tokens`, `{"type":"disabled"}` or `{"type":"adaptive"}`. Optional `effort`
@@ -686,7 +690,11 @@ Chat Completions accepts nullable optional usage details as unknown. DeepSeek's
 `prompt_cache_hit_tokens` maps to `cacheReadTokens`; supplied hit/miss counts
 must agree with the prompt total and any nested `cached_tokens` alias.
 `cacheWriteTokens` comes only from explicit `cache_write_tokens`, never cache
-misses. Equivalent repeated SSE reports may use either cache-read spelling;
+misses. Known cache read/write counts cannot exceed prompt tokens; known reasoning
+counts cannot exceed completion tokens. A supplied `total_tokens` must equal the
+checked prompt-plus-completion sum. These Chat Completions wire rules do not
+infer unknown buckets or change other protocols' independent usage semantics.
+Equivalent repeated SSE reports may use either cache-read spelling;
 contradictory reports fail before publishing the conflicting usage sample.
 The latest turn's checked `run_journal` is saved with checkpoint state. A step
 start must commit before its model request; a successful result commits its step

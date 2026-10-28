@@ -149,6 +149,18 @@ impl SqliteProgramJournal {
         if !path.is_absolute() {
             return Err(Error::Invalid("program journal absolute path".into()));
         }
+        let name = path
+            .file_name()
+            .ok_or_else(|| Error::Invalid("program journal file".into()))?;
+        // Resolve parent aliases (including macOS /var) without following a
+        // symlink at the database filename. SQLite NOFOLLOW checks ancestors too.
+        let parent = path
+            .parent()
+            .ok_or_else(|| Error::Invalid("program journal parent".into()))?
+            .canonicalize()
+            .map_err(|_| Error::Adapter("program journal directory".into()))?;
+        let resolved = parent.join(name);
+        let path = resolved.as_path();
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]

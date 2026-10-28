@@ -6496,3 +6496,96 @@ covers its library, `cli_stream`, `model_messages` and `streaming` targets. The
 new 128-case usage property found no counterexample. Clippy passed for both
 packages with all targets and warnings denied; workspace formatting checks
 passed. The entire workspace test suite was not rerun for this change.
+
+### Model admission and usage consistency review (2026-10-28)
+
+Review baseline: `bb65fe6ee9fa5da50a9eb31b1943d91bbe262f1c`. The review covers
+model configuration and response boundaries, with adjacent inspection of MCP
+connection admission and filesystem skill selection. No new MCP or skills defect
+was established in this pass.
+
+The initial pass found these concrete model issues:
+
+- Medium: Chat Completions admitted empty or malformed authentication headers.
+  Failure was deferred to request execution and classified as a transient
+  transport error. Construction now resolves and validates the header, marks it
+  sensitive, and reports a redacted configuration error before any request.
+  Child-process tests isolate environment fixtures; valid credentials are also
+  checked through actual JSON and SSE HTTP requests.
+- Medium: Chat Completions admitted control-containing or over-256-byte model
+  identifiers that the Messages adapter already rejected. Both protocols now
+  enforce the same identifier bounds at construction.
+- Medium: explicit `reasoning_effort: "none"` failed deserialization. The enum now
+  retains this value across configuration round trips and both HTTP paths;
+  omitted or null effort still omits the request field. Endpoint-specific
+  support and mapping of other effort values remain the caller's responsibility.
+
+The admission regressions first failed on the old implementation (three failed,
+one passed), then all four passed after the fixes. Missing, empty, whitespace,
+CR/LF and DEL credential fixtures are rejected by both public constructors.
+The explicit `none` value follows DeepSeek's official
+[Chat Completions contract](https://api-docs.deepseek.com/api/create-chat-completion/).
+These tests use local HTTP fixtures and do not establish live inference support
+for Gemma 4 31B or the exact DeepSeek-V4-Flash-0731 checkpoint.
+
+The next pass found a medium-severity usage admission defect: Chat Completions
+accepted known cache/reasoning counts larger than their documented containing
+counts and totals inconsistent with prompt plus completion. The shared JSON/SSE
+decoder now validates those relations with checked addition before constructing
+`ModelUsage`. Reads and writes are not assumed disjoint. Omitted totals remain
+unknown even if adding the independent required counts would overflow. The
+provider-neutral domain and Messages usage semantics remain unchanged.
+
+A deterministic regression first failed on an inconsistent supplied total.
+Additional examples cover each optional bound, exact boundaries, overflowing
+explicit totals, maximum valid totals and omitted-total non-inference. The
+128-case single-value property now generates bounded logical counts and checks
+four invalid mutations as well as cache partitions. Loopback regressions cover
+each malformed relation across JSON, final-content SSE usage and usage-only SSE
+trailers, checking that invalid reports never reach usage observers. The rules
+follow the official OpenAI
+[usage field definitions](https://github.com/openai/openai-python/blob/main/src/openai/types/completion_usage.py);
+this remains a specification comparison rather than a live SDK differential test.
+
+Workspace validation exposed two further portability findings:
+
+- Medium: `SqliteProgramJournal::try_new` passed ancestor aliases directly to
+  SQLite's `NOFOLLOW` open. This rejected ordinary macOS temporary paths through
+  `/var` and prevented journal initialization. The constructor now canonicalizes
+  the existing parent directory before private-file validation and opening,
+  while retaining terminal-file symlink rejection and SQLite `NOFOLLOW`.
+  The host must still trust the parent directory. A new Unix regression creates
+  an explicit parent alias, opens and reopens the database, and rejects a linked
+  database filename. It failed before the fix and passed afterward.
+- Low: spill cleanup tests compared canonical artifact locators with unresolved
+  fixture paths. macOS aliases caused `strip_prefix` and directory-set assertions
+  to fail despite correct storage behavior. The fixture root is now canonicalized;
+  the independent age/content model and after-every-command assertions remain.
+  The saved regression seed replays the minimal history `Save(0, "", 0)`.
+  The property exercises save, touch, sweep, reopen and permission changes over
+  48 histories of 1–24 commands through real filesystem storage.
+
+Both affected crate suites passed after the portability fixes: 61 tests, including
+the journal persistence/racing tests and spill cleanup property. The first full
+workspace attempt also exposed an omitted local `KIRIN_TEST_NODE` setting;
+the documented Node executable was supplied and that exact subprocess test passed.
+
+Final verification on macOS, after the last Rust/test change:
+
+- `cargo test --locked --offline --workspace --no-fail-fast` passed with
+  `KIRIN_TEST_NODE` set to Node 24.19.0: 1,977 tests reported by result summaries
+  plus six successful stdio lifecycle cases in the custom harness, zero failures,
+  across 225 test/doc-test targets. One environment helper is intentionally
+  ignored by the ordinary runner and invoked by its parent subprocess test.
+  This final run includes all 65 model tests, the 128-case usage property and
+  the 48-history spill cleanup property with its saved regression seed.
+- `cargo clippy --locked --offline --workspace --all-targets -- -D warnings`
+  passed, and `cargo fmt --all --check` passed.
+- A fresh review of the complete updated diff, including new tests, the saved
+  seed and documentation, found no additional actionable issue in this scope.
+  `git diff --check` passed and the working-tree changes were inspected.
+
+Linux CI and live Gemma 4 31B / exact DeepSeek-V4-Flash-0731 inference, including
+model-driven MCP and skill use, were not run locally. This review establishes
+the tested boundary and portability fixes, not complete migration parity or
+the absence of possible improvements elsewhere.

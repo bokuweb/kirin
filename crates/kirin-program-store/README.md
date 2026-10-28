@@ -4,7 +4,9 @@ Optional SQLite adapter for the host-only `kirin-program` start/settlement journ
 Construct it with `SqliteProgramJournal::try_new(absolute_path)` and pass an
 `Arc` to `PythonProcess::try_new_with_journal(executable, limits, journal)`.
 The parent directory must already exist and be trusted by the host. New Unix
-files use mode 0600; existing permissive files and symlinks are rejected. Other
+files use mode 0600; existing permissive files and symlinks are rejected. Parent
+directory aliases are resolved before opening the database; the database filename
+itself is still opened without following symlinks. Other
 platforms require a host ACL policy.
 
 An open header commits before the interpreter starts. Each ordered child start

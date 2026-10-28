@@ -121,6 +121,10 @@ async fn invalid_usage_never_produces_a_response_or_usage_observation() {
         json!({"prompt_cache_miss_tokens":7}),
         json!({"prompt_tokens_details":{"cached_tokens":5}}),
         json!({"completion_tokens_details":{"reasoning_tokens":false}}),
+        json!({"total_tokens":15}),
+        json!({"prompt_tokens_details":{"cached_tokens":11},"prompt_cache_hit_tokens":null,"prompt_cache_miss_tokens":null}),
+        json!({"prompt_tokens_details":{"cache_write_tokens":11}}),
+        json!({"completion_tokens_details":{"reasoning_tokens":7}}),
     ] {
         let mut usage = report();
         usage

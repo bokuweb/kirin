@@ -23,6 +23,7 @@ pub enum ThinkingMode {
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningEffort {
+    None,
     Minimal,
     Low,
     Medium,
@@ -50,7 +51,7 @@ pub struct OpenAiConfig {
 pub struct OpenAiModel {
     config: OpenAiConfig,
     client: reqwest::Client,
-    key: Option<String>,
+    key: Option<reqwest::header::HeaderValue>,
 }
 impl OpenAiModel {
     pub fn try_new(config: OpenAiConfig) -> Result<Self> {
@@ -61,6 +62,8 @@ impl OpenAiModel {
             || url.password().is_some()
             || url.fragment().is_some()
             || config.model.trim().is_empty()
+            || config.model.len() > 256
+            || config.model.chars().any(char::is_control)
             || !(1..=3_600_000).contains(&config.stream_idle_timeout_ms)
         {
             return Err(Error::Invalid("model configuration".into()));
@@ -69,9 +72,16 @@ impl OpenAiModel {
             .api_key_env
             .as_ref()
             .map(|name| {
-                std::env::var(name).map_err(|_| {
+                let raw = std::env::var(name).map_err(|_| {
                     Error::Invalid("model API key environment variable is missing".into())
-                })
+                })?;
+                if raw.trim().is_empty() {
+                    return Err(Error::Invalid("empty model API key".into()));
+                }
+                let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {raw}"))
+                    .map_err(|_| Error::Invalid("invalid model API key".into()))?;
+                value.set_sensitive(true);
+                Ok(value)
             })
             .transpose()?;
         let client = reqwest::Client::builder()
@@ -249,7 +259,7 @@ impl Model for OpenAiModel {
             request = request.timeout(Duration::from_secs(120));
         }
         if let Some(key) = &self.key {
-            request = request.bearer_auth(key);
+            request = request.header(reqwest::header::AUTHORIZATION, key);
         }
         let operation = async {
             let idle = Duration::from_millis(self.config.stream_idle_timeout_ms);

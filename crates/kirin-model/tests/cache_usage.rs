@@ -94,6 +94,46 @@ fn malformed_or_contradictory_cache_counters_are_rejected() {
 }
 
 #[test]
+fn known_usage_counts_obey_chat_completion_relationships() {
+    let base = json!({"prompt_tokens":10,"completion_tokens":6});
+    for patch in [
+        json!({"total_tokens":15}),
+        json!({"total_tokens":17}),
+        json!({"prompt_tokens_details":{"cached_tokens":11}}),
+        json!({"prompt_tokens_details":{"cache_write_tokens":11}}),
+        json!({"completion_tokens_details":{"reasoning_tokens":7}}),
+        json!({"prompt_tokens":u64::MAX,"completion_tokens":1,"total_tokens":u64::MAX}),
+    ] {
+        let mut usage = base.clone();
+        usage
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert!(decode_response(response(usage.clone())).is_err(), "{usage}");
+    }
+    // The contract does not establish that reads and writes are disjoint.
+    let valid = json!({"prompt_tokens":10,"completion_tokens":6,"total_tokens":16,
+        "prompt_tokens_details":{"cached_tokens":10,"cache_write_tokens":10},
+        "completion_tokens_details":{"reasoning_tokens":6}});
+    let decoded = decode_response(response(valid)).unwrap();
+    let counts = decoded.usage.as_ref().unwrap();
+    assert_eq!(counts.cache_read_tokens, Some(10));
+    assert_eq!(counts.cache_write_tokens, Some(10));
+    assert_eq!(counts.reasoning_tokens, Some(6));
+    // With no supplied total there is no inferred sum to overflow.
+    let decoded = decode_response(response(
+        json!({"prompt_tokens":u64::MAX,"completion_tokens":1}),
+    ))
+    .unwrap();
+    assert_eq!(decoded.usage.as_ref().unwrap().total_tokens, None);
+    let decoded = decode_response(response(
+        json!({"prompt_tokens":u64::MAX,"completion_tokens":0,"total_tokens":u64::MAX}),
+    ))
+    .unwrap();
+    assert_eq!(decoded.usage.as_ref().unwrap().total_tokens, Some(u64::MAX));
+}
+
+#[test]
 fn maximum_input_count_does_not_overflow_cache_partition() {
     let result = decode_response(response(
         json!({"prompt_tokens":u64::MAX,"completion_tokens":0,
@@ -118,6 +158,8 @@ proptest! {
         layout in 0u8..3,
     ) {
         let input = hit + miss;
+        let write = write.map(|n| n.min(input));
+        let reasoning = reasoning.map(|n| n.min(output));
         let mut usage = json!({"prompt_tokens":input,"completion_tokens":output,"total_tokens":input+output,
             "prompt_tokens_details":{"cache_write_tokens":write},"completion_tokens_details":{"reasoning_tokens":reasoning}});
         if layout != 0 { usage["prompt_tokens_details"]["cached_tokens"] = json!(hit); }
@@ -133,6 +175,16 @@ proptest! {
         prop_assert_eq!(counts.cache_read_tokens, Some(hit));
         prop_assert_eq!(counts.cache_write_tokens, write);
         prop_assert_eq!(counts.reasoning_tokens, reasoning);
+        for patch in [
+            json!({"total_tokens":input + output + 1}),
+            json!({"prompt_tokens_details":{"cached_tokens":input + 1},"prompt_cache_hit_tokens":null,"prompt_cache_miss_tokens":null}),
+            json!({"prompt_tokens_details":{"cache_write_tokens":input + 1}}),
+            json!({"completion_tokens_details":{"reasoning_tokens":output + 1}}),
+        ] {
+            let mut malformed = usage.clone();
+            malformed.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+            prop_assert!(decode_response(response(malformed)).is_err());
+        }
         if layout != 1 {
             usage["prompt_cache_miss_tokens"] = json!(miss + 1);
             prop_assert!(decode_response(response(usage)).is_err());

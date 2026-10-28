@@ -177,6 +177,7 @@ async fn disabled_cleanup_does_no_io_and_replaced_roots_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("spill");
     let store = LocalSpillStore::try_new(&root).unwrap();
+    let root = root.canonicalize().unwrap();
     let saved = store.save_text(&request(0, "old")).await.unwrap();
     fs::rename(&root, dir.path().join("moved")).unwrap();
     let replacement = LocalSpillStore::try_new(&root).unwrap();
@@ -347,6 +348,7 @@ proptest! {
     fn cleanup_histories_match_age_model(ops in proptest::collection::vec(op(),1..25)) {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             let dir=tempfile::tempdir().unwrap(); let root=dir.path().join("spill"); let mut store=LocalSpillStore::try_new(&root).unwrap();
+            let root=root.canonicalize().unwrap();
             let mut public=false;
             let mut artifacts:Vec<(String,String,u64,bool)>=vec![];
             for command in ops {

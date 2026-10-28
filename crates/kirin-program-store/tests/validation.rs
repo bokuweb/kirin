@@ -175,6 +175,25 @@ fn unrelated_databases_and_altered_schemas_are_rejected() {
 }
 #[cfg(unix)]
 #[test]
+fn linked_parent_directories_preserve_private_file_validation() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let alias = dir.path().join("alias");
+    symlink(&real, &alias).unwrap();
+    let path = alias.join("log.sqlite");
+    drop(SqliteProgramJournal::try_new(&path).unwrap());
+    drop(SqliteProgramJournal::try_new(real.join("log.sqlite")).unwrap());
+    let link = alias.join("link.sqlite");
+    symlink(real.join("log.sqlite"), &link).unwrap();
+    assert!(matches!(
+        SqliteProgramJournal::try_new(link),
+        Err(Error::Invalid(_))
+    ));
+}
+#[cfg(unix)]
+#[test]
 fn private_files_are_required_and_symlinks_are_rejected() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let dir = tempfile::tempdir().unwrap();
