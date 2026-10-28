@@ -8,7 +8,9 @@ mod configured;
 pub use configured::*;
 mod messages;
 mod streaming;
+mod usage;
 pub use messages::*;
+use usage::decode_usage;
 fn default_idle_timeout() -> u64 {
     300_000
 }
@@ -313,36 +315,4 @@ impl Model for OpenAiModel {
             result
         }
     }
-}
-
-// A missing report is distinct from an explicit report of zero tokens.
-fn decode_usage(value: &Value) -> Result<Option<ModelUsage>> {
-    let Some(raw) = value.get("usage").filter(|v| !v.is_null()) else {
-        return Ok(None);
-    };
-    let invalid = || Error::Adapter("invalid model usage".into());
-    fn optional(value: Option<&Value>) -> Result<Option<u64>> {
-        value
-            .map(|v| {
-                v.as_u64()
-                    .ok_or_else(|| Error::Adapter("invalid model usage".into()))
-            })
-            .transpose()
-    }
-    for name in ["prompt_tokens_details", "completion_tokens_details"] {
-        if raw
-            .get(name)
-            .is_some_and(|v| !v.is_null() && !v.is_object())
-        {
-            return Err(invalid());
-        }
-    }
-    Ok(Some(ModelUsage::try_new(ModelUsageData {
-        input_tokens: raw["prompt_tokens"].as_u64().ok_or_else(invalid)?,
-        output_tokens: raw["completion_tokens"].as_u64().ok_or_else(invalid)?,
-        total_tokens: optional(raw.get("total_tokens"))?,
-        cache_read_tokens: optional(raw.pointer("/prompt_tokens_details/cached_tokens"))?,
-        cache_write_tokens: None,
-        reasoning_tokens: optional(raw.pointer("/completion_tokens_details/reasoning_tokens"))?,
-    })?))
 }

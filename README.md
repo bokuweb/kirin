@@ -682,6 +682,12 @@ that bucket and its sum fits `u64`. Required fields are `inputTokens` and
 `outputTokens`; unknown buckets are never inferred. Existing model adapters with
 only legacy budget counters continue to work, with unknown aggregate usage.
 Summary/compaction model requests are outside these step usage records.
+Chat Completions accepts nullable optional usage details as unknown. DeepSeek's
+`prompt_cache_hit_tokens` maps to `cacheReadTokens`; supplied hit/miss counts
+must agree with the prompt total and any nested `cached_tokens` alias.
+`cacheWriteTokens` comes only from explicit `cache_write_tokens`, never cache
+misses. Equivalent repeated SSE reports may use either cache-read spelling;
+contradictory reports fail before publishing the conflicting usage sample.
 The latest turn's checked `run_journal` is saved with checkpoint state. A step
 start must commit before its model request; a successful result commits its step
 and turn ends together. Durable adoption closes an interrupted journal before

@@ -6454,3 +6454,45 @@ new 128-history property with no counterexample. The CLI run covers its library,
 `cli_stream`, `model_messages` and `streaming` integration targets. Clippy passed
 for both packages with all targets and warnings denied; workspace formatting
 checks passed. The entire workspace test suite was not rerun for this change.
+
+### Chat Completions cache usage normalization
+
+The shared JSON/SSE usage decoder accepts null optional cache/reasoning counters
+as unknown, preserves explicit zeroes, and retains explicit nested
+`cache_write_tokens`. DeepSeek's `prompt_cache_hit_tokens` aliases nested
+`cached_tokens`. If both are supplied, they must match. Supplied hit/miss
+counters must individually fit the input count; when a read count and a miss
+count are known, their checked sum must equal the prompt count. Cache misses
+never imply cache writes or a missing cache-read count. Normalized reports pass
+`ModelUsage::try_new` before reaching observers or responses. The independent
+provider-neutral usage buckets retain their existing domain contract.
+
+These wire rules follow the optional counters in the official OpenAI
+[usage types](https://github.com/openai/openai-python/blob/main/src/openai/types/completion_usage.py)
+and DeepSeek's
+[Chat Completions usage contract](https://api-docs.deepseek.com/api/create-chat-completion/).
+This is a contract comparison, not an executed differential test against either
+SDK or service. Required token counts still reject malformed values, and a
+supplied `total_tokens: null` remains invalid.
+
+Regression tests first reproduced dropped DeepSeek cache reads and acceptance
+of malformed cache counters. Additional cases cover nullable details. A 128-case
+property compares three wire representations with independently generated logical token
+counts and rejects a mutated inconsistent partition. This is a single-value
+property, not a stateful or concurrency test. Boundary examples cover unknown
+versus zero, null alias fallback, missing-hit non-inference, malformed optional
+counters, conflicting aliases and checked `u64` partition arithmetic.
+
+Loopback HTTP regressions cover JSON, usage attached to the final content chunk,
+and separate SSE usage trailers with byte-wise body fragmentation and Unicode.
+They check final normalized responses and usage observations, accept repeated
+equivalent reports with different alias spellings, and reject invalid or changed
+reports without publishing their usage. A previously observed valid report may
+remain visible when a later conflicting report aborts completion. These fixtures
+do not establish live Gemma 4 31B or DeepSeek-V4-Flash-0731 compatibility.
+
+Validation: all 60 model tests and 66 selected CLI tests passed. The CLI run
+covers its library, `cli_stream`, `model_messages` and `streaming` targets. The
+new 128-case usage property found no counterexample. Clippy passed for both
+packages with all targets and warnings denied; workspace formatting checks
+passed. The entire workspace test suite was not rerun for this change.
