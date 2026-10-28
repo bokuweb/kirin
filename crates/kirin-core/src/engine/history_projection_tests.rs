@@ -21,6 +21,31 @@ fn expected_size(messages: &[Message]) -> usize {
     serde_json::to_vec(&projected).unwrap().len()
 }
 
+fn expected_summary(messages: &[Message]) -> String {
+    let projected: Vec<_> = messages
+        .iter()
+        .map(|message| match message {
+            Message::Tool {
+                call_id,
+                result,
+                read_only,
+            } => Message::Tool {
+                call_id: call_id.clone(),
+                result: ToolResult::text(result.model_content().unwrap()),
+                read_only: *read_only,
+            },
+            Message::Assistant { text, calls, .. } => Message::Assistant {
+                text: text.clone(),
+                calls: calls.clone(),
+                reasoning: None,
+                replay: None,
+            },
+            _ => message.clone(),
+        })
+        .collect();
+    serde_json::to_string(&projected).unwrap()
+}
+
 fn history(items: Vec<(String, u8)>) -> Vec<Message> {
     let mut messages = vec![];
     for (i, (text, flags)) in items.into_iter().enumerate() {
@@ -117,14 +142,19 @@ fn history(items: Vec<(String, u8)>) -> Vec<Message> {
 }
 
 #[test]
-fn empty_and_escaped_histories_keep_the_exact_encoded_size() {
+fn empty_and_escaped_histories_keep_both_exact_projections() {
     assert_eq!(model_history_size(&[]).unwrap(), 2);
+    assert_eq!(summary_history_json(&[]).unwrap(), "[]");
     for text in ["", "ascii", "\"\\\n\t\u{0000}", "文😀"] {
         for flags in 0..=u8::MAX {
             let messages = history(vec![(text.into(), flags)]);
             assert_eq!(
                 model_history_size(&messages).unwrap(),
                 expected_size(&messages)
+            );
+            assert_eq!(
+                summary_history_json(&messages).unwrap(),
+                expected_summary(&messages)
             );
         }
     }
@@ -133,7 +163,7 @@ fn empty_and_escaped_histories_keep_the_exact_encoded_size() {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
     #[test]
-    fn complete_history_count_matches_ordinary_model_projection(
+    fn complete_histories_match_ordinary_model_and_summary_projections(
         items in prop::collection::vec(
             (prop::collection::vec(any::<char>(), 0..48), any::<u8>()), 0..12,
         ),
@@ -147,6 +177,7 @@ proptest! {
             _ => None,
         }).collect();
         prop_assert_eq!(model_history_size(&messages).unwrap(), expected_size(&messages));
+        prop_assert_eq!(summary_history_json(&messages).unwrap(), expected_summary(&messages));
         prop_assert_eq!(serde_json::to_vec(&messages).unwrap(), before);
         let after: Vec<_> = messages.iter().filter_map(|message| match message {
             Message::Tool { result, .. } => Some(result.identity()),
@@ -157,7 +188,7 @@ proptest! {
 }
 
 #[test]
-fn large_host_evidence_does_not_inflate_model_history() {
+fn large_host_evidence_does_not_inflate_projected_history() {
     // Move the large string into checked data so measurement includes no fixture clone.
     let content = Value::Object(serde_json::Map::from_iter([
         ("type".into(), Value::String("text".into())),
@@ -177,6 +208,10 @@ fn large_host_evidence_does_not_inflate_model_history() {
     assert_eq!(
         model_history_size(&messages).unwrap(),
         expected_size(&messages)
+    );
+    assert_eq!(
+        summary_history_json(&messages).unwrap(),
+        expected_summary(&messages)
     );
     let Message::Tool { result, .. } = &messages[0] else {
         unreachable!()

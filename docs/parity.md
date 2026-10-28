@@ -7314,3 +7314,46 @@ Workspace all-target Clippy passed with warnings denied. Formatting and diff
 checks passed. A fresh complete-diff review checked exclusion rules, atomic
 thresholds, checked replacements, retained identities and public API compatibility;
 no additional actionable finding remains in this increment.
+
+### Shared model and summary history projections (2026-10-29)
+
+Summary preparation formerly cloned the complete history, then discarded host-only
+tool evidence and assistant reasoning/replay. The private history projection
+module now writes one projected message at a time to either the encoded-size
+counter or the summary JSON buffer. Model-size accounting retains native replay
+and reasoning; summary preparation omits both while retaining assistant text and
+calls. Both modes preserve ordinary Message serialization and checked tool-result
+presentation. Other message variants are borrowed. Summary JSON is still fully
+buffered before the existing character truncation, and semantic assistant fields
+and projected tool content still allocate; this establishes no bounded-buffer or
+zero-allocation claim.
+
+Before optimizing, the unchanged summary algorithm was extracted and the three
+history projection tests were expanded to cover both projections. They passed on
+that baseline and again after the change. The fixed comparison covers empty
+history and 1,024 combinations of escaped/multibyte text and result/replay flags.
+The 128-case property compares complete output against separately materialized
+ordinary Message projections, and checks original history wire data and retained
+tool identities after both operations. Its generated histories include all six
+message variants, checked tool contexts, catalogs, reasoning and signed/opaque
+replay. This is a serialization property, not an independent state-machine or
+live-provider conformance claim. Existing Engine coverage separately exercises
+summary preparation and checks that private payload, reasoning, signature and
+opaque replay data do not enter summary requests.
+
+The same isolated 32-MiB host-evidence test passed before and after the change.
+macOS /usr/bin/time -l measured maximum RSS of 69,992,448 bytes before and
+36,470,784 bytes after; peak memory footprint was 68,551,112 and 34,963,888 bytes.
+The fixture moves its payload into checked data without an initial payload clone.
+These process-wide local measurements establish no portable memory or CPU bound.
+Broader upstream harness parity and live Gemma/DeepSeek acceptance remain open.
+
+The complete core test run passed 190 tests across 36 suites, with no failures
+or ignored tests, using two threads and the configured Node runtime. This includes
+the Engine summary privacy test, mixed-failure/disk-reopen recovery properties,
+separate-context retention, pruning and checked construction/deserialization.
+
+Workspace all-target Clippy passed with warnings denied; formatting and diff
+checks passed. A fresh complete-diff review checked both projection modes, exact
+Message encoding, private replay exclusion, checked UTF-8 conversion and unchanged
+recovery/commit behavior. No additional actionable finding remains in this increment.
