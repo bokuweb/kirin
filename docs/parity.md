@@ -6352,3 +6352,63 @@ budget across repeated failure resets and malformed/nonfinite/extreme
 Clippy passed for both packages with all targets and warnings denied, and
 workspace formatting passed. The implementation and fixture checks above do not
 remove the remaining gaps listed in this section.
+
+## ClawHub batch owner enrichment
+
+Optional owner enrichment now follows the inspected Hermes
+`_fetch_owner_handle` and `enrich_owners` methods at commit
+`dc0fe3e476a06cfa9c0cb289f3604b0f80bc2734`. Existing owners are skipped;
+concurrent lookups preserve catalog order and metadata. Each lookup has a
+twenty-second attempt timeout and at most three attempts. Transport failures,
+timeouts and 5xx retry after two/four seconds. HTTP 429 instead honors a valid
+fractional `Retry-After`, without the ZIP downloader's fifteen-second cap.
+Other 4xx, absent owners and malformed JSON stop that lookup without retry.
+Fifty consecutive missing owners stop new admissions; success resets the count.
+
+Checked options bound workers to 1 through 30 and the budget to whole
+milliseconds from 1 through 120000. Checked report deserialization rejects
+inconsistent counts and stop reasons, including a budget stop with no unfinished
+work. The CLI exposes `--enrich-owners`, `--owner-workers` and
+`--owner-budget-ms`; the latter two require enrichment and validate before HTTP.
+CLI enrichment has a separate 120-second source deadline and accepts a budget
+up to 119000 milliseconds. Its JSON report contains the new catalog, eligible,
+processed and enriched counts, and the enrichment stop reason.
+
+Intentional differences remain: Kirin returns a new snapshot without changing
+the input or complete-catalog cache, rejects invalid handles/conflicting slugs,
+and drops in-flight futures at the budget or failure cutoff. Python's executor
+context may wait for submitted work. Kirin also bounds custom worker counts and
+budgets; the upstream method permits larger values. CLI report totals do not
+reproduce the Python progress-log stream. Cancellation, source deadlines and
+URL/body guards remain terminal and cancel every borrowed worker/backoff.
+
+`scripts/check_clawhub_owners.py` hash-checks the same three upstream snapshots
+as the previous retry comparison and executes the actual owner methods.
+Fifteen shared lookup histories compare returned owners, HTTP attempts, timeout
+arguments and retry delays. Four deterministic single-worker batch histories
+compare skip behavior, the failure cutoff and success reset. Separate Rust HTTP
+tests verify overlapping workers, ordering, twenty-second attempt timeout,
+budget partial results, cache preservation, cancellation/deadline and terminal
+validation errors. The batch comparator establishes sequential semantics;
+it does not establish Python/Rust concurrency equivalence.
+
+An independent stateful property runs 48 histories of up to sixteen public
+commands over actual loopback HTTP: enrich with successful/missing owners and
+optional transient failures, pre-cancel and reset. After every command it checks
+owners, request counts, untouched input, catalog stop reason, consumed scripts
+and checked report round trips against a three-entry model. It does not use
+production parsing or transition helpers to compute expected owners.
+
+Persistent/shared catalog caches and per-query caches remain work. Live registry
+availability and model-driven MCP/skills execution remain unverified, including
+Gemma 4 31B and DeepSeek-V4-Flash-0731. These comparisons do not prove complete
+harness parity.
+
+Validation for owner enrichment: all 136 relevant tests passed (HTTP adapter
+library 101, CLI library 26 and CLI HTTP integration nine). The selected model
+and CLI streaming regression suites also passed, bringing this run to 195
+tests. All nineteen shared owner histories passed against the pinned Python
+methods, and the 48-history stateful property found no counterexample. An
+additional red/green regression rejects completed reports marked as budget
+exhausted. Clippy passed for both changed packages with all targets and warnings
+denied. These tests use local HTTP fixtures, not live model inference.

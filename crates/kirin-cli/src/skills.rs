@@ -6,9 +6,9 @@ use kirin_skill_github::{
 };
 use kirin_skill_guard::{SkillGuard, TrustLevel};
 use kirin_skill_http::{
-    BrowseShSkill, BrowseShSource, ClawHubSkill, ClawHubSource, LobeHubSkill, LobeHubSource,
-    SkillsShSkill, SkillsShSource, UrlDraft, UrlSkill, UrlSource, WellKnownIndex, WellKnownSkill,
-    WellKnownSource,
+    BrowseShSkill, BrowseShSource, ClawHubOwnerOptions, ClawHubSkill, ClawHubSource, LobeHubSkill,
+    LobeHubSource, SkillsShSkill, SkillsShSource, UrlDraft, UrlSkill, UrlSource, WellKnownIndex,
+    WellKnownSkill, WellKnownSource,
 };
 use kirin_skill_store::{PackageSource, SkillPackage, SkillStore};
 use serde_json::json;
@@ -31,6 +31,15 @@ pub(super) enum SkillsCommand {
         /// Stop after a whole page reaches this count; zero requests a full walk.
         #[arg(long, default_value_t = 200)]
         max_items: usize,
+        /// Fill missing owners within a separate budget, returning an enrichment report.
+        #[arg(long)]
+        enrich_owners: bool,
+        /// Concurrent owner requests (1 through 30; default 30).
+        #[arg(long, requires = "enrich_owners")]
+        owner_workers: Option<usize>,
+        /// Enrichment budget in milliseconds (default 10000).
+        #[arg(long, requires = "enrich_owners", value_parser = clap::value_parser!(u64).range(1..=119_000))]
+        owner_budget_ms: Option<u64>,
     },
     /// Inspect community ClawHub metadata without installing instructions.
     InspectClawhub {
@@ -356,14 +365,38 @@ impl SkillsCommand {
                 };
                 serde_json::to_value(entries)?
             }
-            Self::CatalogClawhub { max_items } => {
+            Self::CatalogClawhub {
+                max_items,
+                enrich_owners,
+                owner_workers,
+                owner_budget_ms,
+            } => {
+                let options = enrich_owners
+                    .then(|| {
+                        ClawHubOwnerOptions::try_new(
+                            owner_workers.unwrap_or(30),
+                            std::time::Duration::from_millis(owner_budget_ms.unwrap_or(10_000)),
+                        )
+                    })
+                    .transpose()?;
                 let source = ClawHubSource::try_new(std::time::Duration::from_secs(30))?;
-                let report = tokio::select! {
+                let operation = async {
+                    let catalog = source.catalog(max_items, CancellationToken::new()).await?;
+                    if let Some(options) = options {
+                        let source = ClawHubSource::try_new(std::time::Duration::from_secs(120))?;
+                        let report = source
+                            .enrich_owners(&catalog, &options, CancellationToken::new())
+                            .await?;
+                        Ok::<_, kirin_core::Error>(serde_json::to_value(report)?)
+                    } else {
+                        Ok(serde_json::to_value(catalog)?)
+                    }
+                };
+                tokio::select! {
                     biased;
                     signal = tokio::signal::ctrl_c() => { signal?; return Err(kirin_core::Error::Cancelled); },
-                    result = source.catalog(max_items, CancellationToken::new()) => result?,
-                };
-                serde_json::to_value(report)?
+                    result = operation => result?,
+                }
             }
             Self::InspectClawhub { identifier } => {
                 let address = ClawHubSkill::try_new(identifier)?;

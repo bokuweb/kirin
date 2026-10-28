@@ -5,7 +5,10 @@ mod browse_sh;
 mod central_index;
 mod clawhub;
 pub use central_index::HermesIndexHttp;
-pub use clawhub::{ClawHubCatalog, ClawHubCatalogStop, ClawHubEntry, ClawHubSkill, ClawHubSource};
+pub use clawhub::{
+    ClawHubCatalog, ClawHubCatalogStop, ClawHubEntry, ClawHubOwnerOptions, ClawHubOwnerReport,
+    ClawHubOwnerStop, ClawHubSkill, ClawHubSource,
+};
 mod lobehub;
 mod skills_sh;
 pub use skills_sh::{SkillsShEntry, SkillsShSkill, SkillsShSource};

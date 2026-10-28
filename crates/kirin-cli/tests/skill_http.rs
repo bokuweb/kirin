@@ -311,3 +311,35 @@ fn clawhub_discovery_commands_validate_limits_without_model_configuration() {
         assert!(!error.contains("model configuration"));
     }
 }
+
+#[test]
+fn clawhub_owner_enrichment_flags_and_limits_are_checked_before_networking() {
+    let help = Command::new(env!("CARGO_BIN_EXE_kirin"))
+        .args(["skills", "catalog-clawhub", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    for flag in ["--enrich-owners", "--owner-workers", "--owner-budget-ms"] {
+        assert!(help.contains(flag), "missing {flag}");
+    }
+    for args in [
+        vec!["--owner-workers", "2"],
+        vec!["--owner-budget-ms", "1000"],
+        vec!["--enrich-owners", "--owner-workers", "0"],
+        vec!["--enrich-owners", "--owner-workers", "31"],
+        vec!["--enrich-owners", "--owner-budget-ms", "0"],
+        vec!["--enrich-owners", "--owner-budget-ms", "119001"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_kirin"))
+            .args(["skills", "catalog-clawhub"])
+            .args(&args)
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("DEEPSEEK_API_KEY")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("model configuration"));
+    }
+}

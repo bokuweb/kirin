@@ -15,6 +15,7 @@ kirin-skills = { path = "../kirin-skills" }
 kirin-skill-index = { path = "../kirin-skill-index" }
 kirin-skill-github = { path = "../kirin-skill-github" }
 async-trait.workspace = true
+futures.workspace = true
 regex.workspace = true
 percent-encoding.workspace = true
 reqwest.workspace = true

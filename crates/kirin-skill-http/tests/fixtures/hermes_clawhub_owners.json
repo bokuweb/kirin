@@ -1,0 +1,246 @@
+[
+  {
+    "id": "nested-owner",
+    "rows": [
+      {
+        "status": 200,
+        "data": {
+          "skill": {
+            "slug": "research"
+          },
+          "owner": {
+            "handle": " alice "
+          }
+        }
+      }
+    ],
+    "delays": [],
+    "owner": "alice"
+  },
+  {
+    "id": "nested-owner-precedence",
+    "rows": [
+      {
+        "status": 200,
+        "data": {
+          "skill": {
+            "owner": "bob"
+          },
+          "owner": "alice"
+        }
+      }
+    ],
+    "delays": [],
+    "owner": "bob"
+  },
+  {
+    "id": "fractional-throttle",
+    "rows": [
+      {
+        "status": 429,
+        "retry_after": "2.5"
+      },
+      {
+        "status": 200,
+        "data": {
+          "owner": "alice"
+        }
+      }
+    ],
+    "delays": [
+      2.5
+    ],
+    "owner": "alice"
+  },
+  {
+    "id": "uncapped-throttle",
+    "rows": [
+      {
+        "status": 429,
+        "retry_after": "60"
+      },
+      {
+        "status": 200,
+        "data": {
+          "owner": "alice"
+        }
+      }
+    ],
+    "delays": [
+      60
+    ],
+    "owner": "alice"
+  },
+  {
+    "id": "default-throttle-exhaustion",
+    "rows": [
+      {
+        "status": 429
+      },
+      {
+        "status": 429
+      },
+      {
+        "status": 429
+      }
+    ],
+    "delays": [
+      2,
+      4
+    ],
+    "owner": null
+  },
+  {
+    "id": "server-recovery",
+    "rows": [
+      {
+        "status": 500
+      },
+      {
+        "status": 503
+      },
+      {
+        "status": 200,
+        "data": {
+          "owner": "alice"
+        }
+      }
+    ],
+    "delays": [
+      2,
+      4
+    ],
+    "owner": "alice"
+  },
+  {
+    "id": "transport-recovery",
+    "rows": [
+      {
+        "status": 0
+      },
+      {
+        "status": 200,
+        "data": {
+          "owner": "alice"
+        }
+      }
+    ],
+    "delays": [
+      2
+    ],
+    "owner": "alice"
+  },
+  {
+    "id": "server-exhaustion",
+    "rows": [
+      {
+        "status": 503
+      },
+      {
+        "status": 503
+      },
+      {
+        "status": 503
+      }
+    ],
+    "delays": [
+      2,
+      4
+    ],
+    "owner": null
+  },
+  {
+    "id": "missing",
+    "rows": [
+      {
+        "status": 404
+      }
+    ],
+    "delays": [],
+    "owner": null
+  },
+  {
+    "id": "gone",
+    "rows": [
+      {
+        "status": 410
+      }
+    ],
+    "delays": [],
+    "owner": null
+  },
+  {
+    "id": "unauthorized",
+    "rows": [
+      {
+        "status": 401
+      }
+    ],
+    "delays": [],
+    "owner": null
+  },
+  {
+    "id": "malformed-json",
+    "rows": [
+      {
+        "status": 200,
+        "malformed": true
+      }
+    ],
+    "delays": [],
+    "owner": null
+  },
+  {
+    "id": "absent-owner",
+    "rows": [
+      {
+        "status": 200,
+        "data": {
+          "skill": {
+            "slug": "research"
+          }
+        }
+      }
+    ],
+    "delays": [],
+    "owner": null
+  },
+  {
+    "id": "negative-throttle",
+    "rows": [
+      {
+        "status": 429,
+        "retry_after": "-1"
+      },
+      {
+        "status": 200,
+        "data": {
+          "owner": "alice"
+        }
+      }
+    ],
+    "delays": [
+      0
+    ],
+    "owner": "alice"
+  },
+  {
+    "id": "past-date",
+    "rows": [
+      {
+        "status": 429,
+        "retry_after": "Wed, 21 Oct 2015 07:28:00 GMT"
+      },
+      {
+        "status": 200,
+        "data": {
+          "owner": "alice"
+        }
+      }
+    ],
+    "delays": [
+      0
+    ],
+    "owner": "alice"
+  }
+]

@@ -108,7 +108,7 @@ impl Drop for RetryRegistry {
 
 /// Let loopback I/O progress on a real clock, then advance the retry clock in
 /// small increments. Pausing for the entire test can auto-expire socket timers.
-async fn drive<T>(operation: impl Future<Output = T>) -> T {
+pub(super) async fn drive<T>(operation: impl Future<Output = T>) -> T {
     tokio::pin!(operation);
     for _ in 0..1_000 {
         tokio::select! {

@@ -1434,6 +1434,7 @@ ClawHub can be searched, inspected and acquired without model configuration:
 ```sh
 kirin skills search-clawhub --query 'web research' --limit 10
 kirin skills catalog-clawhub --max-items 200
+kirin skills catalog-clawhub --max-items 200 --enrich-owners --owner-budget-ms 10000
 kirin skills inspect-clawhub --identifier '@owner/research'
 kirin skills fetch-clawhub --identifier '@owner/research' > skill.json
 kirin skills inspect --bundle skill.json
@@ -1473,9 +1474,27 @@ default, truncated to whole seconds and capped at fifteen). Other HTTP/transport
 failures use version-file fallback. URL, size and metadata validation failures
 remain errors. The operation deadline and cancellation also bound retry waits.
 
-Persistent catalog/query caches, batch owner enrichment and enrichment retries
-remain work. Tests use local HTTP fixtures; live registry availability and model
-execution are unverified.
+Optional `--enrich-owners` returns an owner-enrichment report containing the
+checked `catalog`, `eligible`, `processed`, `enriched` and `stop` fields. Existing
+owners are preserved. `--owner-workers` defaults to 30 (1 through 30), and
+`--owner-budget-ms` defaults to 10000 (1 through 119000). These options require
+`--enrich-owners` and are checked before networking. The catalog walk keeps its
+thirty-second deadline; enrichment has a separate 120-second source deadline.
+A budget stop returns completed work; cancellation or source deadline returns
+an error. The input catalog and complete-catalog cache remain unchanged.
+
+Owner lookups make at most three attempts, retrying 429, 5xx and transport
+failures with 2/4-second backoff. For 429, a valid `Retry-After` overrides the
+backoff, retaining fractional seconds and waits longer than fifteen seconds
+within the operation budget. Other 4xx and missing/malformed owner payloads do
+not retry. Unsafe redirects, oversized bodies, invalid owner handles and
+conflicting slugs remain errors. Fifty consecutive missing owners stop new
+admissions; success resets the count. At most the configured worker count is
+in flight, and stopping drops pending requests and backoff waits. The result
+preserves catalog order and its original pagination stop reason.
+
+Persistent catalog/query caches remain work. Tests use local HTTP fixtures;
+live registry availability and model execution are unverified.
 
 Search several explicitly configured repositories with a JSON tap array:
 

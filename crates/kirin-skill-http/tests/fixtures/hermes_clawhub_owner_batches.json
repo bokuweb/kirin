@@ -1,0 +1,49 @@
+[
+  {
+    "id": "skip-existing",
+    "count": 4,
+    "known": [
+      1
+    ],
+    "success": [
+      0,
+      2
+    ],
+    "processed": 3,
+    "enriched": 2,
+    "stop": "exhausted"
+  },
+  {
+    "id": "failure-cutoff",
+    "count": 110,
+    "known": [],
+    "success": [],
+    "processed": 50,
+    "enriched": 0,
+    "stop": "failure_limit"
+  },
+  {
+    "id": "success-resets-cutoff",
+    "count": 110,
+    "known": [],
+    "success": [
+      49
+    ],
+    "processed": 100,
+    "enriched": 1,
+    "stop": "failure_limit"
+  },
+  {
+    "id": "all-known",
+    "count": 3,
+    "known": [
+      0,
+      1,
+      2
+    ],
+    "success": [],
+    "processed": 0,
+    "enriched": 0,
+    "stop": "exhausted"
+  }
+]

@@ -4,8 +4,10 @@ use serde_json::Value;
 use std::io::{Cursor, Read};
 
 mod discovery;
+mod owners;
 mod retry;
 pub use discovery::{ClawHubCatalog, ClawHubCatalogStop};
+pub use owners::{ClawHubOwnerOptions, ClawHubOwnerReport, ClawHubOwnerStop};
 
 const JSON_BYTES: usize = 4_000_000;
 const ZIP_BYTES: usize = 25 * 1024 * 1024;
@@ -288,19 +290,7 @@ impl ClawHubSource {
         if !data.is_object() {
             return Err(invalid());
         }
-        let data = if let Some(nested) = data["skill"].as_object() {
-            let mut merged = nested.clone();
-            for key in ["latestVersion", "owner"] {
-                if !merged.contains_key(key)
-                    && let Some(value) = data.get(key)
-                {
-                    merged.insert(key.into(), value.clone());
-                }
-            }
-            Value::Object(merged)
-        } else {
-            data
-        };
+        let data = detail_payload(data);
         if !owner_matches(address.owner(), &data) {
             return Ok(None);
         }
@@ -345,6 +335,21 @@ impl ClawHubSource {
             return Err(invalid());
         }
         Ok(version)
+    }
+}
+fn detail_payload(data: Value) -> Value {
+    if let Some(nested) = data["skill"].as_object() {
+        let mut merged = nested.clone();
+        for key in ["latestVersion", "owner"] {
+            if !merged.contains_key(key)
+                && let Some(value) = data.get(key)
+            {
+                merged.insert(key.into(), value.clone());
+            }
+        }
+        Value::Object(merged)
+    } else {
+        data
     }
 }
 fn owner(data: &Value) -> Option<&str> {

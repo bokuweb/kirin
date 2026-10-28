@@ -2,6 +2,7 @@ use super::*;
 use std::io::{Cursor, Write};
 
 mod discovery;
+mod owners;
 mod retries;
 
 struct Registry {
