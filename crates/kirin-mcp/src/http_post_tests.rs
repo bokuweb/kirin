@@ -4,6 +4,9 @@ use reqwest::{StatusCode, header::HeaderMap};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "http_body_tests.rs"]
+mod body_limits;
+
 async fn server(
     status: u16,
     ct: Option<&str>,

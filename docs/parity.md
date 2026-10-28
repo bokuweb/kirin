@@ -6924,3 +6924,22 @@ recovery must make the captured model input smaller. The oracle predicts public
 run outcomes and side effects without calling production transition or message
 validation helpers. This extends mixed-history coverage; it did not reveal a new
 production defect and does not prove concurrent-writer or live provider behavior.
+
+### Bounded MCP HTTP POST bodies (2026-10-29)
+
+Transport review found that ordinary JSON replies and non-success HTTP bodies
+were buffered in full before the resource/result budget could reject them. A
+2,000,001-byte JSON reply was accepted, and an unknown-length oversized body
+remained pending until EOF. Both regression tests failed before the correction.
+POST now applies an inclusive 2,000,000-byte bound before JSON parsing, rejecting
+declared oversized bodies before reading and checking every received chunk.
+Oversize errors contain no remote body and remain request-local; the POST is
+never replayed. Existing notification, discovery and status semantics are kept
+for admitted bodies; transport cancellation still interrupts body acquisition.
+
+Five local raw-HTTP regressions cover JSON/RPC errors at the exact byte boundary,
+oversized JSON/plain/missing-content-type errors, request/notification/discovery
+messages, declared oversize without body bytes, chunked oversize before EOF and
+cancellation while a body remains open. This is a defensive transport bound, not
+new shared execution evidence against the pinned upstream SDK. SSE keeps its
+separate per-event bound; DELETE behavior is outside this change.

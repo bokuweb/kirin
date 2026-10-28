@@ -71,10 +71,11 @@ pub(super) async fn send(
         return Ok(Reply::Accepted);
     }
     if !status.is_success() {
-        let body = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "<failed to read response body>".into());
+        let body = match read_body(response).await {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(StreamableHttpError::Client(_)) => "<failed to read response body>".into(),
+            Err(error) => return Err(error),
+        };
         if let Some(reply) =
             discover_rejection(&message, request.session_id.is_some(), status, &body)
         {
@@ -101,7 +102,7 @@ pub(super) async fn send(
             session,
         )),
         Some(ct) if ct.starts_with("application/json") => {
-            let body = response.bytes().await?;
+            let body = read_body(response).await?;
             match serde_json::from_slice(&body) {
                 Ok(message) => Ok(Reply::Json(message, session)),
                 Err(_) if !needs_reply => Ok(Reply::Accepted),
@@ -112,6 +113,31 @@ pub(super) async fn send(
         }
         _ => Err(StreamableHttpError::UnexpectedContentType(content_type)),
     }
+}
+
+// Match the admitted MCP result/SSE budget before buffering or parsing a whole
+// HTTP body. Unknown lengths and misleading Content-Length cannot bypass it.
+async fn read_body(mut response: reqwest::Response) -> HttpResult<Vec<u8>> {
+    const LIMIT: usize = 2_000_000;
+    let too_large = || {
+        StreamableHttpError::UnexpectedServerResponse(
+            "MCP HTTP response body exceeded 2000000 byte limit".into(),
+        )
+    };
+    if response
+        .content_length()
+        .is_some_and(|size| size > LIMIT as u64)
+    {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > LIMIT.saturating_sub(bytes.len()) {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 // rmcp's compatibility helpers are private. Keep these branches covered against

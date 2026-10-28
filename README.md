@@ -21,6 +21,9 @@ model projections are unchanged.
 Canonical values also enforce the core's maximum JSON depth of 64.
 Lists and reads bypass result caches. Adapter limits are 64 pages, 2048 list items
 and 2 MB per result; the host's tool-result budget can impose a lower limit.
+HTTP POST JSON responses and error bodies have an inclusive 2,000,000-byte wire
+limit enforced while reading, including unknown-length bodies. Oversized bodies
+fail the request without replaying its POST; SSE retains its per-event limit.
 Server instructions are literal, labeled guidance subordinate to host policy,
 limited to 32,768 UTF-8 bytes including attribution per server and 190 KB combined.
 Connected server bodies use `### MCP server: NAME`, a blank line and the literal
