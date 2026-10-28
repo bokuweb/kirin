@@ -1,5 +1,23 @@
 [
   {
+    "name": "notification_response_result",
+    "failure": "response_result",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "notification",
+    "expected_initializations": 1,
+    "get_tokens": [null, "notification-0", null]
+  },
+  {
+    "name": "notification_response_error",
+    "failure": "response_error",
+    "enabled": true,
+    "rejected_generations": [],
+    "outcome": "notification",
+    "expected_initializations": 1,
+    "get_tokens": [null, "notification-0", null]
+  },
+  {
     "name": "notification_cursor_reset",
     "failure": "cursor_reset",
     "enabled": true,

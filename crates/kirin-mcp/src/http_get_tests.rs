@@ -251,3 +251,49 @@ async fn oversized_get_stops_response_and_notification_resumption() {
     task.abort();
     let _ = task.await;
 }
+
+#[tokio::test]
+async fn notification_stream_delivers_events_after_response_without_reconnecting() {
+    for body in [
+        "id: cursor\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"earlier\",\"result\":{}}\n\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
+        "id: cursor\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"earlier\",\"error\":{\"code\":-32603,\"message\":\"earlier error\"}}\n\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
+    ] {
+        let (request, calls, task) =
+            server(StatusCode::OK, Some("text/event-stream"), None, body).await;
+        let stop = CancellationToken::new();
+        let client = CancellableClient::new(reqwest::Client::new(), stop.clone());
+        *client.server_retry.lock().unwrap() = Some(Duration::from_millis(1));
+        let mut events = client
+            .get_stream_with_max_sse_event_size(
+                request.uri,
+                request.session_id,
+                None,
+                request.auth_header,
+                request.custom_headers,
+                request.max_sse_event_size,
+            )
+            .await
+            .unwrap();
+        let response = events.next().await.unwrap().unwrap();
+        assert!(response.data.unwrap().contains("earlier"));
+        let notification = tokio::time::timeout(Duration::from_millis(250), events.next())
+            .await
+            .expect("response discarded the following notification")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&notification.data.unwrap()).unwrap(),
+            serde_json::json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), events.next())
+                .await
+                .is_err()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        stop.cancel();
+        assert!(events.next().await.is_none());
+        task.abort();
+        let _ = task.await;
+    }
+}

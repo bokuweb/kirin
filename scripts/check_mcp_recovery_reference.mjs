@@ -464,7 +464,7 @@ for (const scenario of httpScenarios) {
           await prompt.snapshot(1);
           await writeFile(join(directory, 'release-notifications'), '');
           await waitFor(async () => (await events(directory)).filter(e => Object.hasOwn(e, 'notification_get')).length >= scenario.get_tokens.length);
-          if (['cursor_reset', 'retry_reset'].includes(scenario.failure)) {
+          if (['cursor_reset', 'retry_reset'].includes(scenario.failure) || scenario.failure.startsWith('response_')) {
             await waitFor(async () => (await events(directory)).filter(e => e.request?.method === 'tools/list').length === 2);
           }
           await delay(100);
@@ -512,7 +512,7 @@ for (const scenario of httpScenarios) {
           const generationRequests = before.filter(event => event.generation === generation && event.request?.id !== undefined).map(event => event.request);
           const expected = [modern ? 'server/discover' : 'initialize', 'tools/list'];
           if (scenario.outcome === 'notification') {
-            if (['cursor_reset', 'retry_reset'].includes(scenario.failure)) expected.push('tools/list');
+            if (['cursor_reset', 'retry_reset'].includes(scenario.failure) || scenario.failure.startsWith('response_')) expected.push('tools/list');
             expected.push('tools/call');
           }
           if (scenario.outcome === 'stream') {

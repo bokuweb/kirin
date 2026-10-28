@@ -51,8 +51,9 @@ fn reconnecting(
 ) -> Events {
     // Cursors, retry counters and cancellation belong to this response. Only
     // the server's retry preference is shared by the transport's client clones.
-    let state = (events, cursor, false);
-    stream::unfold(state, move |(mut events, mut cursor, finished)| {
+    let state = (events, cursor, false, false);
+    stream::unfold(state, move |state| {
+        let (mut events, mut cursor, mut received_response, finished) = state;
         let client = client.clone();
         let request = request.clone();
         async move {
@@ -65,7 +66,7 @@ fn reconnecting(
                         if let Some(id) = event.id.take().filter(|id| !id.is_empty()) {
                             cursor = Cursor::Reconnectable(Some(id));
                         }
-                        let finished =
+                        received_response |=
                             matches!(event.event.as_deref(), None | Some("") | Some("message"))
                                 && event.data.as_deref().is_some_and(|data| {
                                     matches!(
@@ -76,14 +77,18 @@ fn reconnecting(
                                 });
                         // Consume SSE IDs here so rmcp's outer reconnect stream
                         // cannot independently retry an exhausted response.
-                        return Some((Ok(event), (events, cursor, finished)));
+                        // A response suppresses resumption at EOF/disconnect,
+                        // but later events in this stream still reach the SDK.
+                        // Its independent notification worker keeps reading.
+                        return Some((Ok(event), (events, cursor, received_response, false)));
                     }
                     // End locally rather than forwarding a parser error to
                     // rmcp's outer notification reconnect loop. A fresh GET
                     // must not give an oversized event another input budget.
                     Some(Err(error)) if super::sse::is_limit_error(&error) => return None,
+                    Some(Err(_)) | None if received_response => return None,
                     Some(Err(error)) if matches!(cursor, Cursor::Unprimed) => {
-                        return Some((Err(error), (events, cursor, true)));
+                        return Some((Err(error), (events, cursor, received_response, true)));
                     }
                     Some(Err(_)) | None => {}
                 }

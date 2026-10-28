@@ -323,6 +323,14 @@ pub async fn serve(args: &[String]) {
 pub async fn check_all() {
     check_scenarios(scenarios().into_iter()).await;
 }
+pub async fn check_notifications() {
+    check_scenarios(
+        scenarios()
+            .into_iter()
+            .filter(|s| s.outcome == "notification"),
+    )
+    .await;
+}
 async fn check_scenarios(scenarios: impl Iterator<Item = Scenario>) {
     for scenario in scenarios {
         for modern in [false, true] {
@@ -517,7 +525,9 @@ async fn check(scenario: &Scenario, modern: bool, sse: bool) {
             .collect();
         let mut expected = vec![handshake, "tools/list"];
         if scenario.outcome == "notification" {
-            if matches!(scenario.failure.as_str(), "cursor_reset" | "retry_reset") {
+            if matches!(scenario.failure.as_str(), "cursor_reset" | "retry_reset")
+                || scenario.failure.starts_with("response_")
+            {
                 expected.push("tools/list");
             }
             expected.push("tools/call");

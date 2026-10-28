@@ -44,6 +44,26 @@ pub(super) async fn resume(wire: Wire, headers: HeaderMap) -> Response {
         // omit the cursor from the preceding successful stream.
         Body::from(": no cursor on this stream\n\n")
     } else {
+        if failure.starts_with("response_") {
+            let response = if failure == "response_error" {
+                json!({"jsonrpc":"2.0","id":"earlier","error":{"code":-32603,"message":"earlier error"}})
+            } else {
+                json!({"jsonrpc":"2.0","id":"earlier","result":{}})
+            };
+            // A result/error suppresses another reconnect at EOF, but must not
+            // discard a later notification on the same resumed GET stream.
+            return super::streams::content_type(
+                &wire,
+                (
+                    [("content-type", "text/event-stream")],
+                    format!(
+                        "data: {response}\n\ndata: {}\n\n",
+                        json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})
+                    ),
+                )
+                    .into_response(),
+            );
+        }
         let data = Bytes::from_static(if wire.scenario.name == "notification_fields" {
             b"event: ignored\nevent: message\nunknown\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n"
         } else {
@@ -77,7 +97,9 @@ pub(super) async fn check(
             >= scenario.get_tokens.len()
     })
     .await;
-    if matches!(scenario.failure.as_str(), "cursor_reset" | "retry_reset") {
+    if matches!(scenario.failure.as_str(), "cursor_reset" | "retry_reset")
+        || scenario.failure.starts_with("response_")
+    {
         wait_for(|| {
             events(directory)
                 .iter()

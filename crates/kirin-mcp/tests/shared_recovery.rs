@@ -493,6 +493,17 @@ async fn check(scenario: &Scenario) {
 }
 fn main() {
     let args: Vec<_> = std::env::args().collect();
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == "--http-notifications-only")
+    {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(http::check_notifications());
+        return;
+    }
     if args.get(1).is_some_and(|arg| arg == "--http-terminal-only") {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
