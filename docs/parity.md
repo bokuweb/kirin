@@ -6685,3 +6685,19 @@ and all ten HTTP/registry CLI cases after correcting the new subprocess
 assertion's identifier expectation. Workspace all-target Clippy passed with
 warnings denied. The complete diff was reviewed again after the correction.
 Per-query result caches and persistent enriched snapshots remain separate work.
+
+### Owner-timeout test clock origin (2026-10-29)
+
+Linux run `40719867234` reached the HTTP tests and exposed a test measurement
+defect: the owner retry test measured the timeout from the server's first
+observation, although the client starts its twenty-second timeout before
+transport setup. The measured interval was 21.767 seconds instead of the asserted
+22–23 seconds. This was not the earlier linker failure.
+
+The regression now delays the first server observation by one virtual second.
+With the old measurement it failed locally at 20.777 seconds. The test now
+anchors the interval at the beginning of the enrichment operation, retaining
+the 22–23-second assertion, two-request count and successful replacement owner.
+No production timeout or retry policy changed. All 106 HTTP library tests,
+including the injected-delay regression and stateful properties, passed locally
+after the fix. Linux verification of the corrected test remains pending.

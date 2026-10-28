@@ -43,10 +43,6 @@ impl OwnersRegistry {
             );
             async move {
                 let path = request.uri().path_and_query().unwrap().as_str().to_owned();
-                observed
-                    .lock()
-                    .unwrap()
-                    .push((path.clone(), Instant::now()));
                 let n = count.fetch_add(1, Ordering::SeqCst) + 1;
                 maximum.fetch_max(n, Ordering::SeqCst);
                 let _active = Active(count);
@@ -56,6 +52,10 @@ impl OwnersRegistry {
                     .get_mut(&path)
                     .and_then(VecDeque::pop_front)
                     .unwrap_or(json!({"status":404}));
+                if let Some(ms) = row["observe_wait_ms"].as_u64() {
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                }
+                observed.lock().unwrap().push((path, Instant::now()));
                 if let Some(ms) = row["wait_ms"].as_u64() {
                     tokio::time::sleep(Duration::from_millis(ms)).await;
                 }
@@ -262,10 +262,14 @@ async fn owner_request_timeout_retries_after_twenty_seconds() {
     r.script(
         "research",
         vec![
-            json!({"status":200,"wait_ms":30_000,"data":{"owner":"stale"}}),
+            json!({"status":200,"observe_wait_ms":1000,"wait_ms":30_000,"data":{"owner":"stale"}}),
             json!({"status":200,"data":{"owner":"alice"}}),
         ],
     );
+    // The timeout starts before transport setup, rather than when the server
+    // eventually observes the first request. Delaying that observation must
+    // not shorten the measured twenty-second timeout plus two-second backoff.
+    let started = Instant::now();
     let report = drive(r.source.enrich_owners(
         &catalog(&["research"]),
         &options(1, 60_000),
@@ -280,7 +284,7 @@ async fn owner_request_timeout_retries_after_twenty_seconds() {
     assert_eq!(report.enriched(), 1);
     let calls = r.requests.lock().unwrap();
     assert_eq!(calls.len(), 2);
-    let elapsed = calls[1].1.duration_since(calls[0].1).as_secs_f64();
+    let elapsed = calls[1].1.duration_since(started).as_secs_f64();
     assert!((22.0..23.0).contains(&elapsed), "{elapsed}");
 }
 
