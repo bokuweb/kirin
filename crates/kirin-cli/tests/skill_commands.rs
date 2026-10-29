@@ -109,7 +109,7 @@ async fn explicit_commands_use_user_policy_and_persist_the_literal_prompt() {
                 if user {
                     assert!(requests[0].system.contains("RESEARCH_BODY"));
                     assert!(
-                        matches!(&requests[0].messages[0], Message::User { text: actual } if actual == text)
+                        matches!(requests[0].messages[0].as_ref(), MessageData::User { text: actual } if actual == text)
                     );
                 }
             }
@@ -292,7 +292,7 @@ proptest! {
                     prop_assert_eq!(cp.turn, turns);
                     prop_assert_eq!(cp.messages.len(), messages + 1);
                     prop_assert!(cp.skill_catalog_published);
-                    prop_assert_eq!(cp.messages.iter().filter(|message| matches!(message, Message::SkillCatalog { .. })).count(), 1);
+                    prop_assert_eq!(cp.messages.iter().filter(|message| matches!(message.as_ref(), MessageData::SkillCatalog { .. })).count(), 1);
                     prop_assert_eq!(cp.active_skills.len(), usize::from(research.is_some()) + usize::from(review));
                     prop_assert_eq!(cp.active_skills.contains_key("research"), research.is_some());
                     prop_assert_eq!(cp.active_skills.contains_key("review"), review);
@@ -423,7 +423,7 @@ async fn templates_follow_the_current_session_across_activation_and_resume() {
         identities.push(cp.active_skills["research"].clone());
         contexts.push(cp.context_digest.clone());
         assert!(
-            matches!(&cp.messages[0], Message::User { text } if text == "/research ${KIRIN_SESSION_ID}")
+            matches!(cp.messages[0].as_ref(), MessageData::User { text } if text == "/research ${KIRIN_SESSION_ID}")
         );
         assert_eq!(cp.skill_origins["research"], SkillOrigin::User);
         let requests = f.model.0.lock().unwrap();
@@ -571,14 +571,14 @@ proptest! {
                         prop_assert_eq!(request.system.contains(body), active.contains(name), "body {}", name);
                     }
                     if let Some(raw) = raw_prompt {
-                        let latest = cp.messages.iter().rev().find_map(|message| match message {
-                            Message::User { text } => Some(text.as_str()),
+                        let latest = cp.messages.iter().rev().find_map(|message| match message.as_ref() {
+                            MessageData::User { text } => Some(text.as_str()),
                             _ => None,
                         });
                         prop_assert_eq!(latest, Some(raw.as_str()), "latest persisted user message must preserve the raw command");
                         // The completed checkpoint adds the model's answer; the request
                         // instead appends transient harness state to this same conversation.
-                        prop_assert!(matches!(cp.messages.last(), Some(Message::Assistant { .. })), "completed turn must end with the model answer");
+                        prop_assert!(matches!((cp.messages.last()).map(Message::as_ref), Some(MessageData::Assistant { .. })), "completed turn must end with the model answer");
                         let conversation_len = cp.messages.len() - 1;
                         prop_assert_eq!(request.messages.len(), conversation_len + 1);
                         prop_assert_eq!(&request.messages[..conversation_len], &cp.messages[..conversation_len]);

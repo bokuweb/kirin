@@ -347,7 +347,7 @@ proptest! {
                     let key = Scope::try_new(ScopeData { principal: "alice".into(), tenant: "team".into(), session: format!("s{session}") }).unwrap().key().unwrap();
                     let checkpoint = store.load(&key).await.unwrap();
                     match committed {
-                        Some(id) => prop_assert!(matches!(checkpoint.and_then(|c| c.messages.last().cloned()), Some(Message::Assistant { text, .. }) if text == id.to_string()), "step {step} {command:?}: durable answer"),
+                        Some(id) => prop_assert!(matches!((checkpoint.and_then(|c| c.messages.last().cloned())).as_ref().map(Message::as_ref), Some(MessageData::Assistant { text, .. }) if text == &id.to_string()), "step {step} {command:?}: durable answer"),
                         None => prop_assert!(checkpoint.is_none(), "step {step} {command:?}: unpublished session wrote persistence"),
                     }
                 }

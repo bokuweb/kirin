@@ -275,11 +275,11 @@ async fn real_scoped_skills_and_mcp_resources_reach_only_their_session() {
             let user = request
                 .messages
                 .iter()
-                .rposition(|m| matches!(m, Message::User { text } if text == "hello"));
+                .rposition(|m| matches!(m.as_ref(), MessageData::User { text } if text == "hello"));
             let tool = request
                 .messages
                 .iter()
-                .rposition(|m| matches!(m, Message::Tool { .. }));
+                .rposition(|m| matches!(m.as_ref(), MessageData::Tool { .. }));
             let calls = if tool > user {
                 vec![]
             } else {
@@ -351,7 +351,7 @@ async fn real_scoped_skills_and_mcp_resources_reach_only_their_session() {
                 "ALPHA_BODY"
             }));
         }
-        assert!(requests[1].messages.iter().any(|m| matches!(m, Message::Tool { result, .. } if result.data() == json!({"provider":body}))));
+        assert!(requests[1].messages.iter().any(|m| matches!(m.as_ref(), MessageData::Tool { result, .. } if result.data() == json!({"provider":body}))));
         drop(requests);
         owners.push(owner);
         models.push(model);

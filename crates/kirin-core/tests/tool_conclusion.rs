@@ -26,15 +26,15 @@ impl Model for Script {
             .messages
             .iter()
             .rev()
-            .find_map(|m| match m {
-                Message::User { text } => text
+            .find_map(|m| match m.as_ref() {
+                MessageData::User { text } => text
                     .strip_prefix("round ")
                     .and_then(|s| s.split_once(' '))
                     .map(|(n, b)| (n.parse::<usize>().unwrap(), b == "true")),
                 _ => None,
             })
             .unwrap();
-        let issued = request.messages.iter().any(|m| matches!(m,Message::Assistant {calls,..} if calls.iter().any(|c| c.id==format!("{round}-a"))));
+        let issued = request.messages.iter().any(|m| matches!(m.as_ref(),MessageData::Assistant {calls,..} if calls.iter().any(|c| c.id==format!("{round}-a"))));
         ModelResponse::try_new(ModelResponseData {
             text: if issued {
                 "answer".into()
@@ -323,7 +323,7 @@ struct MutationModel;
 impl Model for MutationModel {
     async fn complete(&self, request: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
         let issued = request.messages.iter().any(
-            |m| matches!(m,Message::Assistant {calls,..} if calls.iter().any(|c| c.name=="write")),
+            |m| matches!(m.as_ref(),MessageData::Assistant {calls,..} if calls.iter().any(|c| c.name=="write")),
         );
         ModelResponse::try_new(ModelResponseData {
             text: if issued {
@@ -471,8 +471,8 @@ async fn oversized_adapter_and_local_results_cannot_conclude_a_turn() {
             assert!(
                 cp.messages
                     .iter()
-                    .filter_map(|m| match m {
-                        Message::Tool { result, .. } => Some(result),
+                    .filter_map(|m| match m.as_ref() {
+                        MessageData::Tool { result, .. } => Some(result),
                         _ => None,
                     })
                     .all(|r| r.is_error && !r.concludes_turn)
@@ -505,7 +505,7 @@ async fn oversized_adapter_and_local_results_cannot_conclude_a_turn() {
         let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
         assert!(!cp.tool_conclusion_pending);
         if !large_adapter {
-            assert!(cp.messages.iter().any(|m| matches!(m,Message::Tool {call_id,result,..} if call_id=="1-c" && result.is_error && !result.concludes_turn && result.text_content().starts_with("TOOL_OUTPUT_TOO_LARGE"))));
+            assert!(cp.messages.iter().any(|m| matches!(m.as_ref(),MessageData::Tool {call_id,result,..} if call_id=="1-c" && result.is_error && !result.concludes_turn && result.text_content().starts_with("TOOL_OUTPUT_TOO_LARGE"))));
         }
     }
 }

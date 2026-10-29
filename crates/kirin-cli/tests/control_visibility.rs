@@ -69,8 +69,8 @@ fn info(description: &str) -> SkillInfo {
 fn catalogs(messages: &[Message]) -> Vec<Value> {
     messages
         .iter()
-        .filter_map(|message| match message {
-            Message::SkillCatalog { catalog } => Some(serde_json::to_value(catalog).unwrap()),
+        .filter_map(|message| match message.as_ref() {
+            MessageData::SkillCatalog { catalog } => Some(serde_json::to_value(catalog).unwrap()),
             _ => None,
         })
         .collect()

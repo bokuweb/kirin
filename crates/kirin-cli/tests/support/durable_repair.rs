@@ -37,15 +37,21 @@ pub(super) fn interrupted_checkpoint() -> Checkpoint {
         .iter()
         .map(|(id, _)| ToolCall::try_call(id, "write", serde_json::json!({})).unwrap())
         .collect();
-    data.messages.push(Message::User {
-        text: "unfinished".into(),
-    });
-    data.messages.push(Message::Assistant {
-        replay: None,
-        reasoning: None,
-        text: String::new(),
-        calls: calls.clone(),
-    });
+    data.messages.push(
+        Message::try_new(MessageData::User {
+            text: "unfinished".into(),
+        })
+        .expect("valid message"),
+    );
+    data.messages.push(
+        Message::try_new(MessageData::Assistant {
+            replay: None,
+            reasoning: None,
+            text: String::new(),
+            calls: calls.clone(),
+        })
+        .expect("valid message"),
+    );
     for (call, (_, state)) in calls.into_iter().zip(states) {
         data.pending.insert(
             call.id.clone(),
@@ -66,18 +72,20 @@ pub(super) fn assert_repaired(before: &Checkpoint, after: &Checkpoint) {
     expected.pending.remove("started");
     expected.pending.remove("unstarted");
     expected.messages.extend([
-        Message::Tool {
+        Message::try_new(MessageData::Tool {
             call_id: "started".into(),
             result: ToolResult::error(
                 "TOOL_OUTCOME_UNKNOWN: verify external state before retrying",
             ),
             read_only: false,
-        },
-        Message::Tool {
+        })
+        .expect("valid message"),
+        Message::try_new(MessageData::Tool {
             call_id: "unstarted".into(),
             result: ToolResult::error("TOOL_NOT_STARTED: safe to reconsider"),
             read_only: false,
-        },
+        })
+        .expect("valid message"),
     ]);
     assert_eq!(after, &Checkpoint::try_new(expected).unwrap());
 }

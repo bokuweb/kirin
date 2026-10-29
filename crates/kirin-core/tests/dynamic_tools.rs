@@ -82,7 +82,7 @@ impl Model for ChangingModel<'_> {
             assert!(request.system.contains("generation 1 {value}"));
             assert!(request.tools.iter().any(|tool| tool.name == "added"));
             if self.change_during_request || self.change_after_checkpoint {
-                assert!(request.messages.iter().any(|message| matches!(message, Message::Tool { result, .. } if result.is_error && result.text_content().contains("TOOL_DEFINITION_CHANGED"))));
+                assert!(request.messages.iter().any(|message| matches!(message.as_ref(), MessageData::Tool { result, .. } if result.is_error && result.text_content().contains("TOOL_DEFINITION_CHANGED"))));
             }
             ModelResponse::try_new(ModelResponseData {
                 text: "done".into(),
@@ -369,7 +369,7 @@ impl Model for EpochModel<'_> {
                 .iter()
                 .rev()
                 .find_map(|message| {
-                    if let Message::Tool { result, .. } = message {
+                    if let MessageData::Tool { result, .. } = message.as_ref() {
                         Some(result)
                     } else {
                         None

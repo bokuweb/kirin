@@ -30,8 +30,8 @@ impl Model for Gated {
         let text = r
             .messages
             .iter()
-            .find_map(|m| match m {
-                Message::User { text } => Some(text.clone()),
+            .find_map(|m| match m.as_ref() {
+                MessageData::User { text } => Some(text.clone()),
                 _ => None,
             })
             .unwrap();
@@ -342,7 +342,9 @@ async fn blocked_reader_does_not_block_run_completion_and_oversized_events_are_e
         tokio::time::sleep(Duration::from_millis(150)).await;
         model.release.add_permits(1);
         let cp = wait_finished(&store, &session_key("bounded"), 2).await;
-        assert!(matches!(&cp.messages[1], Message::Assistant{text,..} if text=="bounded"));
+        assert!(
+            matches!(cp.messages[1].as_ref(), MessageData::Assistant{text,..} if text=="bounded")
+        );
         let mut last = 0.;
         let mut observed = false;
         loop {
@@ -467,9 +469,9 @@ proptest! {
                     }
                 }
                 if let Some(cp) = store.load(&key).await.unwrap() {
-                    let actual:Vec<_> = cp.messages.iter().map(|m|match m {
-                        Message::User{text}=>("user".to_string(),text.clone()),
-                        Message::Assistant{text,calls,reasoning,..}=>{
+                    let actual:Vec<_> = cp.messages.iter().map(|m|match m.as_ref() {
+                        MessageData::User{text}=>("user".to_string(),text.clone()),
+                        MessageData::Assistant{text,calls,reasoning,..}=>{
                             assert!(calls.is_empty());
                             assert!(reasoning.is_none());
                             ("assistant".into(),text.clone())

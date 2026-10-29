@@ -72,17 +72,23 @@ fn append(messages: &mut Vec<Message>, blocks: &[String], kind: u8, read_only: b
         9 => data.content.push(json!({"type":"image"})),
         _ => {}
     }
-    messages.push(Message::Assistant {
-        text: String::new(),
-        replay: None,
-        reasoning: None,
-        calls: vec![ToolCall::try_call(&id, "read", json!({})).unwrap()],
-    });
-    messages.push(Message::Tool {
-        call_id: id,
-        result: ToolResult::try_new(data).unwrap(),
-        read_only,
-    });
+    messages.push(
+        Message::try_new(MessageData::Assistant {
+            text: String::new(),
+            replay: None,
+            reasoning: None,
+            calls: vec![ToolCall::try_call(&id, "read", json!({})).unwrap()],
+        })
+        .expect("valid message"),
+    );
+    messages.push(
+        Message::try_new(MessageData::Tool {
+            call_id: id,
+            result: ToolResult::try_new(data).unwrap(),
+            read_only,
+        })
+        .expect("valid message"),
+    );
 }
 
 // The model keeps only visible text and the admission category supplied by the
@@ -143,15 +149,15 @@ proptest! {
                         prune_min_reclaim: minimum, ..Default::default()
                     }).unwrap();
                     let before: Vec<_> = messages.iter().map(|m| serde_json::to_value(m).unwrap()).collect();
-                    let identities: Vec<_> = messages.iter().filter_map(|m| match m {
-                        Message::Tool { result, .. } => Some(result.identity()), _ => None,
+                    let identities: Vec<_> = messages.iter().filter_map(|m| match m.as_ref() {
+                        MessageData::Tool { result, .. } => Some(result.identity()), _ => None,
                     }).collect();
                     let (expected, changed) = model_prune(&mut model, head, tail, threshold, minimum);
                     prop_assert_eq!(prune_results(&mut messages, &budget), expected, "step {}", step);
                     for (i, message) in messages.iter().enumerate() {
                         if !changed.contains(&i) {
                             prop_assert_eq!(serde_json::to_value(message).unwrap(), before[i].clone(), "step {}, message {}", step, i);
-                            if let Message::Tool { result, .. } = message {
+                            if let MessageData::Tool { result, .. } = message.as_ref() {
                                 prop_assert_eq!(result.identity(), identities[i / 2].clone());
                             }
                         }
@@ -166,7 +172,7 @@ proptest! {
             prop_assert_eq!(messages.len(), model.len() * 2);
             prop_assert!(validate_messages(&messages, false).is_ok(), "step {}", step);
             for (i, entry) in model.iter().enumerate() {
-                let Message::Tool { result, .. } = &messages[i * 2 + 1] else { unreachable!() };
+                let MessageData::Tool { result, .. } = messages[i * 2 + 1].as_ref() else { unreachable!() };
                 prop_assert_eq!(result.text_content(), entry.blocks.join("\n"), "step {}, entry {}", step, i);
             }
         }
@@ -214,16 +220,22 @@ fn large_protected_evidence_is_retained_when_nothing_can_be_pruned() {
     })
     .unwrap();
     let identity = result.identity();
-    let mut messages = vec![Message::Tool {
-        call_id: "old".into(),
-        result,
-        read_only: true,
-    }];
-    messages.extend((0..4).map(|_| Message::User {
-        text: "recent".into(),
+    let mut messages = vec![
+        Message::try_new(MessageData::Tool {
+            call_id: "old".into(),
+            result,
+            read_only: true,
+        })
+        .expect("valid message"),
+    ];
+    messages.extend((0..4).map(|_| {
+        Message::try_new(MessageData::User {
+            text: "recent".into(),
+        })
+        .expect("valid message")
     }));
     assert_eq!(prune_results(&mut messages, &Budget::default()), 0);
-    let Message::Tool { result, .. } = &messages[0] else {
+    let MessageData::Tool { result, .. } = messages[0].as_ref() else {
         unreachable!()
     };
     assert_eq!(result.identity(), identity);

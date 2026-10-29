@@ -101,7 +101,7 @@ impl Model for PresentedModel {
                 ..Default::default()
             });
         }
-        assert!(request.messages.iter().any(|m| matches!(m,Message::Tool {result,..} if result.text_content() == if self.read {"retry succeeded"} else {"final:error"})));
+        assert!(request.messages.iter().any(|m| matches!(m.as_ref(),MessageData::Tool {result,..} if result.text_content() == if self.read {"retry succeeded"} else {"final:error"})));
         ModelResponse::try_new(ModelResponseData {
             text: "done".into(),
             ..Default::default()

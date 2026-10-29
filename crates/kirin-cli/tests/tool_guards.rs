@@ -49,8 +49,8 @@ impl Model for Reads {
                 .messages
                 .iter()
                 .rev()
-                .find_map(|m| match m {
-                    Message::Tool { result, .. } => Some(result),
+                .find_map(|m| match m.as_ref() {
+                    MessageData::Tool { result, .. } => Some(result),
                     _ => None,
                 })
                 .unwrap();
@@ -170,8 +170,8 @@ async fn cached_guards(execution_aware: bool) {
     let results = checkpoint
         .messages
         .iter()
-        .filter_map(|m| match m {
-            Message::Tool { result, .. } => Some(result),
+        .filter_map(|m| match m.as_ref() {
+            MessageData::Tool { result, .. } => Some(result),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -307,8 +307,8 @@ async fn denial_after_durable_start_does_not_leave_a_phantom_mutation_or_verific
         let result = checkpoint
             .messages
             .iter()
-            .find_map(|m| match m {
-                Message::Tool { result, .. } => Some(result),
+            .find_map(|m| match m.as_ref() {
+                MessageData::Tool { result, .. } => Some(result),
                 _ => None,
             })
             .unwrap();

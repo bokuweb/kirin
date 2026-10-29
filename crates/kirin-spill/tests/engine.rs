@@ -72,7 +72,7 @@ struct Script(bool, bool);
 impl Model for Script {
     async fn complete(&self, request: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
         let issued = request.messages.iter().find_map(|m| {
-            if let Message::Tool { result, .. } = m {
+            if let MessageData::Tool { result, .. } = m.as_ref() {
                 Some(result)
             } else {
                 None
@@ -107,7 +107,7 @@ impl Model for Script {
                 request
                     .messages
                     .iter()
-                    .filter(|m| matches!(m,Message::ToolContext{context:c} if c==&context()))
+                    .filter(|m| matches!(m.as_ref(),MessageData::ToolContext{context:c} if c==&context()))
                     .count(),
                 1
             );
@@ -212,7 +212,7 @@ async fn engine_spill_budget(tokens: bool) {
             .messages
             .iter()
             .find_map(|m| {
-                if let Message::Tool { result, .. } = m {
+                if let MessageData::Tool { result, .. } = m.as_ref() {
                     Some(result)
                 } else {
                     None

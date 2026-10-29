@@ -289,11 +289,9 @@ async fn bounded_delivery_reports_count_and_byte_overflow_without_cancelling_the
         deadline(async {
             loop {
                 let cp = store.load(&key).await.unwrap().unwrap();
-                if cp
-                    .messages
-                    .iter()
-                    .any(|m| matches!(m, Message::Assistant {text,..} if text=="answer"))
-                {
+                if cp.messages.iter().any(
+                    |m| matches!(m.as_ref(), MessageData::Assistant {text,..} if text=="answer"),
+                ) {
                     break;
                 }
                 tokio::task::yield_now().await;
@@ -304,7 +302,7 @@ async fn bounded_delivery_reports_count_and_byte_overflow_without_cancelling_the
         assert!(
             cp.messages
                 .iter()
-                .any(|m| matches!(m,Message::Assistant {text,..} if text=="answer"))
+                .any(|m| matches!(m.as_ref(),MessageData::Assistant {text,..} if text=="answer"))
         );
     }
 }
@@ -383,9 +381,9 @@ proptest! {
                 if let Some(cp)=&cp {
                     let roundtrip:Checkpoint=serde_json::from_value(serde_json::to_value(cp).unwrap()).unwrap();
                     assert_eq!(&roundtrip,cp);
-                    let actual:Vec<_>=cp.messages.iter().map(|m|match m {
-                        Message::User {text}=>("user".to_string(),text.clone()),
-                        Message::Assistant {text,reasoning,calls,..}=>{assert!(reasoning.is_none());assert!(calls.is_empty());("assistant".into(),text.clone())},
+                    let actual:Vec<_>=cp.messages.iter().map(|m|match m.as_ref() {
+                        MessageData::User {text}=>("user".to_string(),text.clone()),
+                        MessageData::Assistant {text,reasoning,calls,..}=>{assert!(reasoning.is_none());assert!(calls.is_empty());("assistant".into(),text.clone())},
                         _=>panic!("unexpected history at {step}"),
                     }).collect();
                     assert_eq!(actual,expected,"step {step}, command {command}");

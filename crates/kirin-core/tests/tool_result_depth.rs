@@ -62,17 +62,19 @@ async fn depth_boundary_survives_checkpoint_save_and_reopen() {
             let checkpoint = Checkpoint::try_new(CheckpointData {
                 session_scope: Some(scope),
                 messages: vec![
-                    Message::Assistant {
+                    Message::try_new(MessageData::Assistant {
                         text: String::new(),
                         calls: vec![ToolCall::try_call("call", "read", json!({})).unwrap()],
                         reasoning: None,
                         replay: None,
-                    },
-                    Message::Tool {
+                    })
+                    .expect("valid message"),
+                    Message::try_new(MessageData::Tool {
                         call_id: "call".into(),
                         result,
                         read_only: true,
-                    },
+                    })
+                    .expect("valid message"),
                 ],
                 ..Default::default()
             })

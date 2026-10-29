@@ -215,8 +215,8 @@ impl Model for Echo {
                 .messages
                 .iter()
                 .rev()
-                .find_map(|message| match message {
-                    Message::User { text } if text.starts_with("step-") => Some(text.clone()),
+                .find_map(|message| match message.as_ref() {
+                    MessageData::User { text } if text.starts_with("step-") => Some(text.clone()),
                     _ => None,
                 })
                 .unwrap(),
@@ -301,8 +301,8 @@ proptest::proptest! {
                     for session in 0..2 {
                         let scope = Scope::try_new(ScopeData { principal:"alice".into(), tenant:"team".into(), session:format!("session-{session}") }).unwrap();
                         let checkpoint = store.load(&scope.key().unwrap()).await.unwrap();
-                        let prompts = checkpoint.as_ref().map(|cp| cp.messages.iter().filter_map(|message| match message {
-                            Message::User { text } => Some(text.clone()), _ => None,
+                        let prompts = checkpoint.as_ref().map(|cp| cp.messages.iter().filter_map(|message| match message.as_ref() {
+                            MessageData::User { text } => Some(text.clone()), _ => None,
                         }).collect::<Vec<_>>()).unwrap_or_default();
                         proptest::prop_assert_eq!(&prompts, &expected[generation].prompts[session], "step {} {:?}, generation {}, session {}", step, command, generation, session);
                     }

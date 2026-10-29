@@ -20,7 +20,9 @@ fn checkpoint(id: &str, text: &str) -> Checkpoint {
             })
             .unwrap(),
         ),
-        messages: vec![Message::User { text: text.into() }],
+        messages: vec![
+            Message::try_new(MessageData::User { text: text.into() }).expect("valid message"),
+        ],
         ..Default::default()
     })
     .unwrap()

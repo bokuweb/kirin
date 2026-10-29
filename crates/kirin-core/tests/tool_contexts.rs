@@ -53,19 +53,21 @@ fn interrupted_batch_flushes_durable_contexts_once_after_all_results() {
     let queued = context("queued");
     let mut checkpoint = Checkpoint::try_new(CheckpointData {
         messages: vec![
-            Message::Assistant {
+            Message::try_new(MessageData::Assistant {
                 text: String::new(),
                 replay: None,
                 reasoning: None,
                 calls: vec![a.clone(), b.clone()],
-            },
-            Message::Tool {
+            })
+            .expect("valid message"),
+            Message::try_new(MessageData::Tool {
                 call_id: a.id.clone(),
                 read_only: true,
                 result: ToolResult::text("done")
                     .try_with_contexts(vec![queued.clone()])
                     .unwrap(),
-            },
+            })
+            .expect("valid message"),
         ],
         pending: BTreeMap::from([(
             b.id.clone(),
@@ -82,9 +84,12 @@ fn interrupted_batch_flushes_durable_contexts_once_after_all_results() {
     assert_eq!(checkpoint.repair_interrupted_tools(), 1);
     assert!(checkpoint.queued_tool_contexts.is_empty());
     assert!(
-        matches!(checkpoint.messages.last(), Some(Message::ToolContext { context }) if context == &queued)
+        matches!((checkpoint.messages.last()).map(Message::as_ref), Some(MessageData::ToolContext { context }) if context == &queued)
     );
-    assert!(matches!(checkpoint.messages[2], Message::Tool { .. }));
+    assert!(matches!(
+        (checkpoint.messages[2]).as_ref(),
+        MessageData::Tool { .. }
+    ));
     let before = serde_json::to_value(&checkpoint).unwrap();
     assert_eq!(checkpoint.repair_interrupted_tools(), 0);
     assert_eq!(serde_json::to_value(&checkpoint).unwrap(), before);
@@ -108,8 +113,8 @@ impl Model for ModelScript {
             .messages
             .iter()
             .rev()
-            .find_map(|m| match m {
-                Message::User { text } => text
+            .find_map(|m| match m.as_ref() {
+                MessageData::User { text } => text
                     .strip_prefix("round ")
                     .and_then(|n| n.parse::<usize>().ok()),
                 _ => None,
@@ -119,7 +124,7 @@ impl Model for ModelScript {
         let issued = request
             .messages
             .iter()
-            .any(|m| matches!(m,Message::Assistant {calls,..} if calls.iter().any(|c| c.id==id)));
+            .any(|m| matches!(m.as_ref(),MessageData::Assistant {calls,..} if calls.iter().any(|c| c.id==id)));
         ModelResponse::try_new(ModelResponseData {
             text: if issued { "done".into() } else { String::new() },
             calls: if issued {
@@ -191,7 +196,7 @@ fn delivered(cp: &Checkpoint) -> Vec<String> {
     cp.messages
         .iter()
         .filter_map(|m| {
-            if let Message::ToolContext { context } = m {
+            if let MessageData::ToolContext { context } = m.as_ref() {
                 Some(context.id.clone())
             } else {
                 None
@@ -444,28 +449,34 @@ fn pruning_preserves_native_values_and_contexts() {
     })
     .unwrap();
     let mut messages = vec![
-        Message::Tool {
+        Message::try_new(MessageData::Tool {
             call_id: "contextual".into(),
             read_only: true,
             result: contextual.clone(),
-        },
-        Message::Tool {
+        })
+        .expect("valid message"),
+        Message::try_new(MessageData::Tool {
             call_id: "native".into(),
             read_only: true,
             result: native.clone(),
-        },
-        Message::Tool {
+        })
+        .expect("valid message"),
+        Message::try_new(MessageData::Tool {
             call_id: "plain".into(),
             read_only: true,
             result: ToolResult::text("c".repeat(30_000)),
-        },
+        })
+        .expect("valid message"),
     ];
-    messages.extend((0..4).map(|_| Message::User {
-        text: "tail".into(),
+    messages.extend((0..4).map(|_| {
+        Message::try_new(MessageData::User {
+            text: "tail".into(),
+        })
+        .expect("valid message")
     }));
     assert!(prune_results(&mut messages, &Budget::default()) > 0);
-    assert!(matches!(&messages[0],Message::Tool {result,..} if result==&contextual));
-    assert!(matches!(&messages[1],Message::Tool {result,..} if result==&native));
+    assert!(matches!(messages[0].as_ref(),MessageData::Tool {result,..} if result==&contextual));
+    assert!(matches!(messages[1].as_ref(),MessageData::Tool {result,..} if result==&native));
 }
 
 struct LargeTools(bool);
@@ -504,8 +515,8 @@ async fn oversized_tool_output_keeps_separate_contexts() {
     assert!(
         cp.messages
             .iter()
-            .filter_map(|m| match m {
-                Message::Tool { result, .. } => Some(result),
+            .filter_map(|m| match m.as_ref() {
+                MessageData::Tool { result, .. } => Some(result),
                 _ => None,
             })
             .all(|r| r.is_error && r.text_content().starts_with("TOOL_OUTPUT_TOO_LARGE"))
@@ -519,7 +530,7 @@ impl Model for MutationScript {
         let issued = request
             .messages
             .iter()
-            .any(|m| matches!(m,Message::Assistant {calls,..} if !calls.is_empty()));
+            .any(|m| matches!(m.as_ref(),MessageData::Assistant {calls,..} if !calls.is_empty()));
         ModelResponse::try_new(ModelResponseData {
             text: if issued { "done".into() } else { String::new() },
             calls: if issued {
@@ -641,8 +652,8 @@ async fn separate_context_size_does_not_consume_tool_presentation_budget() {
     assert!(
         cp.messages
             .iter()
-            .filter_map(|m| match m {
-                Message::Tool { result, .. } => Some(result),
+            .filter_map(|m| match m.as_ref() {
+                MessageData::Tool { result, .. } => Some(result),
                 _ => None,
             })
             .all(|r| !r.is_error && r.text_content() == "small body")

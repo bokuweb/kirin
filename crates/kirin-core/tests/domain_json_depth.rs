@@ -174,17 +174,19 @@ async fn depth_boundary_remains_readable_in_a_durable_checkpoint() {
     .unwrap();
     let checkpoint = Checkpoint::try_new(CheckpointData {
         messages: vec![
-            Message::Assistant {
+            Message::try_new(MessageData::Assistant {
                 text: String::new(),
                 calls: vec![ToolCall::try_call("call", "write", payload.clone()).unwrap()],
                 reasoning: None,
                 replay: None,
-            },
-            Message::Tool {
+            })
+            .expect("valid message"),
+            Message::try_new(MessageData::Tool {
                 call_id: "call".into(),
                 result: ToolResult::text("done"),
                 read_only: false,
-            },
+            })
+            .expect("valid message"),
         ],
         verifications: vec![
             PendingVerification::try_new(PendingVerificationData {

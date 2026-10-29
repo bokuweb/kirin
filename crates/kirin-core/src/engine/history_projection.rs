@@ -1,4 +1,4 @@
-use crate::{Message, Result, ToolResult};
+use crate::{Message, MessageData, Result, ToolResult};
 use serde::ser::{SerializeSeq, Serializer};
 use std::io::{self, Write};
 
@@ -33,26 +33,28 @@ fn write_projected_history(
     let mut serializer = serde_json::Serializer::new(writer);
     let mut sequence = serializer.serialize_seq(Some(messages.len()))?;
     for message in messages {
-        match message {
-            Message::Tool {
+        match message.as_ref() {
+            MessageData::Tool {
                 call_id,
                 result,
                 read_only,
             } => {
-                sequence.serialize_element(&Message::Tool {
+                sequence.serialize_element(&Message::try_new(MessageData::Tool {
                     call_id: call_id.clone(),
                     result: ToolResult::text(result.model_content()?),
                     read_only: *read_only,
-                })?;
+                })?)?;
             }
-            Message::Assistant { text, calls, .. } if matches!(projection, Projection::Summary) => {
+            MessageData::Assistant { text, calls, .. }
+                if matches!(projection, Projection::Summary) =>
+            {
                 // Replay-only reasoning must not become summary prompt text.
-                sequence.serialize_element(&Message::Assistant {
+                sequence.serialize_element(&Message::try_new(MessageData::Assistant {
                     text: text.clone(),
                     calls: calls.clone(),
                     reasoning: None,
                     replay: None,
-                })?;
+                })?)?;
             }
             _ => sequence.serialize_element(message)?,
         }

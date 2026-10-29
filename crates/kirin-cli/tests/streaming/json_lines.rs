@@ -76,7 +76,9 @@ async fn json_lines_output_failure_retains_ownership_until_durable_completion() 
     .key()
     .unwrap();
     let cp = store.load(&key).await.unwrap().unwrap();
-    assert!(matches!(cp.messages.last().unwrap(),Message::Assistant{text,..} if text=="answer"));
+    assert!(
+        matches!((cp.messages.last().unwrap()).as_ref(),MessageData::Assistant{text,..} if text=="answer")
+    );
     assert!(!runtime.cancel("pipe".into()).unwrap());
 }
 
@@ -131,7 +133,7 @@ async fn json_lines_overflow_reports_error_but_waits_for_completion() {
     .key()
     .unwrap();
     assert!(
-        matches!(store.load(&key).await.unwrap().unwrap().messages.last().unwrap(),Message::Assistant{text,..} if text=="answer")
+        matches!((store.load(&key).await.unwrap().unwrap().messages.last().unwrap()).as_ref(),MessageData::Assistant{text,..} if text=="answer")
     );
 }
 
@@ -218,7 +220,7 @@ async fn json_lines_flush_and_terminal_write_failures_are_returned_after_commit(
         .key()
         .unwrap();
         assert!(
-            matches!(store.load(&key).await.unwrap().unwrap().messages.last().unwrap(),Message::Assistant{text,..} if text=="answer")
+            matches!((store.load(&key).await.unwrap().unwrap().messages.last().unwrap()).as_ref(),MessageData::Assistant{text,..} if text=="answer")
         );
         assert!(!runtime.cancel("write-failed".into()).unwrap());
     }
@@ -300,9 +302,9 @@ proptest! {
                     if let Some(cp)=cp {
                         let validated:Checkpoint=serde_json::from_value(serde_json::to_value(&cp).unwrap()).unwrap();
                         assert_eq!(validated,cp);
-                        let actual:Vec<_>=cp.messages.iter().map(|m|match m {
-                            Message::User{text}=>("user".to_owned(),text.clone()),
-                            Message::Assistant{text,calls,reasoning,..}=>{assert!(calls.is_empty());assert!(reasoning.is_none());("assistant".into(),text.clone())},
+                        let actual:Vec<_>=cp.messages.iter().map(|m|match m.as_ref() {
+                            MessageData::User{text}=>("user".to_owned(),text.clone()),
+                            MessageData::Assistant{text,calls,reasoning,..}=>{assert!(calls.is_empty());assert!(reasoning.is_none());("assistant".into(),text.clone())},
                             _=>panic!("unexpected message at step {step}"),
                         }).collect();
                         assert_eq!(actual,expected[i],"step {step}, command {command:?}");

@@ -7567,3 +7567,23 @@ comparison, its decode phase took about 390 ms before and 218 ms after; these ar
 diagnostic observations, not a timing assertion or live-provider benchmark. All
 88 model-adapter tests across 21 suites pass without failures or ignored tests.
 Broader shared-streaming and live-provider acceptance remain open.
+
+### Checked message instances
+
+`Message` now follows the same validated-instance boundary as requests, responses
+and checkpoints. `MessageData` holds untrusted variant fields; construction and
+JSON decoding produce a read-only `Message` only after local validation. This
+rejects inconsistent assistant replay, duplicate or excessive assistant calls,
+invalid tool-result identities and unknown message fields before history admission.
+The Rust construction/pattern API changes; valid persisted JSON shapes are stable.
+Aggregate history ordering and tool-result pairing checks remain in place.
+
+Constructor/decoder regressions cover replay edits, pending batches, the 128-call
+boundary and existing wire shapes. A Unicode property checks tool identities
+against an independent byte-length/control-character oracle, checks matching
+constructor/decoder admission for calls and results, and settles accepted calls
+into valid histories. Review caught and fixed a call/result admission mismatch:
+control characters must be rejected at call admission, before dispatch can reach
+result settlement. Compile-fail examples ensure unchecked construction and direct
+mutation remain unavailable. Broader reference parity and live-provider acceptance
+remain open.

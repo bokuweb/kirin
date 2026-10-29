@@ -283,7 +283,9 @@ async fn signed_http_replay_survives_local_handoff_reopen_and_new_turn() {
 fn request() -> ModelRequest {
     ModelRequest::try_new(ModelRequestData {
         system: "system".into(),
-        messages: vec![Message::User { text: "hi".into() }],
+        messages: vec![
+            Message::try_new(MessageData::User { text: "hi".into() }).expect("valid message"),
+        ],
         tools: vec![],
         max_output_tokens: 2048,
     })
@@ -645,12 +647,12 @@ async fn output_limit_saves_safe_blocks_without_dispatch_and_replays_after_reope
                     "save one assistant without a fabricated fallback"
                 );
                 assert!(cp.pending.is_empty());
-                let Message::Assistant {
+                let MessageData::Assistant {
                     text,
                     calls,
                     replay,
                     reasoning,
-                } = &cp.messages[1]
+                } = cp.messages[1].as_ref()
                 else {
                     panic!("missing saved assistant")
                 };

@@ -21,8 +21,11 @@ async fn save(store: &FileStore, id: &str, texts: &[&str]) {
         session_scope: Some(scope),
         messages: texts
             .iter()
-            .map(|text| Message::User {
-                text: (*text).into(),
+            .map(|text| {
+                Message::try_new(MessageData::User {
+                    text: (*text).into(),
+                })
+                .expect("valid message")
             })
             .collect(),
         ..Default::default()
@@ -218,14 +221,14 @@ async fn semantic_fields_filters_and_tenant_isolation() {
     let key = scope.key().unwrap();
     let cp = Checkpoint::try_new(CheckpointData {
         session_scope:Some(scope), turn:7,created_at_ms:Some(123),skill_catalog_published:true,
-        messages:vec![Message::User {text:"visible user".into()},
-            Message::Assistant {text:"visible assistant".into(),calls:vec![ToolCall::try_call("c","find",serde_json::json!({"q":"argumentneedle"})).unwrap()],replay:None,reasoning:Some(ModelReasoning::try_new(ModelReasoningData {text:"reasoningneedle".into()}).unwrap())},
-            Message::Tool {call_id:"c".into(),read_only:true,result:ToolResult::try_new(ToolResultData {
+        messages:vec![Message::try_new(MessageData::User {text:"visible user".into()}).expect("valid message"),
+            Message::try_new(MessageData::Assistant {text:"visible assistant".into(),calls:vec![ToolCall::try_call("c","find",serde_json::json!({"q":"argumentneedle"})).unwrap()],replay:None,reasoning:Some(ModelReasoning::try_new(ModelReasoningData {text:"reasoningneedle".into()}).unwrap())}).expect("valid message"),
+            Message::try_new(MessageData::Tool {call_id:"c".into(),read_only:true,result:ToolResult::try_new(ToolResultData {
                 content:vec![serde_json::json!({"type":"text","text":"visible tool"}),serde_json::json!({"type":"image","text":"binaryneedle","data":"binaryneedle"})],
                 structured_content:Some(serde_json::json!({"opaque":"opaqueneedle"})),value:None,meta:None,model_text:Some("modelneedle".into()),additional_contexts:vec![],concludes_turn:false,is_error:false,
-            }).unwrap()},Message::Context {text:"visible context".into()}, Message::SkillCatalog {
+            }).unwrap()}).expect("valid message"),Message::try_new(MessageData::Context {text:"visible context".into()}).expect("valid message"), Message::try_new(MessageData::SkillCatalog {
                 catalog:SkillCatalog::try_new(SkillCatalogData {entries:vec![SkillCatalogEntry::try_new(SkillCatalogEntryData {name:"sample".into(),description:"catalogneedle".into()}).unwrap()],update:false}).unwrap()
-            }],
+            }).expect("valid message")],
         ..Default::default()
     }).unwrap();
     store.save(&key, 0, &cp).await.unwrap();
@@ -233,9 +236,12 @@ async fn semantic_fields_filters_and_tenant_isolation() {
     let mut scope = other.session_scope.take().unwrap().into_data();
     scope.tenant = "other".into();
     other.session_scope = Some(Scope::try_new(scope).unwrap());
-    other.messages = vec![Message::User {
-        text: "foreignneedle".into(),
-    }];
+    other.messages = vec![
+        Message::try_new(MessageData::User {
+            text: "foreignneedle".into(),
+        })
+        .expect("valid message"),
+    ];
     let other = Checkpoint::try_new(other).unwrap();
     store
         .save(
@@ -418,7 +424,7 @@ proptest::proptest! {
                     let scope=Scope::try_new(ScopeData {principal:"p".into(),tenant:"t".into(),session:id.clone()}).unwrap();
                     let cp=store.load(&scope.key().unwrap()).await.unwrap().unwrap();
                     assert_eq!(cp.revision,*revision,"step {step}: {op:?}");
-                    let stored:Vec<_>=cp.messages.iter().map(|m| match m {Message::User{text}=>text.clone(),_=>panic!("unexpected stored kind")}).collect();
+                    let stored:Vec<_>=cp.messages.iter().map(|m| match m.as_ref() {MessageData::User{text}=>text.clone(),_=>panic!("unexpected stored kind")}).collect();
                     assert_eq!(&stored,texts,"step {step}: {op:?}");
                 }
                 let before_search=disk_tree(root.path());

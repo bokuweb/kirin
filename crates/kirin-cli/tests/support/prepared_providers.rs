@@ -62,7 +62,7 @@ impl Model for Observer {
         } else {
             "ALPHA_BODY"
         }));
-        let done = request.messages.iter().any(|message| matches!(message, Message::Tool { result, .. } if result.data() == json!({"body": self.body})));
+        let done = request.messages.iter().any(|message| matches!(message.as_ref(), MessageData::Tool { result, .. } if result.data() == json!({"body": self.body})));
         self.requests.lock().unwrap().push(request);
         ModelResponse::try_new(ModelResponseData {
             text: if done {

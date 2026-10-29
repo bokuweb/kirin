@@ -1,4 +1,4 @@
-use kirin_core::{CheckpointStore, Message, Scope, ScopeData};
+use kirin_core::{CheckpointStore, MessageData, Scope, ScopeData};
 use kirin_store::FileStore;
 use serde_json::{Value, json};
 use std::{
@@ -137,7 +137,9 @@ async fn executable_adopts_only_a_matching_saved_session_across_processes() {
     let session = lines[0]["sessionId"].as_str().unwrap();
     assert_eq!(lines[0]["cwd"], f.cwd.to_str().unwrap());
     let original = f.checkpoint(session).await;
-    assert!(matches!(&original.messages[0], Message::User { text } if text == "literal\n日本語"));
+    assert!(
+        matches!(original.messages[0].as_ref(), MessageData::User { text } if text == "literal\n日本語")
+    );
     let second = f
         .run(&["--json", "--session-id", session, "second"], None, &f.cwd)
         .await;
@@ -204,7 +206,9 @@ async fn executable_accepts_verbatim_stdin_and_reports_input_errors_once() {
         );
         let lines = records(&output);
         let cp = f.checkpoint(lines[0]["sessionId"].as_str().unwrap()).await;
-        assert!(matches!(&cp.messages[0], Message::User { text } if text == "  stdin\n\n"));
+        assert!(
+            matches!(cp.messages[0].as_ref(), MessageData::User { text } if text == "  stdin\n\n")
+        );
     }
     for bytes in [b"".as_slice(), b" \n", b"\xff", &vec![b'x'; 1_000_001]] {
         rejected(

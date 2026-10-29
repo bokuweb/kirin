@@ -4,14 +4,17 @@ use serde_json::{Value, json};
 fn request(content: Vec<Value>) -> ModelRequest {
     ModelRequest::try_new(ModelRequestData {
         system: "help".into(),
-        messages: vec![Message::ToolContext {
-            context: ToolContext::try_new(ToolContextData {
-                id: "context-1".into(),
-                source: json!({"kind":"example","form":"notice","summary":"received"}),
-                content,
+        messages: vec![
+            Message::try_new(MessageData::ToolContext {
+                context: ToolContext::try_new(ToolContextData {
+                    id: "context-1".into(),
+                    source: json!({"kind":"example","form":"notice","summary":"received"}),
+                    content,
+                })
+                .unwrap(),
             })
-            .unwrap(),
-        }],
+            .expect("valid message"),
+        ],
         tools: vec![],
         max_output_tokens: 100,
     })
@@ -45,7 +48,7 @@ fn unsupported_rich_context_fails_without_silent_loss() {
         assert!(encode_messages_request("test", request.clone()).is_err());
         let decoded: ModelRequest =
             serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
-        let Message::ToolContext { context } = &decoded.messages[0] else {
+        let MessageData::ToolContext { context } = decoded.messages[0].as_ref() else {
             panic!()
         };
         assert_eq!(context.content, vec![block]);

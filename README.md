@@ -9,6 +9,17 @@ read-back, cancellation, resumable local tools, task plans and context compactio
 It consumes MCP tools over stdio or Streamable HTTP and exposes the agent itself as
 an MCP stdio server. Agent Skills load progressively from `SKILL.md` packages.
 
+Rust hosts construct messages with `Message::try_new(MessageData::User { text })`
+(or another `MessageData` variant) and inspect variants through `message.as_ref()`.
+`MessageData` is an untrusted DTO; `Message` exposes read-only data and validates
+both construction and JSON decoding. Assistant replay must agree with text,
+reasoning and calls; each assistant has at most 128 calls with unique IDs. Tool
+call and result IDs must be nonempty, at most 256 UTF-8 bytes and contain no
+control characters. Unknown message fields are rejected. Existing valid JSON
+message shapes are unchanged. History ordering, cross-message IDs and tool-result pairing
+remain checked by `ModelRequest` and `Checkpoint` admission. To edit a message,
+use `to_data()` or `into_data()` and pass the result through `Message::try_new`.
+
 Configured MCP servers also expose `list_mcp_resources`,
 `list_mcp_resource_templates` and `read_mcp_resource`. Each requires an explicit
 `server`; reading requires a `uri`. Omit `cursor` to collect list pages or pass a
@@ -1959,7 +1970,7 @@ observed origin, file paths and bytes rather than an upstream revision.
 ### Activation and refresh
 
 Before each normal model step, the engine publishes changed model-invocable
-skill summaries as a durable `Message::SkillCatalog`. Non-model consumers read
+skill summaries as a durable checked `Message` with `MessageData::SkillCatalog`. Non-model consumers read
 its validated `entries` rather than parse prompt text. Model adapters render it
 as a user-role catalog, with XML text escaping and normalized descriptions capped
 at 500 UTF-16 units. Truncation preserves complete Unicode scalars.
@@ -2145,7 +2156,7 @@ result. Context-bearing reads bypass the result cache. Oversized tool output bec
 error while retaining its separate contexts.
 
 Engine queues contexts durably until every result in the current tool batch has
-settled, then appends separate `Message::ToolContext` user messages in FIFO order.
+settled, then appends separate checked `MessageData::ToolContext` user messages in FIFO order.
 FileStore reopen and interrupted-tool repair preserve this ordering. Checked
 contexts retain extensible producer metadata and blocks, bounded to 256 blocks,
 2,000,000 encoded bytes and 64 JSON nesting edges per block/source. Each attached

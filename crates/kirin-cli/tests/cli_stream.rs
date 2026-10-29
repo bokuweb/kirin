@@ -1,4 +1,6 @@
-use kirin_core::{Checkpoint, CheckpointStore, Message, RunResult, Scope, ScopeData, Termination};
+use kirin_core::{
+    Checkpoint, CheckpointStore, Message, MessageData, RunResult, Scope, ScopeData, Termination,
+};
 use kirin_store::FileStore;
 use serde_json::{Value, json};
 use std::{process::Stdio, sync::Arc, time::Duration};
@@ -147,7 +149,7 @@ async fn executable_stream_delivers_live_json_lines_then_one_validated_result() 
     );
     let cp = fixture.checkpoint().await.unwrap();
     assert!(
-        matches!(cp.messages.last().unwrap(),Message::Assistant{text,..} if text=="先行\n表示完了")
+        matches!((cp.messages.last().unwrap()).as_ref(),MessageData::Assistant{text,..} if text=="先行\n表示完了")
     );
 }
 
@@ -197,7 +199,7 @@ async fn executable_broken_pipe_waits_for_the_run_to_commit_before_exiting() {
         assert!(!output.status.success());
         let cp = fixture.checkpoint().await.unwrap();
         assert!(
-            matches!(cp.messages.last().unwrap(),Message::Assistant{text,..} if text=="先行\n表示完了")
+            matches!((cp.messages.last().unwrap()).as_ref(),MessageData::Assistant{text,..} if text=="先行\n表示完了")
         );
     }
 }
@@ -250,7 +252,7 @@ async fn executable_ctrl_c_settles_with_a_persisted_cancelled_result() {
         "tentative preview must not be saved"
     );
     assert!(
-        matches!(cp.messages.last().unwrap(),Message::Assistant{text,..} if text.contains("Execution cancelled"))
+        matches!((cp.messages.last().unwrap()).as_ref(),MessageData::Assistant{text,..} if text.contains("Execution cancelled"))
     );
 }
 
@@ -308,7 +310,7 @@ async fn executable_http_ctrl_c_joins_cancelled_runs_and_saves_before_exit() {
     );
     let checkpoint = fixture.checkpoint().await.unwrap();
     assert!(
-        matches!(checkpoint.messages.last(), Some(Message::Assistant { text, .. }) if text.contains("Execution cancelled"))
+        matches!((checkpoint.messages.last()).map(Message::as_ref), Some(MessageData::Assistant { text, .. }) if text.contains("Execution cancelled"))
     );
     assert!(tokio::net::TcpStream::connect(address).await.is_err());
 }
@@ -523,7 +525,7 @@ async fn terminal_response(protocol: &str, limited: bool) {
     let cp = store.load(&key).await.unwrap().unwrap();
     assert_eq!(cp.messages.len(), 2);
     assert!(
-        matches!(&cp.messages[1],Message::Assistant{text:saved,calls,reasoning,..} if saved==text && calls.is_empty()
+        matches!(cp.messages[1].as_ref(),MessageData::Assistant{text:saved,calls,reasoning,..} if saved==text && calls.is_empty()
             && (limited || reasoning.as_ref().is_some_and(|r|r.text=="PRIVATE🌸")))
     );
     assert!(cp.pending.is_empty());

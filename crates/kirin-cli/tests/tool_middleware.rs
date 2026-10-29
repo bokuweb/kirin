@@ -238,8 +238,8 @@ async fn middleware_cannot_clear_a_dispatched_mutations_durable_verification() {
         let write_result = checkpoint
             .messages
             .iter()
-            .find_map(|m| match m {
-                Message::Tool {
+            .find_map(|m| match m.as_ref() {
+                MessageData::Tool {
                     call_id, result, ..
                 } if call_id == "write-call" => Some(result),
                 _ => None,
@@ -432,8 +432,8 @@ async fn native_output_failures_preserve_durable_mutation_verification() {
         let result = checkpoint
             .messages
             .iter()
-            .find_map(|m| match m {
-                Message::Tool {
+            .find_map(|m| match m.as_ref() {
+                MessageData::Tool {
                     call_id, result, ..
                 } if call_id == "write-call" => Some(result),
                 _ => None,

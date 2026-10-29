@@ -322,8 +322,8 @@ impl Model for DirectoryModel {
             let result = request
                 .messages
                 .iter()
-                .find_map(|message| match message {
-                    Message::Tool {
+                .find_map(|message| match message.as_ref() {
+                    MessageData::Tool {
                         call_id, result, ..
                     } if call_id == &self.call.id => Some(result),
                     _ => None,
@@ -452,8 +452,8 @@ async fn model_directory_override_is_persisted_verified_and_invalid_paths_have_n
         let persisted = checkpoint
             .messages
             .iter()
-            .find_map(|message| match message {
-                Message::Tool {
+            .find_map(|message| match message.as_ref() {
+                MessageData::Tool {
                     call_id, result, ..
                 } if call_id == "outer" => Some(result),
                 _ => None,
@@ -534,8 +534,8 @@ async fn model_uses_python_sdk_and_curated_output_with_verified_effects() {
     let outer = cp
         .messages
         .iter()
-        .find_map(|m| match m {
-            Message::Tool {
+        .find_map(|m| match m.as_ref() {
+            MessageData::Tool {
                 call_id, result, ..
             } if call_id == "outer" => Some(result),
             _ => None,
@@ -544,9 +544,9 @@ async fn model_uses_python_sdk_and_curated_output_with_verified_effects() {
     assert_eq!(outer.value.as_ref().unwrap()["stdout"], "1\n");
     assert!(!outer.is_error);
     assert!(
-        cp.messages
-            .iter()
-            .any(|m| matches!(m,Message::ToolContext{context} if context.id=="child-1"))
+        cp.messages.iter().any(
+            |m| matches!(m.as_ref(),MessageData::ToolContext{context} if context.id=="child-1")
+        )
     );
     let recorded = s.observer.runs.lock().unwrap();
     assert_eq!(recorded[0].0, "outer");
@@ -1146,8 +1146,8 @@ async fn typescript_model_return_context_images_and_conclusion_are_verified() {
     let outer = cp
         .messages
         .iter()
-        .find_map(|m| match m {
-            Message::Tool {
+        .find_map(|m| match m.as_ref() {
+            MessageData::Tool {
                 call_id, result, ..
             } if call_id == "outer" => Some(result),
             _ => None,
@@ -1158,11 +1158,11 @@ async fn typescript_model_return_context_images_and_conclusion_are_verified() {
     assert_eq!(value["stdout"], "1\n");
     assert!(!outer.is_error);
     assert!(
-        cp.messages
-            .iter()
-            .any(|m| matches!(m,Message::ToolContext{context} if context.id=="child-1"))
+        cp.messages.iter().any(
+            |m| matches!(m.as_ref(),MessageData::ToolContext{context} if context.id=="child-1")
+        )
     );
-    assert!(cp.messages.iter().any(|m| matches!(m,Message::ToolContext{context} if context.content.iter().any(|v| v["type"]=="image"))));
+    assert!(cp.messages.iter().any(|m| matches!(m.as_ref(),MessageData::ToolContext{context} if context.content.iter().any(|v| v["type"]=="image"))));
     assert_eq!(
         s.observer.runs.lock().unwrap()[0].1[0]["secret"],
         "RAW_CHILD_VALUE"

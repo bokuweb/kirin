@@ -33,15 +33,15 @@ fn assert_pairs(messages: &[Message]) {
     let mut seen = BTreeSet::new();
     let mut pending = BTreeSet::new();
     for message in messages {
-        match message {
-            Message::Assistant { calls, .. } => {
+        match message.as_ref() {
+            MessageData::Assistant { calls, .. } => {
                 assert!(pending.is_empty());
                 for call in calls {
                     assert!(seen.insert(call.id.as_str()));
                     assert!(pending.insert(call.id.as_str()));
                 }
             }
-            Message::Tool { call_id, .. } => assert!(pending.remove(call_id.as_str())),
+            MessageData::Tool { call_id, .. } => assert!(pending.remove(call_id.as_str())),
             _ => assert!(pending.is_empty()),
         }
     }

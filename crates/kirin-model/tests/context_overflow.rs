@@ -13,9 +13,12 @@ use tokio_util::sync::CancellationToken;
 fn request() -> ModelRequest {
     ModelRequest::try_new(ModelRequestData {
         system: "system".into(),
-        messages: vec![Message::User {
-            text: "hello".into(),
-        }],
+        messages: vec![
+            Message::try_new(MessageData::User {
+                text: "hello".into(),
+            })
+            .expect("valid message"),
+        ],
         tools: vec![],
         max_output_tokens: 100,
     })

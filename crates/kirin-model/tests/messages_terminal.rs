@@ -87,9 +87,12 @@ async fn server(wire: String, fragmented: bool) -> (MessagesModel, tokio::task::
 fn request() -> ModelRequest {
     ModelRequest::try_new(ModelRequestData {
         system: "system".into(),
-        messages: vec![Message::User {
-            text: "hello".into(),
-        }],
+        messages: vec![
+            Message::try_new(MessageData::User {
+                text: "hello".into(),
+            })
+            .expect("valid message"),
+        ],
         tools: vec![ToolSpec::try_read("read", json!({"type":"object"})).unwrap()],
         max_output_tokens: 100,
     })
@@ -213,12 +216,12 @@ async fn conflicting_terminal_reasons_never_reach_durable_history_or_local_hando
                 let checkpoint = reopened.load_revision(&key, revision).await.unwrap();
                 assert!(checkpoint.pending.is_empty());
                 for message in &checkpoint.messages {
-                    if let Message::Assistant {
+                    if let MessageData::Assistant {
                         text,
                         calls,
                         replay,
                         ..
-                    } = message
+                    } = message.as_ref()
                     {
                         assert!(!text.contains("tentative"));
                         assert!(calls.is_empty());

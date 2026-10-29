@@ -152,8 +152,8 @@ fn scope() -> Scope {
 fn catalogs(messages: &[Message]) -> Vec<Value> {
     messages
         .iter()
-        .filter_map(|message| match message {
-            Message::SkillCatalog { catalog } => Some(serde_json::to_value(catalog).unwrap()),
+        .filter_map(|message| match message.as_ref() {
+            MessageData::SkillCatalog { catalog } => Some(serde_json::to_value(catalog).unwrap()),
             _ => None,
         })
         .collect()
@@ -455,8 +455,8 @@ async fn partial_model_activation_persists_origin_and_rechecks_revoked_policy_on
         let result = cp
             .messages
             .iter()
-            .find_map(|message| match message {
-                Message::Tool {
+            .find_map(|message| match message.as_ref() {
+                MessageData::Tool {
                     call_id, result, ..
                 } if call_id == "activate-research" => Some(result),
                 _ => None,

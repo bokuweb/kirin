@@ -153,8 +153,8 @@ async fn engine_presentation_budget_counts_all_fields_and_retains_contexts() {
                 let output = cp
                     .messages
                     .iter()
-                    .find_map(|m| match m {
-                        Message::Tool { result, .. } => Some(result),
+                    .find_map(|m| match m.as_ref() {
+                        MessageData::Tool { result, .. } => Some(result),
                         _ => None,
                     })
                     .unwrap();
@@ -173,7 +173,7 @@ async fn engine_presentation_budget_counts_all_fields_and_retains_contexts() {
                 assert_eq!(
                     cp.messages
                         .iter()
-                        .filter(|m| matches!(m, Message::ToolContext { .. }))
+                        .filter(|m| matches!(m.as_ref(), MessageData::ToolContext { .. }))
                         .count(),
                     1
                 );

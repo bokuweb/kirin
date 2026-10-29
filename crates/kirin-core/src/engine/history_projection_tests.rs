@@ -5,16 +5,17 @@ use serde_json::Value;
 fn expected_size(messages: &[Message]) -> usize {
     let projected: Vec<_> = messages
         .iter()
-        .map(|message| match message {
-            Message::Tool {
+        .map(|message| match message.as_ref() {
+            MessageData::Tool {
                 call_id,
                 result,
                 read_only,
-            } => Message::Tool {
+            } => Message::try_new(MessageData::Tool {
                 call_id: call_id.clone(),
                 result: ToolResult::text(result.model_content().unwrap()),
                 read_only: *read_only,
-            },
+            })
+            .expect("valid message"),
             _ => message.clone(),
         })
         .collect();
@@ -24,22 +25,26 @@ fn expected_size(messages: &[Message]) -> usize {
 fn expected_summary(messages: &[Message]) -> String {
     let projected: Vec<_> = messages
         .iter()
-        .map(|message| match message {
-            Message::Tool {
+        .map(|message| match message.as_ref() {
+            MessageData::Tool {
                 call_id,
                 result,
                 read_only,
-            } => Message::Tool {
+            } => Message::try_new(MessageData::Tool {
                 call_id: call_id.clone(),
                 result: ToolResult::text(result.model_content().unwrap()),
                 read_only: *read_only,
-            },
-            Message::Assistant { text, calls, .. } => Message::Assistant {
-                text: text.clone(),
-                calls: calls.clone(),
-                reasoning: None,
-                replay: None,
-            },
+            })
+            .expect("valid message"),
+            MessageData::Assistant { text, calls, .. } => {
+                Message::try_new(MessageData::Assistant {
+                    text: text.clone(),
+                    calls: calls.clone(),
+                    reasoning: None,
+                    replay: None,
+                })
+                .expect("valid message")
+            }
             _ => message.clone(),
         })
         .collect();
@@ -105,13 +110,15 @@ fn history(items: Vec<(String, u8)>) -> Vec<Message> {
         })
         .unwrap();
         messages.extend([
-            Message::User {
+            Message::try_new(MessageData::User {
                 text: format!("user:{text}"),
-            },
-            Message::Context {
+            })
+            .expect("valid message"),
+            Message::try_new(MessageData::Context {
                 text: format!("context:{text}"),
-            },
-            Message::SkillCatalog {
+            })
+            .expect("valid message"),
+            Message::try_new(MessageData::SkillCatalog {
                 catalog: SkillCatalog::try_new(SkillCatalogData {
                     entries: vec![
                         SkillCatalogEntry::try_new(SkillCatalogEntryData {
@@ -123,19 +130,22 @@ fn history(items: Vec<(String, u8)>) -> Vec<Message> {
                     update: flags & 2 != 0,
                 })
                 .unwrap(),
-            },
-            Message::Assistant {
+            })
+            .expect("valid message"),
+            Message::try_new(MessageData::Assistant {
                 text: answer,
                 replay,
                 reasoning,
                 calls: vec![call],
-            },
-            Message::Tool {
+            })
+            .expect("valid message"),
+            Message::try_new(MessageData::Tool {
                 call_id: format!("call-{i}"),
                 result,
                 read_only: flags & 2 != 0,
-            },
-            Message::ToolContext { context },
+            })
+            .expect("valid message"),
+            Message::try_new(MessageData::ToolContext { context }).expect("valid message"),
         ]);
     }
     messages
@@ -173,8 +183,8 @@ proptest! {
             (chars.into_iter().collect(), flags)
         }).collect());
         let before = serde_json::to_vec(&messages).unwrap();
-        let identities: Vec<_> = messages.iter().filter_map(|message| match message {
-            Message::Tool { result, .. } => Some(result.identity()),
+        let identities: Vec<_> = messages.iter().filter_map(|message| match message.as_ref() {
+            MessageData::Tool { result, .. } => Some(result.identity()),
             _ => None,
         }).collect();
         prop_assert_eq!(model_history_size(&messages).unwrap(), expected_size(&messages));
@@ -182,8 +192,8 @@ proptest! {
         prop_assert_eq!(summary_history_json(&messages, usize::MAX).unwrap(), expected.as_str());
         prop_assert_eq!(summary_history_json(&messages, limit).unwrap(), expected.chars().take(limit).collect::<String>());
         prop_assert_eq!(serde_json::to_vec(&messages).unwrap(), before);
-        let after: Vec<_> = messages.iter().filter_map(|message| match message {
-            Message::Tool { result, .. } => Some(result.identity()),
+        let after: Vec<_> = messages.iter().filter_map(|message| match message.as_ref() {
+            MessageData::Tool { result, .. } => Some(result.identity()),
             _ => None,
         }).collect();
         prop_assert_eq!(after, identities);
@@ -203,11 +213,12 @@ fn large_host_evidence_does_not_inflate_projected_history() {
         ..ToolResult::text("").into_data()
     })
     .unwrap();
-    let messages = [Message::Tool {
+    let messages = [Message::try_new(MessageData::Tool {
         call_id: "call".into(),
         result,
         read_only: true,
-    }];
+    })
+    .expect("valid message")];
     assert_eq!(
         model_history_size(&messages).unwrap(),
         expected_size(&messages)
@@ -216,7 +227,7 @@ fn large_host_evidence_does_not_inflate_projected_history() {
         summary_history_json(&messages, usize::MAX).unwrap(),
         expected_summary(&messages)
     );
-    let Message::Tool { result, .. } = &messages[0] else {
+    let MessageData::Tool { result, .. } = messages[0].as_ref() else {
         unreachable!()
     };
     assert_eq!(
@@ -244,7 +255,7 @@ fn summary_prefix_matches_every_character_boundary() {
 #[test]
 fn large_semantic_history_keeps_only_the_requested_summary_prefix() {
     let text = "文😀".repeat(2 * 1024 * 1024);
-    let messages = [Message::Context { text }];
+    let messages = [Message::try_new(MessageData::Context { text }).expect("valid message")];
     let prefix = summary_history_json(&messages, 128).unwrap();
     assert_eq!(
         prefix,
@@ -254,7 +265,7 @@ fn large_semantic_history_keeps_only_the_requested_summary_prefix() {
             .collect::<String>()
     );
     assert_eq!(prefix.chars().count(), 128);
-    let Message::Context { text } = &messages[0] else {
+    let MessageData::Context { text } = messages[0].as_ref() else {
         unreachable!()
     };
     assert_eq!(text.len(), 14 * 1024 * 1024);

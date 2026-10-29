@@ -338,10 +338,10 @@ fn document(message: &Message) -> (SessionSearchKind, String) {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    match message {
-        Message::User { text } => (SessionSearchKind::User, join(vec![text.clone()])),
-        Message::Context { text } => (SessionSearchKind::Context, join(vec![text.clone()])),
-        Message::ToolContext { context } => (
+    match message.as_ref() {
+        MessageData::User { text } => (SessionSearchKind::User, join(vec![text.clone()])),
+        MessageData::Context { text } => (SessionSearchKind::Context, join(vec![text.clone()])),
+        MessageData::ToolContext { context } => (
             SessionSearchKind::Context,
             join(
                 context
@@ -352,8 +352,10 @@ fn document(message: &Message) -> (SessionSearchKind, String) {
                     .collect(),
             ),
         ),
-        Message::SkillCatalog { catalog } => (SessionSearchKind::SkillCatalog, catalog.render()),
-        Message::Assistant { text, calls, .. } => {
+        MessageData::SkillCatalog { catalog } => {
+            (SessionSearchKind::SkillCatalog, catalog.render())
+        }
+        MessageData::Assistant { text, calls, .. } => {
             let mut parts = vec![text.clone()];
             for call in calls {
                 parts.push(call.name.clone());
@@ -361,7 +363,7 @@ fn document(message: &Message) -> (SessionSearchKind, String) {
             }
             (SessionSearchKind::Assistant, join(parts))
         }
-        Message::Tool { result, .. } => (
+        MessageData::Tool { result, .. } => (
             SessionSearchKind::Tool,
             join(
                 result
@@ -447,10 +449,11 @@ mod tests {
                 .unwrap(),
             ),
             messages: vec![
-                Message::User { text: "red".into() },
-                Message::User {
+                Message::try_new(MessageData::User { text: "red".into() }).expect("valid message"),
+                Message::try_new(MessageData::User {
                     text: "red red".into(),
-                },
+                })
+                .expect("valid message"),
             ],
             ..Default::default()
         })

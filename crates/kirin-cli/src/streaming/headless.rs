@@ -2,7 +2,7 @@
 //! are the source of message content. Replacements (pruning/compaction) are history.
 use super::{InvocationStreamError, InvocationStreamItem, Runtime};
 use crate::InvocationData;
-use kirin_core::{Checkpoint, Error, Message, Result, SessionAdmission, Termination};
+use kirin_core::{Checkpoint, Error, Message, MessageData, Result, SessionAdmission, Termination};
 use serde_json::{Value, json};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
@@ -296,8 +296,8 @@ impl Runtime {
     }
 }
 async fn project_message(message: &Message, writer: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
-    match message {
-        Message::Assistant {
+    match message.as_ref() {
+        MessageData::Assistant {
             text,
             reasoning,
             calls,
@@ -313,7 +313,7 @@ async fn project_message(message: &Message, writer: &mut (impl AsyncWrite + Unpi
                 write(json!({"type":"tool_call","callId":call.id,"tool":call.name,"input":call.arguments}),writer).await?;
             }
         }
-        Message::Tool {
+        MessageData::Tool {
             call_id, result, ..
         } => {
             let text = result
@@ -356,7 +356,7 @@ mod tests {
     async fn committed_blocks_preserve_order_and_canonical_tool_text() {
         let mut bytes = vec![];
         project_message(
-            &Message::Assistant {
+            &Message::try_new(MessageData::Assistant {
                 replay: None,
                 text: "answer".into(),
                 reasoning: Some(
@@ -366,13 +366,14 @@ mod tests {
                     .unwrap(),
                 ),
                 calls: vec![ToolCall::try_call("c", "lookup", json!({"q":"query"})).unwrap()],
-            },
+            })
+            .expect("valid message"),
             &mut bytes,
         )
         .await
         .unwrap();
         for error in [false, true] {
-            project_message(&Message::Tool {
+            project_message(&Message::try_new(MessageData::Tool {
                 call_id:"c".into(),
                 read_only:true,
                 result: ToolResult::try_new(ToolResultData {
@@ -384,7 +385,7 @@ mod tests {
                     additional_contexts:vec![],concludes_turn:false,
                     is_error:error,
                 }).unwrap(),
-            }, &mut bytes).await.unwrap();
+            }).expect("valid message"), &mut bytes).await.unwrap();
         }
         let lines: Vec<Value> = bytes
             .split(|b| *b == b'\n')

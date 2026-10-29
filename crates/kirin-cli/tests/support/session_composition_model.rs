@@ -77,7 +77,7 @@ proptest! {
                             prop_assert_eq!(&result.output, &id.to_string(), "step {} {:?}, session {}", step, command, session);
                             let key = Scope::try_new(ScopeData { principal: "alice".into(), tenant: "team".into(), session: format!("s{session}") }).unwrap().key().unwrap();
                             let checkpoint = store.load(&key).await.unwrap().unwrap();
-                            prop_assert!(matches!(checkpoint.messages.last(), Some(Message::Assistant { text, .. }) if text == &id.to_string()), "step {}: checkpoint answer", step);
+                            prop_assert!(matches!((checkpoint.messages.last()).map(Message::as_ref), Some(MessageData::Assistant { text, .. }) if text == &id.to_string()), "step {}: checkpoint answer", step);
                         }
                         (None, Err(Error::Invalid(_))) => {}
                         (expected, result) => prop_assert!(false, "step {step} {command:?}, session {session}: expected {expected:?}, got {result:?}"),

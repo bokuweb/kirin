@@ -183,7 +183,7 @@ async fn compact_catalogs(store: &dyn CheckpointStore) {
     if let Some(cp) = store.load(&key).await.unwrap() {
         let mut data = cp.to_data();
         data.messages
-            .retain(|m| !matches!(m, Message::SkillCatalog { .. }));
+            .retain(|m| !matches!(m.as_ref(), MessageData::SkillCatalog { .. }));
         store
             .save(&key, cp.revision, &Checkpoint::try_new(data).unwrap())
             .await
@@ -274,7 +274,7 @@ fn catalog_construction_and_deserialization_enforce_canonical_bounded_entries() 
         format!("{}...", "a".repeat(496))
     );
     assert_eq!(catalog.entries[0].description.encode_utf16().count(), 499);
-    let message = Message::SkillCatalog { catalog };
+    let message = Message::try_new(MessageData::SkillCatalog { catalog }).expect("valid message");
     let mut cp = CheckpointData::default();
     cp.messages.push(message);
     assert!(Checkpoint::try_new(cp.clone()).is_err());
@@ -414,8 +414,8 @@ proptest! {
                     prop_assert_eq!(cp.turn, turns);
                     prop_assert_eq!(cp.skill_catalog_published, published);
                     prop_assert_eq!(catalogs(&cp.messages), expected.clone(), "step {}, {:?}", step, operation);
-                    prop_assert_eq!(cp.messages.iter().filter(|m|matches!(m, Message::User {..})).count(), user_count);
-                    prop_assert_eq!(cp.messages.iter().filter(|m|matches!(m, Message::Assistant {..})).count(), turns as usize);
+                    prop_assert_eq!(cp.messages.iter().filter(|m|matches!(m.as_ref(), MessageData::User {..})).count(), user_count);
+                    prop_assert_eq!(cp.messages.iter().filter(|m|matches!(m.as_ref(), MessageData::Assistant {..})).count(), turns as usize);
                     prop_assert!(cp.active_skills.is_empty());
                 }
             }

@@ -18,7 +18,9 @@ fn both_protocols_project_validated_catalog_as_escaped_user_text() {
         }));
         let request = ModelRequest::try_new(ModelRequestData {
             system: "Help".into(),
-            messages: vec![Message::SkillCatalog { catalog }],
+            messages: vec![
+                Message::try_new(MessageData::SkillCatalog { catalog }).expect("valid message"),
+            ],
             tools: vec![],
             max_output_tokens: 100,
         })

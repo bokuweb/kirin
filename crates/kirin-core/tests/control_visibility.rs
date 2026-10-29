@@ -121,8 +121,8 @@ fn info(description: &str, model: bool) -> SkillInfo {
 fn catalogs(messages: &[Message]) -> Vec<Value> {
     messages
         .iter()
-        .filter_map(|m| match m {
-            Message::SkillCatalog { catalog } => Some(serde_json::to_value(catalog).unwrap()),
+        .filter_map(|m| match m.as_ref() {
+            MessageData::SkillCatalog { catalog } => Some(serde_json::to_value(catalog).unwrap()),
             _ => None,
         })
         .collect()
@@ -239,8 +239,8 @@ async fn hidden_controls_reject_forced_calls_without_reading_skills() {
     let results: Vec<_> = cp
         .messages
         .iter()
-        .filter_map(|m| match m {
-            Message::Tool { result, .. } => Some(result),
+        .filter_map(|m| match m.as_ref() {
+            MessageData::Tool { result, .. } => Some(result),
             _ => None,
         })
         .collect();
@@ -423,7 +423,7 @@ proptest! {
                     }
                     Operation::Prune=>{
                         if let Some(cp)=&before {
-                            let mut data=cp.to_data();data.messages.retain(|message|!matches!(message,Message::SkillCatalog{..}));
+                            let mut data=cp.to_data();data.messages.retain(|message|!matches!(message.as_ref(),MessageData::SkillCatalog{..}));
                             store.save(&key,cp.revision,&Checkpoint::try_new(data).unwrap()).await.unwrap();
                         }
                         expected.clear();
@@ -438,8 +438,8 @@ proptest! {
                 if let Some(cp)=cp {
                     prop_assert_eq!(cp.turn,turns);prop_assert_eq!(cp.skill_catalog_published,published);
                     prop_assert_eq!(catalogs(&cp.messages),expected.clone(),"step {} {:?}",step,op);
-                    prop_assert_eq!(cp.messages.iter().filter(|m|matches!(m,Message::User{..})).count(),users);
-                    prop_assert_eq!(cp.messages.iter().filter(|m|matches!(m,Message::Assistant{..})).count(),turns as usize);
+                    prop_assert_eq!(cp.messages.iter().filter(|m|matches!(m.as_ref(),MessageData::User{..})).count(),users);
+                    prop_assert_eq!(cp.messages.iter().filter(|m|matches!(m.as_ref(),MessageData::Assistant{..})).count(),turns as usize);
                     prop_assert!(cp.active_skills.is_empty());
                 }
                 prop_assert_eq!(source.bodies.load(Ordering::SeqCst),0);

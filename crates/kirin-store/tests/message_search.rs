@@ -28,7 +28,9 @@ async fn save(store: &FileStore, id: &str, texts: &[&str]) {
         session_scope: Some(scope),
         messages: texts
             .iter()
-            .map(|s| Message::User { text: (*s).into() })
+            .map(|s| {
+                Message::try_new(MessageData::User { text: (*s).into() }).expect("valid message")
+            })
             .collect(),
         ..Default::default()
     })
@@ -288,10 +290,11 @@ async fn filters_exact_scopes_legacy_snapshots_and_corruption_obey_reader_bounds
     // A scope-less legacy checkpoint is searchable by exact key, without discovery.
     let cp = Checkpoint::try_new(CheckpointData {
         messages: vec![
-            Message::User { text: "red".into() },
-            Message::Context {
+            Message::try_new(MessageData::User { text: "red".into() }).expect("valid message"),
+            Message::try_new(MessageData::Context {
                 text: "red red".into(),
-            },
+            })
+            .expect("valid message"),
         ],
         ..Default::default()
     })
@@ -418,7 +421,9 @@ async fn tool_context_search_indexes_only_visible_text_after_reopen() {
     .unwrap();
     let cp = Checkpoint::try_new(CheckpointData {
         session_scope: Some(scope("ctx")),
-        messages: vec![Message::ToolContext { context }],
+        messages: vec![
+            Message::try_new(MessageData::ToolContext { context }).expect("valid message"),
+        ],
         ..Default::default()
     })
     .unwrap();

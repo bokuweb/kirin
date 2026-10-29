@@ -215,7 +215,7 @@ async fn history(ops: Vec<(bool, Op)>) {
                     .unwrap();
                 assert_eq!(cp.active_skills.len(), usize::from(next.is_some()));
                 assert!(
-                    matches!(cp.messages.iter().rev().find(|m| matches!(m, Message::User { .. })).unwrap(), Message::User { text } if text == "literal !`touch user-input-must-stay-literal`")
+                    matches!((cp.messages.iter().rev().find(|m| matches!(m.as_ref(), MessageData::User { .. })).unwrap()).as_ref(), MessageData::User { text } if text == "literal !`touch user-input-must-stay-literal`")
                 );
                 let requests = model.requests.lock().unwrap();
                 assert_eq!(

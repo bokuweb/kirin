@@ -316,7 +316,7 @@ mod engine_boundary {
         assert!(requests[0].system.contains("BODY_research"));
         assert!(requests[0].system.contains("BODY_write-notes"));
         assert!(
-            matches!(&requests[0].messages[0], Message::User { text } if text == "/RESEARCH /Write_Notes 日本語")
+            matches!(requests[0].messages[0].as_ref(), MessageData::User { text } if text == "/RESEARCH /Write_Notes 日本語")
         );
     }
     #[tokio::test]
@@ -360,7 +360,9 @@ mod engine_boundary {
         let requests = model.0.lock().unwrap();
         assert!(requests[0].system.contains("BODY_research"));
         assert!(requests[0].system.contains("BODY_write-notes"));
-        assert!(matches!(&requests[0].messages[0], Message::User { text } if text == command));
+        assert!(
+            matches!(requests[0].messages[0].as_ref(), MessageData::User { text } if text == command)
+        );
     }
     #[tokio::test]
     async fn invalid_selection_rejects_before_checkpoint_mutation() {

@@ -573,8 +573,8 @@ proptest::proptest! {
                             2 * state.saved as usize
                         );
                         for pair in persisted.checkpoint.messages.chunks_exact(2) {
-                            assert!(matches!(&pair[0],Message::User{text} if text==&format!("s{id}")));
-                            assert!(matches!(&pair[1],Message::Assistant{text,..} if text=="reply"));
+                            assert!(matches!(pair[0].as_ref(),MessageData::User{text} if text==&format!("s{id}")));
+                            assert!(matches!(pair[1].as_ref(),MessageData::Assistant{text,..} if text=="reply"));
                         }
                     }
                 }

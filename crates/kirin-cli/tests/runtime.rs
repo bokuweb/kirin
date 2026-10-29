@@ -15,7 +15,7 @@ impl Model for Echo {
                 .messages
                 .iter()
                 .find_map(|m| {
-                    if let Message::User { text } = m {
+                    if let MessageData::User { text } = m.as_ref() {
                         Some(text.clone())
                     } else {
                         None
@@ -293,7 +293,7 @@ async fn dropping_an_invocation_waiter_preserves_mutation_and_durable_readback()
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
                     let checkpoint = store.load(&scope.key().unwrap()).await.unwrap().unwrap();
-                    if matches!(checkpoint.messages.last(), Some(Message::Assistant { text, calls, .. }) if text == "done" && calls.is_empty()) {
+                    if matches!((checkpoint.messages.last()).map(Message::as_ref), Some(MessageData::Assistant { text, calls, .. }) if text == "done" && calls.is_empty()) {
                         break;
                     }
                     tokio::task::yield_now().await;

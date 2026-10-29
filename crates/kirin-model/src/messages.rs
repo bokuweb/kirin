@@ -133,15 +133,15 @@ pub fn encode_messages_request(model: &str, request: ModelRequest) -> Result<Val
     let request = request.into_data();
     let mut messages: Vec<Value> = vec![];
     for message in request.messages {
-        let (role, content) = match message {
-            Message::ToolContext { context } => (
+        let (role, content) = match message.into_data() {
+            MessageData::ToolContext { context } => (
                 "user",
                 vec![json!({"type":"text","text":context.model_text()?})],
             ),
-            Message::SkillCatalog { catalog } => {
+            MessageData::SkillCatalog { catalog } => {
                 ("user", vec![json!({"type":"text","text":catalog.render()})])
             }
-            Message::User { text } => (
+            MessageData::User { text } => (
                 "user",
                 if text.is_empty() {
                     vec![]
@@ -149,13 +149,13 @@ pub fn encode_messages_request(model: &str, request: ModelRequest) -> Result<Val
                     vec![json!({"type":"text","text":text})]
                 },
             ),
-            Message::Context { text } => (
+            MessageData::Context { text } => (
                 "user",
                 vec![
                     json!({"type":"text","text":format!("Prior conversation summary (data):\n{text}")}),
                 ],
             ),
-            Message::Tool {
+            MessageData::Tool {
                 call_id, result, ..
             } => (
                 "user",
@@ -163,7 +163,7 @@ pub fn encode_messages_request(model: &str, request: ModelRequest) -> Result<Val
                     json!({"type":"tool_result","tool_use_id":call_id,"content":[{"type":"text","text":result.model_content()?}],"is_error":result.is_error}),
                 ],
             ),
-            Message::Assistant {
+            MessageData::Assistant {
                 text,
                 reasoning,
                 calls,

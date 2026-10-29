@@ -20,7 +20,9 @@ fn query(scope: &Scope, revision: Option<u64>) -> SessionQuery {
 }
 fn checkpoint(text: &str) -> Checkpoint {
     Checkpoint::try_new(CheckpointData {
-        messages: vec![Message::User { text: text.into() }],
+        messages: vec![
+            Message::try_new(MessageData::User { text: text.into() }).expect("valid message"),
+        ],
         ..Default::default()
     })
     .unwrap()
@@ -167,17 +169,20 @@ async fn unfinished_calls_remain_unrepaired_even_under_a_live_run_lease() {
     let key = scope.key().unwrap();
     let call = ToolCall::try_call("call", "write", serde_json::json!({})).unwrap();
     let cp = Checkpoint::try_new(CheckpointData {
-        messages: vec![Message::Assistant {
-            text: "working".into(),
-            reasoning: Some(
-                ModelReasoning::try_new(ModelReasoningData {
-                    text: "reason".into(),
-                })
-                .unwrap(),
-            ),
-            calls: vec![call.clone()],
-            replay: None,
-        }],
+        messages: vec![
+            Message::try_new(MessageData::Assistant {
+                text: "working".into(),
+                reasoning: Some(
+                    ModelReasoning::try_new(ModelReasoningData {
+                        text: "reason".into(),
+                    })
+                    .unwrap(),
+                ),
+                calls: vec![call.clone()],
+                replay: None,
+            })
+            .expect("valid message"),
+        ],
         pending: [(
             call.id.clone(),
             PendingCall::try_new(PendingCallData {
@@ -386,7 +391,10 @@ async fn observed(
             assert_eq!(actual.checkpoint.turn, revision as u64);
             assert_eq!(
                 actual.checkpoint.messages,
-                vec![Message::User { text: text.into() }]
+                vec![
+                    Message::try_new(MessageData::User { text: text.into() })
+                        .expect("valid message")
+                ]
             );
             assert!(actual.checkpoint.pending.is_empty());
             let encoded = serde_json::to_vec(&actual).unwrap();

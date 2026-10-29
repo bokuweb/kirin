@@ -6,7 +6,9 @@ use tokio_util::sync::CancellationToken;
 fn request() -> ModelRequest {
     ModelRequest::try_new(ModelRequestData {
         system: "system".into(),
-        messages: vec![Message::User { text: "hi".into() }],
+        messages: vec![
+            Message::try_new(MessageData::User { text: "hi".into() }).expect("valid message"),
+        ],
         tools: vec![ToolSpec::try_read("read", json!({"type":"object"})).unwrap()],
         max_output_tokens: 100,
     })
@@ -27,17 +29,19 @@ fn model_projection_keeps_binary_in_canonical_result_only() {
     );
     let mut data = request().into_data();
     data.messages = vec![
-        Message::Assistant {
+        Message::try_new(MessageData::Assistant {
             replay: None,
             reasoning: None,
             text: String::new(),
             calls: vec![ToolCall::try_call("read", "read", json!({})).unwrap()],
-        },
-        Message::Tool {
+        })
+        .expect("valid message"),
+        Message::try_new(MessageData::Tool {
             call_id: "read".into(),
             read_only: true,
             result,
-        },
+        })
+        .expect("valid message"),
     ];
     let encoded = encode_request("test", ModelRequest::try_new(data).unwrap()).unwrap();
     assert_eq!(

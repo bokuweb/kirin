@@ -42,11 +42,12 @@ fn ordered_signed_blocks_roundtrip_and_binding_is_validated() {
         system: "system".into(),
         messages: vec![
             assistant,
-            Message::Tool {
+            Message::try_new(MessageData::Tool {
                 call_id: "c1".into(),
                 result: ToolResult::text("read result"),
                 read_only: true,
-            },
+            })
+            .expect("valid message"),
         ],
         tools: vec![],
         max_output_tokens: 100,
@@ -78,11 +79,11 @@ fn ordered_signed_blocks_roundtrip_and_binding_is_validated() {
     let mut checkpoint = serde_json::to_value(&response).unwrap();
     checkpoint["text"] = json!("tampered");
     assert!(serde_json::from_value::<ModelResponse>(checkpoint).is_err());
-    let mut data = request.into_data();
-    if let Message::Assistant { text, .. } = &mut data.messages[0] {
+    let mut data = request.messages[0].to_data();
+    if let MessageData::Assistant { text, .. } = &mut data {
         *text = "tampered".into();
     }
-    assert!(ModelRequest::try_new(data).is_err());
+    assert!(Message::try_new(data).is_err());
 }
 
 #[test]
@@ -94,17 +95,19 @@ fn semantic_reasoning_and_foreign_replay_remain_portable() {
         let request = ModelRequest::try_new(ModelRequestData {
             system: "system".into(),
             messages: vec![
-                Message::Assistant {
+                Message::try_new(MessageData::Assistant {
                     text: response.text.clone(),
                     reasoning: response.reasoning.clone(),
                     calls: response.calls.clone(),
                     replay: format.map(|_| AssistantReplay::try_new(replay).unwrap()),
-                },
-                Message::Tool {
+                })
+                .expect("valid message"),
+                Message::try_new(MessageData::Tool {
                     call_id: "c1".into(),
                     result: ToolResult::text("result"),
                     read_only: true,
-                },
+                })
+                .expect("valid message"),
             ],
             tools: vec![],
             max_output_tokens: 100,

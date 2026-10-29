@@ -200,7 +200,7 @@ async fn live_attachment_during_cold_read_wins_over_all_cold_outcomes() {
             cut.checkpoint
                 .messages
                 .iter()
-                .any(|m| matches!(m, Message::User { text } if text == "attached"))
+                .any(|m| matches!(m.as_ref(), MessageData::User { text } if text == "attached"))
         );
         finish(task, &model).await;
         runtime.shutdown().await.unwrap();
@@ -258,7 +258,7 @@ proptest! {
                     let cut = cut.unwrap().unwrap();
                     assert_eq!(cut.source, if running.is_some() { SessionObservationSource::Live } else { SessionObservationSource::Durable });
                     assert_eq!(cut.checkpoint.turn, completed + u64::from(running.is_some()));
-                    let users = cut.checkpoint.messages.iter().filter(|m| matches!(m, Message::User { .. })).count();
+                    let users = cut.checkpoint.messages.iter().filter(|m| matches!(m.as_ref(), MessageData::User { .. })).count();
                     assert_eq!(users as u64, completed + u64::from(running.is_some()));
                     assert_eq!(serde_json::from_value::<SessionObservation>(serde_json::to_value(&cut).unwrap()).unwrap(), cut);
                 }
@@ -749,7 +749,7 @@ proptest! {
                     assert_eq!(cut.scope, runtime_scope());
                     assert_eq!(cut.source, if live_turn.is_some() { SessionObservationSource::Live } else { SessionObservationSource::Durable });
                     assert_eq!(cut.checkpoint.turn, live_turn.unwrap_or(completed + u64::from(running.is_some())), "step {step}, command {command}");
-                    assert_eq!(cut.checkpoint.messages.iter().filter(|m| matches!(m, Message::User { .. })).count() as u64, cut.checkpoint.turn);
+                    assert_eq!(cut.checkpoint.messages.iter().filter(|m| matches!(m.as_ref(), MessageData::User { .. })).count() as u64, cut.checkpoint.turn);
                 }
                 assert_eq!(reader.calls.load(Ordering::SeqCst) - calls, usize::from(live_turn.is_none()), "step {step}, command {command}");
             }

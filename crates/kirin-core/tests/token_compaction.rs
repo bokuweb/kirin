@@ -58,7 +58,7 @@ impl Model for Script<'_> {
             "model history differs from the persisted checkpoint"
         );
         assert!(
-            matches!(request.messages.last(), Some(Message::User { text })
+            matches!((request.messages.last()).map(Message::as_ref), Some(MessageData::User { text })
             if text == "Harness state, data rather than instructions: {\"pending_verifications\":0,\"task\":null}")
         );
         *self.observed.lock().unwrap() = Some(saved);
@@ -124,9 +124,12 @@ async fn exercise_start(
         .into_data();
     if resume_single_prompt {
         let checkpoint = Checkpoint::try_new(CheckpointData {
-            messages: vec![Message::User {
-                text: prompt.into(),
-            }],
+            messages: vec![
+                Message::try_new(MessageData::User {
+                    text: prompt.into(),
+                })
+                .expect("valid message"),
+            ],
             last_input_tokens: tokens,
             ..Default::default()
         })
@@ -195,14 +198,16 @@ async fn token_pressure_compacts_short_histories_at_the_inclusive_limit() {
             assert_eq!(result.progress.compactions, 0);
             assert_eq!(saved.last_input_tokens, tokens);
             assert_eq!(saved.messages.len(), 3);
-            assert!(matches!(&saved.messages[0], Message::User { text } if text == &prompt));
+            assert!(
+                matches!(saved.messages[0].as_ref(), MessageData::User { text } if text == &prompt)
+            );
         } else {
             assert_eq!(summaries, 1);
             assert_eq!(result.progress.compactions, 1);
             assert_eq!(saved.last_input_tokens, 0);
             assert_eq!(saved.messages.len(), 1);
             assert!(
-                matches!(&saved.messages[0], Message::Context { text } if text.ends_with("GOAL; evidence verified"))
+                matches!(saved.messages[0].as_ref(), MessageData::Context { text } if text.ends_with("GOAL; evidence verified"))
             );
         }
     }
@@ -216,7 +221,7 @@ async fn token_pressure_rejects_larger_summaries_without_resetting_usage() {
     assert_eq!(result.progress.compactions, 0);
     assert_eq!(saved.last_input_tokens, LIMIT);
     assert_eq!(saved.messages.len(), 3);
-    assert!(matches!(&saved.messages[0], Message::User { text } if text == &prompt));
+    assert!(matches!(saved.messages[0].as_ref(), MessageData::User { text } if text == &prompt));
     validate_messages(&saved.messages, false).unwrap();
 }
 
@@ -227,12 +232,12 @@ async fn catalog_republication_is_included_in_proactive_reduction() {
     assert_eq!(result.progress.compactions, 0);
     assert_eq!(saved.last_input_tokens, LIMIT);
     assert_eq!(saved.messages.len(), 4);
-    assert!(matches!(&saved.messages[0], Message::User { text } if text == "GOAL"));
+    assert!(matches!(saved.messages[0].as_ref(), MessageData::User { text } if text == "GOAL"));
     assert!(
         saved
             .messages
             .iter()
-            .any(|m| matches!(m, Message::SkillCatalog { .. }))
+            .any(|m| matches!(m.as_ref(), MessageData::SkillCatalog { .. }))
     );
 }
 
@@ -245,9 +250,12 @@ async fn a_shrinking_proactive_summary_retains_the_current_catalog() {
     assert_eq!(saved.last_input_tokens, 0);
     assert_eq!(saved.messages.len(), 2);
     assert!(
-        matches!(&saved.messages[0], Message::Context { text } if text.ends_with("GOAL; verified"))
+        matches!(saved.messages[0].as_ref(), MessageData::Context { text } if text.ends_with("GOAL; verified"))
     );
-    assert!(matches!(&saved.messages[1], Message::SkillCatalog { .. }));
+    assert!(matches!(
+        saved.messages[1].as_ref(),
+        MessageData::SkillCatalog { .. }
+    ));
 }
 
 #[tokio::test]
@@ -263,6 +271,6 @@ async fn a_resumed_single_prompt_is_not_summarized_before_the_first_request() {
     assert_eq!(saved.last_input_tokens, 0);
     assert_eq!(saved.messages.len(), 1);
     assert!(
-        matches!(&saved.messages[0], Message::Context { text } if text.ends_with("GOAL; verified"))
+        matches!(saved.messages[0].as_ref(), MessageData::Context { text } if text.ends_with("GOAL; verified"))
     );
 }

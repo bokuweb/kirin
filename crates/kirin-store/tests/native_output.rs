@@ -20,22 +20,28 @@ async fn native_values_and_null_metadata_survive_durable_reopen() {
     let mut messages = Vec::new();
     for (i, value) in values.iter().enumerate() {
         let call = ToolCall::try_call(&format!("read-{i}"), "read", json!({})).unwrap();
-        messages.push(Message::Assistant {
-            text: String::new(),
-            calls: vec![call.clone()],
-            replay: None,
-            reasoning: None,
-        });
-        messages.push(Message::Tool {
-            call_id: call.id.clone(),
-            read_only: true,
-            result: ToolResult::try_new(ToolResultData {
-                value: Some(value.clone()),
-                meta: Some(Value::Null),
-                ..ToolResult::text("presentation").into_data()
+        messages.push(
+            Message::try_new(MessageData::Assistant {
+                text: String::new(),
+                calls: vec![call.clone()],
+                replay: None,
+                reasoning: None,
             })
-            .unwrap(),
-        });
+            .expect("valid message"),
+        );
+        messages.push(
+            Message::try_new(MessageData::Tool {
+                call_id: call.id.clone(),
+                read_only: true,
+                result: ToolResult::try_new(ToolResultData {
+                    value: Some(value.clone()),
+                    meta: Some(Value::Null),
+                    ..ToolResult::text("presentation").into_data()
+                })
+                .unwrap(),
+            })
+            .expect("valid message"),
+        );
     }
     let checkpoint = Checkpoint::try_new(CheckpointData {
         session_scope: Some(scope),
@@ -55,10 +61,10 @@ async fn native_values_and_null_metadata_survive_durable_reopen() {
     for (message, expected) in reopened
         .messages
         .iter()
-        .filter(|m| matches!(m, Message::Tool { .. }))
+        .filter(|m| matches!(m.as_ref(), MessageData::Tool { .. }))
         .zip(values)
     {
-        let Message::Tool { result, .. } = message else {
+        let MessageData::Tool { result, .. } = message.as_ref() else {
             unreachable!()
         };
         assert_eq!(result.value, Some(expected.clone()));

@@ -142,7 +142,9 @@ async fn shows_current_and_historical_checkpoints_without_a_runtime_configuratio
     for (index, text) in ["first", "second"].into_iter().enumerate() {
         let cp = Checkpoint::try_new(CheckpointData {
             turn: index as u64 + 1,
-            messages: vec![Message::User { text: text.into() }],
+            messages: vec![
+                Message::try_new(MessageData::User { text: text.into() }).expect("valid message"),
+            ],
             ..Default::default()
         })
         .unwrap();
@@ -168,7 +170,7 @@ async fn shows_current_and_historical_checkpoints_without_a_runtime_configuratio
         assert_eq!(snapshot.checkpoint.revision, revision);
         assert_eq!(
             snapshot.checkpoint.messages,
-            vec![Message::User { text: text.into() }]
+            vec![Message::try_new(MessageData::User { text: text.into() }).expect("valid message")]
         );
         assert_eq!(std::fs::read(&head).unwrap(), before);
     }
@@ -339,9 +341,12 @@ async fn searches_offline_with_reopenable_json_cursor_and_atomic_output() {
                 0,
                 &Checkpoint::try_new(CheckpointData {
                     session_scope: Some(identity),
-                    messages: vec![Message::User {
-                        text: "needle text".into(),
-                    }],
+                    messages: vec![
+                        Message::try_new(MessageData::User {
+                            text: "needle text".into(),
+                        })
+                        .expect("valid message"),
+                    ],
                     ..Default::default()
                 })
                 .unwrap(),
@@ -427,12 +432,14 @@ async fn searches_all_messages_offline_and_rejects_changed_target_without_output
     let cp = Checkpoint::try_new(CheckpointData {
         session_scope: Some(identity.clone()),
         messages: vec![
-            Message::User {
+            Message::try_new(MessageData::User {
                 text: "needle".into(),
-            },
-            Message::User {
+            })
+            .expect("valid message"),
+            Message::try_new(MessageData::User {
                 text: "needle needle".into(),
-            },
+            })
+            .expect("valid message"),
         ],
         ..Default::default()
     })
@@ -533,7 +540,10 @@ async fn exports_pinned_checkpoint_history_offline_without_partial_output() {
                 &key,
                 revision as u64,
                 &Checkpoint::try_new(CheckpointData {
-                    messages: vec![Message::User { text: text.into() }],
+                    messages: vec![
+                        Message::try_new(MessageData::User { text: text.into() })
+                            .expect("valid message"),
+                    ],
                     ..Default::default()
                 })
                 .unwrap(),
@@ -571,9 +581,12 @@ async fn exports_pinned_checkpoint_history_offline_without_partial_output() {
     let first: SessionHistoryPage = serde_json::from_slice(&first.stdout).unwrap();
     assert_eq!(
         first.snapshots[0].checkpoint.messages,
-        vec![Message::User {
-            text: "original".into()
-        }]
+        vec![
+            Message::try_new(MessageData::User {
+                text: "original".into()
+            })
+            .expect("valid message")
+        ]
     );
     let cursor = serde_json::to_string(first.next_cursor.as_ref().unwrap()).unwrap();
     store.save(&key, 3, &Checkpoint::default()).await.unwrap();

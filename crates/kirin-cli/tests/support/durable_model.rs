@@ -239,8 +239,8 @@ proptest! {
                                     data.turn += 1;
                                     data.run_journal = None;
                                     let call = ToolCall::try_call(&format!("crash{step}"), "write", serde_json::json!({})).unwrap();
-                                    data.messages.push(Message::User { text: "interrupted".into() });
-                                    data.messages.push(Message::Assistant { replay: None, reasoning: None, text: String::new(), calls: vec![call.clone()] });
+                                    data.messages.push(Message::try_new(MessageData::User { text: "interrupted".into() }).expect("valid message"));
+                                    data.messages.push(Message::try_new(MessageData::Assistant { replay: None, reasoning: None, text: String::new(), calls: vec![call.clone()] }).expect("valid message"));
                                     data.pending.insert(call.id.clone(), PendingCall::try_new(PendingCallData {
                                         call, state: if started { PendingState::Started } else { PendingState::Unstarted },
                                     }).unwrap());

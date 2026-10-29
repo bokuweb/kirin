@@ -36,11 +36,11 @@ impl Model for ModelLog {
         let user = request
             .messages
             .iter()
-            .rposition(|m| matches!(m, Message::User { .. }));
+            .rposition(|m| matches!(m.as_ref(), MessageData::User { .. }));
         let tool = request
             .messages
             .iter()
-            .rposition(|m| matches!(m, Message::Tool { .. }));
+            .rposition(|m| matches!(m.as_ref(), MessageData::Tool { .. }));
         let visible = request.tools.iter().any(|t| t.name == "read");
         let calls = if visible && tool <= user {
             vec![ToolCall::try_call("read-call", "read", json!({}))?]
@@ -221,8 +221,8 @@ async fn scoped_tools_drive_real_engine_admission_and_durable_results() {
         let results = checkpoint
             .messages
             .iter()
-            .filter_map(|m| match m {
-                Message::Tool { result, .. } => Some(result.text_content()),
+            .filter_map(|m| match m.as_ref() {
+                MessageData::Tool { result, .. } => Some(result.text_content()),
                 _ => None,
             })
             .collect::<Vec<_>>();

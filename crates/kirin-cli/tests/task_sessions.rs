@@ -450,8 +450,8 @@ proptest::proptest! {
                         "13efa3954af4091e2681c45cd40e5a9f1e023f15206772d3c1c96a547717575c",
                     ][usize::from(state.profile)];
                     assert_eq!(cp.session_binding.as_ref().unwrap().profile, profile);
-                    assert!(cp.messages.iter().enumerate().all(|(i, m)| if i % 2 == 0 { matches!(m, Message::User { .. }) } else { matches!(m, Message::Assistant { .. }) }));
-                    let text: Vec<_> = cp.messages.iter().map(|m| match m { Message::User { text } | Message::Assistant { text, .. } => text.clone(), _ => panic!("unexpected tool") }).collect();
+                    assert!(cp.messages.iter().enumerate().all(|(i, m)| if i % 2 == 0 { matches!(m.as_ref(), MessageData::User { .. }) } else { matches!(m.as_ref(), MessageData::Assistant { .. }) }));
+                    let text: Vec<_> = cp.messages.iter().map(|m| match m.as_ref() { MessageData::User { text } | MessageData::Assistant { text, .. } => text.clone(), _ => panic!("unexpected tool") }).collect();
                     assert_eq!(text, state.text);
                     assert_eq!(serde_json::from_slice::<Checkpoint>(&serde_json::to_vec(&cp).unwrap()).unwrap(), cp);
                     for revision in 1..=cp.revision {

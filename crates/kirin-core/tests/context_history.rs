@@ -133,14 +133,14 @@ impl Model for ModelScript {
 fn assert_settled_pairs(messages: &[Message]) {
     let mut pending = BTreeMap::new();
     for message in messages {
-        match message {
-            Message::Assistant { calls, .. } => {
+        match message.as_ref() {
+            MessageData::Assistant { calls, .. } => {
                 assert!(pending.is_empty(), "assistant overtook an unsettled batch");
                 for call in calls {
                     assert!(pending.insert(&call.id, &call.name).is_none());
                 }
             }
-            Message::Tool { call_id, .. } => {
+            MessageData::Tool { call_id, .. } => {
                 assert!(
                     pending.remove(call_id).is_some(),
                     "orphan or duplicate result"
@@ -160,8 +160,8 @@ impl CheckpointObserver for Observations {
     fn observe(&self, checkpoint: &Checkpoint) {
         if checkpoint.messages.iter().any(|message| {
             matches!(
-                message,
-                Message::Tool { result, .. }
+                message.as_ref(),
+                MessageData::Tool { result, .. }
                     if result.text_content().contains("older read result omitted")
             )
         }) {

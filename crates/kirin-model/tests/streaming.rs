@@ -21,7 +21,9 @@ impl ModelObserver for Observer {
 fn request() -> ModelRequest {
     ModelRequest::try_new(ModelRequestData {
         system: "system".into(),
-        messages: vec![Message::User { text: "hi".into() }],
+        messages: vec![
+            Message::try_new(MessageData::User { text: "hi".into() }).expect("valid message"),
+        ],
         tools: vec![],
         max_output_tokens: 100,
     })

@@ -334,8 +334,8 @@ async fn the_agent_persists_curated_output_and_the_host_observes_raw_resources()
     let outer = cp
         .messages
         .iter()
-        .find_map(|m| match m {
-            Message::Tool {
+        .find_map(|m| match m.as_ref() {
+            MessageData::Tool {
                 call_id, result, ..
             } if call_id == "outer" => Some(result),
             _ => None,

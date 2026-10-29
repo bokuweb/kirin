@@ -28,22 +28,22 @@ fn commands() -> impl Strategy<Value = Vec<Command>> {
 }
 
 // Only observable roles, text and call IDs. Groups are indivisible settled turns;
-// this model does not use production boundary selection or Message DTO conversion.
+// this model does not use production boundary selection or Message, MessageData DTO conversion.
 #[derive(Clone, Debug, PartialEq)]
 struct Observation(&'static str, String, Vec<String>);
 
 fn observe(messages: &[Message]) -> Vec<Observation> {
     messages
         .iter()
-        .map(|message| match message {
-            Message::User { text } => Observation("user", text.clone(), vec![]),
-            Message::Context { text } => Observation("context", text.clone(), vec![]),
-            Message::Assistant { text, calls, .. } => Observation(
+        .map(|message| match message.as_ref() {
+            MessageData::User { text } => Observation("user", text.clone(), vec![]),
+            MessageData::Context { text } => Observation("context", text.clone(), vec![]),
+            MessageData::Assistant { text, calls, .. } => Observation(
                 "assistant",
                 text.clone(),
                 calls.iter().map(|c| c.id.clone()).collect(),
             ),
-            Message::Tool {
+            MessageData::Tool {
                 call_id, result, ..
             } => Observation("tool", result.text_content(), vec![call_id.clone()]),
             _ => unreachable!(),
@@ -58,22 +58,28 @@ fn append_batch(
     count: usize,
 ) -> Vec<Observation> {
     let ids: Vec<_> = (0..count).map(|i| format!("call-{step}-{i}")).collect();
-    messages.push(Message::Assistant {
-        text: text.into(),
-        replay: None,
-        reasoning: None,
-        calls: ids
-            .iter()
-            .map(|id| ToolCall::try_call(id, "read", json!({})).unwrap())
-            .collect(),
-    });
+    messages.push(
+        Message::try_new(MessageData::Assistant {
+            text: text.into(),
+            replay: None,
+            reasoning: None,
+            calls: ids
+                .iter()
+                .map(|id| ToolCall::try_call(id, "read", json!({})).unwrap())
+                .collect(),
+        })
+        .expect("valid message"),
+    );
     let mut group = vec![Observation("assistant", text.into(), ids.clone())];
     for id in ids {
-        messages.push(Message::Tool {
-            call_id: id.clone(),
-            result: ToolResult::text(text),
-            read_only: true,
-        });
+        messages.push(
+            Message::try_new(MessageData::Tool {
+                call_id: id.clone(),
+                result: ToolResult::text(text),
+                read_only: true,
+            })
+            .expect("valid message"),
+        );
         group.push(Observation("tool", text.into(), vec![id]));
     }
     group
@@ -104,8 +110,8 @@ fn model_compact(groups: &mut Vec<Vec<Observation>>, target: usize, summary: &st
 fn identities(messages: &[Message]) -> Vec<(String, ToolResultIdentity)> {
     messages
         .iter()
-        .filter_map(|m| match m {
-            Message::Tool {
+        .filter_map(|m| match m.as_ref() {
+            MessageData::Tool {
                 call_id, result, ..
             } => Some((call_id.clone(), result.identity())),
             _ => None,
@@ -123,7 +129,7 @@ proptest! {
             match command {
                 Command::Append(text, context) => {
                     groups.push(vec![Observation(if context { "context" } else { "user" }, text.clone(), vec![])]);
-                    messages.push(if context { Message::Context { text } } else { Message::User { text } });
+                    messages.push(if context { Message::try_new(MessageData::Context { text }).expect("valid message") } else { Message::try_new(MessageData::User { text }).expect("valid message") });
                 }
                 Command::Batch(text, count) => groups.push(append_batch(&mut messages, step, &text, count)),
                 Command::Compact(target, summary) => {
@@ -160,12 +166,17 @@ proptest! {
 #[test]
 fn boundary_targets_preserve_complete_batches() {
     for target in [0, 1, 2, 3, 4, 5, 6, usize::MAX] {
-        let mut messages = vec![Message::User { text: "old".into() }];
+        let mut messages = vec![
+            Message::try_new(MessageData::User { text: "old".into() }).expect("valid message"),
+        ];
         let mut groups = vec![vec![Observation("user", "old".into(), vec![])]];
         groups.push(append_batch(&mut messages, 0, "文😀", 3));
-        messages.push(Message::User {
-            text: "recent".into(),
-        });
+        messages.push(
+            Message::try_new(MessageData::User {
+                text: "recent".into(),
+            })
+            .expect("valid message"),
+        );
         groups.push(vec![Observation("user", "recent".into(), vec![])]);
         model_compact(&mut groups, target, "要約😀");
         let candidate = compacted_messages(&messages, target, "要約😀");
@@ -179,7 +190,8 @@ fn boundary_targets_preserve_complete_batches() {
 
 #[test]
 fn pending_batches_stay_untouched() {
-    let mut messages = vec![Message::User { text: "old".into() }];
+    let mut messages =
+        vec![Message::try_new(MessageData::User { text: "old".into() }).expect("valid message")];
     append_batch(&mut messages, 0, "read", 2);
     messages.pop();
     let before = serde_json::to_vec(&messages).unwrap();
@@ -196,13 +208,15 @@ fn pending_batches_stay_untouched() {
 #[test]
 fn large_discarded_context_is_not_needed_by_the_candidate() {
     let messages = vec![
-        Message::Context {
+        Message::try_new(MessageData::Context {
             text: "x".repeat(32 * 1024 * 1024),
-        },
-        Message::Context { text: "old".into() },
-        Message::User {
+        })
+        .expect("valid message"),
+        Message::try_new(MessageData::Context { text: "old".into() }).expect("valid message"),
+        Message::try_new(MessageData::User {
             text: "recent".into(),
-        },
+        })
+        .expect("valid message"),
     ];
     let candidate = compacted_messages(&messages, 2, "summary");
     assert_eq!(
@@ -212,7 +226,7 @@ fn large_discarded_context_is_not_needed_by_the_candidate() {
             Observation("user", "recent".into(), vec![])
         ]
     );
-    let Message::Context { text } = &messages[0] else {
+    let MessageData::Context { text } = messages[0].as_ref() else {
         unreachable!()
     };
     assert_eq!(text.len(), 32 * 1024 * 1024);

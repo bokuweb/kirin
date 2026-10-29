@@ -128,12 +128,12 @@ async fn truncated_chat_saves_safe_output_and_continues_after_file_store_reopen(
                     "one saved assistant, without a fabricated fallback"
                 );
                 assert!(cp.pending.is_empty());
-                let Message::Assistant {
+                let MessageData::Assistant {
                     text: saved,
                     reasoning: thoughts,
                     calls,
                     replay,
-                } = &cp.messages[1]
+                } = cp.messages[1].as_ref()
                 else {
                     panic!("missing safe assistant")
                 };

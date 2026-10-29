@@ -184,8 +184,8 @@ async fn reasoning_completion_preserves_pending_task_guard_and_no_progress_bound
     let saved: Vec<_> = cp
         .messages
         .iter()
-        .filter_map(|message| match message {
-            Message::Assistant {
+        .filter_map(|message| match message.as_ref() {
+            MessageData::Assistant {
                 text,
                 reasoning: Some(reasoning),
                 ..
@@ -194,7 +194,7 @@ async fn reasoning_completion_preserves_pending_task_guard_and_no_progress_bound
         })
         .collect();
     assert_eq!(saved, ["private-1", "private-2"]);
-    assert_eq!(cp.messages.iter().filter(|message|matches!(message,Message::User {text} if text.starts_with("Work remains incomplete"))).count(),2);
+    assert_eq!(cp.messages.iter().filter(|message|matches!(message.as_ref(),MessageData::User {text} if text.starts_with("Work remains incomplete"))).count(),2);
 }
 
 proptest! {
@@ -326,9 +326,9 @@ fn projection(checkpoint: &Checkpoint) -> Vec<(String, String)> {
     checkpoint
         .messages
         .iter()
-        .flat_map(|message| match message {
-            Message::User { text } => vec![("user".into(), text.clone())],
-            Message::Assistant {
+        .flat_map(|message| match message.as_ref() {
+            MessageData::User { text } => vec![("user".into(), text.clone())],
+            MessageData::Assistant {
                 text,
                 calls,
                 reasoning,
@@ -355,10 +355,12 @@ fn projection(checkpoint: &Checkpoint) -> Vec<(String, String)> {
                 parts.extend(calls.iter().map(|call| ("call".into(), call.id.clone())));
                 parts
             }
-            Message::Tool { call_id, .. } => vec![("tool".into(), call_id.clone())],
-            Message::Context { .. } => panic!("short histories must not be compacted"),
-            Message::SkillCatalog { .. } => panic!("this fixture has no skill source"),
-            Message::ToolContext { .. } => panic!("this fixture has no additional tool contexts"),
+            MessageData::Tool { call_id, .. } => vec![("tool".into(), call_id.clone())],
+            MessageData::Context { .. } => panic!("short histories must not be compacted"),
+            MessageData::SkillCatalog { .. } => panic!("this fixture has no skill source"),
+            MessageData::ToolContext { .. } => {
+                panic!("this fixture has no additional tool contexts")
+            }
         })
         .collect()
 }

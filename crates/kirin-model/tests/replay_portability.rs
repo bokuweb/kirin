@@ -136,19 +136,21 @@ fn append(request: ModelRequest, source: u8, format: u8, n: usize) -> ModelReque
     };
     let mut data = request.into_data();
     data.messages.extend([
-        Message::Assistant {
+        Message::try_new(MessageData::Assistant {
             text: format!("{before}{after}"),
             reasoning: Some(
                 ModelReasoning::try_new(ModelReasoningData { text: thinking }).unwrap(),
             ),
             calls: vec![call],
             replay,
-        },
-        Message::Tool {
+        })
+        .expect("valid message"),
+        Message::try_new(MessageData::Tool {
             call_id: format!("c{n}"),
             result: ToolResult::text(format!("ok-{n}")),
             read_only: true,
-        },
+        })
+        .expect("valid message"),
     ]);
     ModelRequest::try_new(data).unwrap()
 }
@@ -158,7 +160,7 @@ proptest! {
     #[test]
     fn route_switches_and_reopens_preserve_durable_replay(commands in prop::collection::vec(command(), 1..25)) {
         let mut request = ModelRequest::try_new(ModelRequestData {
-            system: "system".into(), messages: vec![Message::User {text: "start".into()}],
+            system: "system".into(), messages: vec![Message::try_new(MessageData::User {text: "start".into()}).expect("valid message")],
             tools: vec![], max_output_tokens: 100,
         }).unwrap();
         let mut turns = Vec::new();
@@ -177,7 +179,7 @@ proptest! {
                 }
                 Command::RejectOrphan => {
                     let mut rejected = request.clone().into_data();
-                    rejected.messages.push(Message::Tool { call_id: "orphan".into(), result: ToolResult::text("bad"), read_only: true });
+                    rejected.messages.push(Message::try_new(MessageData::Tool { call_id: "orphan".into(), result: ToolResult::text("bad"), read_only: true }).expect("valid message"));
                     prop_assert!(matches!(ModelRequest::try_new(rejected), Err(Error::Invalid(_))));
                 }
             }

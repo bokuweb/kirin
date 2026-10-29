@@ -192,7 +192,8 @@ async fn replace(store: &FileStore, id: &str, text: &str, legacy: bool) {
     data.session_scope = (!legacy).then_some(scope);
     data.created_at_ms = Some(123);
     data.run_journal = None;
-    data.messages = vec![Message::User { text: text.into() }];
+    data.messages =
+        vec![Message::try_new(MessageData::User { text: text.into() }).expect("valid message")];
     store
         .save(&key, revision, &Checkpoint::try_new(data).unwrap())
         .await
@@ -411,7 +412,7 @@ proptest::proptest! {
                         let id=format!("s{id}");let state=model.entry(id.clone()).or_default();let text=words(w);
                         // Keep immutable creation metadata if the runtime made it.
                         let key=scope(&id).key().unwrap();let old=store.load(&key).await.unwrap();let rev=old.as_ref().map_or(0,|c|c.revision);
-                        let mut data=old.map_or_else(CheckpointData::default,|c|c.into_data());data.session_scope=Some(scope(&id));if data.created_at_ms.is_none(){data.created_at_ms=Some(123);}data.run_journal=None;data.messages=vec![Message::User{text:text.clone()}];
+                        let mut data=old.map_or_else(CheckpointData::default,|c|c.into_data());data.session_scope=Some(scope(&id));if data.created_at_ms.is_none(){data.created_at_ms=Some(123);}data.run_journal=None;data.messages=vec![Message::try_new(MessageData::User{text:text.clone()}).expect("valid message")];
                         store.save(&key,rev,&Checkpoint::try_new(data).unwrap()).await.unwrap();state.saved=Some(vec![(true,text)]);
                     }
                     Op::Reopen=>{reader=make_reader();}
@@ -420,7 +421,7 @@ proptest::proptest! {
                 for (id,state) in &model {
                     let selected=state.live.as_ref().or(state.saved.as_ref());
                     let actual=store.load(&scope(id).key().unwrap()).await.unwrap();
-                    let raw=actual.as_ref().map(|c|c.messages.iter().map(|m|match m {Message::User{text}=>(true,text.clone()),Message::Assistant{text,..}=>(false,text.clone()),_=>panic!("unexpected message")}).collect::<Vec<_>>());
+                    let raw=actual.as_ref().map(|c|c.messages.iter().map(|m|match m.as_ref() {MessageData::User{text}=>(true,text.clone()),MessageData::Assistant{text,..}=>(false,text.clone()),_=>panic!("unexpected message")}).collect::<Vec<_>>());
                     assert_eq!(raw,state.saved,"step {step} {op:?} {id} {state:?}");
                     if let Some(messages)=selected {
                         let mut matches=messages.iter().enumerate().filter(|(_, (user,_))|*user).filter_map(|(i,(_,text))|{let count=text.split(' ').filter(|w|*w=="red").count();(count>0).then(||(count,text.chars().count(),i,text.clone()))}).collect::<Vec<_>>();

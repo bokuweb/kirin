@@ -26,7 +26,10 @@ async fn save(store: &FileStore, id: &str, expected: u64, text: &str) {
             expected,
             &Checkpoint::try_new(CheckpointData {
                 session_scope: Some(scope(id)),
-                messages: vec![Message::User { text: text.into() }],
+                messages: vec![
+                    Message::try_new(MessageData::User { text: text.into() })
+                        .expect("valid message"),
+                ],
                 ..Default::default()
             })
             .unwrap(),
@@ -56,9 +59,12 @@ async fn historical_pages_fix_a_cut_across_updates_restart_and_writer_lease() {
     assert_eq!(first.snapshots[0].checkpoint.revision, 1);
     assert_eq!(
         first.snapshots[0].checkpoint.messages,
-        vec![Message::User {
-            text: "before compaction".into()
-        }]
+        vec![
+            Message::try_new(MessageData::User {
+                text: "before compaction".into()
+            })
+            .expect("valid message")
+        ]
     );
     save(&store, "s", 3, "newly appended").await;
     save(&store, "other", 0, "unrelated").await;
@@ -423,7 +429,7 @@ proptest::proptest! {
                         let p = page(&reader, &q).await;
                         for snapshot in &p.snapshots {
                             assert_eq!(snapshot.checkpoint.revision, seen.len() as u64 + 1);
-                            let Message::User { text } = &snapshot.checkpoint.messages[0] else { panic!("user") };
+                            let MessageData::User { text } = snapshot.checkpoint.messages[0].as_ref() else { panic!("user") };
                             seen.push(text.clone());
                         }
                         let Some(cursor) = p.next_cursor.clone() else { break };
@@ -436,7 +442,7 @@ proptest::proptest! {
                     assert_eq!(p.cut.through_revision, *captured as u64);
                     for (index, snapshot) in p.snapshots.iter().enumerate() {
                         assert_eq!(snapshot.checkpoint.revision, index as u64 + 3);
-                        assert_eq!(snapshot.checkpoint.messages, vec![Message::User { text: model[index+2].clone() }]);
+                        assert_eq!(snapshot.checkpoint.messages, vec![Message::try_new(MessageData::User { text: model[index+2].clone() }).expect("valid message")]);
                     }
                 }
                 assert_eq!(before, tree(dir.path()));

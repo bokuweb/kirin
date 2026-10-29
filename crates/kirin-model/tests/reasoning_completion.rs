@@ -136,12 +136,12 @@ async fn reasoning_only_completion_survives_reopen_without_retry_or_fabricated_a
                 assert_eq!(requests.lock().unwrap().len(), 1);
                 let cp = store.load(&key).await.unwrap().unwrap();
                 assert_eq!(cp.messages.len(), 2);
-                let Message::Assistant {
+                let MessageData::Assistant {
                     text,
                     reasoning,
                     calls,
                     replay,
-                } = &cp.messages[1]
+                } = cp.messages[1].as_ref()
                 else {
                     panic!("missing assistant")
                 };

@@ -26,9 +26,12 @@ async fn exercise(store: &dyn CheckpointStore, commands: &[Command]) {
                     _ => history.len(),
                 };
                 let mut cp = CheckpointData::default();
-                cp.messages.push(Message::User {
-                    text: value.to_string(),
-                });
+                cp.messages.push(
+                    Message::try_new(MessageData::User {
+                        text: value.to_string(),
+                    })
+                    .expect("valid message"),
+                );
                 let cp = Checkpoint::try_new(cp).unwrap();
                 let actual = store.save("scope", expected as u64, &cp).await;
                 if expected == history.len() {
@@ -50,9 +53,12 @@ async fn exercise(store: &dyn CheckpointStore, commands: &[Command]) {
                 if *rev > 0 && usize::from(*rev) <= history.len() {
                     assert_eq!(
                         result.unwrap().messages,
-                        vec![Message::User {
-                            text: history[usize::from(*rev) - 1].clone()
-                        }]
+                        vec![
+                            Message::try_new(MessageData::User {
+                                text: history[usize::from(*rev) - 1].clone()
+                            })
+                            .expect("valid message")
+                        ]
                     );
                 } else {
                     assert!(result.is_err());
@@ -73,9 +79,12 @@ async fn exercise(store: &dyn CheckpointStore, commands: &[Command]) {
         if let Some(cp) = actual {
             assert_eq!(
                 cp.messages,
-                vec![Message::User {
-                    text: history.last().cloned().unwrap_or_default()
-                }]
+                vec![
+                    Message::try_new(MessageData::User {
+                        text: history.last().cloned().unwrap_or_default()
+                    })
+                    .expect("valid message")
+                ]
             );
         }
         assert!(store.load("different-scope").await.unwrap().is_none());
@@ -122,7 +131,9 @@ async fn tampered_payload_is_rejected_and_historical_snapshots_are_independent()
     let cp = Checkpoint::default();
     store.save("scope", 0, &cp).await.unwrap();
     let mut loaded = store.load("scope").await.unwrap().unwrap().into_data();
-    loaded.messages.push(Message::User { text: "new".into() });
+    loaded
+        .messages
+        .push(Message::try_new(MessageData::User { text: "new".into() }).expect("valid message"));
     assert!(
         store
             .load("scope")

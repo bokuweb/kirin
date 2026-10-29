@@ -200,7 +200,7 @@ proptest::proptest! {
                 let cp=store.load(&key).await.unwrap().unwrap();
                 assert_eq!(cp.turn,turns);
                 assert_eq!(cp.messages.len(),turns as usize*2);
-                assert_eq!(cp.messages.last().unwrap(),&Message::Assistant {text:"answer".into(),reasoning:None,replay:None,calls:vec![]});
+                assert_eq!(cp.messages.last().unwrap().as_ref(),&MessageData::Assistant {text:"answer".into(),reasoning:None,replay:None,calls:vec![]});
                 let roundtrip:Checkpoint=serde_json::from_value(serde_json::to_value(&cp).unwrap()).unwrap();
                 assert_eq!(roundtrip,cp);
                 if let Some(before)=before { assert_eq!(store.load_revision(&key,before.revision).await.unwrap(),before); }

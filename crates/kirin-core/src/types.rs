@@ -8,7 +8,8 @@ use tokio_util::sync::CancellationToken;
 /// Raw `*Data` values are untrusted DTOs. Domain instances can only be built
 /// through `try_new`/`TryFrom` or validated deserialization, and expose no mutation.
 macro_rules! validated_type {
-    ($name:ident, $raw:ident) => {
+    ($(#[$meta:meta])* $name:ident, $raw:ident) => {
+        $(#[$meta])*
         #[derive(Debug, Clone, Serialize)]
         #[serde(transparent)]
         pub struct $name {
@@ -198,8 +199,8 @@ impl ToolCall {
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "role", rename_all = "snake_case")]
-pub enum Message {
+#[serde(tag = "role", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MessageData {
     User {
         text: String,
     },
@@ -228,6 +229,55 @@ pub enum Message {
     Context {
         text: String,
     },
+}
+validated_type!(
+/// A message whose local invariants have been checked. History ordering and
+/// tool-result pairing are checked separately by `validate_messages`.
+///
+/// ```compile_fail
+/// use kirin_core::Message;
+/// let message = Message::User { text: "unchecked".into() };
+/// ```
+///
+/// ```compile_fail
+/// use kirin_core::{Message, MessageData};
+/// let mut message = Message::try_new(MessageData::User { text: "checked".into() }).unwrap();
+/// if let MessageData::User { text } = &mut *message {
+///     text.clear();
+/// }
+/// ```
+Message, MessageData);
+impl AsRef<MessageData> for Message {
+    fn as_ref(&self) -> &MessageData {
+        &self.data
+    }
+}
+impl Validate for MessageData {
+    fn check(&self) -> Result<()> {
+        match self {
+            Self::Assistant {
+                text,
+                replay,
+                reasoning,
+                calls,
+            } => {
+                let mut ids = BTreeSet::new();
+                invalid_if(
+                    calls.len() > 128 || calls.iter().any(|call| !ids.insert(&call.id)),
+                    "assistant message calls",
+                )?;
+                if let Some(replay) = replay {
+                    replay.validate_projection(text, reasoning.as_ref(), calls)?;
+                }
+                Ok(())
+            }
+            Self::Tool { call_id, .. } => invalid_if(
+                call_id.is_empty() || call_id.len() > 256 || call_id.chars().any(char::is_control),
+                "tool message call id",
+            ),
+            _ => Ok(()),
+        }
+    }
 }
 /// Host-authored verification, never inferred from an untrusted tool annotation.
 /// Values containing {"$args":"/pointer"} or {"$result":"/pointer"} are bound at dispatch.
@@ -746,11 +796,14 @@ impl Checkpoint {
             } else {
                 "TOOL_NOT_STARTED: safe to reconsider"
             };
-            data.messages.push(Message::Tool {
-                call_id: id.clone(),
-                result: ToolResult::error(code),
-                read_only: false,
-            });
+            data.messages.push(
+                Message::try_new(MessageData::Tool {
+                    call_id: id.clone(),
+                    result: ToolResult::error(code),
+                    read_only: false,
+                })
+                .expect("repaired call identity was validated on admission"),
+            );
         }
         data.flush_tool_contexts();
         *self = Self::try_new(data).expect("repair preserves checkpoint invariants");
@@ -775,8 +828,8 @@ pub fn validate_messages(messages: &[Message], allow_pending: bool) -> Result<()
     let mut seen = BTreeSet::new();
     let mut pending = BTreeSet::new();
     for m in messages {
-        match m {
-            Message::Assistant {
+        match m.as_ref() {
+            MessageData::Assistant {
                 text,
                 reasoning,
                 calls,
@@ -795,7 +848,7 @@ pub fn validate_messages(messages: &[Message], allow_pending: bool) -> Result<()
                     pending.insert(c.id.clone());
                 }
             }
-            Message::Tool { call_id, .. } => {
+            MessageData::Tool { call_id, .. } => {
                 if !pending.remove(call_id) {
                     return Err(Error::Invalid("orphan tool result".into()));
                 }
@@ -1663,6 +1716,7 @@ impl Validate for ToolCallData {
         invalid_if(
             self.id.is_empty()
                 || self.id.len() > 256
+                || self.id.chars().any(char::is_control)
                 || !crate::valid_tool_name(&self.name)
                 || !self.arguments.is_object()
                 || !bounded_json_depth(&self.arguments)
@@ -1782,7 +1836,7 @@ impl Validate for CheckpointData {
                 && !self
                     .messages
                     .iter()
-                    .any(|m| matches!(m, Message::Tool {result, ..} if result.concludes_turn)),
+                    .any(|m| matches!(m.as_ref(), MessageData::Tool {result, ..} if result.concludes_turn)),
             "tool conclusion without committed success",
         )?;
         invalid_if(
@@ -1794,7 +1848,7 @@ impl Validate for CheckpointData {
                 && self
                     .messages
                     .iter()
-                    .any(|m| matches!(m, Message::SkillCatalog { .. })),
+                    .any(|m| matches!(m.as_ref(), MessageData::SkillCatalog { .. })),
             "unrecorded skill catalog publication",
         )?;
         for pending in self.pending.values() {
@@ -2063,7 +2117,10 @@ impl CheckpointData {
             self.messages.extend(
                 std::mem::take(&mut self.queued_tool_contexts)
                     .into_iter()
-                    .map(|context| Message::ToolContext { context }),
+                    .map(|context| {
+                        Message::try_new(MessageData::ToolContext { context })
+                            .expect("tool context is already validated")
+                    }),
             );
         }
     }
@@ -2075,15 +2132,14 @@ impl CheckpointData {
         let unresolved: BTreeMap<_, _> = self
             .messages
             .iter()
-            .flat_map(|m| match m {
-                Message::Assistant { calls, .. } => calls.clone(),
+            .flat_map(|m| match m.as_ref() {
+                MessageData::Assistant { calls, .. } => calls.clone(),
                 _ => vec![],
             })
             .filter(|c| {
-                !self
-                    .messages
-                    .iter()
-                    .any(|m| matches!(m, Message::Tool { call_id,.. } if call_id==&c.id))
+                !self.messages.iter().any(
+                    |m| matches!(m.as_ref(), MessageData::Tool { call_id,.. } if call_id==&c.id),
+                )
             })
             .map(|c| (c.id.clone(), c))
             .collect();

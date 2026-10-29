@@ -20,11 +20,12 @@ fn reasoning_is_durable_and_replayed_without_becoming_answer_text() {
         system: "system".into(),
         messages: vec![
             assistant,
-            Message::Tool {
+            Message::try_new(MessageData::Tool {
                 call_id: "read-1".into(),
                 result: ToolResult::text("result"),
                 read_only: true,
-            },
+            })
+            .expect("valid message"),
         ],
         tools: vec![ToolSpec::try_read("read", json!({"type":"object"})).unwrap()],
         max_output_tokens: 100,
@@ -322,8 +323,8 @@ async fn http_reasoning_survives_local_suspension_store_reopen_and_new_user_turn
         let reasoning: Vec<_> = final_cp
             .messages
             .iter()
-            .filter_map(|m| match m {
-                Message::Assistant {
+            .filter_map(|m| match m.as_ref() {
+                MessageData::Assistant {
                     reasoning: Some(r), ..
                 } => Some(r.text.as_str()),
                 _ => None,

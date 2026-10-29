@@ -103,7 +103,7 @@ async fn headless_broken_pipe_keeps_the_run_owner_until_commit() {
     .key()
     .unwrap();
     assert!(
-        matches!(store.load(&key).await.unwrap().unwrap().messages.last().unwrap(),Message::Assistant{text,..} if text=="answer")
+        matches!((store.load(&key).await.unwrap().unwrap().messages.last().unwrap()).as_ref(),MessageData::Assistant{text,..} if text=="answer")
     );
 }
 
@@ -250,9 +250,9 @@ proptest! {
                     if let Some(cp)=cp {
                         let validated:Checkpoint=serde_json::from_value(serde_json::to_value(&cp).unwrap()).unwrap();
                         assert_eq!(validated,cp);
-                        let actual:Vec<_>=cp.messages.iter().map(|m|match m {
-                            Message::User{text}=>("user".to_owned(),text.clone()),
-                            Message::Assistant{text,calls,reasoning,..}=>{assert!(calls.is_empty());assert!(reasoning.is_none());("assistant".into(),text.clone())},
+                        let actual:Vec<_>=cp.messages.iter().map(|m|match m.as_ref() {
+                            MessageData::User{text}=>("user".to_owned(),text.clone()),
+                            MessageData::Assistant{text,calls,reasoning,..}=>{assert!(calls.is_empty());assert!(reasoning.is_none());("assistant".into(),text.clone())},
                             _=>panic!("unexpected message at step {step}"),
                         }).collect();
                         assert_eq!(actual,expected[i],"step {step}, command {command:?}");
@@ -443,7 +443,7 @@ async fn headless_checkpoint_io_failure_writes_error_on_healthy_output_after_set
     .key()
     .unwrap();
     assert!(
-        matches!(store.load(&key).await.unwrap().unwrap().messages.last().unwrap(),Message::Assistant{text,..} if text=="answer")
+        matches!((store.load(&key).await.unwrap().unwrap().messages.last().unwrap()).as_ref(),MessageData::Assistant{text,..} if text=="answer")
     );
 }
 
@@ -533,8 +533,11 @@ async fn headless_failed_answer_save_balances_statuses_before_the_redacted_error
     assert_eq!(cp.revision, 2);
     assert_eq!(
         cp.messages,
-        vec![Message::User {
-            text: "hello".into()
-        }]
+        vec![
+            Message::try_new(MessageData::User {
+                text: "hello".into()
+            })
+            .expect("valid message")
+        ]
     );
 }

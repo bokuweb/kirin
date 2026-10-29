@@ -238,7 +238,9 @@ mod tests {
                 })
                 .unwrap(),
             ),
-            messages: vec![Message::User { text: "red".into() }],
+            messages: vec![
+                Message::try_new(MessageData::User { text: "red".into() }).expect("valid message"),
+            ],
             ..Default::default()
         })
         .unwrap();

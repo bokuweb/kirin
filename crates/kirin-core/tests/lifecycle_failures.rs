@@ -219,9 +219,12 @@ async fn failed_final_save_balances_lifecycle_without_claiming_a_commit() {
     assert_eq!(cp.session_scope.as_ref(), Some(&input("hello").scope));
     assert_eq!(
         cp.messages,
-        vec![Message::User {
-            text: "hello".into()
-        }]
+        vec![
+            Message::try_new(MessageData::User {
+                text: "hello".into()
+            })
+            .expect("valid message")
+        ]
     );
     assert_eq!(cp.revision, 2);
     assert!(
@@ -305,7 +308,7 @@ async fn tool_save_failures_balance_events_and_preserve_the_last_durable_state()
         assert!(
             !cp.messages
                 .iter()
-                .any(|m| matches!(m, Message::Tool { .. }))
+                .any(|m| matches!(m.as_ref(), MessageData::Tool { .. }))
         );
         if failed_save >= 4 {
             let pending = cp.pending.values().next().unwrap();
@@ -360,7 +363,10 @@ async fn catalog_failure_after_a_tool_result_does_not_repeat_step_end() {
         .unwrap()
         .unwrap();
     assert_eq!(cp.revision, 5);
-    assert!(matches!(cp.messages.last(), Some(Message::Tool { .. })));
+    assert!(matches!(
+        (cp.messages.last()).map(Message::as_ref),
+        Some(MessageData::Tool { .. })
+    ));
     assert!(cp.pending.is_empty());
 }
 
@@ -424,7 +430,7 @@ proptest! {
                             interrupted = !matches!(command, Command::Complete);
                             turn += 1;
                             revision += 1;
-                            messages.push(Message::User { text: prompt });
+                            messages.push(Message::try_new(MessageData::User { text: prompt }).expect("valid message"));
                             let mut phases = vec![json!({"phase":"turn_start","turn":turn})];
                             if !matches!(command, Command::FailCatalog) {
                                 revision += 1;
@@ -433,7 +439,7 @@ proptest! {
                             }
                             let reason = if matches!(command, Command::Complete) {
                                 revision += 1;
-                                messages.push(Message::Assistant { replay: None, reasoning: None, text: "answer".into(), calls: vec![] });
+                                messages.push(Message::try_new(MessageData::Assistant { replay: None, reasoning: None, text: "answer".into(), calls: vec![] }).expect("valid message"));
                                 "final_response"
                             } else { "fatal_error" };
                             phases.push(json!({"phase":"turn_end","turn":turn,"reason":reason}));
@@ -546,7 +552,10 @@ async fn failed_finalization_save_closes_both_steps_once() {
         .unwrap()
         .unwrap();
     assert_eq!(cp.revision, 6);
-    assert!(matches!(cp.messages.last(), Some(Message::Tool { .. })));
+    assert!(matches!(
+        (cp.messages.last()).map(Message::as_ref),
+        Some(MessageData::Tool { .. })
+    ));
     assert_eq!(model.calls.load(Ordering::SeqCst), 2);
 }
 

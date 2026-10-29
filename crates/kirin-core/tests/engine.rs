@@ -279,8 +279,8 @@ async fn pruning_keeps_adapter_presentations_through_engine_and_file_store_reope
             let results = request
                 .messages
                 .iter()
-                .filter_map(|message| match message {
-                    Message::Tool { result, .. } => Some(result),
+                .filter_map(|message| match message.as_ref() {
+                    MessageData::Tool { result, .. } => Some(result),
                     _ => None,
                 })
                 .collect::<Vec<_>>();
@@ -306,27 +306,39 @@ async fn pruning_keeps_adapter_presentations_through_engine_and_file_store_reope
         ..ToolResult::text("retained canonical text ".repeat(100)).into_data()
     })
     .unwrap();
-    let mut messages = vec![Message::User {
-        text: "read evidence".into(),
-    }];
+    let mut messages = vec![
+        Message::try_new(MessageData::User {
+            text: "read evidence".into(),
+        })
+        .expect("valid message"),
+    ];
     for (id, result) in [
         ("protected", protected.clone()),
         ("plain", ToolResult::text("plain old text ".repeat(100))),
     ] {
-        messages.push(Message::Assistant {
-            replay: None,
-            reasoning: None,
-            text: String::new(),
-            calls: vec![ToolCall::try_call(id, "read", json!({})).unwrap()],
-        });
-        messages.push(Message::Tool {
-            call_id: id.into(),
-            result,
-            read_only: true,
-        });
+        messages.push(
+            Message::try_new(MessageData::Assistant {
+                replay: None,
+                reasoning: None,
+                text: String::new(),
+                calls: vec![ToolCall::try_call(id, "read", json!({})).unwrap()],
+            })
+            .expect("valid message"),
+        );
+        messages.push(
+            Message::try_new(MessageData::Tool {
+                call_id: id.into(),
+                result,
+                read_only: true,
+            })
+            .expect("valid message"),
+        );
     }
-    messages.extend((0..4).map(|_| Message::User {
-        text: "recent history".into(),
+    messages.extend((0..4).map(|_| {
+        Message::try_new(MessageData::User {
+            text: "recent history".into(),
+        })
+        .expect("valid message")
     }));
     store
         .save(
@@ -381,8 +393,8 @@ async fn pruning_keeps_adapter_presentations_through_engine_and_file_store_reope
     let results = checkpoint
         .messages
         .iter()
-        .filter_map(|message| match message {
-            Message::Tool { result, .. } => Some(result),
+        .filter_map(|message| match message.as_ref() {
+            MessageData::Tool { result, .. } => Some(result),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -1018,20 +1030,20 @@ async fn transient_model_failures_retry_within_budget_and_finalization_has_no_to
     let thoughts: Vec<_> = checkpoint
         .messages
         .iter()
-        .filter_map(|m| match m {
-            Message::Assistant {
+        .filter_map(|m| match m.as_ref() {
+            MessageData::Assistant {
                 reasoning: Some(r), ..
             } => Some(r.text.as_str()),
             _ => None,
         })
         .collect();
     assert_eq!(thoughts, vec!["tool-thought", "final-thought"]);
-    let Message::Assistant {
+    let MessageData::Assistant {
         text,
         reasoning,
         replay: Some(replay),
         calls,
-    } = checkpoint.messages.last().unwrap()
+    } = (checkpoint.messages.last().unwrap()).as_ref()
     else {
         panic!("native final response missing")
     };
@@ -1259,7 +1271,7 @@ async fn skills_load_progressively_and_changed_active_packages_require_reactivat
     assert_eq!(result.termination, Termination::FinalResponse);
     {
         let requests = model.requests.lock().unwrap();
-        assert!(requests[0].messages.iter().any(|message| matches!(message, Message::SkillCatalog { catalog } if catalog.render().contains("Research resources"))));
+        assert!(requests[0].messages.iter().any(|message| matches!(message.as_ref(), MessageData::SkillCatalog { catalog } if catalog.render().contains("Research resources"))));
         assert!(!requests[0].system.contains("PRIVATE_SKILL_BODY"));
         assert!(requests[1].system.contains("PRIVATE_SKILL_BODY"));
         assert!(
@@ -1478,7 +1490,7 @@ async fn skill_catalog_and_activation_enforce_origin_and_resume_keeps_it() {
                     let requests = model.requests.lock().unwrap();
                     if origin == SkillOrigin::Model {
                         assert_eq!(
-                            requests[0].messages.iter().any(|message| matches!(message, Message::SkillCatalog { catalog } if catalog.render().contains("Research metadata"))),
+                            requests[0].messages.iter().any(|message| matches!(message.as_ref(), MessageData::SkillCatalog { catalog } if catalog.render().contains("Research metadata"))),
                             model_permitted
                         );
                     }

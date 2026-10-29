@@ -89,15 +89,17 @@ impl Engine<'_> {
             .messages
             .iter()
             .rev()
-            .find_map(|m| match m {
-                Message::SkillCatalog { catalog } => Some(catalog),
+            .find_map(|m| match m.as_ref() {
+                MessageData::SkillCatalog { catalog } => Some(catalog),
                 _ => None,
             })
             .is_some_and(|visible| visible.entries == catalog.entries)
         {
             return Ok(false);
         }
-        checkpoint.messages.push(Message::SkillCatalog { catalog });
+        checkpoint
+            .messages
+            .push(Message::try_new(MessageData::SkillCatalog { catalog })?);
         checkpoint.skill_catalog_published = true;
         Ok(true)
     }

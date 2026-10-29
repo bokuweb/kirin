@@ -24,8 +24,11 @@ async fn save_messages(store: &FileStore, scope: &Scope, expected: u64, texts: &
                 session_scope: Some(scope.clone()),
                 messages: texts
                     .iter()
-                    .map(|text| Message::User {
-                        text: (*text).into(),
+                    .map(|text| {
+                        Message::try_new(MessageData::User {
+                            text: (*text).into(),
+                        })
+                        .expect("valid message")
                     })
                     .collect(),
                 ..Default::default()
@@ -288,9 +291,12 @@ async fn configured_mcp_exposes_scoped_read_only_queries_and_pinned_history() {
     let first: SessionHistoryPage = serde_json::from_value(content(&history).clone()).unwrap();
     assert_eq!(
         first.snapshots[0].checkpoint.messages,
-        vec![Message::User {
-            text: "needle before compaction".into()
-        }]
+        vec![
+            Message::try_new(MessageData::User {
+                text: "needle before compaction".into()
+            })
+            .expect("valid message")
+        ]
     );
     assert_eq!(tree(&state), before);
     for (tool, args) in [

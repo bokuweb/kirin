@@ -54,12 +54,15 @@ fn repair_distinguishes_started_and_unstarted_without_dispatch() {
     let mut cp = CheckpointData::default();
     let a = ToolCall::try_call("a", "write", json!({})).unwrap();
     let b = ToolCall::try_call("b", "read", json!({})).unwrap();
-    cp.messages.push(Message::Assistant {
-        replay: None,
-        reasoning: None,
-        text: String::new(),
-        calls: vec![a.clone(), b.clone()],
-    });
+    cp.messages.push(
+        Message::try_new(MessageData::Assistant {
+            replay: None,
+            reasoning: None,
+            text: String::new(),
+            calls: vec![a.clone(), b.clone()],
+        })
+        .expect("valid message"),
+    );
     cp.pending.insert(
         "a".into(),
         PendingCall::try_new(PendingCallData {
@@ -88,11 +91,11 @@ fn repair_distinguishes_started_and_unstarted_without_dispatch() {
 proptest! {
     #[test]
     fn compaction_never_creates_orphan_results(groups in 1usize..60, keep in 2usize..25) {
-        let mut messages = vec![Message::User { text:"goal".into() }];
+        let mut messages = vec![Message::try_new(MessageData::User { text:"goal".into() }).expect("valid message")];
         for i in 0..groups {
             let id = i.to_string();
-            messages.push(Message::Assistant { replay: None, reasoning: None, text:String::new(), calls:vec![ToolCall::try_call(&id,"read",json!({})).unwrap()] });
-            messages.push(Message::Tool { call_id:id, result:ToolResult::text("data"), read_only:true });
+            messages.push(Message::try_new(MessageData::Assistant { replay: None, reasoning: None, text:String::new(), calls:vec![ToolCall::try_call(&id,"read",json!({})).unwrap()] }).expect("valid message"));
+            messages.push(Message::try_new(MessageData::Tool { call_id:id, result:ToolResult::text("data"), read_only:true }).expect("valid message"));
         }
         compact_messages(&mut messages, keep, "verified summary");
         prop_assert!(validate_messages(&messages, false).is_ok());
@@ -101,21 +104,30 @@ proptest! {
 }
 #[test]
 fn pruning_requires_useful_savings_and_preserves_recent_and_mutation_results() {
-    let mut messages = vec![Message::User {
-        text: "goal".into(),
-    }];
+    let mut messages = vec![
+        Message::try_new(MessageData::User {
+            text: "goal".into(),
+        })
+        .expect("valid message"),
+    ];
     for i in 0..4 {
-        messages.push(Message::Assistant {
-            replay: None,
-            reasoning: None,
-            text: String::new(),
-            calls: vec![ToolCall::try_call(&i.to_string(), "read", json!({})).unwrap()],
-        });
-        messages.push(Message::Tool {
-            call_id: i.to_string(),
-            result: ToolResult::text("x".repeat(1000)),
-            read_only: i != 0,
-        });
+        messages.push(
+            Message::try_new(MessageData::Assistant {
+                replay: None,
+                reasoning: None,
+                text: String::new(),
+                calls: vec![ToolCall::try_call(&i.to_string(), "read", json!({})).unwrap()],
+            })
+            .expect("valid message"),
+        );
+        messages.push(
+            Message::try_new(MessageData::Tool {
+                call_id: i.to_string(),
+                result: ToolResult::text("x".repeat(1000)),
+                read_only: i != 0,
+            })
+            .expect("valid message"),
+        );
     }
     let mut data = BudgetData {
         prune_threshold: 200,
@@ -166,20 +178,29 @@ fn pruning_preserves_explicit_presentations_and_text_block_metadata() {
     let mut messages = vec![];
     for (i, result) in protected.iter().chain([&plain]).enumerate() {
         let id = i.to_string();
-        messages.push(Message::Assistant {
-            replay: None,
-            reasoning: None,
-            text: String::new(),
-            calls: vec![ToolCall::try_call(&id, "read", json!({})).unwrap()],
-        });
-        messages.push(Message::Tool {
-            call_id: id,
-            result: result.clone(),
-            read_only: true,
-        });
+        messages.push(
+            Message::try_new(MessageData::Assistant {
+                replay: None,
+                reasoning: None,
+                text: String::new(),
+                calls: vec![ToolCall::try_call(&id, "read", json!({})).unwrap()],
+            })
+            .expect("valid message"),
+        );
+        messages.push(
+            Message::try_new(MessageData::Tool {
+                call_id: id,
+                result: result.clone(),
+                read_only: true,
+            })
+            .expect("valid message"),
+        );
     }
-    messages.extend((0..4).map(|_| Message::User {
-        text: "recent".into(),
+    messages.extend((0..4).map(|_| {
+        Message::try_new(MessageData::User {
+            text: "recent".into(),
+        })
+        .expect("valid message")
     }));
     let budget = Budget::try_new(BudgetData {
         prune_threshold: 200,
@@ -192,7 +213,7 @@ fn pruning_preserves_explicit_presentations_and_text_block_metadata() {
 
     let reclaimed = prune_results(&mut messages, &budget);
     for (i, expected) in protected.iter().enumerate() {
-        let Message::Tool { result, .. } = &messages[i * 2 + 1] else {
+        let MessageData::Tool { result, .. } = messages[i * 2 + 1].as_ref() else {
             panic!("missing tool result");
         };
         assert_eq!(result, expected);
@@ -202,7 +223,7 @@ fn pruning_preserves_explicit_presentations_and_text_block_metadata() {
             expected.model_content().unwrap()
         );
     }
-    let Message::Tool { result, .. } = &messages[protected.len() * 2 + 1] else {
+    let MessageData::Tool { result, .. } = messages[protected.len() * 2 + 1].as_ref() else {
         panic!("missing plain result");
     };
     assert!(result.text_content().contains("older read result omitted"));

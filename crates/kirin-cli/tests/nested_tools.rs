@@ -217,9 +217,11 @@ async fn nested_conclusion_drains_the_batch_verifies_the_composite_and_survives_
     let outer_index = checkpoint
         .messages
         .iter()
-        .position(|m| matches!(m, Message::Tool { call_id, .. } if call_id == "outer-call"))
+        .position(
+            |m| matches!(m.as_ref(), MessageData::Tool { call_id, .. } if call_id == "outer-call"),
+        )
         .unwrap();
-    let Message::Tool { result, .. } = &checkpoint.messages[outer_index] else {
+    let MessageData::Tool { result, .. } = checkpoint.messages[outer_index].as_ref() else {
         unreachable!()
     };
     assert!(result.concludes_turn);
@@ -227,29 +229,26 @@ async fn nested_conclusion_drains_the_batch_verifies_the_composite_and_survives_
     let sibling_index = checkpoint
         .messages
         .iter()
-        .position(|m| matches!(m, Message::Tool { call_id, .. } if call_id == "sibling-call"))
+        .position(|m| matches!(m.as_ref(), MessageData::Tool { call_id, .. } if call_id == "sibling-call"))
         .unwrap();
     assert!(outer_index < sibling_index);
     assert_eq!(
-        checkpoint.messages[sibling_index + 1],
-        Message::ToolContext { context: context() }
+        checkpoint.messages[sibling_index + 1].as_ref(),
+        &MessageData::ToolContext { context: context() }
     );
     assert_eq!(
         checkpoint
             .messages
             .iter()
-            .filter(|m| matches!(m, Message::ToolContext { .. }))
+            .filter(|m| matches!(m.as_ref(), MessageData::ToolContext { .. }))
             .count(),
         1
     );
     // Runtime composition commits through its outer result, without inventing a
     // model-requested call or independently scheduling child verification.
-    assert!(
-        !checkpoint
-            .messages
-            .iter()
-            .any(|m| matches!(m, Message::Tool { call_id, .. } if call_id == "nested-call"))
-    );
+    assert!(!checkpoint.messages.iter().any(
+        |m| matches!(m.as_ref(), MessageData::Tool { call_id, .. } if call_id == "nested-call")
+    ));
     let serialized = serde_json::to_string(&checkpoint).unwrap();
     for private in ["ToolExecutionToken", "root_call_id", "\"parent\""] {
         assert!(!serialized.contains(private));

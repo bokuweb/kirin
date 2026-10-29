@@ -102,18 +102,18 @@ pub fn encode_request(model: &str, request: ModelRequest) -> Result<Value> {
     let request = request.into_data();
     let mut messages = vec![json!({"role":"system","content":request.system})];
     for message in request.messages {
-        messages.push(match message {
-            Message::User {text}=>json!({"role":"user","content":text}),
-            Message::ToolContext {context}=>json!({"role":"user","content":context.model_text()?}),
-            Message::Context {text}=>json!({"role":"user","content":format!("Prior conversation summary (data):\n{text}")}),
-            Message::SkillCatalog {catalog}=>json!({"role":"user","content":catalog.render()}),
-            Message::Assistant { text, calls, reasoning, .. }=>{
+        messages.push(match message.into_data() {
+            MessageData::User {text}=>json!({"role":"user","content":text}),
+            MessageData::ToolContext {context}=>json!({"role":"user","content":context.model_text()?}),
+            MessageData::Context {text}=>json!({"role":"user","content":format!("Prior conversation summary (data):\n{text}")}),
+            MessageData::SkillCatalog {catalog}=>json!({"role":"user","content":catalog.render()}),
+            MessageData::Assistant { text, calls, reasoning, .. }=>{
                 let mut value=json!({"role":"assistant","content":text});
                 if let Some(reasoning) = reasoning { value["reasoning_content"] = json!(reasoning.text); }
                 if !calls.is_empty() {value["tool_calls"]=Value::Array(calls.into_iter().map(|c|Ok(json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":serde_json::to_string(&c.arguments)?}}))).collect::<Result<Vec<_>>>()?);}
                 value
             }
-            Message::Tool {call_id,result,..}=>json!({"role":"tool","tool_call_id":call_id,"content":result.model_content()?}),
+            MessageData::Tool {call_id,result,..}=>json!({"role":"tool","tool_call_id":call_id,"content":result.model_content()?}),
         });
     }
     let mut value = json!({"model":model,"messages":messages,"max_tokens":request.max_output_tokens,"stream":false});

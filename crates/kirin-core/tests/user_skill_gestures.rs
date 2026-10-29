@@ -143,7 +143,7 @@ async fn shared_gestures_reach_engine_with_user_policy_and_literal_prompt() {
         assert!(cp.skill_origins.values().all(|o| *o == SkillOrigin::User));
         let requests = model.0.lock().unwrap();
         assert!(
-            matches!(&requests[0].messages[0], Message::User { text } if text == case["prompt"].as_str().unwrap())
+            matches!(requests[0].messages[0].as_ref(), MessageData::User { text } if text == case["prompt"].as_str().unwrap())
         );
         for info in &source.infos {
             assert_eq!(
@@ -198,12 +198,14 @@ async fn gesture_opt_in_never_rescans_stored_user_or_external_messages() {
     let key = scope().key().unwrap();
     let cp = Checkpoint::try_new(CheckpointData {
         messages: vec![
-            Message::Context {
+            Message::try_new(MessageData::Context {
                 text: "/review /one".into(),
-            },
-            Message::User {
+            })
+            .expect("valid message"),
+            Message::try_new(MessageData::User {
                 text: "/research".into(),
-            },
+            })
+            .expect("valid message"),
         ],
         ..Default::default()
     })
