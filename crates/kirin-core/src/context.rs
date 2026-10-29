@@ -4,6 +4,22 @@ use std::collections::BTreeSet;
 pub fn truncate_chars(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
+// Preserve the first user request or retained context when summarization fails.
+pub(crate) fn fallback_summary(messages: &[Message], limit: usize) -> String {
+    let original = messages
+        .iter()
+        .find_map(|m| match m {
+            Message::User { text } | Message::Context { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    "Original request / retained context: ".chars()
+        .chain(original.chars())
+        .chain("\nEarlier details omitted. Re-read external state for evidence; consult task state and verification obligations.".chars())
+        .take(limit)
+        .collect()
+}
+
 /// Only prune successful, older, plain-text read results without adapter presentation.
 /// Commit useful savings as one unit; retain metadata and explicit model projections.
 #[allow(
@@ -124,3 +140,6 @@ pub(crate) fn compacted_messages(
 
 #[cfg(test)]
 mod compaction_tests;
+
+#[cfg(test)]
+mod fallback_tests;

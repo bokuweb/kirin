@@ -7481,3 +7481,28 @@ ignored tests, after the final production and test edits. This includes the five
 new Engine regressions, existing history/recovery properties across disk reopen,
 skill lifecycle tests and compile-fail construction invariants. This increment
 adds deterministic boundary scenarios; it does not add a new property model.
+
+
+### Bounded, lazy fallback summaries
+
+Failed summarization now builds only the requested Unicode-character prefix of
+its fallback instead of formatting the entire original request first. The first
+User or Context selection, prefix, suffix and truncation text are unchanged. The
+Engine builds this fallback only when the summarizer fails, times out, returns no
+text or proposes tools. Successful summaries skip fallback construction; cancellation
+still wins before history replacement. The helper is private and borrows checkpoint
+history without changing it.
+
+Four tests passed with the legacy format-then-truncate helper before optimization.
+They cover every boundary around multibyte text, empty input, missing User/Context,
+an empty first match, later requests, usize::MAX, an immutable source history and
+128 randomized Unicode-prefix comparisons with the legacy construction. All
+fifteen core unit tests passed after optimization. The same isolated 32-MiB input /
+128-character fallback test measured maximum RSS of 70,074,368 bytes before and
+36,470,784 after, and peak memory footprint of 68,583,880 and 34,980,272 bytes with
+macOS /usr/bin/time -l. These are process-wide local observations, not portable
+memory bounds. Engine overflow fixtures additionally exercise failed, empty and
+tool-proposing summaries with exact fallback text, mutation/read-back ordering,
+no execution of summary-proposed tools and FileStore reopen. The complete core
+run passed 207 tests across 37 suites, with no failures or ignored tests. Broader
+harness parity and live-provider acceptance remain open.
