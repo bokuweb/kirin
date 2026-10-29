@@ -825,31 +825,33 @@ impl Checkpoint {
 }
 /// Tool batches must be fully settled before the next user/assistant message.
 pub fn validate_messages(messages: &[Message], allow_pending: bool) -> Result<()> {
+    validate_message_history(messages, allow_pending).map(|_| ())
+}
+
+// Messages already enforce their local invariants at construction. Scan only
+// aggregate ordering/identity here, retaining borrowed calls for checkpoint
+// comparison rather than cloning arguments or rescanning settled history.
+fn validate_message_history(
+    messages: &[Message],
+    allow_pending: bool,
+) -> Result<BTreeMap<&str, &ToolCall>> {
     let mut seen = BTreeSet::new();
-    let mut pending = BTreeSet::new();
+    let mut pending = BTreeMap::new();
     for m in messages {
         match m.as_ref() {
-            MessageData::Assistant {
-                text,
-                reasoning,
-                calls,
-                replay,
-            } => {
-                if let Some(replay) = replay {
-                    replay.validate_projection(text, reasoning.as_ref(), calls)?;
-                }
+            MessageData::Assistant { calls, .. } => {
                 if !pending.is_empty() {
                     return Err(Error::Invalid("unsettled tool batch".into()));
                 }
                 for c in calls {
-                    if c.id.is_empty() || c.id.len() > 256 || !seen.insert(c.id.clone()) {
+                    if !seen.insert(c.id.as_str()) {
                         return Err(Error::Invalid("duplicate or empty call id".into()));
                     }
-                    pending.insert(c.id.clone());
+                    pending.insert(c.id.as_str(), c);
                 }
             }
             MessageData::Tool { call_id, .. } => {
-                if !pending.remove(call_id) {
+                if pending.remove(call_id.as_str()).is_none() {
                     return Err(Error::Invalid("orphan tool result".into()));
                 }
             }
@@ -862,7 +864,7 @@ pub fn validate_messages(messages: &[Message], allow_pending: bool) -> Result<()
     if !allow_pending && !pending.is_empty() {
         return Err(Error::Invalid("unresolved tool call".into()));
     }
-    Ok(())
+    Ok(pending)
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -2125,29 +2127,17 @@ impl CheckpointData {
         }
     }
     fn validate_data(&self) -> Result<()> {
-        validate_messages(&self.messages, true)?;
+        let unresolved = validate_message_history(&self.messages, true)?;
         if let Some(task) = &self.task {
             task.validate()?;
         }
-        let unresolved: BTreeMap<_, _> = self
-            .messages
-            .iter()
-            .flat_map(|m| match m.as_ref() {
-                MessageData::Assistant { calls, .. } => calls.clone(),
-                _ => vec![],
-            })
-            .filter(|c| {
-                !self.messages.iter().any(
-                    |m| matches!(m.as_ref(), MessageData::Tool { call_id,.. } if call_id==&c.id),
-                )
-            })
-            .map(|c| (c.id.clone(), c))
-            .collect();
         if unresolved.len() != self.pending.len()
-            || self
-                .pending
-                .iter()
-                .any(|(id, p)| id != &p.call.id || unresolved.get(id) != Some(&p.call))
+            || self.pending.iter().any(|(id, p)| {
+                id != &p.call.id
+                    || unresolved
+                        .get(id.as_str())
+                        .is_none_or(|call| call.data != p.call.data)
+            })
         {
             return Err(Error::Invalid("pending call mismatch".into()));
         }

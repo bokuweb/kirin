@@ -7587,3 +7587,25 @@ control characters must be rejected at call admission, before dispatch can reach
 result settlement. Compile-fail examples ensure unchecked construction and direct
 mutation remain unavailable. Broader reference parity and live-provider acceptance
 remain open.
+
+### History admission without rescanning settled calls
+
+Checkpoint admission now obtains its unresolved calls from the same ordered scan
+that checks history pairing. It retains references to checked calls and IDs,
+instead of cloning every historical call and searching the full history again for
+each result. Pending calls still require exact key, ID, tool name and argument
+agreement; their comparison uses the DTO's structural equality without encoding
+temporary JSON values. Local message/replay invariants remain enforced at checked
+construction and decoding, so aggregate scans do not repeat replay projection.
+
+An independent 128-case command property runs up to 96 operations per history:
+user/context/assistant appends, out-of-order results, pending replacement/removal,
+JSON reload and interrupted-tool repair. Each step checks admission and exact
+errors, pending arguments/states, rejection preservation, settled-history status
+and a checked JSON round trip. This exercises the constructor/serialization
+boundary; it is not a concurrent persistence or live-provider test. Deterministic
+cases cover a 128-call batch with mismatched keys/IDs/names/nested arguments and
+an 8,192-call settled prefix with a partially pending tail. One local debug-build
+diagnostic measured the latter's admission at about 513 ms before and 8.7 ms after
+the scan change; this is an observation, not a timing assertion. Broader reference
+parity and live-provider acceptance remain open.
