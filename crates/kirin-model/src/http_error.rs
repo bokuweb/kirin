@@ -29,7 +29,9 @@ pub(crate) async fn classify(
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice::<Value>(&bytes).ok()
+        // Recovery changes durable history. Admit the same unambiguous JSON as
+        // successful responses instead of resolving duplicate control fields.
+        crate::json::from_slice(&bytes).ok()
     };
     let Ok(Some(body)) = tokio::time::timeout(Duration::from_secs(2).min(idle), read).await else {
         return fallback;

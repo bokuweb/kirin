@@ -7506,3 +7506,23 @@ tool-proposing summaries with exact fallback text, mutation/read-back ordering,
 no execution of summary-proposed tools and FileStore reopen. The complete core
 run passed 207 tests across 37 suites, with no failures or ignored tests. Broader
 harness parity and live-provider acceptance remain open.
+
+
+### Unambiguous context-recovery error bodies
+
+HTTP 400 error bodies now use the same recursive unique-key JSON admission as
+successful model responses and SSE frames. Previously, last-key-wins decoding
+could classify an ambiguous error as context overflow and authorize history
+compaction. The existing 64-KiB body bound, deadline, cancellation and generic
+status-only fallback remain unchanged; provider error text is never returned.
+
+A test-first HTTP regression reproduced 36 ambiguous-body acceptances across
+Chat Completions / Messages, streaming configuration on / off, and fixed /
+byte-fragmented bodies. It covers duplicate root errors, conflicting and identical
+control values, escaped duplicate keys and nested unrelated metadata. All are
+now rejected as generic status errors. Four valid escaped-key / byte-fragmented
+counterexamples retain typed overflow, including multibyte text and repeated keys
+in separate objects. The seven focused overflow tests and all 82 model-adapter tests
+across 20 suites pass without failures or ignored tests. This improves error
+admission; broader shared overflow-recovery and live-provider acceptance remain
+open.

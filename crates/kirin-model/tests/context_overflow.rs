@@ -167,6 +167,105 @@ async fn oversized_and_malformed_error_bodies_are_not_recovery_signals() {
         assert!(!error.to_string().contains("SECRET"));
     }
 }
+
+#[tokio::test]
+async fn ambiguous_error_json_never_authorizes_context_recovery() {
+    let mut accepted = vec![];
+    for messages in [false, true] {
+        let valid = if messages {
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: SECRET"}}"#
+        } else {
+            r#"{"error":{"code":"context_length_exceeded","message":"SECRET"}}"#
+        };
+        let error_object = valid.strip_prefix('{').unwrap().strip_suffix('}').unwrap();
+        let mut cases = vec![
+            format!(r#"{{"error":{{"code":"other","message":"SECRET"}},{error_object}}}"#),
+            format!(r#"{{"metadata":[{{"id":1,"i\u0064":2}}],{error_object}}}"#),
+        ];
+        if messages {
+            cases.extend([
+                valid.replacen(
+                    r#""type":"error""#,
+                    r#""type":"other","ty\u0070e":"error""#,
+                    1,
+                ),
+                valid.replacen(
+                    r#""type":"invalid_request_error""#,
+                    r#""type":"other","type":"invalid_request_error""#,
+                    1,
+                ),
+                valid.replacen(
+                    r#""message":"prompt"#,
+                    r#""message":"other","message":"prompt"#,
+                    1,
+                ),
+            ]);
+        } else {
+            cases.extend([
+                valid.replacen(
+                    r#""code":"context_length_exceeded""#,
+                    r#""code":"other","code":"context_length_exceeded""#,
+                    1,
+                ),
+                valid.replacen(
+                    r#""code":"context_length_exceeded""#,
+                    r#""code":"context_length_exceeded","co\u0064e":"context_length_exceeded""#,
+                    1,
+                ),
+            ]);
+        }
+        for stream in [false, true] {
+            for (case, wire) in cases.iter().enumerate() {
+                for chunked in [false, true] {
+                    let body = if chunked {
+                        Body::from_stream(futures::stream::iter(
+                            wire.as_bytes()
+                                .iter()
+                                .map(|b| Ok::<_, Infallible>(vec![*b]))
+                                .collect::<Vec<_>>(),
+                        ))
+                    } else {
+                        Body::from(wire.clone())
+                    };
+                    let response = Response::builder().status(400).body(body).unwrap();
+                    let error = raw_error(response, messages, stream, 300_000, false).await;
+                    if !matches!(error, Error::Adapter(_)) {
+                        accepted.push((messages, stream, case, chunked));
+                    }
+                    assert!(!error.to_string().contains("SECRET"));
+                }
+            }
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "ambiguous HTTP errors accepted: {accepted:?}"
+    );
+}
+
+#[tokio::test]
+async fn escaped_unique_error_keys_still_authorize_context_recovery() {
+    for messages in [false, true] {
+        let wire = if messages {
+            r#"{"ty\u0070e":"error","err\u006fr":{"type":"invalid_request_error","mess\u0061ge":"prompt is too long: SECRET 文😀"},"metadata":[{"id":1},{"id":2}]}"#
+        } else {
+            r#"{"err\u006fr":{"co\u0064e":"context_length_exceeded","message":"SECRET 文😀"},"metadata":[{"id":1},{"id":2}]}"#
+        };
+        for stream in [false, true] {
+            let body = Body::from_stream(futures::stream::iter(
+                wire.as_bytes()
+                    .iter()
+                    .map(|b| Ok::<_, Infallible>(vec![*b]))
+                    .collect::<Vec<_>>(),
+            ));
+            let response = Response::builder().status(400).body(body).unwrap();
+            let error = raw_error(response, messages, stream, 300_000, false).await;
+            assert!(matches!(error, Error::ContextLengthExceeded), "{error:?}");
+            assert!(!error.to_string().contains("SECRET"));
+        }
+    }
+}
+
 async fn error(status: StatusCode, body: Value, messages: bool, stream: bool) -> Error {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/", listener.local_addr().unwrap());
