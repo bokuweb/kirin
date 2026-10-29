@@ -7547,3 +7547,23 @@ positive HTTP cases retain all four supported outcomes, including tool arguments
 safe truncated text and cumulative token usage. This is a local protocol
 regression, not live-provider or complete shared-streaming acceptance. All 85
 model-adapter tests across 21 suites pass without failures or ignored tests.
+
+
+### Messages fragment accumulation without repeated full copies
+
+Messages text, thinking and opaque signature deltas now append to the existing
+string allocation. Previously each fragment copied the full accumulated field;
+many fragments therefore incurred quadratic copying. Signature absence and an
+explicit empty signature remain distinct, and final publication still waits for
+`message_stop` and checked response construction.
+
+A 128-case property interleaves arbitrary Unicode fragments across thinking and
+text blocks with nonconsecutive wire indices and byte transport partitions. It
+checks text/reasoning observations after every fragment and settled replay after
+completion. Nine deterministic signature cases cover absent, empty and initial
+values, empty deltas, combining characters and controls. A long-output regression
+checks 7,200 deltas with 768,000 appended bytes per field. In one local debug-build
+comparison, its decode phase took about 390 ms before and 218 ms after; these are
+diagnostic observations, not a timing assertion or live-provider benchmark. All
+88 model-adapter tests across 21 suites pass without failures or ignored tests.
+Broader shared-streaming and live-provider acceptance remain open.

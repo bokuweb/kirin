@@ -338,9 +338,17 @@ impl MessagesStream {
             }
             _ => return Err(invalid()),
         };
-        let mut text = block.value[field].as_str().unwrap_or("").to_string();
+        // Preserve the allocation across fragments, including opaque signatures.
+        let Value::String(text) = block
+            .value
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .entry(field)
+            .or_insert_with(|| Value::String(String::new()))
+        else {
+            return Err(invalid());
+        };
         text.push_str(&fragment);
-        block.value[field] = json!(text);
         Ok(())
     }
 }
@@ -354,6 +362,9 @@ fn emit_text(observer: &dyn ModelObserver, reasoning: bool, text: String) -> Res
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod string_tests;
 
 #[cfg(test)]
 mod tests {
