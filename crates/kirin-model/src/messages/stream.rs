@@ -189,6 +189,14 @@ impl MessagesStream {
                 return Err(Error::Adapter("Messages response did not complete".into()));
             }
             let message = self.message.as_mut().ok_or_else(invalid)?;
+            // A later reason must not turn truncated output into executable calls,
+            // or hide a completed tool turn. Usage-only deltas remain cumulative.
+            if let Some(reason) = reason
+                && self.stopped
+                && message["stop_reason"] != reason
+            {
+                return Err(invalid());
+            }
             if let Some(raw) = value.get("usage") {
                 let incoming = raw.as_object().ok_or_else(invalid)?;
                 for name in [

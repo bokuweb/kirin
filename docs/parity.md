@@ -7526,3 +7526,24 @@ in separate objects. The seven focused overflow tests and all 82 model-adapter t
 across 20 suites pass without failures or ignored tests. This improves error
 admission; broader shared overflow-recovery and live-provider acceptance remain
 open.
+
+
+### Consistent Messages streaming terminal reasons
+
+The first non-null Messages `stop_reason` now fixes the completion outcome.
+A later conflicting reason fails admission before its usage update is observed.
+This prevents a `max_tokens` result from becoming an executable tool turn and
+prevents a completed tool turn from being reclassified as truncated output.
+Identical reason retransmissions and later null/absent-reason usage updates
+remain supported.
+
+Test-first HTTP coverage reproduced all 12 ordered conflicting reason pairs,
+with whole-body and one-byte body chunks (24 cases). An engine regression also
+reproduced `max_tokens` followed by `tool_use` reaching local handoff. After the
+fix, both orderings fail without local pending work, tool dispatch or retries;
+reopening the file store and inspecting every saved revision confirms that the
+tentative text, calls and replay never enter durable assistant history. Eight
+positive HTTP cases retain all four supported outcomes, including tool arguments,
+safe truncated text and cumulative token usage. This is a local protocol
+regression, not live-provider or complete shared-streaming acceptance. All 85
+model-adapter tests across 21 suites pass without failures or ignored tests.
