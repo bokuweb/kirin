@@ -91,6 +91,7 @@ struct Inner {
     changes: tokio::sync::watch::Sender<()>,
     prepared_search: Option<kirin_search::PreparedSearchCache>,
     spill: Option<kirin_spill::SpillConfig>,
+    completion_gate: Option<CompletionGate>,
 }
 #[derive(Default)]
 struct Active {
@@ -185,8 +186,16 @@ impl Runtime {
                 changes: tokio::sync::watch::channel(()).0,
                 prepared_search: None,
                 spill: None,
+                completion_gate: None,
             }),
         }
+    }
+    /// Configure a trusted completion check before sharing the runtime.
+    pub fn try_with_completion_gate(mut self, gate: CompletionGate) -> Result<Self> {
+        let inner = Arc::get_mut(&mut self.inner)
+            .ok_or_else(|| Error::Invalid("configure completion before sharing runtime".into()))?;
+        inner.completion_gate = Some(gate);
+        Ok(self)
     }
     /// Configure derived indexes before cloning or registering sessions. Share
     /// the same cache handle with a FileStoreReader to serialize both surfaces.
@@ -347,6 +356,10 @@ impl Runtime {
                     },
                     &observer,
                 )?;
+                let engine = match &inner.completion_gate {
+                    Some(gate) => engine.with_completion_gate(gate),
+                    None => engine,
+                };
                 match admission.or_else(|| adapters.durable.as_ref().map(|claim| claim.admission()))
                 {
                     Some(admission) => engine.run_admitted(input, cancel, admission).await,

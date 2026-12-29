@@ -450,7 +450,8 @@ response, a successful finish reason and `[DONE]` (Chat Completions) or
 `message_stop` (Messages). Explicit output limits save safe partial text/reasoning
 after the terminal marker and return `model_output_limit` without dispatching tools.
 Normal reasoning-only completion saves the assistant once and returns an empty
-answer without another model request, subject to pending task/verification guards.
+answer without another model request, subject to pending task/verification guards
+and any [host completion gate](#host-completion-gates).
 Reasoning stays separate from answer text; a completely empty response remains
 retryable or subject to the no-progress bound.
 Usage reports can arrive before completion, including
@@ -946,6 +947,104 @@ custom `Toolbox`. Resume with `local_result` containing the exact `call_id`, ret
 `token`, and a MCP-shaped `result`, for example `{"content":[{"type":"text","text":"ok"}]}`.
 The token is scoped to that pending call and revision; duplicate submissions fail.
 Mutating local tools still require a hosted read tool for verification.
+
+## Host completion gates
+
+Rust hosts can require evidence before accepting an assistant answer. For
+example, an application that expects a record to be read can allow clarification
+when search returns multiple matches and require a read when exactly one matches.
+The [executable example](crates/kirin-core/tests/engine/completion_gate.rs)
+checks the selected ID against both the read arguments and returned data.
+
+For a simpler workflow where the host already knows the required ID, install a
+check on an engine dedicated to that workflow.
+
+```rust
+use kirin_core::{CompletionCheck, CompletionDecision, CompletionGate, ToolCall, ToolResult};
+
+struct RequiredRead {
+    id: String,
+    seen: bool,
+}
+
+impl CompletionCheck for RequiredRead {
+    fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+        if call.name == "read"
+            && call.arguments["id"] == self.id
+            && result.data()["id"] == self.id
+        {
+            self.seen = true;
+        }
+    }
+
+    fn check(&self, _answer: &str, _corrections: u8) -> CompletionDecision {
+        if self.seen {
+            CompletionDecision::Accept
+        } else {
+            CompletionDecision::Retry("Read the requested record before answering.".into())
+        }
+    }
+}
+
+let gate = CompletionGate::new(1, move |_| RequiredRead {
+    id: required_id.clone(),
+    seen: false,
+});
+let engine = engine.with_completion_gate(&gate);
+```
+
+For `kirin_cli::Runtime`, use `runtime.try_with_completion_gate(gate)?` before
+sharing it. The gate is optional and host-only. Its factory receives the admitted
+`RunInput` once per run, including resumes. Seed it from scoped application state
+if evidence must survive a resume. Keep callbacks short and nonblocking.
+
+* `observe` receives successful toolbox executions after checkpoint commit, in
+  dispatch order. Errors, cache hits, controls, local handoffs and automatic
+  verification reads do not count as fresh observations. The check survives
+  history pruning and compaction. Treat tool data as untrusted and keep secrets
+  and tool-supplied instructions out of feedback.
+* `check` sees public answer text (empty for reasoning-only responses) after
+  built-in task and verification checks pass. It cannot grant permissions or
+  override tool conclusions, pending calls, cancellation, output limits or
+  partial-result finalization. Streaming deltas remain tentative.
+* `Retry` emits `completion_retry` and supplies the draft and feedback to the next
+  model request only. Neither enters checkpoint history. Normal tool admission
+  and execution budgets apply. Corrections consume model turns and count toward
+  `no_progress`. Successful tools can reset that counter, but the per-run
+  correction count never resets. `progress.retries` still tracks transport retries.
+* `Reject`, exhausted corrections (including a zero limit), blank feedback or
+  feedback over 4096 bytes stop with `completion_rejected` and `no_progress`
+  without an extra model call. Cancellation and exhausted execution budgets
+  take precedence.
+
+### When a tool ends the turn
+
+A successful `ToolResult.concludes_turn` can end a turn without an assistant
+answer. If the host provides a read-only submission tool, guard it **before
+dispatch**. The [SubmissionTools example](crates/kirin-core/tests/engine/completion_gate.rs)
+creates a toolbox and a gate for one run. They share a flag that the gate sets
+after a successful explicit read and clears after a write. Both exit paths
+consult the same predicate.
+
+```rust
+// Inside the host's Toolbox implementation, using its existing policy first.
+fn check_call(&self, call: &ToolCall) -> Result<()> {
+    self.records.check_call(call)?;
+    if call.name == "finish" && let Some(reason) = self.evidence.missing() {
+        return Err(Error::ToolDenied(ToolDenial::try_new(reason)?));
+    }
+    Ok(())
+}
+```
+
+Here `finish` is the host's tool name. Kirin returns `TOOL_DENIED` with the
+reason to the model, which can gather evidence and submit a new call. A denial
+uses the normal model-turn budget, independently of the assistant correction
+limit. Keep `check_call` side-effect-free because admission can run repeatedly.
+Keep evidence isolated per run, and enforce the same guard in any custom
+`execute_checked`. Avoid replaying a batch or retrying a completed mutation to
+correct a submission. The example tests a write and a premature submission
+in one batch and verifies that the write executes once.
 
 ## MCP tools
 
@@ -2408,6 +2507,8 @@ This ends the agent turn and does not mark an unfinished task complete. A new
 prompt starts a new turn, and a completed request never ends a later turn again.
 Verification readbacks do not forward turn control. Terminal reads bypass the
 result cache. Both CLI modes treat `ToolConcluded` as a successful exit.
+Hosts that require evidence before accepting a submission can
+[guard the submission tool before dispatch](#when-a-tool-ends-the-turn).
 
 Persistent interpreters and sandbox/service integration remain comparison work; text spill support is described above.
 

@@ -309,3 +309,46 @@ async fn dropping_an_invocation_waiter_preserves_mutation_and_durable_readback()
         }
     }
 }
+
+#[tokio::test]
+async fn completion_policy_is_host_only_and_corrections_are_per_invocation() {
+    struct ReviseOnce;
+    impl CompletionCheck for ReviseOnce {
+        fn check(&self, answer: &str, corrections: u8) -> CompletionDecision {
+            assert_eq!(answer, "hello");
+            match corrections {
+                0 => CompletionDecision::Retry("Review this response.".into()),
+                1 => CompletionDecision::Accept,
+                _ => panic!("unexpected extra correction"),
+            }
+        }
+    }
+    let runtime = runtime()
+        .try_with_completion_gate(CompletionGate::new(1, |input| {
+            assert_eq!(input.scope.principal, "alice");
+            ReviseOnce
+        }))
+        .unwrap();
+    assert!(
+        serde_json::from_value::<InvocationData>(json!({
+            "session": "s", "prompt": "hello", "completion_gate": null
+        }))
+        .is_err()
+    );
+    for _ in 0..2 {
+        let result = runtime
+            .invoke(
+                InvocationData {
+                    session: "s".into(),
+                    prompt: Some("hello".into()),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(result.progress.model_turns, 2);
+    }
+    runtime.shutdown().await.unwrap();
+}
