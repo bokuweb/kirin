@@ -1006,22 +1006,52 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
 * `check` sees public answer text (empty for reasoning-only responses) after
   built-in task and verification checks pass. It cannot grant permissions or
   override tool conclusions, pending calls, cancellation, output limits or
-  partial-result finalization. Streaming deltas remain tentative.
-* `Retry` emits `completion_retry` and supplies the draft and feedback to the next
-  model request only. Neither enters checkpoint history. Normal tool admission
-  and execution budgets apply. Corrections consume model turns and count toward
+  partial results. Streaming deltas remain tentative.
+* For assistant answers, `Retry` emits `completion_retry` and supplies the draft
+  and feedback to the next model request only. Neither enters checkpoint history.
+  Normal tool admission and execution budgets apply. Corrections count toward
   `no_progress`. Successful tools can reset that counter, but the per-run
   correction count never resets. `progress.retries` still tracks transport retries.
 * `Reject`, exhausted corrections (including a zero limit), blank feedback or
   feedback over 4096 bytes stop with `completion_rejected` and `no_progress`
   without an extra model call. Cancellation and exhausted execution budgets
-  take precedence.
+  take precedence. If a budget expires while a correction is pending, Kirin
+  skips the extra tool-free partial-answer request.
 
 ### When a tool ends the turn
 
 A successful `ToolResult.concludes_turn` can end a turn without an assistant
-answer. If the host provides a read-only submission tool, guard it **before
-dispatch**. The [SubmissionTools example](crates/kirin-core/tests/engine/completion_gate.rs)
+answer. Use `CompletionCheck::check_submission` to review a read-only submission
+**before dispatch** with the same evidence and correction limit as an ordinary
+answer. The [ReadUnique example](crates/kirin-core/tests/engine/completion_gate.rs)
+uses the following method inside its `CompletionCheck` implementation.
+
+```rust
+fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+    if call.name == "submit" {
+        self.check(call.arguments["answer"].as_str().unwrap_or_default(), corrections)
+    } else {
+        CompletionDecision::Accept
+    }
+}
+```
+
+The host chooses the tool name and argument schema. Kirin consults the hook
+once per eligible call after toolbox admission and definition checks, before
+cache lookup or dispatch. It skips mutations, local handoffs, harness controls
+and automatic verification. The default accepts all calls, leaving normal
+execution rules in force.
+
+On `Retry`, the model receives a `COMPLETION_RETRY` tool error and can issue a
+new call. This feedback is part of the saved tool history and subject to tool
+output limits. Keep it short and free of secrets. A terminal rejection records
+`COMPLETION_REJECTED`, settles any unstarted calls and stops with `no_progress`.
+Neither decision executes the rejected call or replays previous operations.
+
+### Independent toolbox policy
+
+For access rules, keep using `Toolbox::check_call`. The
+[SubmissionTools example](crates/kirin-core/tests/engine/completion_gate.rs)
 creates a toolbox and a gate for one run. They share a flag that the gate sets
 after a successful explicit read and clears after a write. Both exit paths
 consult the same predicate.

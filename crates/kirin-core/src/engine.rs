@@ -50,7 +50,7 @@ impl<'a> Engine<'a> {
         engine.observer = Some(observer);
         Ok(engine)
     }
-    /// Add a host check before accepting a final assistant response.
+    /// Add host checks for final assistant responses and read-only submissions.
     #[must_use]
     pub fn with_completion_gate(mut self, gate: &'a CompletionGate) -> Self {
         self.completion_gate = Some(gate);
@@ -596,6 +596,9 @@ impl Engine<'_> {
                 }
             };
             correction.clear();
+            if let Some(check) = &mut s.completion {
+                check.awaiting_correction = false;
+            }
             let response = response.into_data();
             s.cp.last_input_tokens = response.input_tokens;
             if response.finish == ModelFinish::MaxTokens {
@@ -1146,6 +1149,36 @@ impl Engine<'_> {
                     continue;
                 }
                 Err(error) => return Err(error),
+            }
+            // A submission may end the turn without an assistant answer. Check
+            // it once, after policy admission and before any cache hit or body.
+            if spec.policy.read_only()
+                && !spec.local
+                && let Some(check) = &mut s.completion
+            {
+                let review = check.review_submission(&call);
+                if cancel.is_cancelled() {
+                    Self::repair(&mut s.cp)?;
+                    self.commit(s).await?;
+                    return Ok(Some(Termination::Cancelled));
+                }
+                if !matches!(review, CompletionDecision::Accept) {
+                    s.no_progress += 1;
+                    if let CompletionDecision::Retry(feedback) = review
+                        && s.no_progress < self.budget.no_progress
+                    {
+                        let error = ToolResult::error(format!("COMPLETION_RETRY: {feedback}"));
+                        self.settle(s, &id, self.bound_result(error), true);
+                        self.commit(s).await?;
+                        self.emit(s, "completion_retry", Some(&call.name));
+                        continue;
+                    }
+                    self.settle(s, &id, ToolResult::error("COMPLETION_REJECTED"), true);
+                    Self::repair(&mut s.cp)?;
+                    self.commit(s).await?;
+                    self.emit(s, "completion_rejected", Some(&call.name));
+                    return Ok(Some(Termination::NoProgress));
+                }
             }
             // Capture before dispatch/checkpoint work. A result that finishes
             // after replacement must not be relabeled with the new cache epoch.
@@ -1699,7 +1732,9 @@ impl Engine<'_> {
         let mut final_reasoning = None;
         let mut final_replay = None;
         let mut final_message_text = None;
+        // A tool-free partial answer cannot satisfy a pending correction.
         if finalize
+            && !s.completion.as_ref().is_some_and(|c| c.awaiting_correction)
             && s.cp.pending.is_empty()
             && Instant::now() < s.deadline
             && !cancel.is_cancelled()

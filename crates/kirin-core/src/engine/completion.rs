@@ -1,4 +1,4 @@
-//! Optional host checks on otherwise final assistant responses.
+//! Optional host checks on assistant answers and read-only submissions.
 use crate::{RunInput, ToolCall, ToolResult};
 
 /// Host-owned configuration. The factory creates isolated state for each run,
@@ -28,6 +28,7 @@ impl CompletionGate {
             policy: (self.start)(input),
             max_corrections: self.max_corrections,
             corrections: 0,
+            awaiting_correction: false,
         }
     }
 }
@@ -43,6 +44,14 @@ pub trait CompletionCheck: Send + Sync {
     /// Called after built-in task and verification checks. The public answer
     /// may be empty for a reasoning-only response. No private replay is exposed.
     fn check(&self, answer: &str, corrections: u8) -> CompletionDecision;
+
+    /// Inspect a validated, non-local read before cache lookup or execution.
+    /// Return Accept for unrelated tools. For submission tools, Retry denies
+    /// dispatch and returns feedback as a tool error. Both exit paths share
+    /// the same correction limit. This cannot override toolbox policy.
+    fn check_submission(&self, _call: &ToolCall, _corrections: u8) -> CompletionDecision {
+        CompletionDecision::Accept
+    }
 }
 
 pub enum CompletionDecision {
@@ -56,13 +65,21 @@ pub enum CompletionDecision {
 
 pub(super) struct RunCheck {
     pub policy: Box<dyn CompletionCheck>,
+    pub awaiting_correction: bool,
     max_corrections: u8,
     corrections: u8,
 }
 
 impl RunCheck {
     pub fn review(&mut self, answer: &str) -> CompletionDecision {
-        let decision = self.policy.check(answer, self.corrections);
+        self.limit(self.policy.check(answer, self.corrections))
+    }
+
+    pub fn review_submission(&mut self, call: &ToolCall) -> CompletionDecision {
+        self.limit(self.policy.check_submission(call, self.corrections))
+    }
+
+    fn limit(&mut self, decision: CompletionDecision) -> CompletionDecision {
         if let CompletionDecision::Retry(feedback) = &decision {
             if self.corrections >= self.max_corrections
                 || feedback.len() > 4096
@@ -71,6 +88,7 @@ impl RunCheck {
                 return CompletionDecision::Reject;
             }
             self.corrections += 1;
+            self.awaiting_correction = true;
         }
         decision
     }

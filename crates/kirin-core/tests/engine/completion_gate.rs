@@ -44,13 +44,23 @@ impl CompletionCheck for ReadUnique {
             CompletionDecision::Accept
         }
     }
+    fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+        if call.name == "submit" {
+            self.check(
+                call.arguments["answer"].as_str().unwrap_or_default(),
+                corrections,
+            )
+        } else {
+            CompletionDecision::Accept
+        }
+    }
 }
 
 struct Records(Vec<&'static str>);
 #[async_trait]
 impl Toolbox for Records {
     async fn catalog(&self) -> Result<Vec<ToolSpec>> {
-        ["search", "read"]
+        ["search", "read", "submit"]
             .into_iter()
             .map(|name| ToolSpec::try_read(name, json!({"type":"object"})))
             .collect()
@@ -59,6 +69,10 @@ impl Toolbox for Records {
         let data = match call.name.as_str() {
             "search" => json!({"ids": self.0}),
             "read" => json!({"id": call.arguments["id"]}),
+            "submit" => {
+                assert_eq!(call.id, "ready", "premature submission reached the body");
+                return ToolResult::text("submitted").try_with_conclusion(true);
+            }
             _ => unreachable!(),
         };
         ToolResult::try_new(ToolResultData {
@@ -508,4 +522,175 @@ async fn repeated_finish_denials_obey_the_model_turn_budget() {
     assert_eq!(result.termination, Termination::BudgetExhausted);
     assert!(tools.submissions.lock().unwrap().is_empty());
     assert!(tools.records.inner.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn submission_uses_the_same_committed_evidence_as_an_answer() {
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("search", "search", json!({})),
+            call("early", "submit", json!({"answer":"Which one?"})),
+            call("read", "read", json!({"id":"one"})),
+            call("ready", "submit", json!({"answer":"Found it"})),
+        ]),
+        requests: Mutex::default(),
+    };
+    let gate = CompletionGate::new(1, |_| ReadUnique::default());
+    let result = engine(&model, &Records(vec!["one"]), &MemoryStore::default())
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::ToolConcluded);
+    assert_eq!(result.progress.tool_calls, 3);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        serde_json::to_string(&requests[2])
+            .unwrap()
+            .contains("COMPLETION_RETRY: Read the unique match before answering.")
+    );
+}
+
+#[tokio::test]
+async fn switching_between_answer_and_submission_never_resets_the_limit() {
+    for submit_first in [false, true] {
+        let mut exits = [
+            answer("Should I continue?"),
+            call("early", "submit", json!({})),
+        ];
+        if submit_first {
+            exits.reverse();
+        }
+        let [first, second] = exits;
+        let model = Script::new(vec![
+            call("find", "search", json!({})),
+            first,
+            // Real tool progress resets no_progress but not the correction count.
+            call("other", "read", json!({"id":"other"})),
+            second,
+            answer("unexpected extra turn"),
+        ]);
+        let gate = CompletionGate::new(1, |_| ReadUnique::default());
+        let result = engine(&model, &Records(vec!["one"]), &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::NoProgress);
+        assert_eq!(result.progress.model_turns, 4);
+        assert_eq!(model.responses.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn terminal_rejection_preserves_verified_work_and_settles_unstarted_calls() {
+    struct Stop;
+    impl CompletionCheck for Stop {
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            unreachable!()
+        }
+        fn check_submission(&self, call: &ToolCall, _: u8) -> CompletionDecision {
+            // Neither the mutation nor its automatic verification is a submission.
+            assert_eq!(call.name, "finish");
+            CompletionDecision::Reject
+        }
+    }
+    let (tools, _) = SubmissionTools::for_run();
+    tools.evidence.0.store(true, Ordering::Release);
+    let gate = CompletionGate::new(1, |_| Stop);
+    let model = Script::new(vec![
+        ModelResponse::try_new(ModelResponseData {
+            calls: vec![
+                ToolCall::try_call("first", "write", json!({"value":1})).unwrap(),
+                ToolCall::try_call("stop", "finish", json!({})).unwrap(),
+                ToolCall::try_call("last", "write", json!({"value":2})).unwrap(),
+            ],
+            ..Default::default()
+        })
+        .unwrap(),
+    ]);
+    let store = MemoryStore::default();
+    let result = engine(&model, &tools, &store)
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert_eq!(result.progress.mutations, 1);
+    assert_eq!(
+        *tools.records.inner.calls.lock().unwrap(),
+        ["write", "read"]
+    );
+    assert!(tools.submissions.lock().unwrap().is_empty());
+    let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert!(cp.pending.is_empty() && cp.verifications.is_empty());
+    let history = serde_json::to_string(&cp.messages).unwrap();
+    assert!(history.contains("COMPLETION_REJECTED"));
+    assert!(history.contains("TOOL_NOT_STARTED"));
+}
+
+#[tokio::test]
+async fn policy_denial_precedes_submission_review_and_cache_cannot_bypass_it() {
+    struct Review;
+    impl CompletionCheck for Review {
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            unreachable!()
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            assert_eq!(corrections, 0);
+            match call.id.as_str() {
+                "fresh" => CompletionDecision::Accept,
+                "cached" => CompletionDecision::Reject,
+                _ => panic!("policy-denied call reached submission review"),
+            }
+        }
+    }
+    let (tools, _) = SubmissionTools::for_run();
+    let model = Script::new(vec![
+        call("blocked", "finish", json!({})),
+        call("fresh", "read", json!({})),
+        call("cached", "read", json!({})),
+    ]);
+    let gate = CompletionGate::new(1, |_| Review);
+    let result = engine(&model, &tools, &MemoryStore::default())
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert_eq!(result.progress.cache_hits, 0);
+    assert_eq!(*tools.records.inner.calls.lock().unwrap(), ["read"]);
+    assert!(tools.submissions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn exhausted_turns_do_not_replace_a_pending_submission_correction_with_a_finalizer() {
+    let model = Script::new(vec![
+        call("find", "search", json!({})),
+        call("early", "submit", json!({})),
+        answer("unchecked partial"),
+    ]);
+    let gate = CompletionGate::new(1, |_| ReadUnique::default());
+    let result = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &Records(vec!["one"]),
+        store: &MemoryStore::default(),
+        events: &NoEvents,
+        skills: None,
+        system: "Help".into(),
+        budget: Budget::try_new(BudgetData {
+            model_turns: 2,
+            ..Default::default()
+        })
+        .unwrap(),
+    })
+    .unwrap()
+    .with_completion_gate(&gate)
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::BudgetExhausted);
+    assert_eq!(model.responses.lock().unwrap().len(), 1);
+    assert_ne!(result.output, "unchecked partial");
 }
