@@ -92,6 +92,7 @@ struct Inner {
     prepared_search: Option<kirin_search::PreparedSearchCache>,
     spill: Option<kirin_spill::SpillConfig>,
     completion_gate: Option<CompletionGate>,
+    loop_reminders: bool,
 }
 #[derive(Default)]
 struct Active {
@@ -187,8 +188,16 @@ impl Runtime {
                 prepared_search: None,
                 spill: None,
                 completion_gate: None,
+                loop_reminders: false,
             }),
         }
+    }
+    /// Enable advisory read-loop reminders before sharing the runtime.
+    pub fn try_with_loop_reminders(mut self) -> Result<Self> {
+        let inner = Arc::get_mut(&mut self.inner)
+            .ok_or_else(|| Error::Invalid("configure reminders before sharing runtime".into()))?;
+        inner.loop_reminders = true;
+        Ok(self)
     }
     /// Configure a trusted completion check before sharing the runtime.
     pub fn try_with_completion_gate(mut self, gate: CompletionGate) -> Result<Self> {
@@ -359,6 +368,11 @@ impl Runtime {
                 let engine = match &inner.completion_gate {
                     Some(gate) => engine.with_completion_gate(gate),
                     None => engine,
+                };
+                let engine = if inner.loop_reminders {
+                    engine.with_loop_reminders()
+                } else {
+                    engine
                 };
                 match admission.or_else(|| adapters.durable.as_ref().map(|claim| claim.admission()))
                 {

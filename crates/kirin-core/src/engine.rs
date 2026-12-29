@@ -6,7 +6,9 @@ pub use completion::{CompletionCheck, CompletionDecision, CompletionGate};
 mod history_projection;
 use history_projection::{model_history_size, summary_history_json};
 mod lifecycle;
+mod reminders;
 use lifecycle::StepUsage;
+use reminders::LoopReminders;
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -32,6 +34,7 @@ pub struct Engine<'a> {
     options: EngineOptions<'a>,
     observer: Option<&'a dyn CheckpointObserver>,
     completion_gate: Option<&'a CompletionGate>,
+    loop_reminders: bool,
 }
 impl<'a> std::ops::Deref for Engine<'a> {
     type Target = EngineOptions<'a>;
@@ -56,6 +59,13 @@ impl<'a> Engine<'a> {
         self.completion_gate = Some(gate);
         self
     }
+    /// Suggest a change of strategy after repeated identical read batches.
+    /// This never blocks calls, changes permissions or extends any budget.
+    #[must_use]
+    pub fn with_loop_reminders(mut self) -> Self {
+        self.loop_reminders = true;
+        self
+    }
     fn observe_checkpoint(&self, checkpoint: &Checkpoint) {
         if let Some(observer) = self.observer {
             observer.observe(checkpoint);
@@ -74,6 +84,7 @@ impl<'a> Engine<'a> {
             options,
             observer: None,
             completion_gate: None,
+            loop_reminders: false,
         })
     }
 }
@@ -409,17 +420,15 @@ impl Engine<'_> {
         // Keep it across context overflow recovery without persisting a rejected
         // draft or turning host feedback into user history.
         let mut correction = Vec::new();
+        let mut reminders = self.loop_reminders.then(LoopReminders::default);
         loop {
             self.end_step(s);
             if s.progress.model_turns > 0
                 && Instant::now() < s.work_deadline
                 && !cancel.is_cancelled()
             {
-                let current = self.current_catalog(s.work_deadline).await?;
-                if serde_json::to_value(&current)? != serde_json::to_value(&catalog)? {
-                    s.cache.clear();
-                }
-                catalog = current;
+                self.refresh_catalog(s, &mut catalog, &mut reminders)
+                    .await?;
             }
             // Read back a resumed local mutation before dispatching later work.
             // Verification is independent of user cancellation.
@@ -491,11 +500,8 @@ impl Engine<'_> {
             };
             // Resumed calls, checkpoint hooks and skill refresh can change tools
             // after the catalog used to settle pending work was obtained.
-            let current = self.current_catalog(s.work_deadline).await?;
-            if serde_json::to_value(&current)? != serde_json::to_value(&catalog)? {
-                s.cache.clear();
-            }
-            catalog = current;
+            self.refresh_catalog(s, &mut catalog, &mut reminders)
+                .await?;
             // One control snapshot supplies both the request and its catalog.
             // Dispatch checks visibility again before admitting each control call.
             let tools = self.with_controls(&catalog);
@@ -508,6 +514,20 @@ impl Engine<'_> {
                 self.commit(s).await?;
             }
             let mut messages = s.cp.messages.clone();
+            if reminders.as_ref().is_some_and(|r| r.pending) {
+                messages.push(Message::try_new(MessageData::User {
+                    text: "Repeated reads returned identical results. Use existing evidence, change approach, or explain the blocker. Respect permissions and verify outstanding work.".into(),
+                })?);
+            }
+            if let Some(guidance) = s
+                .completion
+                .as_ref()
+                .and_then(|check| check.guidance(&tools))
+            {
+                messages.push(Message::try_new(MessageData::User {
+                    text: format!("Host guidance: {guidance}"),
+                })?);
+            }
             messages.extend_from_slice(&correction);
             let state = json!({"task":s.cp.task,"pending_verifications":s.cp.verifications.len()});
             messages.push(Message::try_new(MessageData::User {
@@ -597,7 +617,7 @@ impl Engine<'_> {
             };
             correction.clear();
             if let Some(check) = &mut s.completion {
-                check.awaiting_correction = false;
+                check.response_received();
             }
             let response = response.into_data();
             s.cp.last_input_tokens = response.input_tokens;
@@ -613,6 +633,9 @@ impl Engine<'_> {
                     .await;
             }
             if response.calls.is_empty() {
+                if let Some(detector) = &mut reminders {
+                    *detector = LoopReminders::default();
+                }
                 let has_reasoning = response.reasoning.is_some()
                     || response.replay.as_ref().is_some_and(|replay| {
                         replay.blocks.iter().any(|block| {
@@ -710,6 +733,7 @@ impl Engine<'_> {
                     .finish(s, Termination::FatalError, None, false, &cancel)
                     .await;
             }
+            let batch_start = s.cp.messages.len();
             for call in &response.calls {
                 s.cp.pending.insert(
                     call.id.clone(),
@@ -738,6 +762,9 @@ impl Engine<'_> {
                 return self
                     .finish(s, stop, by, stop == Termination::BudgetExhausted, &cancel)
                     .await;
+            }
+            if let Some(detector) = &mut reminders {
+                detector.observe(&s.cp.messages[batch_start..], &catalog);
             }
         }
     }
@@ -868,6 +895,29 @@ impl Engine<'_> {
         });
         result
     }
+    async fn refresh_catalog(
+        &self,
+        s: &mut RunState,
+        catalog: &mut Vec<ToolSpec>,
+        reminders: &mut Option<LoopReminders>,
+    ) -> Result<()> {
+        let current = self.current_catalog(s.work_deadline).await?;
+        // Compare validated definitions directly without allocating two JSON trees.
+        if current
+            .iter()
+            .map(std::ops::Deref::deref)
+            .ne(catalog.iter().map(std::ops::Deref::deref))
+        {
+            s.cache.clear();
+            // A previous result may no longer describe the available operation.
+            if let Some(detector) = reminders {
+                *detector = LoopReminders::default();
+            }
+        }
+        *catalog = current;
+        Ok(())
+    }
+
     async fn current_catalog(&self, until: Instant) -> Result<Vec<ToolSpec>> {
         let catalog = canonical_catalog(
             timeout_at(until, self.tools.catalog())
@@ -1734,10 +1784,12 @@ impl Engine<'_> {
         let mut final_message_text = None;
         // A tool-free partial answer cannot satisfy a pending correction.
         if finalize
-            && !s.completion.as_ref().is_some_and(|c| c.awaiting_correction)
             && s.cp.pending.is_empty()
             && Instant::now() < s.deadline
             && !cancel.is_cancelled()
+            && s.completion
+                .as_ref()
+                .is_none_or(RunCheck::allow_partial_response)
         {
             let refreshed = match self.refresh_skills(s, s.deadline, cancel).await {
                 Ok(_) => true,

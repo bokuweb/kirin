@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 
 fn input() -> RunInput {
     RunInput::try_prompt(scope(), "Look up the requested record").unwrap()
@@ -16,29 +17,37 @@ fn answer(text: &str) -> ModelResponse {
 // A tool name or a model's assertion alone is never evidence of that read.
 #[derive(Default)]
 struct ReadUnique {
-    pending: Option<String>,
+    // This example reads one immutable dataset during the run.
+    pending: BTreeSet<String>,
+    seen: BTreeSet<String>,
 }
 impl CompletionCheck for ReadUnique {
     fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
         let data = result.data();
-        match call.name.as_str() {
-            "search" => {
-                self.pending = match data["ids"].as_array().map(Vec::as_slice) {
-                    Some([id]) => id.as_str().map(str::to_owned),
-                    _ => None,
-                };
-            }
-            "read"
-                if self.pending.as_deref() == call.arguments["id"].as_str()
-                    && data["id"] == call.arguments["id"] =>
-            {
-                self.pending = None
-            }
-            _ => {}
+        if call.name == "search"
+            && let Some([id]) = data["ids"].as_array().map(Vec::as_slice)
+            && let Some(id) = id.as_str()
+            && !self.seen.contains(id)
+        {
+            self.pending.insert(id.to_owned());
+        }
+        if call.name == "read"
+            && let Some(id) = call.arguments["id"].as_str()
+            && data["id"] == id
+        {
+            self.pending.remove(id);
+            self.seen.insert(id.to_owned());
         }
     }
+    fn guidance(&self, tools: &[ToolSpec]) -> Option<String> {
+        (!self.pending.is_empty() && tools.iter().any(|tool| tool.name == "read"))
+            .then(|| "Open the matching record now.".into())
+    }
+    fn allow_partial_response(&self) -> bool {
+        self.pending.is_empty()
+    }
     fn check(&self, _: &str, _: u8) -> CompletionDecision {
-        if self.pending.is_some() {
+        if !self.pending.is_empty() {
             CompletionDecision::Retry("Read the unique match before answering.".into())
         } else {
             CompletionDecision::Accept
@@ -67,7 +76,11 @@ impl Toolbox for Records {
     }
     async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
         let data = match call.name.as_str() {
-            "search" => json!({"ids": self.0}),
+            "search" => {
+                let prefix = call.arguments["prefix"].as_str().unwrap_or_default();
+                let ids: Vec<_> = self.0.iter().filter(|id| id.starts_with(prefix)).collect();
+                json!({"ids": ids})
+            }
             "read" => json!({"id": call.arguments["id"]}),
             "submit" => {
                 assert_eq!(call.id, "ready", "premature submission reached the body");
@@ -158,6 +171,15 @@ async fn unique_match_requires_a_successful_matching_read_even_after_compaction(
     let checkpoint = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
     let history = serde_json::to_string(&checkpoint).unwrap();
     let requests = model.requests.lock().unwrap();
+    assert!(!history.contains("Open the matching record now."));
+    for (index, request) in requests.iter().enumerate() {
+        assert_eq!(
+            serde_json::to_string(request)
+                .unwrap()
+                .contains("Open the matching record now."),
+            (1..=4).contains(&index)
+        );
+    }
     for fragment in ["Can you confirm?", "Read the unique match"] {
         assert!(!history.contains(fragment));
         for (i, request) in requests.iter().enumerate() {
@@ -168,6 +190,54 @@ async fn unique_match_requires_a_successful_matching_read_even_after_compaction(
         }
     }
     assert!(requests[4].tools.iter().any(|tool| tool.name == "read"));
+}
+
+#[tokio::test]
+async fn overflow_recovery_preserves_correction_without_summarizing_or_recharging_it() {
+    struct OverflowOnce(AtomicUsize);
+    #[async_trait]
+    impl Model for OverflowOnce {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            let messages = serde_json::to_string(&request.messages).unwrap();
+            if request.system.starts_with("Summarize conversation") {
+                for transient in ["premature", "Host completion check:", "Host guidance:"] {
+                    assert!(!messages.contains(transient));
+                }
+                return Ok(answer("summary"));
+            }
+            let step = self.0.fetch_add(1, Ordering::SeqCst);
+            for transient in ["premature", "Host completion check:"] {
+                assert_eq!(messages.contains(transient), matches!(step, 2 | 3));
+            }
+            assert_eq!(messages.contains("Host guidance:"), (1..=3).contains(&step));
+            match step {
+                0 => Ok(call("find", "search", json!({"query":"x".repeat(1024)}))),
+                1 => Ok(answer("premature")),
+                2 => Err(Error::ContextLengthExceeded),
+                3 => Ok(call("open", "read", json!({"id":"one"}))),
+                4 => Ok(done()),
+                _ => panic!("unexpected step"),
+            }
+        }
+    }
+    let gate = CompletionGate::new(1, |_| ReadUnique::default());
+    let result = engine(
+        &OverflowOnce(AtomicUsize::new(0)),
+        &Records(vec!["one"]),
+        &MemoryStore::default(),
+    )
+    .with_completion_gate(&gate)
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.compactions, 1);
+    assert_eq!(result.progress.tool_calls, 2);
+    assert_eq!(result.progress.model_turns, 5);
 }
 
 #[tokio::test]
@@ -195,6 +265,33 @@ async fn ambiguous_results_allow_clarification_and_exhausted_checks_do_not_leak_
         );
         assert_eq!(result.progress.model_turns, 2);
     }
+}
+
+#[tokio::test]
+async fn later_searches_neither_erase_pending_reads_nor_reopen_completed_ones() {
+    let model = Script::new(vec![
+        call("first", "search", json!({"prefix":"o"})),
+        call("second", "search", json!({"prefix":"t"})),
+        call("broad", "search", json!({})),
+        call("read-two", "read", json!({"id":"two"})),
+        answer("Both read"),
+        call("read-one", "read", json!({"id":"one"})),
+        call("again", "search", json!({"prefix":"on"})),
+        done(),
+    ]);
+    let gate = CompletionGate::new(1, |_| ReadUnique::default());
+    let result = engine(
+        &model,
+        &Records(vec!["one", "two"]),
+        &MemoryStore::default(),
+    )
+    .with_completion_gate(&gate)
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.output, "done");
+    assert_eq!(result.progress.tool_calls, 6);
 }
 
 struct Retry(String);
@@ -693,4 +790,80 @@ async fn exhausted_turns_do_not_replace_a_pending_submission_correction_with_a_f
     assert_eq!(result.termination, Termination::BudgetExhausted);
     assert_eq!(model.responses.lock().unwrap().len(), 1);
     assert_ne!(result.output, "unchecked partial");
+}
+
+#[tokio::test]
+async fn guidance_is_advisory_bounded_and_never_spends_a_correction() {
+    struct Hint(&'static str);
+    impl CompletionCheck for Hint {
+        fn guidance(&self, _: &[ToolSpec]) -> Option<String> {
+            Some(self.0.repeat(4096))
+        }
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            assert_eq!(corrections, 0);
+            CompletionDecision::Accept
+        }
+    }
+    for (hint, visible) in [(" ", false), ("字", false), ("x", true)] {
+        let gate = CompletionGate::new(0, move |_| Hint(hint));
+        let model = RecordingModel {
+            script: Script::new(vec![done()]),
+            requests: Mutex::default(),
+        };
+        let result = engine(&model, &Tools::default(), &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            serde_json::to_string(&requests[0])
+                .unwrap()
+                .contains("Host guidance:"),
+            visible
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_host_can_skip_partial_generation_when_a_read_is_outstanding() {
+    for (ids, allow) in [(vec!["one"], false), (vec!["one", "two"], true)] {
+        let model = Script::new(vec![
+            call("s", "search", json!({})),
+            answer("partial answer"),
+        ]);
+        let gate = CompletionGate::new(0, |_| ReadUnique::default());
+        let store = MemoryStore::default();
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &Records(ids),
+            store: &store,
+            events: &NoEvents,
+            skills: None,
+            system: "Help".into(),
+            budget: Budget::try_new(BudgetData {
+                model_turns: 1,
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap()
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::BudgetExhausted);
+        assert_eq!(result.budget_exhausted_by.as_deref(), Some("model_turns"));
+        assert_eq!(result.output == "partial answer", allow);
+        assert_eq!(model.responses.lock().unwrap().is_empty(), allow);
+        let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_string(&cp)
+                .unwrap()
+                .contains("partial answer"),
+            allow
+        );
+    }
 }
