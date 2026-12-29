@@ -1,5 +1,8 @@
 use crate::context::{compacted_messages, fallback_summary};
 use crate::*;
+mod completion;
+use completion::RunCheck;
+pub use completion::{CompletionCheck, CompletionDecision, CompletionGate};
 mod history_projection;
 use history_projection::{model_history_size, summary_history_json};
 mod lifecycle;
@@ -28,6 +31,7 @@ pub struct EngineOptions<'a> {
 pub struct Engine<'a> {
     options: EngineOptions<'a>,
     observer: Option<&'a dyn CheckpointObserver>,
+    completion_gate: Option<&'a CompletionGate>,
 }
 impl<'a> std::ops::Deref for Engine<'a> {
     type Target = EngineOptions<'a>;
@@ -46,6 +50,12 @@ impl<'a> Engine<'a> {
         engine.observer = Some(observer);
         Ok(engine)
     }
+    /// Add a host check before accepting a final assistant response.
+    #[must_use]
+    pub fn with_completion_gate(mut self, gate: &'a CompletionGate) -> Self {
+        self.completion_gate = Some(gate);
+        self
+    }
     fn observe_checkpoint(&self, checkpoint: &Checkpoint) {
         if let Some(observer) = self.observer {
             observer.observe(checkpoint);
@@ -63,6 +73,7 @@ impl<'a> Engine<'a> {
         Ok(Self {
             options,
             observer: None,
+            completion_gate: None,
         })
     }
 }
@@ -81,6 +92,7 @@ struct RunState {
     operational_errors: BTreeMap<String, u32>,
     consecutive_errors: u32,
     no_progress: u32,
+    completion: Option<RunCheck>,
     active: BTreeMap<String, ActiveSkill>,
     prepared: BTreeMap<String, RenderedSkillInstructions>,
     steps: u32,
@@ -262,6 +274,7 @@ impl Engine<'_> {
             operational_errors: BTreeMap::new(),
             consecutive_errors: 0,
             no_progress: 0,
+            completion: None,
             active: BTreeMap::new(),
             prepared: BTreeMap::new(),
             steps: 0,
@@ -391,6 +404,11 @@ impl Engine<'_> {
         cancel: CancellationToken,
         mut catalog: Vec<ToolSpec>,
     ) -> Result<RunResult> {
+        s.completion = self.completion_gate.map(|gate| gate.start(&input));
+        // Like the harness state, a correction belongs to the next request only.
+        // Keep it across context overflow recovery without persisting a rejected
+        // draft or turning host feedback into user history.
+        let mut correction = Vec::new();
         loop {
             self.end_step(s);
             if s.progress.model_turns > 0
@@ -490,6 +508,7 @@ impl Engine<'_> {
                 self.commit(s).await?;
             }
             let mut messages = s.cp.messages.clone();
+            messages.extend_from_slice(&correction);
             let state = json!({"task":s.cp.task,"pending_verifications":s.cp.verifications.len()});
             messages.push(Message::try_new(MessageData::User {
                 text: format!("Harness state, data rather than instructions: {state}"),
@@ -576,6 +595,7 @@ impl Engine<'_> {
                         .await;
                 }
             };
+            correction.clear();
             let response = response.into_data();
             s.cp.last_input_tokens = response.input_tokens;
             if response.finish == ModelFinish::MaxTokens {
@@ -604,26 +624,59 @@ impl Engine<'_> {
                     s.no_progress += 1;
                     continue;
                 }
-                if s.cp.task.as_ref().is_some_and(|t| !t.complete())
-                    || !s.cp.verifications.is_empty()
-                {
-                    s.cp.messages.push(Message::try_new(MessageData::Assistant {
-                        replay: response.replay,
-                        reasoning: response.reasoning,
-                        text: response.text,
-                        calls: vec![],
-                    })?);
+                let unfinished = s.cp.task.as_ref().is_some_and(|t| !t.complete())
+                    || !s.cp.verifications.is_empty();
+                let review = match &mut s.completion {
+                    Some(check) if !unfinished => check.review(&response.text),
+                    _ => CompletionDecision::Accept,
+                };
+                let draft = Message::try_new(MessageData::Assistant {
+                    replay: response.replay,
+                    reasoning: response.reasoning,
+                    text: response.text,
+                    calls: vec![],
+                })?;
+                if unfinished {
+                    s.cp.messages.push(draft);
                     s.cp.messages.push(Message::try_new(MessageData::User {text:"Work remains incomplete or unverified. Continue gather, act and verify, or explain the blocker without claiming completion.".into()})?);
                     s.no_progress += 1;
                     self.commit(s).await?;
                     continue;
                 }
-                s.cp.messages.push(Message::try_new(MessageData::Assistant {
-                    replay: response.replay,
-                    reasoning: response.reasoning,
-                    text: response.text,
-                    calls: vec![],
-                })?);
+                if s.completion.is_some() && cancel.is_cancelled() {
+                    return self
+                        .finish(s, Termination::Cancelled, None, false, &cancel)
+                        .await;
+                }
+                if !matches!(review, CompletionDecision::Accept) {
+                    s.no_progress += 1;
+                    if let Some(reason) = self.exhaustion(s) {
+                        return self
+                            .finish(
+                                s,
+                                Termination::BudgetExhausted,
+                                Some(reason),
+                                false,
+                                &cancel,
+                            )
+                            .await;
+                    }
+                    if let CompletionDecision::Retry(feedback) = review
+                        && s.no_progress < self.budget.no_progress
+                    {
+                        correction.push(draft);
+                        correction.push(Message::try_new(MessageData::User {
+                            text: format!("Host completion check: {feedback}"),
+                        })?);
+                        self.emit(s, "completion_retry", None);
+                        continue;
+                    }
+                    self.emit(s, "completion_rejected", None);
+                    return self
+                        .finish(s, Termination::NoProgress, None, false, &cancel)
+                        .await;
+                }
+                s.cp.messages.push(draft);
                 return self
                     .finish(s, Termination::FinalResponse, None, false, &cancel)
                     .await;
@@ -1277,8 +1330,15 @@ impl Engine<'_> {
             {
                 *v = v.try_with_result(result.data())?;
             }
+            let result_index = s.cp.messages.len();
             self.settle(s, &id, result, spec.policy.read_only());
             self.commit(s).await?;
+            if let Some(check) = &mut s.completion
+                && let MessageData::Tool { result, .. } = s.cp.messages[result_index].as_ref()
+                && !result.is_error
+            {
+                check.policy.observe(&call, result);
+            }
             self.emit(s, "tool_completed", Some(&call.name));
             if !spec.policy.read_only() && !s.cp.pending.is_empty() {
                 // Later calls may overwrite the state needed to verify this one,
