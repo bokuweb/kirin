@@ -1,7 +1,8 @@
 //! Optional host checks on assistant answers and read-only submissions.
+use super::RunState;
 use crate::{
-    CheckpointData, HarnessControl, Message, MessageData, Result, RunInput, ToolCall, ToolDenial,
-    ToolResult, ToolSpec, digest, fingerprint,
+    Budget, CheckpointData, HarnessControl, Message, MessageData, Result, RunInput, ToolCall,
+    ToolDenial, ToolResult, ToolSpec, digest, fingerprint,
 };
 
 use std::collections::BTreeSet;
@@ -51,7 +52,7 @@ pub enum ReadFailure {
     OutputTooLarge,
 }
 
-/// A requested toolbox read was stopped by an engine limit before dispatch.
+/// An engine limit that blocks a toolbox read before dispatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReadLimit {
@@ -63,6 +64,44 @@ pub enum ReadLimit {
     RepeatedError,
     /// Repeated operational failures blocked all reads on this tool.
     AdapterErrors,
+}
+
+/// Read-only snapshot for choosing the next hint before an ordinary model request.
+pub struct GuidanceContext<'a> {
+    /// The same catalog the model will see.
+    pub tools: &'a [ToolSpec],
+    state: &'a RunState,
+    budget: &'a Budget,
+}
+
+impl GuidanceContext<'_> {
+    /// Ordinary model turns left, including the upcoming request.
+    pub fn remaining_model_turns(&self) -> u32 {
+        self.budget
+            .model_turns
+            .saturating_sub(self.state.progress.model_turns)
+    }
+
+    /// Global tool call allowance left, before tool-specific limits.
+    pub fn remaining_tool_calls(&self) -> u32 {
+        self.budget
+            .tool_calls
+            .saturating_sub(self.state.progress.tool_calls)
+    }
+
+    /// Preview the current repetition and read guards for a visible non-local
+    /// toolbox read. None means no known limit, including for ineligible tools.
+    /// This does not check arguments or permissions, reserve a call, or prove
+    /// that the tool can run. Dispatch checks admission and limits again.
+    pub fn read_limit(&self, name: &str, arguments: &serde_json::Value) -> Option<ReadLimit> {
+        let spec = self.tools.iter().find(|spec| spec.name == name)?;
+        if !spec.policy.read_only() || spec.local || HarnessControl::from_name(name).is_some() {
+            return None;
+        }
+        self.state
+            .call_limits(spec, &fingerprint(name, arguments), self.budget)
+            .1
+    }
 }
 
 /// Engine state immediately before the host reviews a read-only submission.
@@ -125,6 +164,12 @@ pub trait CompletionCheck: Send + Sync {
     /// The catalog is the same snapshot the model will see.
     fn guidance(&self, _tools: &[ToolSpec]) -> Option<String> {
         None
+    }
+
+    /// Choose a hint using current budgets and read limits, without waiting
+    /// for a blocked call. Defaults to the catalog-only guidance hook.
+    fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+        self.guidance(context.tools)
     }
 
     /// Allow the optional tool-free partial answer when execution stops on a
@@ -298,9 +343,18 @@ impl RunCheck {
         self.pending.is_none() && self.policy.allow_partial_response()
     }
 
-    pub fn guidance(&self, tools: &[ToolSpec]) -> Option<String> {
+    pub fn guidance(
+        &self,
+        tools: &[ToolSpec],
+        state: &RunState,
+        budget: &Budget,
+    ) -> Option<String> {
         self.policy
-            .guidance(tools)
+            .guidance_with_context(GuidanceContext {
+                tools,
+                state,
+                budget,
+            })
             .filter(|text| valid_instruction(text))
     }
 

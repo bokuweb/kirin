@@ -1072,6 +1072,11 @@ async fn terminal_rejection_preserves_verified_work_and_settles_unstarted_calls(
 async fn policy_denial_precedes_submission_review_and_cache_cannot_bypass_it() {
     struct Review;
     impl CompletionCheck for Review {
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            // Clear counters say nothing about admission. The toolbox still denies this.
+            assert_eq!(context.read_limit("finish", &json!({})), None);
+            None
+        }
         fn check(&self, _: &str, _: u8) -> CompletionDecision {
             unreachable!()
         }
@@ -1817,6 +1822,150 @@ async fn a_host_can_request_a_smaller_read_and_gate_submission_on_the_actual_res
 }
 
 #[tokio::test]
+async fn guidance_can_avoid_a_blocked_read_before_the_last_chance_to_gather_evidence() {
+    struct FollowHint(AtomicUsize);
+    #[async_trait]
+    impl Model for FollowHint {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            let hint = request.messages.iter().any(|m| {
+                matches!(m.as_ref(),
+                MessageData::User { text } if text == "Host guidance: Search the alternate index.")
+            });
+            Ok(match self.0.fetch_add(1, Ordering::SeqCst) {
+                0 => call("failed", "read", json!({"id":"one"})),
+                1 if hint => call("alternate", "search", json!({})),
+                1 => call("retry", "read", json!({"id":"one"})),
+                2 => done(),
+                _ => panic!("unexpected extra request"),
+            })
+        }
+    }
+    #[derive(Default)]
+    struct Recover(bool);
+    impl CompletionCheck for Recover {
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            assert_eq!(
+                context.remaining_tool_calls(),
+                context.remaining_model_turns()
+            );
+            if self.0 || context.remaining_model_turns() < 2 {
+                return None;
+            }
+            let args = json!({"id":"one"});
+            (context.read_limit("read", &args) == Some(ReadLimit::SameCall)
+                && context.tools.iter().any(|spec| spec.name == "search")
+                && context.read_limit("search", &json!({})).is_none())
+            .then(|| "Search the alternate index.".into())
+        }
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            self.0 = call.name == "search" && result.data()["ids"] == json!(["one"]);
+        }
+        fn observe_read_limit(&mut self, _: &ToolCall, _: ReadLimit) {
+            panic!("the host should steer before the blocked call")
+        }
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            assert_eq!(corrections, 0);
+            if self.0 {
+                CompletionDecision::Accept
+            } else {
+                CompletionDecision::Reject
+            }
+        }
+    }
+    let gate = CompletionGate::new(0, |_| Recover::default());
+    let result = Engine::try_new(EngineOptions {
+        model: &FollowHint(AtomicUsize::new(0)),
+        tools: &Records(vec!["one"]),
+        store: &MemoryStore::default(),
+        events: &NoEvents,
+        skills: None,
+        system: "Help".into(),
+        budget: Budget::try_new(BudgetData {
+            same_call: 1,
+            model_turns: 3,
+            tool_calls: 3,
+            ..Default::default()
+        })
+        .unwrap(),
+    })
+    .unwrap()
+    .with_completion_gate(&gate)
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.model_turns, 3);
+    assert_eq!(result.progress.tool_calls, 2);
+}
+
+#[tokio::test]
+async fn guidance_distinguishes_cache_hits_and_polling_from_fresh_reads() {
+    struct Preview;
+    impl CompletionCheck for Preview {
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            let used = 7 - context.remaining_tool_calls();
+            // One ordinary read and a cache hit reach the repetition cap only.
+            assert_eq!(
+                context.read_limit("read", &json!({})),
+                (used >= 2).then_some(ReadLimit::SameCall)
+            );
+            assert_eq!(context.read_limit("read", &json!({"other":true})), None);
+            // Polls can repeat the same arguments but each consumes a read.
+            assert_eq!(
+                context.read_limit("poll", &json!({})),
+                (used == 6).then_some(ReadLimit::PerTool)
+            );
+            None
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Accept
+        }
+    }
+    let gate = CompletionGate::new(0, |_| Preview);
+    let model = Script::new(vec![
+        call("one", "read", json!({})),
+        call("cached", "read", json!({})),
+        // Three requests have consumed just two reads on this tool.
+        call("other", "read", json!({"other":true})),
+        call("p1", "poll", json!({})),
+        call("p2", "poll", json!({})),
+        call("p3", "poll", json!({})),
+        done(),
+    ]);
+    let tools = Tools::default();
+    let result = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &tools,
+        store: &MemoryStore::default(),
+        events: &NoEvents,
+        skills: None,
+        system: "Help".into(),
+        budget: Budget::try_new(BudgetData {
+            same_call: 2,
+            read_calls_per_tool: 3,
+            tool_calls: 7,
+            ..Default::default()
+        })
+        .unwrap(),
+    })
+    .unwrap()
+    .with_completion_gate(&gate)
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.cache_hits, 1);
+    assert_eq!(
+        *tools.calls.lock().unwrap(),
+        ["read", "read", "poll", "poll", "poll"]
+    );
+}
+
+#[tokio::test]
 async fn hosts_can_route_around_read_limits_using_only_committed_engine_signals() {
     struct Limited;
     #[async_trait]
@@ -1835,6 +1984,7 @@ async fn hosts_can_route_around_read_limits_using_only_committed_engine_signals(
     }
     struct Route {
         expected: ReadLimit,
+        mode: &'static str,
         limit: Option<ReadLimit>,
         found: bool,
     }
@@ -1849,11 +1999,21 @@ async fn hosts_can_route_around_read_limits_using_only_committed_engine_signals(
         }
         fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
             if call.name == "search" && result.data()["ids"] == json!(["one"]) {
+                assert_eq!(self.limit, Some(self.expected));
                 self.found = true;
             }
         }
-        fn guidance(&self, _: &[ToolSpec]) -> Option<String> {
-            self.limit.filter(|_| !self.found).map(|limit| match limit {
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            let preview = context.read_limit("read", &json!({"mode":self.mode, "page":0}));
+            let other = context.read_limit("read", &json!({"mode":self.mode, "page":99}));
+            assert_eq!(
+                other,
+                preview.filter(|l| matches!(l, ReadLimit::PerTool | ReadLimit::AdapterErrors))
+            );
+            if let Some(limit) = self.limit {
+                assert_eq!(preview, Some(limit));
+            }
+            preview.filter(|_| !self.found).map(|limit| match limit {
                 ReadLimit::SameCall | ReadLimit::RepeatedError => {
                     "Change the query or search.".into()
                 }
@@ -1907,6 +2067,7 @@ async fn hosts_can_route_around_read_limits_using_only_committed_engine_signals(
         };
         let gate = CompletionGate::new(0, move |_| Route {
             expected,
+            mode,
             limit: None,
             found: false,
         });
@@ -1951,7 +2112,7 @@ async fn hosts_can_route_around_read_limits_using_only_committed_engine_signals(
             });
             assert_eq!(
                 guidance.is_some(),
-                i == attempts + 1,
+                i == attempts || i == attempts + 1,
                 "{expected:?} turn {i}"
             );
         }

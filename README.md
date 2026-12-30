@@ -1077,6 +1077,11 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   remaining model turns including the current request and ask the model to
   address host requirements before concluding. The usual warnings resume
   when both clear. All execution limits still apply.
+* `guidance_with_context` lets the host check limits **before** suggesting
+  another read. Its default calls `guidance(context.tools)`. The context
+  reports the remaining ordinary model turns (including this request) and
+  global tool calls. Both counts are upper bounds. The same hint length
+  and persistence rules apply.
 * `check` sees public answer text (empty for reasoning-only responses) after
   built-in task and verification checks pass. It cannot grant permissions or
   override tool conclusions, pending calls, cancellation or output limits.
@@ -1104,6 +1109,37 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   without an extra model call. Cancellation and exhausted execution budgets
   take precedence. If a budget expires while a correction is pending, Kirin
   skips the extra tool-free partial-answer request.
+
+### Avoiding a blocked read
+
+If two authorized indexes can supply the same evidence, a host can suggest
+the second one as soon as the first reaches a limit. This saves the turn
+the model would otherwise spend discovering the limit. For a host that
+checks both indexes in `observe`, the guidance method could look like this.
+
+```rust
+fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+    if self.seen || context.remaining_model_turns() < 2 || context.remaining_tool_calls() < 2 {
+        return None;
+    }
+    let args = serde_json::json!({"id": self.id});
+    let visible = |name: &str| context.tools.iter().any(|tool| tool.name == name);
+    if visible("read") && context.read_limit("read", &args).is_some() {
+        return (visible("lookup") && context.read_limit("lookup", &args).is_none())
+            .then(|| "Use lookup for the requested record.".into());
+    }
+    self.guidance(context.tools)
+}
+```
+
+This example leaves room for a separate answer after the read.
+`read_limit` previews the same repetition and read guards used at dispatch.
+It consumes no budget and never calls the toolbox. A missing limit does
+not establish visibility, valid arguments, permission or success. Only
+visible non-local toolbox reads have a preview. Other calls in a batch
+can change the limits, and Kirin still checks each actual request.
+See the [three-turn recovery test](crates/kirin-core/tests/engine/completion_gate.rs)
+for an example that verifies the alternate result before accepting an answer.
 
 ### When a tool ends the turn
 

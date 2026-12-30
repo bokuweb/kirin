@@ -2,7 +2,8 @@ use crate::context::{compacted_messages, fallback_summary};
 use crate::*;
 mod completion;
 pub use completion::{
-    CompletionCheck, CompletionDecision, CompletionGate, ReadFailure, ReadLimit, SubmissionContext,
+    CompletionCheck, CompletionDecision, CompletionGate, GuidanceContext, ReadFailure, ReadLimit,
+    SubmissionContext,
 };
 use completion::{RunCheck, SubmissionReview};
 mod history_projection;
@@ -117,15 +118,15 @@ impl RunState {
         self.operational_errors.get(name).copied().unwrap_or(0) >= 2
     }
 
-    fn read_limit(
-        &self,
-        name: &str,
-        fp: &str,
-        same_call: bool,
-        per_tool: u32,
-    ) -> Option<ReadLimit> {
+    fn call_limits(&self, spec: &ToolSpec, fp: &str, budget: &Budget) -> (bool, Option<ReadLimit>) {
+        let same_call =
+            !spec.policy.poll() && self.same.get(fp).copied().unwrap_or(0) >= budget.same_call;
+        if !spec.policy.read_only() || spec.local {
+            return (same_call, None);
+        }
+        let name = &spec.name;
         // Tell the host when changing arguments alone would still be blocked.
-        if self.reads.get(name).copied().unwrap_or(0) >= per_tool {
+        let reason = if self.reads.get(name).copied().unwrap_or(0) >= budget.read_calls_per_tool {
             Some(ReadLimit::PerTool)
         } else if self.operational_read_guard(name) {
             Some(ReadLimit::AdapterErrors)
@@ -135,7 +136,8 @@ impl RunState {
             Some(ReadLimit::RepeatedError)
         } else {
             None
-        }
+        };
+        (same_call, reason)
     }
 }
 
@@ -545,7 +547,7 @@ impl Engine<'_> {
             }
             let mut host_pending = false;
             if let Some(check) = &s.completion {
-                let guidance = check.guidance(&tools);
+                let guidance = check.guidance(&tools, s, &self.budget);
                 host_pending = guidance.is_some() || check.has_pending_correction();
                 if let Some(guidance) = guidance {
                     messages.push(Message::try_new(MessageData::User {
@@ -1308,13 +1310,7 @@ impl Engine<'_> {
             // after replacement must not be relabeled with the new cache epoch.
             let cache_epoch = self.tools.cache_epoch()?;
             let fp = fingerprint(&call.name, &call.arguments);
-            let count = s.same.get(&fp).copied().unwrap_or(0);
-            let same_call = !spec.policy.poll() && count >= self.budget.same_call;
-            let read_limit = if spec.policy.read_only() && !spec.local {
-                s.read_limit(&call.name, &fp, same_call, self.budget.read_calls_per_tool)
-            } else {
-                None
-            };
+            let (same_call, read_limit) = s.call_limits(spec, &fp, &self.budget);
             if same_call || read_limit.is_some() {
                 // Keep the existing model-facing error precedence for all tools.
                 let error = if same_call {
