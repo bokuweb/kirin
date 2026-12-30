@@ -1,0 +1,171 @@
+use super::*;
+
+#[derive(Default)]
+struct ListeningModel {
+    script: Mutex<VecDeque<ModelResponse>>,
+    hints: Mutex<Vec<bool>>,
+}
+
+#[async_trait]
+impl Model for ListeningModel {
+    async fn complete(&self, request: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+        let hint = request.messages.iter().find_map(|m| match m.as_ref() {
+            MessageData::User { text } if text.starts_with("Repeated reads") => Some(text),
+            _ => None,
+        });
+        if let Some(text) = hint {
+            assert!(!text.contains("private"));
+        }
+        self.hints.lock().unwrap().push(hint.is_some());
+        Ok(self.script.lock().unwrap().pop_front().unwrap_or_else(done))
+    }
+}
+
+async fn run_script(
+    tools: &dyn Toolbox,
+    batches: &[&str],
+    enabled: bool,
+) -> (RunResult, Vec<usize>) {
+    let model = ListeningModel::default();
+    for (step, batch) in batches.iter().enumerate() {
+        let calls = batch
+            .chars()
+            .enumerate()
+            .map(|(index, name)| {
+                let (tool, args) = match name {
+                    'P' => ("poll", json!({})),
+                    'W' => ("write", json!({"value":0})),
+                    _ => ("read", json!({"private": name})),
+                };
+                ToolCall::try_call(&format!("{step}-{index}"), tool, args).unwrap()
+            })
+            .collect();
+        model.script.lock().unwrap().push_back(
+            ModelResponse::try_new(ModelResponseData {
+                calls,
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+    }
+    let store = MemoryStore::default();
+    let engine = engine(&model, tools, &store);
+    let engine = if enabled {
+        engine.with_loop_reminders()
+    } else {
+        engine
+    };
+    let result = engine
+        .run(
+            RunInput::try_prompt(scope(), "look up").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.model_turns as usize, batches.len() + 1);
+    let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert!(
+        !serde_json::to_string(&cp)
+            .unwrap()
+            .contains("Repeated reads")
+    );
+    let hints = model
+        .hints
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, shown)| shown.then_some(i))
+        .collect();
+    (result, hints)
+}
+
+#[tokio::test]
+async fn hints_are_opt_in_one_shot_and_leave_cache_and_dispatch_unchanged() {
+    for enabled in [false, true] {
+        let tools = Tools::default();
+        let (result, hints) =
+            run_script(&tools, &["A", "A", "A", "A", "B", "B", "B"], enabled).await;
+        assert_eq!(hints, if enabled { vec![3, 7] } else { vec![] });
+        assert_eq!(result.progress.cache_hits, 5);
+        assert_eq!(*tools.calls.lock().unwrap(), ["read", "read"]);
+    }
+}
+
+#[tokio::test]
+async fn alternating_batches_trigger_once_and_changed_arguments_break_cycles() {
+    for (batches, expected) in [
+        (vec!["A", "B", "A", "B", "A", "B"], vec![4]),
+        (vec!["A", "B", "C", "D", "A", "B", "C", "D"], vec![8]),
+        (vec!["AB", "AB", "AB"], vec![3]),
+        (vec!["AB", "AB", "AC"], vec![]),
+        (vec!["A", "B", "A", "C"], vec![]),
+    ] {
+        assert_eq!(
+            run_script(&Tools::default(), &batches, true).await.1,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn pollers_mutations_and_changing_observations_do_not_trigger_hints() {
+    let tools = BatchTools {
+        tools: Tools::default(),
+        approve_second: false,
+        reject_readback: false,
+    };
+    let (r, hints) = run_script(&tools, &["P", "P", "P", "A", "A", "W", "A", "A"], true).await;
+    assert!(hints.is_empty());
+    assert_eq!(r.progress.mutations, 1);
+    assert_eq!(
+        *tools.tools.calls.lock().unwrap(),
+        ["poll", "poll", "poll", "read", "write", "read", "read"]
+    );
+
+    struct Changing(AtomicUsize);
+    #[async_trait]
+    impl Toolbox for Changing {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Tools::default().catalog().await
+        }
+        fn cache_epoch(&self) -> Result<u64> {
+            Ok(self.0.load(Ordering::SeqCst) as u64)
+        }
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            Ok(ToolResult::text(
+                self.0.fetch_add(1, Ordering::SeqCst).to_string(),
+            ))
+        }
+    }
+    let (r, hints) = run_script(&Changing(AtomicUsize::new(0)), &["A", "A", "A", "A"], true).await;
+    assert_eq!(r.progress.cache_hits, 0);
+    assert!(hints.is_empty());
+}
+
+#[tokio::test]
+async fn a_changed_tool_definition_invalidates_a_pending_reminder_and_cached_data() {
+    struct Reload(AtomicUsize);
+    #[async_trait]
+    impl Toolbox for Reload {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            let mut spec = ToolSpec::try_read("read", json!({"type":"object"}))?.into_data();
+            if self.0.load(Ordering::SeqCst) >= 3 {
+                spec.description = "Read the replacement data source".into();
+            }
+            Ok(vec![ToolSpec::try_new(spec)?])
+        }
+        fn cache_epoch(&self) -> Result<u64> {
+            // Simulate a catalog refresh immediately after the third admission.
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(0)
+        }
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            Ok(ToolResult::text("same data"))
+        }
+    }
+    let (r, hints) = run_script(&Reload(AtomicUsize::new(0)), &["A", "A", "A", "A"], true).await;
+    assert_eq!(r.progress.cache_hits, 2);
+    assert!(hints.is_empty());
+}

@@ -1714,3 +1714,6 @@ async fn reference_dispatch_cannot_switch_to_a_package_updated_during_completion
 
 #[path = "engine/completion_gate.rs"]
 mod completion_gate;
+
+#[path = "engine/reminders.rs"]
+mod reminders;

@@ -954,13 +954,16 @@ Rust hosts can require evidence before accepting an assistant answer. For
 example, an application that expects a record to be read can allow clarification
 when search returns multiple matches and require a read when exactly one matches.
 The [executable example](crates/kirin-core/tests/engine/completion_gate.rs)
-checks the selected ID against both the read arguments and returned data.
+tracks each unique match until the read arguments and returned data both
+match its ID. Later ambiguous searches leave earlier obligations intact.
+The example assumes immutable records for one run. For mutable data, invalidate
+observations after writes or track the relevant version.
 
 For a simpler workflow where the host already knows the required ID, install a
 check on an engine dedicated to that workflow.
 
 ```rust
-use kirin_core::{CompletionCheck, CompletionDecision, CompletionGate, ToolCall, ToolResult};
+use kirin_core::{CompletionCheck, CompletionDecision, CompletionGate, ToolCall, ToolResult, ToolSpec};
 
 struct RequiredRead {
     id: String,
@@ -975,6 +978,15 @@ impl CompletionCheck for RequiredRead {
         {
             self.seen = true;
         }
+    }
+
+    fn guidance(&self, tools: &[ToolSpec]) -> Option<String> {
+        (!self.seen && tools.iter().any(|tool| tool.name == "read"))
+            .then(|| "Read the requested record before answering.".into())
+    }
+
+    fn allow_partial_response(&self) -> bool {
+        self.seen
     }
 
     fn check(&self, _answer: &str, _corrections: u8) -> CompletionDecision {
@@ -1003,25 +1015,64 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   verification reads do not count as fresh observations. The check survives
   history pruning and compaction. Treat tool data as untrusted and keep secrets
   and tool-supplied instructions out of feedback.
+* `guidance` receives the visible tool catalog after compaction and refresh,
+  before each ordinary model step. Return a short, trusted next step while an
+  obligation remains. Kirin drops blank hints and hints over 4096 bytes.
+  Hints stay out of checkpoints, summaries and tool results and spend no
+  corrections. A hint alone cannot enforce a requirement.
 * `check` sees public answer text (empty for reasoning-only responses) after
   built-in task and verification checks pass. It cannot grant permissions or
-  override tool conclusions, pending calls, cancellation, output limits or
-  partial-result finalization. Streaming deltas remain tentative.
-* `Retry` emits `completion_retry` and supplies the draft and feedback to the next
-  model request only. Neither enters checkpoint history. Normal tool admission
-  and execution budgets apply. Corrections consume model turns and count toward
+  override tool conclusions, pending calls, cancellation or output limits.
+  Streaming deltas remain tentative.
+* `allow_partial_response` controls the optional tool-free generation on budget
+  or no-progress stops. It defaults to true. Returning false keeps the stop reason
+  and records the fixed unfinished-work message. Use it when a partial answer
+  without required evidence would be misleading. It never enables more work.
+* For assistant answers, `Retry` emits `completion_retry` and supplies the draft
+  and feedback to the next model request only. Neither enters checkpoint history.
+  Normal tool admission and execution budgets apply. Corrections count toward
   `no_progress`. Successful tools can reset that counter, but the per-run
   correction count never resets. `progress.retries` still tracks transport retries.
 * `Reject`, exhausted corrections (including a zero limit), blank feedback or
   feedback over 4096 bytes stop with `completion_rejected` and `no_progress`
   without an extra model call. Cancellation and exhausted execution budgets
-  take precedence.
+  take precedence. If a budget expires while a correction is pending, Kirin
+  skips the extra tool-free partial-answer request.
 
 ### When a tool ends the turn
 
 A successful `ToolResult.concludes_turn` can end a turn without an assistant
-answer. If the host provides a read-only submission tool, guard it **before
-dispatch**. The [SubmissionTools example](crates/kirin-core/tests/engine/completion_gate.rs)
+answer. Use `CompletionCheck::check_submission` to review a read-only submission
+**before dispatch** with the same evidence and correction limit as an ordinary
+answer. The [ReadUnique example](crates/kirin-core/tests/engine/completion_gate.rs)
+uses the following method inside its `CompletionCheck` implementation.
+
+```rust
+fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+    if call.name == "submit" {
+        self.check(call.arguments["answer"].as_str().unwrap_or_default(), corrections)
+    } else {
+        CompletionDecision::Accept
+    }
+}
+```
+
+The host chooses the tool name and argument schema. Kirin consults the hook
+once per eligible call after toolbox admission and definition checks, before
+cache lookup or dispatch. It skips mutations, local handoffs, harness controls
+and automatic verification. The default accepts all calls, leaving normal
+execution rules in force.
+
+On `Retry`, the model receives a `COMPLETION_RETRY` tool error and can issue a
+new call. This feedback is part of the saved tool history and subject to tool
+output limits. Keep it short and free of secrets. A terminal rejection records
+`COMPLETION_REJECTED`, settles any unstarted calls and stops with `no_progress`.
+Neither decision executes the rejected call or replays previous operations.
+
+### Independent toolbox policy
+
+For access rules, keep using `Toolbox::check_call`. The
+[SubmissionTools example](crates/kirin-core/tests/engine/completion_gate.rs)
 creates a toolbox and a gate for one run. They share a flag that the gate sets
 after a successful explicit read and clears after a write. Both exit paths
 consult the same predicate.
@@ -1045,6 +1096,29 @@ Keep evidence isolated per run, and enforce the same guard in any custom
 `execute_checked`. Avoid replaying a batch or retrying a completed mutation to
 correct a submission. The example tests a write and a premature submission
 in one batch and verifies that the write executes once.
+
+### Optional read-loop reminders
+
+Call `engine.with_loop_reminders()` or `runtime.try_with_loop_reminders()?`
+before sharing the runtime. This works independently of completion gates.
+The next normal request receives one advisory message after three identical
+read batches or two laps of a cycle of two to four batches. For example,
+search, read, search, read with unchanged arguments and results prompts the
+model to use existing evidence, change approach or explain a blocker.
+Continued repetitions of the same cycle do not repeat the reminder.
+
+The per-run window holds at most eight digests. Each includes ordered tool
+names, arguments and complete results, including cache hits and read errors.
+Call IDs and assistant prose are ignored. A poll, mutation, control, local
+handoff, additional tool context, toolbox definition change or answer breaks
+the sequence. A changed result changes the digest. No arguments are copied
+into the reminder.
+Reminders never force a stop, repeat a tool, alter permissions, change hard
+limits or enter persisted history. See the [engine tests](crates/kirin-core/tests/engine/reminders.rs).
+
+The design draws on [DeepSeek Harness advisory reminders](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/guard/repeat-tool-reminder/README.md),
+[Hermes Agent cycle detection](https://github.com/NousResearch/hermes-agent/blob/b0f071ddd9998a78116cf9cadaceb3826ee70388/agent/tool_guardrails.py)
+and [Pi's turn preparation and continuation hooks](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/agent/src/agent-loop.ts).
 
 ## MCP tools
 

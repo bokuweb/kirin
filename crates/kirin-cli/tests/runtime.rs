@@ -324,6 +324,8 @@ async fn completion_policy_is_host_only_and_corrections_are_per_invocation() {
         }
     }
     let runtime = runtime()
+        .try_with_loop_reminders()
+        .unwrap()
         .try_with_completion_gate(CompletionGate::new(1, |input| {
             assert_eq!(input.scope.principal, "alice");
             ReviseOnce
@@ -335,6 +337,13 @@ async fn completion_policy_is_host_only_and_corrections_are_per_invocation() {
         }))
         .is_err()
     );
+    assert!(
+        serde_json::from_value::<InvocationData>(json!({
+            "session": "s", "prompt": "hello", "loop_reminders": true
+        }))
+        .is_err()
+    );
+    assert!(runtime.clone().try_with_loop_reminders().is_err());
     for _ in 0..2 {
         let result = runtime
             .invoke(
@@ -349,6 +358,85 @@ async fn completion_policy_is_host_only_and_corrections_are_per_invocation() {
             .unwrap();
         assert_eq!(result.termination, Termination::FinalResponse);
         assert_eq!(result.progress.model_turns, 2);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_repeated_denial_can_steer_the_model_without_dispatching_or_granting_access() {
+    struct Denied;
+    #[async_trait]
+    impl Toolbox for Denied {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Ok(vec![ToolSpec::try_read(
+                "lookup",
+                json!({"type":"object"}),
+            )?])
+        }
+        fn check_call(&self, _: &ToolCall) -> Result<()> {
+            Err(Error::ToolDenied(ToolDenial::try_new(
+                "Access is restricted",
+            )?))
+        }
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            panic!("a denied read reached dispatch")
+        }
+    }
+
+    struct RepeatUntilAdvised;
+    #[async_trait]
+    impl Model for RepeatUntilAdvised {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            let advised = request.messages.iter().any(|m|
+                matches!(m.as_ref(), MessageData::User { text } if text.starts_with("Repeated reads")));
+            if advised {
+                return ModelResponse::try_new(ModelResponseData {
+                    text: "Access is restricted.".into(),
+                    ..Default::default()
+                });
+            }
+            let id = request.messages.len().to_string();
+            ModelResponse::try_new(ModelResponseData {
+                calls: vec![ToolCall::try_call(&id, "lookup", json!({}))?],
+                ..Default::default()
+            })
+        }
+    }
+    let runtime = Runtime::try_new(
+        HostData {
+            principal: "alice".into(),
+            tenant: "team".into(),
+            system: "Help".into(),
+            budget: Budget::default(),
+        },
+        Arc::new(RepeatUntilAdvised),
+        Arc::new(Denied),
+        Arc::new(MemoryStore::default()),
+        None,
+    )
+    .unwrap()
+    .try_with_loop_reminders()
+    .unwrap();
+    for _ in 0..2 {
+        let result = runtime
+            .invoke(
+                InvocationData {
+                    session: "denials".into(),
+                    prompt: Some("Look up".into()),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(result.output, "Access is restricted.");
+        assert_eq!(result.progress.model_turns, 4);
+        assert_eq!(result.progress.tool_calls, 0);
     }
     runtime.shutdown().await.unwrap();
 }
