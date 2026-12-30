@@ -139,9 +139,11 @@ async fn pollers_mutations_and_changing_observations_do_not_trigger_hints() {
             ))
         }
     }
-    let (r, hints) = run_script(&Changing(AtomicUsize::new(0)), &["A", "A", "A", "A"], true).await;
-    assert_eq!(r.progress.cache_hits, 0);
-    assert!(hints.is_empty());
+    for batches in [&["A", "A", "A", "A"][..], &["AAA"]] {
+        let (r, hints) = run_script(&Changing(AtomicUsize::new(0)), batches, true).await;
+        assert_eq!(r.progress.cache_hits, 0);
+        assert!(hints.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -168,4 +170,113 @@ async fn a_changed_tool_definition_invalidates_a_pending_reminder_and_cached_dat
     let (r, hints) = run_script(&Reload(AtomicUsize::new(0)), &["A", "A", "A", "A"], true).await;
     assert_eq!(r.progress.cache_hits, 2);
     assert!(hints.is_empty());
+}
+
+#[tokio::test]
+async fn repeated_reads_are_detected_across_uneven_batch_boundaries() {
+    for (batches, expected) in [
+        (vec!["AAA", "A"], vec![1]),
+        (vec!["AAAA"], vec![1]),
+        (vec!["AA", "BB", "CC"], vec![]),
+        (vec!["A", "AA", "A"], vec![2]),
+        (vec!["AA", "A", "A"], vec![2]),
+        (vec!["BA", "AA"], vec![2]),
+        (vec!["AAAB"], vec![]),
+        (vec!["AA", "B", "A"], vec![]),
+    ] {
+        assert_eq!(
+            run_script(&Tools::default(), &batches, true).await.1,
+            expected,
+            "{batches:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cycles_survive_regrouping_and_remind_once_even_when_batch_detection_catches_up() {
+    for (batches, expected) in [
+        (vec!["ABAB", "AB", "AB"], vec![1]),
+        (vec!["A", "BA", "B", "AB", "AB"], vec![3]),
+        (vec!["AB", "AB", "A"], vec![3]),
+        (vec!["ABC", "ABC"], vec![]),
+        (vec!["ABC", "ABC", "ABC"], vec![3]),
+        (vec!["AB", "CA", "BC"], vec![3]),
+        (vec!["ABCDA", "BCD"], vec![2]),
+        (vec!["ABABC"], vec![]),
+        (vec!["ABAB", "CDCD"], vec![1, 2]),
+        (vec!["ABCDE", "ABCDE", "ABCDE"], vec![3]),
+    ] {
+        assert_eq!(
+            run_script(&Tools::default(), &batches, true).await.1,
+            expected,
+            "{batches:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_partition_of_three_laps_produces_one_hint_without_redispatch() {
+    let reads = "ABABAB";
+    // Each of the five gaps may or may not end a model response.
+    for boundaries in 0..(1 << (reads.len() - 1)) {
+        let mut batches = Vec::new();
+        let mut start = 0;
+        for end in 1..reads.len() {
+            if boundaries & (1 << (end - 1)) != 0 {
+                batches.push(&reads[start..end]);
+                start = end;
+            }
+        }
+        batches.push(&reads[start..]);
+        let tools = Tools::default();
+        let (result, hints) = run_script(&tools, &batches, true).await;
+        assert_eq!(hints.len(), 1, "{batches:?}");
+        assert_eq!(result.progress.cache_hits, 4);
+        assert_eq!(*tools.calls.lock().unwrap(), ["read", "read"]);
+    }
+}
+
+#[tokio::test]
+async fn failure_hints_arrive_before_read_guards_and_reset_after_success() {
+    #[derive(Default)]
+    struct FailingReads(AtomicUsize);
+    #[async_trait]
+    impl Toolbox for FailingReads {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Tools::default().catalog().await
+        }
+        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            if call.arguments["private"] == "S" {
+                Ok(ToolResult::text("ok"))
+            } else {
+                Ok(ToolResult::error(format!("private: {}", call.id)))
+            }
+        }
+    }
+    for (batches, expected) in [
+        (vec!["A", "A", "A"], vec![2]),
+        (vec!["AA", "B", "C"], vec![1]),
+        (vec!["A", "BC", "D"], vec![2]),
+        (vec!["A", "B", "S", "C", "D"], vec![]),
+        (vec!["AAS", "B", "B"], vec![3]),
+        (vec!["AA", "S", "BB"], vec![1, 3]),
+        (vec!["P", "P", "P"], vec![]),
+    ] {
+        for enabled in [false, true] {
+            let tools = FailingReads::default();
+            let (result, hints) = run_script(&tools, &batches, enabled).await;
+            assert_eq!(
+                hints,
+                if enabled { expected.as_slice() } else { &[] },
+                "{batches:?}"
+            );
+            let calls: usize = batches.iter().map(|b| b.len()).sum();
+            // READ_GUARD still blocks a third identical failure, even for a poll.
+            let guarded = batches == ["A", "A", "A"] || batches == ["P", "P", "P"];
+            let dispatched = calls - usize::from(guarded);
+            assert_eq!(tools.0.load(Ordering::SeqCst), dispatched, "{batches:?}");
+            assert_eq!(result.progress.tool_calls as usize, dispatched);
+        }
+    }
 }

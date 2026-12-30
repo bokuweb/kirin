@@ -1,8 +1,10 @@
 //! Optional host checks on assistant answers and read-only submissions.
 use crate::{
     HarnessControl, Message, MessageData, Result, RunInput, ToolCall, ToolDenial, ToolResult,
-    ToolSpec,
+    ToolSpec, digest, fingerprint,
 };
+
+use std::collections::BTreeSet;
 
 /// Host-owned configuration. The factory creates isolated state for each run,
 /// including each resume. It can seed the check from application-owned facts.
@@ -36,6 +38,19 @@ impl CompletionGate {
     }
 }
 
+/// Why an attempted read did not supply usable evidence. Classified before
+/// model-facing presentation, without interpreting tool-supplied text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReadFailure {
+    /// The toolbox returned an error result.
+    ToolError,
+    /// The adapter or output validation failed after any permitted retries.
+    AdapterError,
+    /// An otherwise successful result exceeded the tool output limit.
+    OutputTooLarge,
+}
+
 /// Keep only the facts needed for this run. Callbacks are synchronous and must
 /// be quick and nonblocking. They do not authorize or execute tools.
 pub trait CompletionCheck: Send + Sync {
@@ -48,6 +63,11 @@ pub trait CompletionCheck: Send + Sync {
     /// denial at the adapter's final admission check. Only a typed ToolDenied
     /// qualifies. A denial never establishes that a record was read.
     fn observe_read_denial(&mut self, _call: &ToolCall, _reason: &ToolDenial) {}
+
+    /// One committed failure per attempted non-local read, after retries.
+    /// Excludes policy denials, cancellation, pre-dispatch checks, local
+    /// handoffs, controls and automatic verification. Never counts as progress.
+    fn observe_read_failure(&mut self, _call: &ToolCall, _failure: ReadFailure) {}
 
     /// Optional host-authored next step based on current evidence. Recomputed
     /// after compaction for each ordinary model request. Never persisted or
@@ -71,7 +91,9 @@ pub trait CompletionCheck: Send + Sync {
     /// Inspect a validated, non-local read before cache lookup or execution.
     /// Return Accept for unrelated tools. For submission tools, Retry denies
     /// dispatch and returns feedback as a tool error. Both exit paths share
-    /// the same correction limit. This cannot override toolbox policy.
+    /// the same correction limit. In a non-local read-only batch, identical
+    /// calls receiving the same Retry share one correction. Every call is
+    /// still reviewed. This cannot override toolbox policy.
     fn check_submission(&self, _call: &ToolCall, _corrections: u8) -> CompletionDecision {
         CompletionDecision::Accept
     }
@@ -86,6 +108,11 @@ pub enum CompletionDecision {
     Reject,
 }
 
+pub(super) enum SubmissionReview {
+    Decision(CompletionDecision),
+    DuplicateRetry,
+}
+
 pub(super) struct RunCheck {
     policy: Box<dyn CompletionCheck>,
     pending: Option<PendingCorrection>,
@@ -93,18 +120,23 @@ pub(super) struct RunCheck {
     corrections: u8,
 }
 
-// Keep at most the latest correction. A rejected submission is already in
-// tool history, so only retain its bounded error for recovery after compaction.
+// Keep only the current turn's correction. Compaction preserves or removes
+// an entire tool batch, so the last call ID also covers earlier errors.
 enum PendingCorrection {
     Answer(Box<[Message; 2]>),
-    Submission { call_id: String, error: String },
+    Submission {
+        call_id: String,
+        errors: Vec<String>,
+    },
     // The model requested tools, so stop replaying the draft. Keep the
     // partial-answer guard until a fresh tool result is committed.
     AwaitingProgress,
 }
 
+const MAX_INSTRUCTION_BYTES: usize = 4096;
+
 fn valid_instruction(text: &str) -> bool {
-    text.len() <= 4096 && !text.trim().is_empty()
+    text.len() <= MAX_INSTRUCTION_BYTES && !text.trim().is_empty()
 }
 
 impl RunCheck {
@@ -117,22 +149,38 @@ impl RunCheck {
     }
 
     pub fn correct_submission(&mut self, call_id: &str, error: &ToolResult) {
+        let mut errors = match self.pending.take() {
+            Some(PendingCorrection::Submission { errors, .. }) => errors,
+            _ => Vec::new(),
+        };
+        // Restore only bounded, model-visible errors. Keep the latest intact
+        // even when its error prefix takes it over the instruction limit.
+        let latest = error.text_content();
+        errors.retain(|previous| previous != &latest);
+        let mut bytes = latest.len() + errors.iter().map(|s| s.len() + 1).sum::<usize>();
+        while bytes > MAX_INSTRUCTION_BYTES && !errors.is_empty() {
+            bytes -= errors.remove(0).len() + 1;
+        }
+        errors.push(latest);
         self.pending = Some(PendingCorrection::Submission {
             call_id: call_id.to_owned(),
-            error: error.text_content(),
+            errors,
         });
     }
 
     pub fn append_correction(&self, messages: &mut Vec<Message>) -> Result<()> {
         match &self.pending {
             Some(PendingCorrection::Answer(pair)) => messages.extend_from_slice(pair.as_ref()),
-            Some(PendingCorrection::Submission { call_id, error }) => {
+            Some(PendingCorrection::Submission { call_id, errors }) => {
                 let retained = messages.iter().rev().any(|m| {
                     matches!(m.as_ref(), MessageData::Tool { call_id: id, .. } if id == call_id)
                 });
                 if !retained {
                     messages.push(Message::try_new(MessageData::User {
-                        text: format!("Previous submission rejected by host: {error}"),
+                        text: format!(
+                            "Previous submission rejected by host: {}",
+                            errors.join("\n")
+                        ),
                     })?);
                 }
             }
@@ -161,6 +209,10 @@ impl RunCheck {
         }
     }
 
+    pub fn observe_read_failure(&mut self, call: &ToolCall, failure: ReadFailure) {
+        self.policy.observe_read_failure(call, failure);
+    }
+
     pub fn allow_partial_response(&self) -> bool {
         self.pending.is_none() && self.policy.allow_partial_response()
     }
@@ -175,8 +227,22 @@ impl RunCheck {
         self.limit(self.policy.check(answer, self.corrections))
     }
 
-    pub fn review_submission(&mut self, call: &ToolCall) -> CompletionDecision {
-        self.limit(self.policy.check_submission(call, self.corrections))
+    pub fn review_submission(
+        &mut self,
+        call: &ToolCall,
+        batch_retries: Option<&mut BTreeSet<(String, String)>>,
+    ) -> SubmissionReview {
+        // Review every call. Only an identical retry in this batch can share
+        // the first correction. The model has not seen its feedback yet.
+        let decision = self.policy.check_submission(call, self.corrections);
+        if let CompletionDecision::Retry(text) = &decision
+            && valid_instruction(text)
+            && let Some(retries) = batch_retries
+            && !retries.insert((fingerprint(&call.name, &call.arguments), digest(text)))
+        {
+            return SubmissionReview::DuplicateRetry;
+        }
+        SubmissionReview::Decision(self.limit(decision))
     }
 
     fn limit(&mut self, decision: CompletionDecision) -> CompletionDecision {

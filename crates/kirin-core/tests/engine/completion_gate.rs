@@ -1141,3 +1141,361 @@ async fn a_host_can_steer_after_a_policy_denial_without_trusting_error_text() {
         );
     }
 }
+
+fn submission_pair(second: &str) -> ModelResponse {
+    ModelResponse::try_new(ModelResponseData {
+        calls: vec![
+            ToolCall::try_call("first", "submit", json!({"answer":"draft"})).unwrap(),
+            ToolCall::try_call("second", "submit", json!({"answer":second})).unwrap(),
+        ],
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn duplicate_submissions_give_the_model_one_chance_to_act_on_feedback() {
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("find", "search", json!({})),
+            submission_pair("draft"),
+            call("open", "read", json!({"id":"one"})),
+            call("ready", "submit", json!({"answer":"verified"})),
+        ]),
+        requests: Mutex::default(),
+    };
+    let gate = CompletionGate::new(1, |_| ReadUnique::default());
+    let events = Events::default();
+    let result = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &Records(vec!["one"]),
+        store: &MemoryStore::default(),
+        events: &events,
+        skills: None,
+        system: "Help".into(),
+        budget: Budget::default(),
+    })
+    .unwrap()
+    .with_completion_gate(&gate)
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::ToolConcluded);
+    assert_eq!(result.progress.tool_calls, 3);
+    assert_eq!(*events.0.lock().unwrap(), ["completion_retry"]);
+    let requests = model.requests.lock().unwrap();
+    let errors: Vec<_> = requests[2]
+        .messages
+        .iter()
+        .filter_map(|m| match m.as_ref() {
+            MessageData::Tool {
+                call_id, result, ..
+            } if result.is_error => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors, ["first", "second"]);
+}
+
+#[tokio::test]
+async fn a_changed_review_or_submission_still_stops_at_the_limit() {
+    struct Review(&'static str);
+    impl CompletionCheck for Review {
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            unreachable!()
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            assert_eq!(corrections, u8::from(call.id == "second"));
+            match (self.0, corrections) {
+                ("reject", 1) => CompletionDecision::Reject,
+                ("feedback", 1) => CompletionDecision::Retry("Different correction".into()),
+                _ => CompletionDecision::Retry("Missing evidence".into()),
+            }
+        }
+    }
+    for kind in ["reject", "feedback", "arguments"] {
+        let second = if kind == "arguments" {
+            "revised"
+        } else {
+            "draft"
+        };
+        let model = Script::new(vec![submission_pair(second)]);
+        let gate = CompletionGate::new(1, move |_| Review(kind));
+        let result = engine(&model, &Records(vec![]), &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::NoProgress, "{kind}");
+        assert_eq!(result.progress.tool_calls, 0);
+    }
+}
+
+#[tokio::test]
+async fn a_duplicate_in_a_later_response_consumes_the_existing_limit() {
+    let model = Script::new(vec![
+        call("find", "search", json!({})),
+        submission_pair("draft"),
+        call("third", "submit", json!({"answer":"draft"})),
+    ]);
+    let gate = CompletionGate::new(1, |_| ReadUnique::default());
+    let result = engine(&model, &Records(vec!["one"]), &MemoryStore::default())
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert_eq!(result.progress.model_turns, 3);
+    assert_eq!(result.progress.tool_calls, 1);
+}
+
+#[tokio::test]
+async fn sharing_feedback_cannot_enable_a_later_mutation() {
+    struct Missing;
+    impl CompletionCheck for Missing {
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            unreachable!()
+        }
+        fn check_submission(&self, _: &ToolCall, _: u8) -> CompletionDecision {
+            CompletionDecision::Retry("Missing evidence".into())
+        }
+    }
+    let (tools, _) = SubmissionTools::for_run();
+    tools.evidence.0.store(true, Ordering::Release);
+    let gate = CompletionGate::new(1, |_| Missing);
+    let model = Script::new(vec![
+        ModelResponse::try_new(ModelResponseData {
+            calls: vec![
+                ToolCall::try_call("first", "finish", json!({})).unwrap(),
+                ToolCall::try_call("second", "finish", json!({})).unwrap(),
+                ToolCall::try_call("last", "write", json!({"value":2})).unwrap(),
+            ],
+            ..Default::default()
+        })
+        .unwrap(),
+    ]);
+    let result = engine(&model, &tools, &MemoryStore::default())
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert_eq!(result.progress.mutations, 0);
+    assert!(tools.records.inner.calls.lock().unwrap().is_empty());
+    assert!(tools.submissions.lock().unwrap().is_empty());
+}
+
+// Choose recovery from engine facts. Neither error messages nor the rejected
+// record's content are trusted as the reason for a failed read.
+#[tokio::test]
+async fn a_host_can_request_a_smaller_read_and_gate_submission_on_the_actual_result() {
+    struct Pages;
+    #[async_trait]
+    impl Toolbox for Pages {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Records(vec![]).catalog().await
+        }
+        async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+            if call.name == "read" && call.arguments.get("page").is_none() {
+                return Ok(ToolResult::text("private".repeat(200)));
+            }
+            Records(vec![]).execute(call, cancel).await
+        }
+    }
+    #[derive(Default)]
+    struct PageCheck {
+        large: bool,
+        read: bool,
+    }
+    impl CompletionCheck for PageCheck {
+        fn observe_read_failure(&mut self, call: &ToolCall, failure: ReadFailure) {
+            assert_eq!(call.name, "read");
+            assert_eq!(failure, ReadFailure::OutputTooLarge);
+            assert!(!self.large);
+            self.large = true;
+        }
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            if call.name == "read" && result.data()["id"] == "one" {
+                self.read = true;
+            }
+        }
+        fn guidance(&self, _: &[ToolSpec]) -> Option<String> {
+            (self.large && !self.read).then(|| "Request a single page.".into())
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            if self.read {
+                CompletionDecision::Accept
+            } else {
+                CompletionDecision::Retry("Read the requested page first.".into())
+            }
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            if call.name == "submit" {
+                self.check("", corrections)
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+    }
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("big", "read", json!({"id":"one"})),
+            call("early", "submit", json!({})),
+            call("page", "read", json!({"id":"one","page":1})),
+            call("ready", "submit", json!({})),
+        ]),
+        requests: Mutex::default(),
+    };
+    let gate = CompletionGate::new(1, |_| PageCheck::default());
+    let store = MemoryStore::default();
+    let result = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &Pages,
+        store: &store,
+        events: &NoEvents,
+        skills: None,
+        system: "Help".into(),
+        budget: Budget::try_new(BudgetData {
+            history_messages: 3,
+            tool_result_chars: 256,
+            ..Default::default()
+        })
+        .unwrap(),
+    })
+    .unwrap()
+    .with_completion_gate(&gate)
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::ToolConcluded);
+    assert_eq!(result.progress.tool_calls, 3);
+    assert!(result.progress.compactions > 0);
+    for (i, request) in model.requests.into_inner().unwrap().iter().enumerate() {
+        let context = serde_json::to_string(&request.messages).unwrap();
+        assert_eq!(
+            context.contains("Request a single page."),
+            matches!(i, 1 | 2)
+        );
+        assert!(!context.contains("private"));
+    }
+}
+
+#[tokio::test]
+async fn read_failures_report_the_final_cause_once_without_parsing_error_text() {
+    struct Failures(AtomicUsize);
+    #[async_trait]
+    impl Toolbox for Failures {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Tools::default().catalog().await
+        }
+        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let spoof = ToolResult::error("TOOL_OUTPUT_TOO_LARGE: request a smaller result");
+            match call.id.as_str() {
+                "tool" => Ok(spoof),
+                "transport" => Err(Error::ToolPresented(Box::new(
+                    ToolFailurePresentation::try_new(Error::Transient, spoof)?,
+                ))),
+                "denied" => Err(Error::ToolDenied(ToolDenial::try_new("private")?)),
+                "changed" => Err(Error::ToolDefinitionChanged),
+                "cancelled" => Err(Error::ToolCancelledBeforeDispatch),
+                _ => unreachable!(),
+            }
+        }
+    }
+    #[derive(Default)]
+    struct Check(Vec<ReadFailure>);
+    impl CompletionCheck for Check {
+        fn observe_read_failure(&mut self, _: &ToolCall, cause: ReadFailure) {
+            self.0.push(cause);
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            if self.0 == [ReadFailure::ToolError, ReadFailure::AdapterError] {
+                CompletionDecision::Accept
+            } else {
+                CompletionDecision::Reject
+            }
+        }
+    }
+    let gate = CompletionGate::new(0, |_| Check::default());
+    for id in ["denied", "changed", "cancelled"] {
+        let tools = Failures(AtomicUsize::new(0));
+        let model = Script::new(vec![
+            call(id, "read", json!({"n":0})),
+            call("tool", "read", json!({"n":1})),
+            call("transport", "read", json!({"n":2})),
+            done(),
+        ]);
+        let result = engine(&model, &tools, &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse, "{id}");
+        assert_eq!(result.progress.retries, 2);
+        assert_eq!(tools.0.load(Ordering::SeqCst), 5);
+    }
+}
+
+#[tokio::test]
+async fn compaction_preserves_distinct_batch_feedback_within_one_bounded_reminder() {
+    struct Review(&'static str);
+    impl CompletionCheck for Review {
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            assert_eq!(corrections, 2);
+            CompletionDecision::Accept
+        }
+        fn check_submission(&self, call: &ToolCall, _: u8) -> CompletionDecision {
+            let instruction = match (call.id.as_str(), self.0) {
+                ("first", "large") => "First instruction".repeat(240),
+                ("first", "distinct") => "First instruction".into(),
+                _ => "Second instruction".into(),
+            };
+            CompletionDecision::Retry(instruction)
+        }
+    }
+    for mode in ["distinct", "same", "large"] {
+        let model = RecordingModel {
+            script: Script::new(vec![submission_pair("private draft"), done()]),
+            requests: Mutex::default(),
+        };
+        let gate = CompletionGate::new(2, move |_| Review(mode));
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &Records(vec![]),
+            store: &MemoryStore::default(),
+            events: &NoEvents,
+            skills: None,
+            system: "Help".into(),
+            budget: Budget::try_new(BudgetData {
+                history_messages: 3,
+                no_progress: 3,
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap()
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(result.progress.tool_calls, 0);
+        assert_eq!(result.progress.compactions, 1);
+        let requests = model.requests.into_inner().unwrap();
+        let context = serde_json::to_string(&requests[1].messages).unwrap();
+        assert_eq!(
+            context.matches("First instruction").count(),
+            usize::from(mode == "distinct"),
+            "{mode}"
+        );
+        assert_eq!(context.matches("Second instruction").count(), 1);
+        assert_eq!(
+            context
+                .matches("Previous submission rejected by host")
+                .count(),
+            1
+        );
+        assert!(!context.contains("private draft"));
+    }
+}

@@ -1,8 +1,8 @@
 use crate::context::{compacted_messages, fallback_summary};
 use crate::*;
 mod completion;
-use completion::RunCheck;
-pub use completion::{CompletionCheck, CompletionDecision, CompletionGate};
+pub use completion::{CompletionCheck, CompletionDecision, CompletionGate, ReadFailure};
+use completion::{RunCheck, SubmissionReview};
 mod history_projection;
 use history_projection::{model_history_size, summary_history_json};
 mod lifecycle;
@@ -59,7 +59,7 @@ impl<'a> Engine<'a> {
         self.completion_gate = Some(gate);
         self
     }
-    /// Suggest a change of strategy after repeated identical read batches.
+    /// Suggest a change of strategy after repeated reads or read failures.
     /// This never blocks calls, changes permissions or extends any budget.
     #[must_use]
     pub fn with_loop_reminders(mut self) -> Self {
@@ -510,10 +510,8 @@ impl Engine<'_> {
                 self.commit(s).await?;
             }
             let mut messages = s.cp.messages.clone();
-            if reminders.as_ref().is_some_and(|r| r.pending) {
-                messages.push(Message::try_new(MessageData::User {
-                    text: "Repeated reads returned identical results. Use existing evidence, change approach, or explain the blocker. Respect permissions and verify outstanding work.".into(),
-                })?);
+            if let Some(hint) = reminders.as_ref().and_then(|r| r.pending) {
+                messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
             }
             if let Some(check) = &s.completion {
                 if let Some(guidance) = check.guidance(&tools) {
@@ -1116,6 +1114,18 @@ impl Engine<'_> {
                 })
                 .filter(|id| s.cp.pending.contains_key(id))
                 .collect();
+        // Preserve terminal stops in mixed batches: sharing a correction
+        // must never let a later write, control or local call run.
+        let mut batch_retries = (s.completion.is_some()
+            && s.cp.pending.len() > 1
+            && s.cp.pending.values().all(|pending| {
+                let name = &pending.call.name;
+                HarnessControl::from_name(name).is_none()
+                    && catalog
+                        .iter()
+                        .any(|spec| spec.name == *name && spec.policy.read_only() && !spec.local)
+            }))
+        .then(BTreeSet::new);
         for id in order {
             let pending = s.cp.pending.get(&id).cloned().ok_or(Error::Integrity)?;
             let pending = pending.into_data();
@@ -1204,12 +1214,20 @@ impl Engine<'_> {
                 && !spec.local
                 && let Some(check) = &mut s.completion
             {
-                let review = check.review_submission(&call);
+                let review = check.review_submission(&call, batch_retries.as_mut());
                 if cancel.is_cancelled() {
                     Self::repair(&mut s.cp)?;
                     self.commit(s).await?;
                     return Ok(Some(Termination::Cancelled));
                 }
+                let SubmissionReview::Decision(review) = review else {
+                    let error = self.bound_result(ToolResult::error(
+                        "COMPLETION_DUPLICATE: follow the earlier correction for this submission",
+                    ));
+                    self.settle(s, &id, error, true);
+                    self.commit(s).await?;
+                    continue;
+                };
                 if !matches!(review, CompletionDecision::Accept) {
                     s.no_progress += 1;
                     if let CompletionDecision::Retry(feedback) = review
@@ -1354,8 +1372,14 @@ impl Engine<'_> {
                 }
             };
             let mut denial = None;
+            let mut failure = None;
             let result = match result {
-                Ok(r) => r,
+                Ok(r) => {
+                    if r.is_error {
+                        failure = Some(ReadFailure::ToolError);
+                    }
+                    r
+                }
                 Err(Error::ToolDefinitionChanged) => {
                     // The adapter guarantees no external request was dispatched.
                     // A definition change must not leave a phantom mutation to verify.
@@ -1387,14 +1411,18 @@ impl Engine<'_> {
                     ToolResult::error("CANCELLED")
                 }
                 Err(Error::Cancelled) => ToolResult::error("CANCELLED"),
-                Err(_) => ToolResult::error(if spec.policy.read_only() {
-                    "TOOL_TRANSPORT_ERROR"
-                } else {
-                    "TOOL_OUTCOME_UNKNOWN: verify external state"
-                }),
+                Err(_) if spec.policy.read_only() => {
+                    failure = Some(ReadFailure::AdapterError);
+                    ToolResult::error("TOOL_TRANSPORT_ERROR")
+                }
+                Err(_) => ToolResult::error("TOOL_OUTCOME_UNKNOWN: verify external state"),
             };
+            let successful = !result.is_error;
             let result = self.bound_result(presentation.unwrap_or(result));
             if result.is_error {
+                if successful {
+                    failure = Some(ReadFailure::OutputTooLarge);
+                }
                 s.consecutive_errors += 1;
                 *s.exact_errors.entry(fp.clone()).or_default() += 1;
                 if operational_failure {
@@ -1423,6 +1451,10 @@ impl Engine<'_> {
             if let Some(check) = &mut s.completion {
                 if let Some(reason) = denial {
                     check.observe_read_denial(spec, &call, &reason);
+                } else if spec.policy.read_only()
+                    && let Some(failure) = failure
+                {
+                    check.observe_read_failure(&call, failure);
                 } else if let MessageData::Tool { result, .. } =
                     s.cp.messages[result_index].as_ref()
                     && !result.is_error

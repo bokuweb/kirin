@@ -3,65 +3,157 @@ use crate::{Message, MessageData, ToolSpec};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 
-// Two laps of up to four model steps. A single repeated read gets an extra
-// step of grace, still leaving room before the default same-call limit.
+// Two laps of up to four reads or batches. A single repeated item gets
+// an extra step of grace before the default same-call limit.
 const MAX_PERIOD: usize = 4;
 
 #[derive(Default)]
-pub(super) struct LoopReminders {
+struct CycleWindow {
     history: VecDeque<[u8; 32]>,
     period: Option<usize>,
-    pub pending: bool,
+    notified: bool,
 }
 
-impl LoopReminders {
-    pub fn observe(&mut self, batch: &[Message], catalog: &[ToolSpec]) {
-        let Some(key) = read_batch_key(batch, catalog) else {
-            *self = Self::default();
-            return;
-        };
+impl CycleWindow {
+    fn push(&mut self, key: [u8; 32]) {
         if self.history.len() == 2 * MAX_PERIOD {
             self.history.pop_front();
         }
         self.history.push_back(key);
         let recent = self.history.make_contiguous();
-        let period = (1..=MAX_PERIOD).find(|&p| {
+        // A shorter repeat can be part of the active cycle. Preserve its
+        // notification state as long as the next observation matches.
+        if let Some(p) = self.period
+            && recent[recent.len() - 1 - p] == key
+        {
+            return;
+        }
+        self.notified = false;
+        self.period = (1..=MAX_PERIOD).find(|&p| {
             let required = if p == 1 { 3 } else { 2 * p };
             recent.len() >= required && {
                 let tail = &recent[recent.len() - required..];
                 tail[p..] == tail[..required - p]
             }
         });
-        self.pending = period.is_some() && self.period != period;
-        self.period = period;
+    }
+
+    fn take_hint(&mut self) -> bool {
+        self.period.is_some() && !std::mem::replace(&mut self.notified, true)
     }
 }
 
-// Ignore transport IDs and assistant prose. Include the whole result so a
-// changing observation never looks like a loop. Stream into a fixed-size key.
-fn read_batch_key(batch: &[Message], catalog: &[ToolSpec]) -> Option<[u8; 32]> {
-    let (first, results) = batch.split_first()?;
-    let MessageData::Assistant { calls, .. } = first.as_ref() else {
-        return None;
-    };
-    if calls.is_empty() || calls.len() != results.len() {
-        return None;
+#[derive(Default)]
+pub(super) struct LoopReminders {
+    batches: CycleWindow,
+    reads: CycleWindow,
+    // Catalog changes reset the detector, so the index identifies a tool.
+    failures: Option<(usize, Failures)>,
+    pub pending: Option<&'static str>,
+}
+
+// Two failures with the same arguments reach the engine's exact read guard.
+// With different arguments, allow another attempt before offering advice.
+enum Failures {
+    First([u8; 32]),
+    DifferentArgs,
+    Pending,
+    Notified,
+}
+
+impl LoopReminders {
+    pub fn observe(&mut self, batch: &[Message], catalog: &[ToolSpec]) {
+        let Some((key, count)) = self.observe_reads(batch, catalog) else {
+            *self = Self::default();
+            return;
+        };
+        let repeated = self.batches.history.back() == Some(&key);
+        self.batches.push(key);
+        let batch_hint = self.batches.take_hint();
+        // Prefer the underlying read cycle so regrouping it never produces
+        // a second reminder. Keep the three-batch threshold when each lap
+        // is exactly one identical batch.
+        let cycle = match self.reads.period {
+            None => batch_hint,
+            Some(p) if p == count && repeated && self.batches.period.is_none() => false,
+            Some(_) => self.reads.take_hint(),
+        };
+        self.pending = match &mut self.failures {
+            Some((_, state @ Failures::Pending)) => {
+                *state = Failures::Notified;
+                Some(
+                    "Repeated reads failed. Review the errors and permissions. Use an authorized alternative or explain the blocker. Do not repeat denied requests.",
+                )
+            }
+            Some((_, Failures::Notified)) => None,
+            _ if cycle => Some(
+                "Repeated reads returned identical results. Use existing evidence, change approach, or explain the blocker. Respect permissions and verify outstanding work.",
+            ),
+            _ => None,
+        };
     }
-    let mut hash = Sha256::new();
-    for (call, message) in calls.iter().zip(results) {
-        let spec = catalog.iter().find(|spec| spec.name == call.name)?;
-        let MessageData::Tool {
-            call_id,
-            result,
-            read_only: true,
-        } = message.as_ref()
-        else {
+
+    // Ignore transport IDs and assistant prose. Include the whole result so a
+    // changing observation never looks like a loop. Stream into a fixed-size key.
+    fn observe_reads(
+        &mut self,
+        batch: &[Message],
+        catalog: &[ToolSpec],
+    ) -> Option<([u8; 32], usize)> {
+        let (first, results) = batch.split_first()?;
+        let MessageData::Assistant { calls, .. } = first.as_ref() else {
             return None;
         };
-        if call.id != *call_id || spec.local || spec.policy.poll() || !spec.policy.read_only() {
+        if calls.is_empty() || calls.len() != results.len() {
             return None;
         }
-        serde_json::to_writer(&mut hash, &(&call.name, &call.arguments, result)).ok()?;
+        let mut hash = Sha256::new();
+        for (call, message) in calls.iter().zip(results) {
+            let index = catalog.iter().position(|spec| spec.name == call.name)?;
+            let spec = &catalog[index];
+            let MessageData::Tool {
+                call_id,
+                result,
+                read_only: true,
+            } = message.as_ref()
+            else {
+                return None;
+            };
+            if call.id != *call_id || spec.local || spec.policy.poll() || !spec.policy.read_only() {
+                return None;
+            }
+            let mut read = Sha256::new();
+            serde_json::to_writer(&mut read, &(&call.name, &call.arguments)).ok()?;
+            if result.is_error {
+                let args = read.clone().finalize().into();
+                let state = match self.failures.take().filter(|(tool, _)| *tool == index) {
+                    None => Failures::First(args),
+                    Some((_, Failures::First(first))) if first != args => Failures::DifferentArgs,
+                    Some((_, Failures::Notified)) => Failures::Notified,
+                    _ => Failures::Pending,
+                };
+                self.failures = Some((index, state));
+            } else {
+                self.failures = None;
+            }
+            serde_json::to_writer(&mut read, result).ok()?;
+            let key: [u8; 32] = read.finalize().into();
+            hash.update(key);
+            self.reads.push(key);
+        }
+        Some((hash.finalize().into(), calls.len()))
     }
-    Some(hash.finalize().into())
+}
+
+#[test]
+fn a_short_repeat_inside_an_established_cycle_does_not_rearm_the_hint() {
+    let mut window = CycleWindow::default();
+    for key in b"AAABAAAB" {
+        window.push([*key; 32]);
+    }
+    assert!(window.take_hint());
+    for key in b"AAABAAAB" {
+        window.push([*key; 32]);
+        assert!(!window.take_hint());
+    }
 }

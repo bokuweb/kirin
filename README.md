@@ -1021,6 +1021,16 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   uses the denial to suggest a blocker report and accepts only a structured
   blocked status. Scope denials to the required operation and record. Keep
   private policy reasons out of model guidance. Denials never count as reads.
+* `observe_read_failure` reports a failed non-local read once after retries
+  and checkpoint commit. `ReadFailure::ToolError` means the tool returned an
+  error, `AdapterError` includes transport and output validation failures,
+  and `OutputTooLarge` means Kirin replaced an otherwise successful result.
+  These categories come from execution, independent of model-facing error
+  text. Pre-dispatch checks, denials, cancellations, controls, local handoffs
+  and verification reads do not trigger this callback. A failure never
+  satisfies a pending correction. The [pagination example](crates/kirin-core/tests/engine/completion_gate.rs)
+  uses `OutputTooLarge` to suggest a smaller read and checks the returned
+  record before accepting a submission.
 * `guidance` receives the visible tool catalog after compaction and refresh,
   before each ordinary model step. Return a short, trusted next step while an
   obligation remains. Kirin drops blank hints and hints over 4096 bytes.
@@ -1081,9 +1091,20 @@ execution rules in force.
 On `Retry`, the model receives a `COMPLETION_RETRY` tool error and can issue a
 new call. This feedback is part of the saved tool history and subject to tool
 output limits. Keep it short and free of secrets. If compaction removes the
-latest pending submission error, Kirin supplies its bounded text as a temporary
-reminder until the model responds. It omits the rejected arguments and never
-restores text discarded by the tool output limit.
+pending batch, Kirin combines distinct submission errors into one temporary
+reminder until the model responds. It keeps the newest messages that fit
+in 4096 bytes, always preserving the latest bounded error including its
+prefix. It omits rejected arguments and never restores text discarded by
+the tool output limit.
+
+If the model submits the same draft twice in one read-only batch, it has
+had no opportunity to act on the first correction. Kirin checks both calls.
+When the tool name, arguments and retry instruction all match, it charges one
+correction and one no-progress step. Each duplicate gets a
+`COMPLETION_DUPLICATE` tool error without repeating the instruction. A changed
+decision still applies, including an explicit rejection. Sharing ends at the
+batch boundary and is disabled for batches containing writes, local calls,
+controls or unknown tools.
 
 A terminal rejection records
 `COMPLETION_REJECTED`, settles any unstarted calls and stops with `no_progress`.
@@ -1122,13 +1143,24 @@ in one batch and verifies that the write executes once.
 Call `engine.with_loop_reminders()` or `runtime.try_with_loop_reminders()?`
 before sharing the runtime. This works independently of completion gates.
 The next normal request receives one advisory message after three identical
-read batches or two laps of a cycle of two to four batches. For example,
-search, read, search, read with unchanged arguments and results prompts the
-model to use existing evidence, change approach or explain a blocker.
-Continued repetitions of the same cycle do not repeat the reminder.
+reads, three identical read batches or two laps of a cycle of two to four
+reads or batches. A cycle can span responses. For example, a search followed
+by a batch of read and search, then another read, can trigger the same hint
+as four separate calls. When each lap is one identical batch, the original
+three-batch threshold applies. Changing course before the response ends
+clears the pending read hint. Continuing the same cycle does not repeat it.
 
-The per-run window holds at most eight digests. Each includes ordered tool
-names, arguments and complete results, including cache hits and read errors.
+Failures get an earlier advisory. Two consecutive errors from the same read
+with the same arguments reach the existing exact-call guard, even when the
+error text changes. With different arguments, three consecutive errors on
+one tool trigger the hint. This uses the error flag on settled tool messages,
+including policy refusals. It suggests respecting permissions and reporting
+a blocker when necessary. A success or a different tool resets the failure
+streak. Only one hint is sent per streak.
+
+The per-run windows hold at most eight read digests and eight batch digests.
+They cover ordered tool names, arguments and complete results, including
+cache hits and read errors.
 Call IDs and assistant prose are ignored. A poll, mutation, control, local
 handoff, additional tool context, toolbox definition change or answer breaks
 the sequence. A changed result changes the digest. No arguments are copied
@@ -1137,8 +1169,8 @@ Reminders never force a stop, repeat a tool, alter permissions, change hard
 limits or enter persisted history. See the [engine tests](crates/kirin-core/tests/engine/reminders.rs).
 
 The design draws on [DeepSeek Harness advisory reminders](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/guard/repeat-tool-reminder/README.md),
-[Hermes Agent cycle detection](https://github.com/NousResearch/hermes-agent/blob/b0f071ddd9998a78116cf9cadaceb3826ee70388/agent/tool_guardrails.py)
-and [Pi's turn preparation and continuation hooks](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/agent/src/agent-loop.ts).
+[Hermes Agent failure tracking and cycle detection](https://github.com/NousResearch/hermes-agent/blob/4d3003d885054a672897301f6320afe2408e0a91/agent/tool_guardrails.py)
+and [Pi's turn preparation and continuation hooks](https://github.com/earendil-works/pi/blob/6549fef836a13f6e9e8a073761c809616e5dd19a/packages/agent/src/agent-loop.ts).
 
 ## MCP tools
 
