@@ -447,7 +447,7 @@ Observers should enqueue events without blocking. Reasoning, text and tool
 deltas are tentative previews; discard a failed/cancelled attempt's previews
 when retrying. Executable tool calls settle only after a validated complete
 response, a successful finish reason and `[DONE]` (Chat Completions) or
-`message_stop` (Messages). Explicit output limits save safe partial text/reasoning
+`message_stop` (Messages). By default, explicit output limits save partial text/reasoning
 after the terminal marker and return `model_output_limit` without dispatching tools.
 Normal reasoning-only completion saves the assistant once and returns an empty
 answer without another model request, subject to pending task/verification guards
@@ -963,7 +963,7 @@ For a simpler workflow where the host already knows the required ID, install a
 check on an engine dedicated to that workflow.
 
 ```rust
-use kirin_core::{CompletionCheck, CompletionDecision, CompletionGate, ToolCall, ToolResult, ToolSpec};
+use kirin_core::{CompletionCheck, CompletionDecision, CompletionGate, PartialResponse, ToolCall, ToolResult, ToolSpec};
 
 struct RequiredRead {
     id: String,
@@ -1000,8 +1000,13 @@ impl CompletionCheck for RequiredRead {
     }
 
     fn allow_partial_response(&self) -> bool {
-        // Also cover stops before the first correction.
+        // Skip tool-free generation if the record is still unread.
         self.seen
+    }
+
+    fn accept_partial_response(&self, partial: PartialResponse<'_>) -> bool {
+        // Also cover a model output limit during a regular turn.
+        self.seen && partial.message_text == partial.output
     }
 
     fn check(&self, _answer: &str, _corrections: u8) -> CompletionDecision {
@@ -1107,6 +1112,9 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   or no-progress stops. It defaults to true. Returning false keeps the stop reason
   and records the fixed unfinished-work message. Use it when a partial answer
   without required evidence would be misleading. It never enables more work.
+* `accept_partial_response` reviews the generated text before Kirin returns it
+  or saves it. It also covers a regular turn cut short by a model output limit,
+  even during a correction. It defaults to true.
 * For assistant answers, `Retry` emits `completion_retry` and supplies the draft
   and feedback until an answer reaches host review or the model requests tools.
   Neither enters checkpoint history. Empty responses and answers blocked by
@@ -1123,8 +1131,8 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   calls or spending another correction. Denied, failed, unknown and cached
   calls alone never unlock partial generation. Ordinary responses still
   go through `check`, so a host can accept a verified blocker report.
-  Use `allow_partial_response` to enforce evidence requirements at every
-  partial stop, including after a correction has cleared.
+  Use `allow_partial_response` to skip generation even after a correction
+  has cleared.
   Normal tool admission and execution budgets apply. Corrections count toward
   `no_progress`. Successful tools can reset that counter, but the per-run
   correction count never resets. `progress.retries` still tracks transport retries.
@@ -1133,6 +1141,32 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   without an extra model call. Cancellation and exhausted execution budgets
   take precedence. If a budget expires while a correction is pending, Kirin
   skips the extra tool-free partial-answer request.
+
+### Reviewing partial answers
+
+For a workflow that permits a specific blocker report while the record is
+unread, leave `allow_partial_response` at its default and use this method
+in `RequiredRead`.
+
+```rust
+fn accept_partial_response(&self, partial: PartialResponse<'_>) -> bool {
+    partial.finish == kirin_core::ModelFinish::Complete
+        && partial.message_text == partial.output
+        && (self.seen || partial.output == "The requested record remains unread.")
+}
+```
+
+The tool-free request can return up to 16,000 characters in `output` while
+the checkpoint retains the full `message_text`. A regular turn stopped by
+the model output limit passes the same text in both fields. The host can
+also inspect the original `termination`, any pending `correction`,
+`task_incomplete` and the number of `pending_verifications`.
+
+Returning false emits `completion_partial_rejected` and substitutes the
+fixed stop message in the result and checkpoint. Kirin discards the draft,
+its reasoning and provider replay. The stop reason and usage stay intact.
+No retry or tool dispatch follows. Observers may already have received
+streamed deltas, so wait for the final result before publishing text.
 
 ### Avoiding a blocked read
 

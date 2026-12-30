@@ -1318,6 +1318,205 @@ async fn a_host_can_skip_partial_generation_when_a_read_is_outstanding() {
     }
 }
 
+fn partial_with_replay(text: &str, finish: ModelFinish) -> ModelResponse {
+    let mut reply = ModelResponseData {
+        text: text.into(),
+        finish,
+        reasoning: Some(
+            ModelReasoning::try_new(ModelReasoningData {
+                text: "private".into(),
+            })
+            .unwrap(),
+        ),
+        ..Default::default()
+    };
+    native_replay(&mut reply).unwrap();
+    ModelResponse::try_new(reply).unwrap()
+}
+
+async fn assert_saved_partial(store: &MemoryStore, output: &str, accepted: bool) {
+    let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    let MessageData::Assistant {
+        text,
+        replay,
+        reasoning,
+        ..
+    } = cp.messages.last().unwrap().as_ref()
+    else {
+        panic!()
+    };
+    assert_eq!(text, output);
+    assert_eq!(replay.is_some(), accepted);
+    assert_eq!(reasoning.is_some(), accepted);
+}
+
+#[tokio::test]
+async fn partial_review_covers_both_public_output_and_full_checkpoint_text() {
+    struct Report(ReadUnique);
+    impl CompletionCheck for Report {
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            self.0.observe(call, result);
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            panic!("partial answers cannot request corrections")
+        }
+        fn accept_partial_response(&self, partial: PartialResponse<'_>) -> bool {
+            assert_eq!(partial.termination, Termination::BudgetExhausted);
+            assert_eq!(partial.correction, None);
+            assert_eq!(
+                partial.output,
+                partial
+                    .message_text
+                    .chars()
+                    .take(16_000)
+                    .collect::<String>()
+            );
+            self.0.pending.contains("one")
+                && partial.finish == ModelFinish::Complete
+                && partial.output == partial.message_text
+                && partial.output.trim() == "Record not opened."
+        }
+    }
+    let long = format!(
+        "Record not opened.{}Actually done.",
+        "\u{3000}".repeat(16_000 - "Record not opened.".len())
+    );
+    for (text, finish, accepted) in [
+        ("Record not opened.", ModelFinish::Complete, true),
+        ("Everything done.", ModelFinish::Complete, false),
+        ("Record not opened.", ModelFinish::MaxTokens, false),
+        (long.as_str(), ModelFinish::Complete, false),
+    ] {
+        let model = Script::new(vec![
+            call("find", "search", json!({})),
+            partial_with_replay(text, finish),
+            done(),
+        ]);
+        let store = MemoryStore::default();
+        let events = Events::default();
+        let gate = CompletionGate::new(1, |_| Report(ReadUnique::default()));
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &Records(vec!["one"]),
+            store: &store,
+            events: &events,
+            skills: None,
+            system: "Help".into(),
+            budget: Budget::try_new(BudgetData {
+                model_turns: 1,
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap()
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::BudgetExhausted);
+        assert_eq!(result.budget_exhausted_by.as_deref(), Some("model_turns"));
+        assert_eq!(result.progress.tool_calls, 1);
+        assert_eq!(model.responses.lock().unwrap().len(), 1);
+        assert_eq!(
+            result.output,
+            if accepted {
+                text
+            } else {
+                "Execution paused with unfinished work. Resume from the saved checkpoint."
+            }
+        );
+        assert_saved_partial(&store, &result.output, accepted).await;
+        assert_eq!(
+            *events.0.lock().unwrap(),
+            vec!["completion_partial_rejected"; usize::from(!accepted)]
+        );
+    }
+}
+
+#[tokio::test]
+async fn partial_review_can_withhold_a_truncated_correction_without_retrying() {
+    struct Review;
+    impl CompletionCheck for Review {
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Retry("Read the record.".into())
+        }
+        fn accept_partial_response(&self, partial: PartialResponse<'_>) -> bool {
+            assert_eq!(partial.termination, Termination::ModelOutputLimit);
+            assert_eq!(partial.finish, ModelFinish::MaxTokens);
+            assert_eq!(partial.output, partial.message_text);
+            partial.correction != Some(CorrectionStatus::Answer)
+        }
+    }
+    for pending in [false, true] {
+        let mut script = vec![
+            partial_with_replay("Truncated", ModelFinish::MaxTokens),
+            done(),
+        ];
+        if pending {
+            script.insert(0, answer("premature"));
+        }
+        let model = Script::new(script);
+        let gate = CompletionGate::new(2, |_| Review);
+        let store = MemoryStore::default();
+        let result = engine(&model, &Tools::default(), &store)
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::ModelOutputLimit);
+        assert_eq!(model.responses.lock().unwrap().len(), 1);
+        assert_eq!(
+            result.output,
+            if pending {
+                "Model output limit reached. Resume from the saved checkpoint."
+            } else {
+                "Truncated"
+            }
+        );
+        assert_saved_partial(&store, &result.output, !pending).await;
+    }
+}
+
+#[tokio::test]
+async fn partial_review_sees_unfinished_tasks_on_no_progress() {
+    struct Review;
+    impl CompletionCheck for Review {
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            panic!("task still pending")
+        }
+        fn accept_partial_response(&self, partial: PartialResponse<'_>) -> bool {
+            assert_eq!(partial.termination, Termination::NoProgress);
+            assert_eq!(partial.pending_verifications, 0);
+            !partial.task_incomplete
+        }
+    }
+    let model = Script::new(vec![
+        call(
+            "task",
+            "update_task_state",
+            json!({"goal":"check","steps":[{"description":"work","status":"pending"}]}),
+        ),
+        answer(" "),
+        answer(" "),
+        partial_with_replay("All finished", ModelFinish::Complete),
+        done(),
+    ]);
+    let gate = CompletionGate::new(1, |_| Review);
+    let store = MemoryStore::default();
+    let result = engine(&model, &Tools::default(), &store)
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert_eq!(
+        result.output,
+        "Execution paused with unfinished work. Resume from the saved checkpoint."
+    );
+    assert_eq!(model.responses.lock().unwrap().len(), 1);
+    assert_saved_partial(&store, &result.output, false).await;
+}
+
 #[tokio::test]
 async fn a_blank_response_does_not_unlock_an_unreviewed_partial_answer() {
     let gate = CompletionGate::new(1, |_| Retry("Provide evidence.".into()));

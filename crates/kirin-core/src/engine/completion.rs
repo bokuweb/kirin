@@ -1,8 +1,8 @@
 //! Optional host checks on assistant answers and read-only submissions.
 use super::RunState;
 use crate::{
-    Budget, CheckpointData, HarnessControl, Message, MessageData, Result, RunInput, ToolCall,
-    ToolDenial, ToolResult, ToolSpec, digest, fingerprint,
+    Budget, CheckpointData, HarnessControl, Message, MessageData, ModelFinish, ModelResponseData,
+    Result, RunInput, Termination, ToolCall, ToolDenial, ToolResult, ToolSpec, digest, fingerprint,
 };
 
 use std::collections::BTreeSet;
@@ -128,6 +128,25 @@ impl GuidanceContext<'_> {
     }
 }
 
+/// Candidate partial answer before it enters the result and checkpoint.
+/// Neither reasoning nor provider replay is exposed.
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub struct PartialResponse<'a> {
+    /// Public answer text after the engine's output cap.
+    pub output: &'a str,
+    /// Full assistant text that would be saved for subsequent turns.
+    pub message_text: &'a str,
+    /// The original stop reason, independent of the host's decision.
+    pub termination: Termination,
+    /// The partial answer itself may also have hit the model's output limit.
+    pub finish: ModelFinish,
+    /// A model output limit can interrupt an outstanding correction.
+    pub correction: Option<CorrectionStatus>,
+    pub task_incomplete: bool,
+    pub pending_verifications: usize,
+}
+
 /// Engine state immediately before the host reviews a read-only submission.
 /// Counts describe scheduling, not proof that earlier calls succeeded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +228,14 @@ pub trait CompletionCheck: Send + Sync {
     /// budget or lack of progress. Returning false keeps the original stop
     /// reason and uses the fixed unfinished-work message without another call.
     fn allow_partial_response(&self) -> bool {
+        true
+    }
+
+    /// Review a tool-free partial answer or a response cut off by the model's
+    /// output limit. False discards the candidate and its replay, preserving
+    /// the stop reason and using the fixed fallback without retrying. Streamed
+    /// deltas are tentative and may already have reached observers.
+    fn accept_partial_response(&self, _partial: PartialResponse<'_>) -> bool {
         true
     }
 
@@ -390,6 +417,32 @@ impl RunCheck {
         self.pending.is_none() && self.policy.allow_partial_response()
     }
 
+    pub fn accept_partial_response(
+        &self,
+        cp: &CheckpointData,
+        termination: Termination,
+        response: &ModelResponseData,
+        output: &str,
+    ) -> bool {
+        self.policy.accept_partial_response(PartialResponse {
+            output,
+            message_text: &response.text,
+            termination,
+            finish: response.finish,
+            correction: self.correction_status(),
+            task_incomplete: cp.task_incomplete(),
+            pending_verifications: cp.verifications.len(),
+        })
+    }
+
+    fn correction_status(&self) -> Option<CorrectionStatus> {
+        self.pending.as_ref().map(|pending| match pending {
+            PendingCorrection::Answer(_) => CorrectionStatus::Answer,
+            PendingCorrection::Submission { .. } => CorrectionStatus::Submission,
+            PendingCorrection::AwaitingProgress { .. } => CorrectionStatus::AwaitingProgress,
+        })
+    }
+
     pub fn guidance(
         &self,
         tools: &[ToolSpec],
@@ -399,13 +452,7 @@ impl RunCheck {
         self.policy
             .guidance_with_context(GuidanceContext {
                 tools,
-                correction: self.pending.as_ref().map(|pending| match pending {
-                    PendingCorrection::Answer(_) => CorrectionStatus::Answer,
-                    PendingCorrection::Submission { .. } => CorrectionStatus::Submission,
-                    PendingCorrection::AwaitingProgress { .. } => {
-                        CorrectionStatus::AwaitingProgress
-                    }
-                }),
+                correction: self.correction_status(),
                 remaining_corrections: self.max_corrections - self.corrections,
                 task_incomplete: state.cp.task_incomplete(),
                 pending_verifications: state.cp.verifications.len(),

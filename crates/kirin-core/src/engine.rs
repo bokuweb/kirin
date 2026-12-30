@@ -3,7 +3,7 @@ use crate::*;
 mod completion;
 pub use completion::{
     CompletionCheck, CompletionDecision, CompletionGate, CorrectionStatus, GuidanceContext,
-    ReadFailure, ReadLimit, SubmissionContext,
+    PartialResponse, ReadFailure, ReadLimit, SubmissionContext,
 };
 use completion::{RunCheck, SubmissionReview};
 mod history_projection;
@@ -19,6 +19,9 @@ use std::{
 };
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
+
+const MODEL_OUTPUT_LIMIT_MESSAGE: &str =
+    "Model output limit reached. Resume from the saved checkpoint.";
 
 #[cfg(test)]
 #[path = "engine/history_projection_tests.rs"]
@@ -650,6 +653,19 @@ impl Engine<'_> {
             let response = response.into_data();
             s.cp.last_input_tokens = response.input_tokens;
             if response.finish == ModelFinish::MaxTokens {
+                let response = if self.accept_partial_response(
+                    s,
+                    Termination::ModelOutputLimit,
+                    &response,
+                    &response.text,
+                ) {
+                    response
+                } else {
+                    ModelResponseData {
+                        text: MODEL_OUTPUT_LIMIT_MESSAGE.into(),
+                        ..Default::default()
+                    }
+                };
                 s.cp.messages.push(Message::try_new(MessageData::Assistant {
                     replay: response.replay,
                     reasoning: response.reasoning,
@@ -1859,6 +1875,22 @@ impl Engine<'_> {
         self.commit(s).await?;
         Ok(true)
     }
+    fn accept_partial_response(
+        &self,
+        s: &RunState,
+        termination: Termination,
+        response: &ModelResponseData,
+        output: &str,
+    ) -> bool {
+        let accepted = s.completion.as_ref().is_none_or(|check| {
+            check.accept_partial_response(&s.cp, termination, response, output)
+        });
+        if !accepted {
+            self.emit(s, "completion_partial_rejected", None);
+        }
+        accepted
+    }
+
     async fn finish(
         &self,
         s: &mut RunState,
@@ -1944,12 +1976,15 @@ impl Engine<'_> {
                 }
                 if let Some(r) = response
                     && r.calls.is_empty()
+                    && !r.text.is_empty()
                 {
-                    output = truncate_chars(&r.text, 16_000);
-                    if !output.is_empty() {
-                        final_reasoning = r.reasoning.clone();
-                        final_replay = r.replay.clone();
-                        final_message_text = Some(r.text.clone());
+                    let candidate = truncate_chars(&r.text, 16_000);
+                    if self.accept_partial_response(s, termination, &r, &candidate) {
+                        output = candidate;
+                        let r = r.into_data();
+                        final_reasoning = r.reasoning;
+                        final_replay = r.replay;
+                        final_message_text = Some(r.text);
                     }
                 }
             }
@@ -1968,9 +2003,7 @@ impl Engine<'_> {
                 Termination::Cancelled => {
                     "Execution cancelled. Any dispatched mutation remains subject to verification."
                 }
-                Termination::ModelOutputLimit => {
-                    "Model output limit reached. Resume from the saved checkpoint."
-                }
+                Termination::ModelOutputLimit => MODEL_OUTPUT_LIMIT_MESSAGE,
                 Termination::FatalError => {
                     "Execution stopped after an adapter failure. Resume from the saved checkpoint."
                 }
