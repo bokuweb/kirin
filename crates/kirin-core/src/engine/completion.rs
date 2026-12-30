@@ -65,6 +65,14 @@ pub trait CompletionCheck: Send + Sync {
     /// are excluded. Treat result contents as untrusted data.
     fn observe(&mut self, _call: &ToolCall, _result: &ToolResult) {}
 
+    /// Require a fresh execution for this otherwise cacheable read. Called
+    /// only on an eligible engine cache hit, after admission and read limits.
+    /// Returning true evicts that entry even if the new attempt fails. It
+    /// never schedules another call or bypasses adapter policy.
+    fn requires_fresh_read(&self, _call: &ToolCall) -> bool {
+        false
+    }
+
     /// A committed policy denial of a non-local toolbox read, including a
     /// denial at the adapter's final admission check. Only a typed ToolDenied
     /// qualifies. A denial never establishes that a record was read.
@@ -229,6 +237,10 @@ impl RunCheck {
 
     pub fn observe_read_failure(&mut self, call: &ToolCall, failure: ReadFailure) {
         self.policy.observe_read_failure(call, failure);
+    }
+
+    pub fn requires_fresh_read(&self, call: &ToolCall) -> bool {
+        self.policy.requires_fresh_read(call)
     }
 
     pub fn allow_partial_response(&self) -> bool {

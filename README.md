@@ -976,6 +976,11 @@ impl CompletionCheck for RequiredRead {
         self.seen = false;
     }
 
+    fn requires_fresh_read(&self, call: &ToolCall) -> bool {
+        // A prior response may have omitted the requested record.
+        !self.seen && call.name == "read" && call.arguments["id"] == self.id
+    }
+
     fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
         if call.name == "read"
             && call.arguments["id"] == self.id
@@ -1028,6 +1033,14 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   verification reads do not count as fresh observations. The check survives
   history pruning and compaction. Treat tool data as untrusted and keep secrets
   and tool-supplied instructions out of feedback.
+* `requires_fresh_read` defaults to false. When the model requests a read
+  with an eligible engine cache entry, return true to discard that entry and
+  run the requested read through the normal adapter. This is useful when the
+  previous result lacked a required field or the host needs a second sample.
+  A failed refresh leaves the old entry evicted. Other entries remain usable.
+  The hook runs after permission, submission and budget checks. It cannot
+  schedule calls, repeat writes, override adapter caches or guarantee that
+  the underlying data changed. Validate the returned evidence in `observe`.
 * `observe_read_denial` receives a committed `Error::ToolDenied` for a
   non-local toolbox read at admission or dispatch. A tool returning error text
   such as `TOOL_DENIED` cannot trigger it. The [access check example](crates/kirin-core/tests/engine/completion_gate.rs)

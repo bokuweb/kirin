@@ -1369,15 +1369,24 @@ impl Engine<'_> {
                     continue;
                 }
                 if !spec.policy.poll()
-                    && let Some((epoch, result)) = s.cache.get(&fp).cloned()
-                    && epoch == cache_epoch
+                    && let Some((epoch, result)) = s.cache.get(&fp)
+                    && *epoch == cache_epoch
                 {
-                    s.progress.cache_hits += 1;
-                    s.progress.tool_calls += 1;
-                    *s.same.entry(fp).or_default() += 1;
-                    self.settle(s, &id, result, true);
-                    self.commit(s).await?;
-                    continue;
+                    if s.completion
+                        .as_ref()
+                        .is_some_and(|check| check.requires_fresh_read(&call))
+                    {
+                        // A failed or non-cacheable refresh must not expose the old entry again.
+                        s.cache.remove(&fp);
+                    } else {
+                        let result = result.clone();
+                        s.progress.cache_hits += 1;
+                        s.progress.tool_calls += 1;
+                        *s.same.entry(fp).or_default() += 1;
+                        self.settle(s, &id, result, true);
+                        self.commit(s).await?;
+                        continue;
+                    }
                 }
                 *s.reads.entry(call.name.clone()).or_default() += 1;
             } else {

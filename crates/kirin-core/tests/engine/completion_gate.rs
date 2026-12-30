@@ -336,6 +336,72 @@ async fn cached_result_does_not_count_as_a_second_observation() {
 }
 
 #[tokio::test]
+async fn a_host_can_refresh_one_record_without_reusing_it_after_a_failed_refresh() {
+    #[derive(Default)]
+    struct Refresh {
+        reads: u8,
+        failed: bool,
+    }
+    impl CompletionCheck for Refresh {
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            if call.name == "read" && call.arguments["id"] == "one" && result.data()["id"] == "one"
+            {
+                self.reads += 1;
+            }
+        }
+        fn requires_fresh_read(&self, call: &ToolCall) -> bool {
+            // After a failed refresh the old entry must already be gone.
+            assert!(!self.failed || call.arguments["id"] != "one");
+            call.name == "read" && call.arguments["id"] == "one" && self.reads == 1
+        }
+        fn observe_read_failure(&mut self, _: &ToolCall, cause: ReadFailure) {
+            assert_eq!(cause, ReadFailure::ToolError);
+            self.failed = true;
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            if self.reads == 2 {
+                CompletionDecision::Accept
+            } else {
+                CompletionDecision::Retry("Recheck the requested record before submitting.".into())
+            }
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            if call.name == "submit" {
+                self.check("", corrections)
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+    }
+    for fail_once in [false, true] {
+        let mut steps = vec![
+            call("other", "read", json!({"id":"two"})),
+            call("first", "read", json!({"id":"one"})),
+            call("early", "submit", json!({})),
+        ];
+        if fail_once {
+            steps.push(call("failed", "read", json!({"id":"one"})));
+        }
+        steps.extend([
+            call("cached", "read", json!({"id":"two"})),
+            call("fresh", "read", json!({"id":"one"})),
+            call("ready", "submit", json!({})),
+        ]);
+        let model = Script::new(steps);
+        let gate = CompletionGate::new(1, |_| Refresh::default());
+        let result = engine(&model, &Records(vec![]), &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::ToolConcluded);
+        assert_eq!(result.progress.cache_hits, 1);
+        assert_eq!(result.progress.tool_calls, 5 + u32::from(fail_once));
+        assert_eq!(result.progress.retries, 0);
+    }
+}
+
+#[tokio::test]
 async fn gate_limit_survives_tool_progress_and_never_runs_an_unchecked_finalizer() {
     let gate = CompletionGate::new(1, |_| Retry("Gather evidence.".into()));
     let model = Script::new(vec![
