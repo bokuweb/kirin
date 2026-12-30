@@ -1,6 +1,9 @@
 use super::*;
 use std::collections::BTreeSet;
 
+#[path = "completion_gate/read_scope.rs"]
+mod read_scope;
+
 fn input() -> RunInput {
     RunInput::try_prompt(scope(), "Look up the requested record").unwrap()
 }

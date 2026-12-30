@@ -961,8 +961,9 @@ observations after writes or track the relevant version.
 
 For a simpler workflow where the host already knows the required ID, install a
 check on an engine dedicated to that workflow. This host starts with a trusted
-non-local `read` and requires a fresh result after a definition change. If the
-read disappears or becomes incompatible, it stops accepting answers for this run.
+non-local `read` and requires a fresh result if its definition or data source
+changes. If the read disappears or becomes incompatible, it stops accepting
+answers for this run.
 
 ```rust
 use kirin_core::{CompletionCheck, CompletionDecision, CompletionGate, PartialResponse, ToolCall, ToolResult, ToolSpec};
@@ -976,6 +977,11 @@ struct RequiredRead {
 impl CompletionCheck for RequiredRead {
     fn invalidate_after_mutation(&mut self, _call: &ToolCall) {
         // Conservatively require a fresh read after any possible write.
+        self.seen = false;
+    }
+
+    fn invalidate_read_scope(&mut self) {
+        // The same ID may refer to a different record on the new source.
         self.seen = false;
     }
 
@@ -1038,7 +1044,8 @@ let gate = CompletionGate::new(1, move |_| RequiredRead {
     id: required_id.clone(),
     seen: false,
     read_lost: false,
-});
+})
+.with_cache_epoch_tracking();
 let engine = engine.with_completion_gate(&gate);
 ```
 
@@ -1065,6 +1072,17 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   detect changes within a batch or data changes behind an unchanged definition.
   A rejected call can also trigger `observe_read_mismatch` before the next
   refresh, so make invalidation idempotent.
+* Pair `with_cache_epoch_tracking()` with `invalidate_read_scope` when the
+  data source can change behind the same tool name and arguments. The example
+  clears the read flag and keeps any previous loss of access in effect.
+  Tracking is off by default. When enabled, Kirin samples `Toolbox::cache_epoch`
+  at run start and before guidance, correction progress checks, answer and
+  partial response reviews, and eligible read-only submissions. Each observed
+  change triggers the hook once for the whole toolbox. Sampling errors propagate.
+  The [scope tests](crates/kirin-core/tests/engine/completion_gate/read_scope.rs)
+  cover a route change between a read and a submission in one batch.
+  This check cannot detect updates within an epoch or prevent a change after
+  sampling. Keep authorization and route selection in the adapter.
 * `observe` receives successful toolbox executions after checkpoint commit, in
   dispatch order. Errors, cache hits, controls, local handoffs and automatic
   verification reads do not count as fresh observations. The check survives

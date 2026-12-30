@@ -2,7 +2,8 @@
 use super::RunState;
 use crate::{
     Budget, CheckpointData, HarnessControl, Message, MessageData, ModelFinish, ModelResponseData,
-    Result, RunInput, Termination, ToolCall, ToolDenial, ToolResult, ToolSpec, digest, fingerprint,
+    Result, RunInput, Termination, ToolCall, ToolDenial, ToolResult, ToolSpec, Toolbox, digest,
+    fingerprint,
 };
 
 use std::collections::BTreeSet;
@@ -11,6 +12,7 @@ use std::collections::BTreeSet;
 /// including each resume. It can seed the check from application-owned facts.
 pub struct CompletionGate {
     max_corrections: u8,
+    track_cache_epoch: bool,
     start: Box<StartCheck>,
 }
 
@@ -25,17 +27,30 @@ impl CompletionGate {
     ) -> Self {
         Self {
             max_corrections,
+            track_cache_epoch: false,
             start: Box::new(move |input| Box::new(start(input))),
         }
     }
 
-    pub(super) fn start(&self, input: &RunInput) -> RunCheck {
-        RunCheck {
+    /// Track changes to the toolbox cache scope within each run. Pair with
+    /// `CompletionCheck::invalidate_read_scope` to discard stale evidence.
+    #[must_use]
+    pub fn with_cache_epoch_tracking(mut self) -> Self {
+        self.track_cache_epoch = true;
+        self
+    }
+
+    pub(super) fn start(&self, input: &RunInput, tools: &dyn Toolbox) -> Result<RunCheck> {
+        Ok(RunCheck {
+            cache_epoch: self
+                .track_cache_epoch
+                .then(|| tools.cache_epoch())
+                .transpose()?,
             policy: (self.start)(input),
             max_corrections: self.max_corrections,
             corrections: 0,
             pending: None,
-        }
+        })
     }
 }
 
@@ -189,6 +204,10 @@ pub trait CompletionCheck: Send + Sync {
     /// Called once per changed read per refresh, even without a call attempt.
     fn invalidate_read_definition(&mut self, _previous: &ToolSpec, _current: Option<&ToolSpec>) {}
 
+    /// Discard evidence from the old toolbox scope, even if all tool
+    /// definitions are unchanged. Requires `CompletionGate::with_cache_epoch_tracking`.
+    fn invalidate_read_scope(&mut self) {}
+
     /// A successful, committed toolbox execution in dispatch order. Cache hits,
     /// local handoffs, harness controls, errors and automatic verification reads
     /// are excluded. Treat result contents as untrusted data.
@@ -301,6 +320,7 @@ pub(super) enum SubmissionReview {
 
 pub(super) struct RunCheck {
     policy: Box<dyn CompletionCheck>,
+    cache_epoch: Option<u64>,
     pending: Option<PendingCorrection>,
     max_corrections: u8,
     corrections: u8,
@@ -399,6 +419,18 @@ impl RunCheck {
         self.policy.invalidate_after_mutation(call);
     }
 
+    pub fn refresh_read_scope(&mut self, tools: &dyn Toolbox) -> Result<Option<u64>> {
+        let Some(previous) = &mut self.cache_epoch else {
+            return Ok(None);
+        };
+        let current = tools.cache_epoch()?;
+        if *previous != current {
+            *previous = current;
+            self.policy.invalidate_read_scope();
+        }
+        Ok(Some(current))
+    }
+
     pub fn invalidate_changed_reads(&mut self, previous: &[ToolSpec], current: &[ToolSpec]) {
         // Both canonical catalogs have unique names in sorted order.
         let mut remaining = current.iter().peekable();
@@ -419,15 +451,18 @@ impl RunCheck {
         self.policy.observe(call, result);
     }
 
-    pub fn finish_tool_batch(&mut self) {
+    pub fn finish_tool_batch(&mut self, tools: &dyn Toolbox) -> Result<()> {
         // Later calls in the same batch may invalidate an earlier observation.
         if matches!(
             self.pending,
             Some(PendingCorrection::AwaitingProgress { observed: true })
-        ) && self.policy.has_correction_progress()
-        {
-            self.pending = None;
+        ) {
+            self.refresh_read_scope(tools)?;
+            if self.policy.has_correction_progress() {
+                self.pending = None;
+            }
         }
+        Ok(())
     }
 
     pub fn observe_read_denial(&mut self, spec: &ToolSpec, call: &ToolCall, reason: &ToolDenial) {
@@ -454,8 +489,12 @@ impl RunCheck {
         self.policy.requires_fresh_read(call)
     }
 
-    pub fn allow_partial_response(&self) -> bool {
-        self.pending.is_none() && self.policy.allow_partial_response()
+    pub fn allow_partial_response(&mut self, tools: &dyn Toolbox) -> Result<bool> {
+        if self.pending.is_some() {
+            return Ok(false);
+        }
+        self.refresh_read_scope(tools)?;
+        Ok(self.policy.allow_partial_response())
     }
 
     pub fn accept_partial_response(

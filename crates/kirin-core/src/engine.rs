@@ -450,7 +450,10 @@ impl Engine<'_> {
         cancel: CancellationToken,
         mut catalog: Vec<ToolSpec>,
     ) -> Result<RunResult> {
-        s.completion = self.completion_gate.map(|gate| gate.start(&input));
+        s.completion = self
+            .completion_gate
+            .map(|gate| gate.start(&input, self.tools))
+            .transpose()?;
         let mut reminders = self.loop_reminders.then(LoopReminders::default);
         loop {
             self.end_step(s);
@@ -549,6 +552,9 @@ impl Engine<'_> {
                 messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
             }
             let mut host_pending = false;
+            if let Some(check) = &mut s.completion {
+                check.refresh_read_scope(self.tools)?;
+            }
             if let Some(check) = &s.completion {
                 let guidance = check.guidance(&tools, s, &self.budget);
                 host_pending = guidance.is_some() || check.has_pending_correction();
@@ -658,7 +664,7 @@ impl Engine<'_> {
                     Termination::ModelOutputLimit,
                     &response,
                     &response.text,
-                ) {
+                )? {
                     response
                 } else {
                     ModelResponseData {
@@ -702,7 +708,10 @@ impl Engine<'_> {
             if response.calls.is_empty() {
                 let unfinished = s.cp.task_incomplete() || !s.cp.verifications.is_empty();
                 let review = match &mut s.completion {
-                    Some(check) if !unfinished => check.review(&response.text),
+                    Some(check) if !unfinished => {
+                        check.refresh_read_scope(self.tools)?;
+                        check.review(&response.text)
+                    }
                     _ => CompletionDecision::Accept,
                 };
                 let draft = Message::try_new(MessageData::Assistant {
@@ -806,7 +815,7 @@ impl Engine<'_> {
             if matches!(stop, None | Some(Termination::BudgetExhausted))
                 && let Some(check) = &mut s.completion
             {
-                check.finish_tool_batch();
+                check.finish_tool_batch(self.tools)?;
             }
             if let Some(stop) = stop {
                 if s.cp.pending.is_empty() && stop != Termination::NoProgress {
@@ -1296,10 +1305,12 @@ impl Engine<'_> {
             }
             // A submission may end the turn without an assistant answer. Check
             // it once, after policy admission and before any cache hit or body.
+            let mut reviewed_epoch = None;
             if spec.policy.read_only()
                 && !spec.local
                 && let Some(check) = &mut s.completion
             {
+                reviewed_epoch = check.refresh_read_scope(self.tools)?;
                 let review =
                     check.review_submission(&call, batch_size, &s.cp, batch_retries.as_mut());
                 if cancel.is_cancelled() {
@@ -1336,9 +1347,12 @@ impl Engine<'_> {
                     return Ok(Some(Termination::NoProgress));
                 }
             }
-            // Capture before dispatch/checkpoint work. A result that finishes
-            // after replacement must not be relabeled with the new cache epoch.
-            let cache_epoch = self.tools.cache_epoch()?;
+            // Use one admission snapshot for review and cache lookup. Never
+            // relabel an in-flight result with a later route's epoch.
+            let cache_epoch = match reviewed_epoch {
+                Some(epoch) => epoch,
+                None => self.tools.cache_epoch()?,
+            };
             let fp = fingerprint(&call.name, &call.arguments);
             let (same_call, read_limit) = s.call_limits(spec, &fp, &self.budget);
             if same_call || read_limit.is_some() {
@@ -1889,18 +1903,20 @@ impl Engine<'_> {
     }
     fn accept_partial_response(
         &self,
-        s: &RunState,
+        s: &mut RunState,
         termination: Termination,
         response: &ModelResponseData,
         output: &str,
-    ) -> bool {
-        let accepted = s.completion.as_ref().is_none_or(|check| {
-            check.accept_partial_response(&s.cp, termination, response, output)
-        });
+    ) -> Result<bool> {
+        let Some(check) = &mut s.completion else {
+            return Ok(true);
+        };
+        check.refresh_read_scope(self.tools)?;
+        let accepted = check.accept_partial_response(&s.cp, termination, response, output);
         if !accepted {
             self.emit(s, "completion_partial_rejected", None);
         }
-        accepted
+        Ok(accepted)
     }
 
     async fn finish(
@@ -1936,9 +1952,10 @@ impl Engine<'_> {
             && s.cp.pending.is_empty()
             && Instant::now() < s.deadline
             && !cancel.is_cancelled()
-            && s.completion
-                .as_ref()
-                .is_none_or(RunCheck::allow_partial_response)
+            && match &mut s.completion {
+                Some(check) => check.allow_partial_response(self.tools)?,
+                None => true,
+            }
         {
             let refreshed = match self.refresh_skills(s, s.deadline, cancel).await {
                 Ok(_) => true,
@@ -1991,7 +2008,7 @@ impl Engine<'_> {
                     && !r.text.is_empty()
                 {
                     let candidate = truncate_chars(&r.text, 16_000);
-                    if self.accept_partial_response(s, termination, &r, &candidate) {
+                    if self.accept_partial_response(s, termination, &r, &candidate)? {
                         output = candidate;
                         let r = r.into_data();
                         final_reasoning = r.reasoning;
