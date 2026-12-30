@@ -966,7 +966,8 @@ changes. If the read disappears or becomes incompatible, it stops accepting
 answers for this run.
 
 ```rust
-use kirin_core::{CompletionCheck, CompletionDecision, CompletionGate, PartialResponse, ToolCall, ToolResult, ToolSpec};
+use kirin_core::{CompletionCheck, CompletionDecision, CompletionGate, GuidanceContext,
+    PartialResponse, ToolCall, ToolResult, ToolSpec};
 
 struct RequiredRead {
     id: String,
@@ -1010,8 +1011,9 @@ impl CompletionCheck for RequiredRead {
         }
     }
 
-    fn guidance(&self, tools: &[ToolSpec]) -> Option<String> {
-        (!self.read_lost && !self.seen && tools.iter().any(|tool| tool.name == "read"))
+    fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+        let args = serde_json::json!({"id": self.id});
+        (!self.read_lost && !self.seen && context.is_read_candidate("read", &args))
             .then(|| "Read the requested record before answering.".into())
     }
 
@@ -1224,7 +1226,8 @@ streamed deltas, so wait for the final result before publishing text.
 After a rejected answer or submission, the model might try the right read
 with the wrong argument shape. For a host that knows the target ID, track
 the mismatch in a per-run `needs_hint` flag and check the current schema
-before suggesting a correction.
+before suggesting a correction. Replace `guidance_with_context` in the
+example above and add the mismatch callback.
 
 ```rust
 fn observe_read_mismatch(&mut self, tool: &str, reason: kirin_core::ReadMismatch) {
@@ -1237,11 +1240,8 @@ fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> 
     if self.read_lost || self.seen || !self.needs_hint {
         return None;
     }
-    let read = context.tools.iter().find(|tool| tool.name == "read")?;
     let args = serde_json::json!({"id": self.id});
-    (read.policy.read_only() && !read.local
-        && kirin_core::validate_arguments(read, &args).is_ok()
-        && context.read_limit("read", &args).is_none())
+    context.is_read_candidate("read", &args)
         .then(|| "Pass the requested record ID in the id field of read.".into())
 }
 ```
@@ -1261,36 +1261,46 @@ checks both indexes in `observe`, the guidance method could look like this.
 
 ```rust
 fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
-    if self.seen || context.remaining_model_turns() < 2 || context.remaining_tool_calls() < 2 {
+    if self.seen || self.access_denied {
+        return None;
+    }
+    if context.remaining_model_turns() < 2 || context.remaining_tool_calls() < 2 {
         return None;
     }
     if matches!(context.correction, Some(CorrectionStatus::Answer | CorrectionStatus::Submission)) {
         return None; // The model already has feedback for this attempt.
     }
     let args = serde_json::json!({"id": self.id});
-    let visible = |name: &str| context.tools.iter().any(|tool| tool.name == name);
     let stalled = context.correction == Some(CorrectionStatus::AwaitingProgress)
         && context.remaining_corrections == 0
         && self.primary_read_failed;
-    if stalled || (visible("read") && context.read_limit("read", &args).is_some()) {
-        return (visible("lookup") && context.read_limit("lookup", &args).is_none())
-            .then(|| "Use lookup for the requested record.".into());
+    if !stalled && context.is_read_candidate("read", &args) {
+        return Some("Read the requested record.".into());
     }
-    self.guidance(context.tools)
+    context.is_read_candidate("lookup", &args)
+        .then(|| "Use lookup for the requested record.".into())
 }
 ```
 
 This example leaves room for a separate answer after the read. It can
 also suggest the alternate index after a failed read on the last
 correction. Track `primary_read_failed` in `observe_read_failure` for the
-requested record, clearing it on success or a change of target. A policy
-denial has its own callback and must still be respected. Never infer from
-an outstanding correction that a write should run again.
-`read_limit` previews the same repetition and read guards used at dispatch.
-It consumes no budget and never calls the toolbox. A missing limit does
-not establish visibility, valid arguments, permission or success. Only
-visible non-local toolbox reads have a preview. Other calls in a batch
-can change the limits, and Kirin still checks each actual request.
+requested record, clearing it on success or a change of target. Set
+`access_denied` in `observe_read_denial` when policy denies access to this
+record, so the host stops suggesting either index. Never infer from an
+outstanding correction that a write should run again.
+
+Use `is_read_candidate` to choose a hint. It checks that the current catalog
+lists a non-local, read-only toolbox operation, that its schema accepts the
+arguments and that the read and repetition limits allow the request. A tool
+that became a write or a local handoff no longer qualifies. Use `read_limit`
+to inspect a specific limit. It returns `None` for missing or ineligible
+tools as well as for reads without a known limit.
+
+Both previews use the current snapshot without calling the toolbox or
+spending budget. Neither establishes permission or guarantees fresh data.
+Only suggest alternatives the host already trusts for this task. Kirin
+still checks each actual request, including changes earlier in the batch.
 See the [three-turn recovery test](crates/kirin-core/tests/engine/completion_gate.rs)
 for an example that verifies the alternate result before accepting an answer.
 

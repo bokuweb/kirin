@@ -1113,6 +1113,7 @@ async fn policy_denial_precedes_submission_review_and_cache_cannot_bypass_it() {
         fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
             // Clear counters say nothing about admission. The toolbox still denies this.
             assert_eq!(context.read_limit("finish", &json!({})), None);
+            assert!(context.is_read_candidate("finish", &json!({})));
             None
         }
         fn check(&self, _: &str, _: u8) -> CompletionDecision {
@@ -2141,6 +2142,54 @@ async fn read_definition_refresh_distinguishes_lost_reads_from_unrelated_additio
 }
 
 #[tokio::test]
+async fn guidance_only_suggests_reads_that_still_match_the_current_catalog() {
+    const HINT: &str = "Use read with the original arguments.";
+    struct Suggest;
+    impl CompletionCheck for Suggest {
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            let args = json!({"key":"one"});
+            assert!(!context.is_read_candidate("present_ui", &json!({"surface":{}})));
+            assert!(!context.is_read_candidate("read", &json!(null)));
+            context
+                .is_read_candidate("read", &args)
+                .then(|| HINT.into())
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Accept
+        }
+    }
+    for change in [
+        CatalogChange::Schema,
+        CatalogChange::Local,
+        CatalogChange::Mutation,
+        CatalogChange::Removed,
+        CatalogChange::Addition,
+    ] {
+        let model = RecordingModel {
+            script: Script::new(vec![call("old", "read", json!({"key":"one"})), done()]),
+            requests: Mutex::default(),
+        };
+        let tools = ChangingRecords {
+            change,
+            reads: AtomicUsize::new(0),
+        };
+        let gate = CompletionGate::new(0, |_| Suggest);
+        let result = engine(&model, &tools, &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        let turns: &[usize] = match change {
+            CatalogChange::Addition => &[1, 2],
+            _ => &[1],
+        };
+        assert_eq!(model.guidance_turns(HINT), turns);
+        assert_eq!(result.progress.tool_calls, 1);
+        assert_eq!(result.progress.mutations, 0);
+    }
+}
+
+#[tokio::test]
 async fn read_mismatch_can_guide_a_stalled_correction_without_spending_another_retry() {
     struct Strict;
     #[async_trait]
@@ -2180,7 +2229,10 @@ async fn read_mismatch_can_guide_a_stalled_correction_without_spending_another_r
             if self.needs_hint && !self.seen {
                 assert_eq!(context.correction, Some(CorrectionStatus::AwaitingProgress));
                 assert_eq!(context.remaining_corrections, 0);
-                return Some(HINT.into());
+                assert!(!context.is_read_candidate("read", &json!({"key":"one"})));
+                return context
+                    .is_read_candidate("read", &json!({"id":"one"}))
+                    .then(|| HINT.into());
             }
             None
         }
@@ -2755,8 +2807,7 @@ async fn guidance_can_avoid_a_blocked_read_before_the_last_chance_to_gather_evid
             }
             let args = json!({"id":"one"});
             (context.read_limit("read", &args) == Some(ReadLimit::SameCall)
-                && context.tools.iter().any(|spec| spec.name == "search")
-                && context.read_limit("search", &json!({})).is_none())
+                && context.is_read_candidate("search", &json!({})))
             .then(|| "Search the alternate index.".into())
         }
         fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
@@ -2807,12 +2858,15 @@ async fn guidance_distinguishes_cache_hits_and_polling_from_fresh_reads() {
         fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
             let used = 7 - context.remaining_tool_calls();
             // One ordinary read and a cache hit reach the repetition cap only.
+            assert_eq!(context.is_read_candidate("read", &json!({})), used < 2);
+            assert!(context.is_read_candidate("read", &json!({"other":true})));
             assert_eq!(
                 context.read_limit("read", &json!({})),
                 (used >= 2).then_some(ReadLimit::SameCall)
             );
             assert_eq!(context.read_limit("read", &json!({"other":true})), None);
             // Polls can repeat the same arguments but each consumes a read.
+            assert_eq!(context.is_read_candidate("poll", &json!({})), used < 6);
             assert_eq!(
                 context.read_limit("poll", &json!({})),
                 (used == 6).then_some(ReadLimit::PerTool)
@@ -2903,6 +2957,10 @@ async fn hosts_can_route_around_read_limits_using_only_committed_engine_signals(
         }
         fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
             let preview = context.read_limit("read", &json!({"mode":self.mode, "page":0}));
+            assert_eq!(
+                context.is_read_candidate("read", &json!({"mode":self.mode, "page":0})),
+                preview.is_none()
+            );
             let other = context.read_limit("read", &json!({"mode":self.mode, "page":99}));
             assert_eq!(
                 other,

@@ -3,7 +3,7 @@ use super::RunState;
 use crate::{
     Budget, CheckpointData, HarnessControl, Message, MessageData, ModelFinish, ModelResponseData,
     Result, RunInput, Termination, ToolCall, ToolDenial, ToolResult, ToolSpec, Toolbox, digest,
-    fingerprint,
+    fingerprint, validate_arguments,
 };
 
 use std::collections::BTreeSet;
@@ -138,17 +138,33 @@ impl GuidanceContext<'_> {
             .saturating_sub(self.state.progress.tool_calls)
     }
 
+    /// Whether the visible catalog and current read guards support suggesting
+    /// this non-local toolbox read with these arguments. Excludes controls.
+    /// Does not contact the toolbox, check permissions, reserve budget or
+    /// predict cache hits. Dispatch still checks the actual request.
+    pub fn is_read_candidate(&self, name: &str, arguments: &serde_json::Value) -> bool {
+        self.visible_read(name).is_some_and(|spec| {
+            validate_arguments(spec, arguments).is_ok() && self.limit_for(spec, arguments).is_none()
+        })
+    }
+
     /// Preview the current repetition and read guards for a visible non-local
     /// toolbox read. None means no known limit, including for ineligible tools.
     /// This does not check arguments or permissions, reserve a call, or prove
     /// that the tool can run. Dispatch checks admission and limits again.
     pub fn read_limit(&self, name: &str, arguments: &serde_json::Value) -> Option<ReadLimit> {
-        let spec = self.tools.iter().find(|spec| spec.name == name)?;
-        if !is_toolbox_read(spec) {
-            return None;
-        }
+        self.limit_for(self.visible_read(name)?, arguments)
+    }
+
+    fn visible_read(&self, name: &str) -> Option<&ToolSpec> {
+        self.tools
+            .iter()
+            .find(|spec| spec.name == name && is_toolbox_read(spec))
+    }
+
+    fn limit_for(&self, spec: &ToolSpec, arguments: &serde_json::Value) -> Option<ReadLimit> {
         self.state
-            .call_limits(spec, &fingerprint(name, arguments), self.budget)
+            .call_limits(spec, &fingerprint(&spec.name, arguments), self.budget)
             .1
     }
 }
