@@ -757,7 +757,16 @@ impl Engine<'_> {
                     .await;
             }
             if let Some(detector) = &mut reminders {
-                detector.observe(&s.cp.messages[batch_start..], &catalog);
+                // Submission corrections are synthetic tool errors. Prioritize
+                // the host's next step over generic read or permission advice.
+                if s.completion
+                    .as_ref()
+                    .is_some_and(RunCheck::has_submission_correction)
+                {
+                    *detector = LoopReminders::default();
+                } else {
+                    detector.observe(&s.cp.messages[batch_start..], &catalog);
+                }
             }
         }
     }

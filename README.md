@@ -1172,6 +1172,11 @@ including policy refusals. It suggests respecting permissions and reporting
 a blocker when necessary. A success or a different tool resets the failure
 streak. Only one hint is sent per streak.
 
+A batch with a host submission correction resets the detector. This keeps
+the specific correction visible without a competing warning about read
+failures or permissions. A tool returning similar error text cannot reset
+the detector this way.
+
 The per-run windows hold at most eight read digests and eight batch digests.
 They cover ordered tool names, arguments and complete results, including
 cache hits and read errors.

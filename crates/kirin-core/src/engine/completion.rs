@@ -174,6 +174,10 @@ impl RunCheck {
         });
     }
 
+    pub fn has_submission_correction(&self) -> bool {
+        matches!(self.pending, Some(PendingCorrection::Submission { .. }))
+    }
+
     pub fn append_correction(&self, messages: &mut Vec<Message>) -> Result<()> {
         match &self.pending {
             Some(PendingCorrection::Answer(pair)) => messages.extend_from_slice(pair.as_ref()),
