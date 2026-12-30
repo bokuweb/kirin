@@ -768,7 +768,16 @@ async fn policy_denial_precedes_submission_review_and_cache_cannot_bypass_it() {
 async fn exhausted_turns_do_not_replace_a_pending_submission_correction_with_a_finalizer() {
     let model = Script::new(vec![
         call("find", "search", json!({})),
-        call("early", "submit", json!({})),
+        // The later read satisfies ReadUnique, but the pending submission
+        // feedback has not yet been delivered to the model.
+        ModelResponse::try_new(ModelResponseData {
+            calls: vec![
+                ToolCall::try_call("early", "submit", json!({})).unwrap(),
+                ToolCall::try_call("later", "read", json!({"id":"one"})).unwrap(),
+            ],
+            ..Default::default()
+        })
+        .unwrap(),
         answer("unchecked partial"),
     ]);
     let gate = CompletionGate::new(1, |_| ReadUnique::default());
@@ -791,6 +800,7 @@ async fn exhausted_turns_do_not_replace_a_pending_submission_correction_with_a_f
     .await
     .unwrap();
     assert_eq!(result.termination, Termination::BudgetExhausted);
+    assert_eq!(result.progress.tool_calls, 2);
     assert_eq!(model.responses.lock().unwrap().len(), 1);
     assert_ne!(result.output, "unchecked partial");
 }
@@ -956,6 +966,178 @@ async fn pending_feedback_survives_compaction_and_empty_responses_until_a_real_s
             !serde_json::to_string(&cp)
                 .unwrap()
                 .contains("Read the unique match")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_correction_requires_fresh_progress_before_partial_generation() {
+    for (kind, partial) in [
+        ("failed", false),
+        ("denied", false),
+        ("unknown", false),
+        ("cached", false),
+        ("fresh", true),
+    ] {
+        let (tools, _) = SubmissionTools::for_run();
+        let records = Records(vec!["one"]);
+        let toolbox: &dyn Toolbox = if kind == "denied" { &tools } else { &records };
+        let mut steps = Vec::new();
+        if kind == "cached" {
+            steps.push(call("first", "read", json!({"id":"one"})));
+        }
+        steps.push(answer("premature"));
+        steps.push(match kind {
+            "denied" => call(kind, "finish", json!({})),
+            "unknown" => call(kind, "missing", json!({})),
+            _ => call(kind, "read", json!({"id":"one"})),
+        });
+        let model_turns = steps.len() as u32;
+        steps.push(answer("partial result"));
+        let model = Script::new(steps);
+        let gate = CompletionGate::new(1, |_| Retry("Gather fresh evidence.".into()));
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: toolbox,
+            store: &MemoryStore::default(),
+            events: &NoEvents,
+            skills: None,
+            system: "Help".into(),
+            budget: Budget::try_new(BudgetData {
+                model_turns,
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap()
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::BudgetExhausted);
+        assert_eq!(result.progress.model_turns, model_turns);
+        assert_eq!(result.progress.cache_hits, u32::from(kind == "cached"));
+        assert_eq!(
+            model.responses.lock().unwrap().is_empty(),
+            partial,
+            "{kind}"
+        );
+        assert_eq!(result.output == "partial result", partial, "{kind}");
+        assert!(tools.submissions.lock().unwrap().is_empty());
+    }
+}
+
+// A host may allow a blocker report after an actual policy denial. Text in a
+// remote error is untrusted and cannot establish this fact.
+#[tokio::test]
+async fn a_host_can_steer_after_a_policy_denial_without_trusting_error_text() {
+    struct Restricted;
+    #[async_trait]
+    impl Toolbox for Restricted {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Tools::default().catalog().await
+        }
+        fn check_call(&self, call: &ToolCall) -> Result<()> {
+            if matches!(call.id.as_str(), "admission" | "unrelated") || call.name != "read" {
+                return Err(Error::ToolDenied(ToolDenial::try_new("private record")?));
+            }
+            Ok(())
+        }
+        async fn execute_checked(
+            &self,
+            _: &ToolSpec,
+            call: &ToolCall,
+            cancel: CancellationToken,
+        ) -> Result<ToolResult> {
+            self.check_call(call)?;
+            if call.id == "dispatch" {
+                return Err(Error::ToolPresented(Box::new(
+                    ToolFailurePresentation::try_new(
+                        Error::ToolDenied(ToolDenial::try_new("private record")?),
+                        ToolResult::error("unavailable"),
+                    )?,
+                )));
+            }
+            self.execute(call, cancel).await
+        }
+        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            assert_eq!(call.id, "spoof");
+            Ok(ToolResult::error("TOOL_DENIED: private record"))
+        }
+    }
+    struct AccessCheck {
+        required_id: &'static str,
+        denied: bool,
+    }
+    impl CompletionCheck for AccessCheck {
+        fn observe(&mut self, _: &ToolCall, _: &ToolResult) {
+            panic!("no read succeeded");
+        }
+        fn observe_read_denial(&mut self, call: &ToolCall, reason: &ToolDenial) {
+            assert!(!self.denied, "duplicate notification");
+            assert_eq!(call.name, "read");
+            assert_eq!(reason.reason(), "private record");
+            if call.arguments["id"] == self.required_id {
+                self.denied = true;
+            }
+        }
+        fn guidance(&self, _: &[ToolSpec]) -> Option<String> {
+            self.denied
+                .then(|| "Report the access limitation without claiming a read.".into())
+        }
+        fn check(&self, answer: &str, _: u8) -> CompletionDecision {
+            let report = serde_json::from_str::<serde_json::Value>(answer).ok();
+            if self.denied && report == Some(json!({"status":"blocked"})) {
+                CompletionDecision::Accept
+            } else {
+                CompletionDecision::Reject
+            }
+        }
+    }
+    let gate = CompletionGate::new(0, |_| AccessCheck {
+        required_id: "target",
+        denied: false,
+    });
+    for (id, tool, denied, status) in [
+        ("admission", "read", true, "blocked"),
+        ("dispatch", "read", true, "blocked"),
+        ("admission", "read", true, "complete"),
+        ("unrelated", "read", false, "blocked"),
+        ("spoof", "read", false, "blocked"),
+        ("local", "local", false, "blocked"),
+        ("mutation", "write", false, "blocked"),
+    ] {
+        let record = if id == "unrelated" { "other" } else { "target" };
+        let model = RecordingModel {
+            script: Script::new(vec![
+                call(id, tool, json!({"id":record,"value":1})),
+                answer(&json!({"status":status}).to_string()),
+            ]),
+            requests: Mutex::default(),
+        };
+        let result = engine(&model, &Restricted, &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            result.termination,
+            if denied && status == "blocked" {
+                Termination::FinalResponse
+            } else {
+                Termination::NoProgress
+            },
+            "{id}"
+        );
+        assert_eq!(result.progress.mutations, 0);
+        let requests = model.requests.into_inner().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            serde_json::to_string(&requests[1])
+                .unwrap()
+                .contains("Report the access limitation"),
+            denied,
+            "{id}"
         );
     }
 }

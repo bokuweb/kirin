@@ -1015,6 +1015,12 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   verification reads do not count as fresh observations. The check survives
   history pruning and compaction. Treat tool data as untrusted and keep secrets
   and tool-supplied instructions out of feedback.
+* `observe_read_denial` receives a committed `Error::ToolDenied` for a
+  non-local toolbox read at admission or dispatch. A tool returning error text
+  such as `TOOL_DENIED` cannot trigger it. The [access check example](crates/kirin-core/tests/engine/completion_gate.rs)
+  uses the denial to suggest a blocker report and accepts only a structured
+  blocked status. Scope denials to the required operation and record. Keep
+  private policy reasons out of model guidance. Denials never count as reads.
 * `guidance` receives the visible tool catalog after compaction and refresh,
   before each ordinary model step. Return a short, trusted next step while an
   obligation remains. Kirin drops blank hints and hints over 4096 bytes.
@@ -1033,6 +1039,12 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   Neither enters checkpoint history. An empty response still consumes a model
   turn and counts toward `no_progress`. It keeps the correction pending and
   cannot trigger an unchecked partial answer.
+* When a correction prompts tool calls, Kirin stops repeating the draft.
+  Before allowing a tool-free partial answer, it waits for a fresh success
+  delivered to `observe`. Denied, failed, unknown and cached calls cannot
+  unlock partial generation. Ordinary responses still go through `check`, so a
+  host can accept a verified blocker report. Use `allow_partial_response` to
+  require specific evidence even after another tool succeeds.
   Normal tool admission and execution budgets apply. Corrections count toward
   `no_progress`. Successful tools can reset that counter, but the per-run
   correction count never resets. `progress.retries` still tracks transport retries.

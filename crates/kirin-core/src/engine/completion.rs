@@ -1,5 +1,8 @@
 //! Optional host checks on assistant answers and read-only submissions.
-use crate::{Message, MessageData, Result, RunInput, ToolCall, ToolResult, ToolSpec};
+use crate::{
+    HarnessControl, Message, MessageData, Result, RunInput, ToolCall, ToolDenial, ToolResult,
+    ToolSpec,
+};
 
 /// Host-owned configuration. The factory creates isolated state for each run,
 /// including each resume. It can seed the check from application-owned facts.
@@ -41,6 +44,11 @@ pub trait CompletionCheck: Send + Sync {
     /// are excluded. Treat result contents as untrusted data.
     fn observe(&mut self, _call: &ToolCall, _result: &ToolResult) {}
 
+    /// A committed policy denial of a non-local toolbox read, including a
+    /// denial at the adapter's final admission check. Only a typed ToolDenied
+    /// qualifies. A denial never establishes that a record was read.
+    fn observe_read_denial(&mut self, _call: &ToolCall, _reason: &ToolDenial) {}
+
     /// Optional host-authored next step based on current evidence. Recomputed
     /// after compaction for each ordinary model request. Never persisted or
     /// charged as a correction. Blank or oversized hints are ignored.
@@ -79,7 +87,7 @@ pub enum CompletionDecision {
 }
 
 pub(super) struct RunCheck {
-    pub policy: Box<dyn CompletionCheck>,
+    policy: Box<dyn CompletionCheck>,
     pending: Option<PendingCorrection>,
     max_corrections: u8,
     corrections: u8,
@@ -90,6 +98,9 @@ pub(super) struct RunCheck {
 enum PendingCorrection {
     Answer(Box<[Message; 2]>),
     Submission { call_id: String, error: String },
+    // The model requested tools, so stop replaying the draft. Keep the
+    // partial-answer guard until a fresh tool result is committed.
+    AwaitingProgress,
 }
 
 fn valid_instruction(text: &str) -> bool {
@@ -125,13 +136,29 @@ impl RunCheck {
                     })?);
                 }
             }
-            None => {}
+            Some(PendingCorrection::AwaitingProgress) | None => {}
         }
         Ok(())
     }
 
-    pub fn response_received(&mut self) {
-        self.pending = None;
+    pub fn response_received(&mut self, calls: &[ToolCall]) {
+        self.pending = (self.pending.is_some() && !calls.is_empty())
+            .then_some(PendingCorrection::AwaitingProgress);
+    }
+
+    pub fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+        // A new submission correction in this same batch still needs delivery.
+        if matches!(self.pending, Some(PendingCorrection::AwaitingProgress)) {
+            self.pending = None;
+        }
+        self.policy.observe(call, result);
+    }
+
+    pub fn observe_read_denial(&mut self, spec: &ToolSpec, call: &ToolCall, reason: &ToolDenial) {
+        if spec.policy.read_only() && !spec.local && HarnessControl::from_name(&call.name).is_none()
+        {
+            self.policy.observe_read_denial(call, reason);
+        }
     }
 
     pub fn allow_partial_response(&self) -> bool {
