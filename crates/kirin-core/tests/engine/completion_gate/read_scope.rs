@@ -83,6 +83,10 @@ impl CompletionCheck for Review {
     }
 
     fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+        assert_eq!(
+            context.is_uncached_read_candidate("read", &json!({"id":"one"})),
+            !self.seen
+        );
         (self.invalidated
             && !self.seen
             && context.correction == Some(CorrectionStatus::AwaitingProgress)

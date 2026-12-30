@@ -1255,9 +1255,10 @@ covers both exit paths with no corrections left.
 ### Avoiding a blocked read
 
 If two authorized indexes can supply the same evidence, a host can suggest
-the second one as soon as the first reaches a limit. This saves the turn
-the model would otherwise spend discovering the limit. For a host that
-checks both indexes in `observe`, the guidance method could look like this.
+the second when the first reaches a limit or returns an incomplete record.
+Repeating the same call can consume a turn and return the cached record
+without giving `observe` new evidence. A host that checks both indexes in
+`observe` can steer the model before it spends that turn.
 
 ```rust
 fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
@@ -1274,10 +1275,10 @@ fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> 
     let stalled = context.correction == Some(CorrectionStatus::AwaitingProgress)
         && context.remaining_corrections == 0
         && self.primary_read_failed;
-    if !stalled && context.is_read_candidate("read", &args) {
+    if !stalled && context.is_uncached_read_candidate("read", &args) {
         return Some("Read the requested record.".into());
     }
-    context.is_read_candidate("lookup", &args)
+    context.is_uncached_read_candidate("lookup", &args)
         .then(|| "Use lookup for the requested record.".into())
 }
 ```
@@ -1290,15 +1291,20 @@ requested record, clearing it on success or a change of target. Set
 record, so the host stops suggesting either index. Never infer from an
 outstanding correction that a write should run again.
 
-Use `is_read_candidate` to choose a hint. It checks that the current catalog
-lists a non-local, read-only toolbox operation, that its schema accepts the
-arguments and that the read and repetition limits allow the request. A tool
-that became a write or a local handoff no longer qualifies. Use `read_limit`
-to inspect a specific limit. It returns `None` for missing or ineligible
-tools as well as for reads without a known limit.
+Both `is_read_candidate` and `is_uncached_read_candidate` check that the
+current catalog lists a non-local, read-only toolbox operation, its schema
+accepts the arguments and the read and repetition limits allow the request.
+Use `read_limit` to inspect a specific limit. It returns `None` for missing
+or ineligible tools as well as for reads without a known limit.
 
-Both previews use the current snapshot without calling the toolbox or
-spending budget. Neither establishes permission or guarantees fresh data.
+`is_uncached_read_candidate` also skips matching entries in Kirin's cache.
+With `with_cache_epoch_tracking()`, it ignores entries from older epochs.
+Without tracking, it skips any matching entry. For an intentional refresh,
+use `is_read_candidate` and request a fresh read in `requires_fresh_read`.
+Kirin consults that hook at dispatch, so it does not affect the preview.
+
+These previews use the current snapshot without calling the toolbox or
+spending budget. They cannot establish permission or guarantee fresh data.
 Only suggest alternatives the host already trusts for this task. Kirin
 still checks each actual request, including changes earlier in the batch.
 See the [three-turn recovery test](crates/kirin-core/tests/engine/completion_gate.rs)

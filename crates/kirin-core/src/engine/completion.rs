@@ -119,6 +119,7 @@ pub struct GuidanceContext<'a> {
     /// Outstanding verification obligations before this request. A pending
     /// verification is not evidence that the original action must be repeated.
     pub pending_verifications: usize,
+    cache_epoch: Option<u64>,
     state: &'a RunState,
     budget: &'a Budget,
 }
@@ -143,9 +144,29 @@ impl GuidanceContext<'_> {
     /// Does not contact the toolbox, check permissions, reserve budget or
     /// predict cache hits. Dispatch still checks the actual request.
     pub fn is_read_candidate(&self, name: &str, arguments: &serde_json::Value) -> bool {
-        self.visible_read(name).is_some_and(|spec| {
-            validate_arguments(spec, arguments).is_ok() && self.limit_for(spec, arguments).is_none()
-        })
+        self.read_candidate_key(name, arguments).is_some()
+    }
+
+    /// Like [`Self::is_read_candidate`], but skip a matching engine cache entry.
+    /// With [`CompletionGate::with_cache_epoch_tracking`], entries from previous
+    /// epochs are ignored. Otherwise any matching entry counts as cached.
+    /// This snapshot does not consult [`CompletionCheck::requires_fresh_read`]
+    /// or guarantee fresh data from the toolbox.
+    pub fn is_uncached_read_candidate(&self, name: &str, arguments: &serde_json::Value) -> bool {
+        let Some(key) = self.read_candidate_key(name, arguments) else {
+            return false;
+        };
+        match self.state.cache.get(&key) {
+            None => true,
+            Some((epoch, _)) => self.cache_epoch.is_some_and(|current| current != *epoch),
+        }
+    }
+
+    fn read_candidate_key(&self, name: &str, arguments: &serde_json::Value) -> Option<String> {
+        let spec = self.visible_read(name)?;
+        validate_arguments(spec, arguments).ok()?;
+        let key = fingerprint(name, arguments);
+        self.limit_for(spec, &key).is_none().then_some(key)
     }
 
     /// Preview the current repetition and read guards for a visible non-local
@@ -153,7 +174,7 @@ impl GuidanceContext<'_> {
     /// This does not check arguments or permissions, reserve a call, or prove
     /// that the tool can run. Dispatch checks admission and limits again.
     pub fn read_limit(&self, name: &str, arguments: &serde_json::Value) -> Option<ReadLimit> {
-        self.limit_for(self.visible_read(name)?, arguments)
+        self.limit_for(self.visible_read(name)?, &fingerprint(name, arguments))
     }
 
     fn visible_read(&self, name: &str) -> Option<&ToolSpec> {
@@ -162,10 +183,8 @@ impl GuidanceContext<'_> {
             .find(|spec| spec.name == name && is_toolbox_read(spec))
     }
 
-    fn limit_for(&self, spec: &ToolSpec, arguments: &serde_json::Value) -> Option<ReadLimit> {
-        self.state
-            .call_limits(spec, &fingerprint(&spec.name, arguments), self.budget)
-            .1
+    fn limit_for(&self, spec: &ToolSpec, key: &str) -> Option<ReadLimit> {
+        self.state.call_limits(spec, key, self.budget).1
     }
 }
 
@@ -552,6 +571,7 @@ impl RunCheck {
                 remaining_corrections: self.max_corrections - self.corrections,
                 task_incomplete: state.cp.task_incomplete(),
                 pending_verifications: state.cp.verifications.len(),
+                cache_epoch: self.cache_epoch,
                 state,
                 budget,
             })

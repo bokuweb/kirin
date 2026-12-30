@@ -362,6 +362,17 @@ async fn a_host_can_refresh_one_record_without_reusing_it_after_a_failed_refresh
         failed: bool,
     }
     impl CompletionCheck for Refresh {
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            if self.reads == 1 {
+                let args = json!({"id":"one"});
+                assert!(context.is_read_candidate("read", &args));
+                assert_eq!(
+                    context.is_uncached_read_candidate("read", &args),
+                    self.failed
+                );
+            }
+            None
+        }
         fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
             if call.name == "read" && call.arguments["id"] == "one" && result.data()["id"] == "one"
             {
@@ -2772,8 +2783,12 @@ async fn a_host_can_request_a_smaller_read_and_gate_submission_on_the_actual_res
 }
 
 #[tokio::test]
-async fn guidance_can_avoid_a_blocked_read_before_the_last_chance_to_gather_evidence() {
-    struct FollowHint(AtomicUsize);
+async fn guidance_can_avoid_a_blocked_or_cached_read_before_the_last_chance_to_gather_evidence() {
+    struct FollowHint {
+        turn: AtomicUsize,
+        first: &'static str,
+        submit: bool,
+    }
     #[async_trait]
     impl Model for FollowHint {
         async fn complete(
@@ -2785,10 +2800,11 @@ async fn guidance_can_avoid_a_blocked_read_before_the_last_chance_to_gather_evid
                 matches!(m.as_ref(),
                 MessageData::User { text } if text == "Host guidance: Search the alternate index.")
             });
-            Ok(match self.0.fetch_add(1, Ordering::SeqCst) {
-                0 => call("failed", "read", json!({"id":"one"})),
+            Ok(match self.turn.fetch_add(1, Ordering::SeqCst) {
+                0 => call(self.first, "read", json!({"id":"one"})),
                 1 if hint => call("alternate", "search", json!({})),
                 1 => call("retry", "read", json!({"id":"one"})),
+                2 if self.submit => call("ready", "submit", json!({})),
                 2 => done(),
                 _ => panic!("unexpected extra request"),
             })
@@ -2806,12 +2822,20 @@ async fn guidance_can_avoid_a_blocked_read_before_the_last_chance_to_gather_evid
                 return None;
             }
             let args = json!({"id":"one"});
-            (context.read_limit("read", &args) == Some(ReadLimit::SameCall)
-                && context.is_read_candidate("search", &json!({})))
+            (!context.is_uncached_read_candidate("read", &args)
+                && context.is_uncached_read_candidate("search", &json!({})))
             .then(|| "Search the alternate index.".into())
         }
         fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
-            self.0 = call.name == "search" && result.data()["ids"] == json!(["one"]);
+            // The primary read can succeed without the required list of IDs.
+            self.0 |= call.name == "search" && result.data()["ids"] == json!(["one"]);
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            if call.name == "submit" {
+                self.check("", corrections)
+            } else {
+                CompletionDecision::Accept
+            }
         }
         fn observe_read_limit(&mut self, _: &ToolCall, _: ReadLimit) {
             panic!("the host should steer before the blocked call")
@@ -2826,29 +2850,41 @@ async fn guidance_can_avoid_a_blocked_read_before_the_last_chance_to_gather_evid
         }
     }
     let gate = CompletionGate::new(0, |_| Recover::default());
-    let result = Engine::try_new(EngineOptions {
-        model: &FollowHint(AtomicUsize::new(0)),
-        tools: &Records(vec!["one"]),
-        store: &MemoryStore::default(),
-        events: &NoEvents,
-        skills: None,
-        system: "Help".into(),
-        budget: Budget::try_new(BudgetData {
-            same_call: 1,
-            model_turns: 3,
-            tool_calls: 3,
-            ..Default::default()
-        })
-        .unwrap(),
-    })
-    .unwrap()
-    .with_completion_gate(&gate)
-    .run(input(), CancellationToken::new())
-    .await
-    .unwrap();
-    assert_eq!(result.termination, Termination::FinalResponse);
-    assert_eq!(result.progress.model_turns, 3);
-    assert_eq!(result.progress.tool_calls, 2);
+    for (first, same_call) in [("failed", 1), ("incomplete", 3)] {
+        for (submit, expected) in [
+            (false, Termination::FinalResponse),
+            (true, Termination::ToolConcluded),
+        ] {
+            let result = Engine::try_new(EngineOptions {
+                model: &FollowHint {
+                    turn: AtomicUsize::new(0),
+                    first,
+                    submit,
+                },
+                tools: &Records(vec!["one"]),
+                store: &MemoryStore::default(),
+                events: &NoEvents,
+                skills: None,
+                system: "Help".into(),
+                budget: Budget::try_new(BudgetData {
+                    same_call,
+                    model_turns: 3,
+                    tool_calls: 3,
+                    ..Default::default()
+                })
+                .unwrap(),
+            })
+            .unwrap()
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+            assert_eq!(result.termination, expected);
+            assert_eq!(result.progress.model_turns, 3);
+            assert_eq!(result.progress.tool_calls, 2 + u32::from(submit));
+            assert_eq!(result.progress.cache_hits, 0);
+        }
+    }
 }
 
 #[tokio::test]
@@ -2861,12 +2897,24 @@ async fn guidance_distinguishes_cache_hits_and_polling_from_fresh_reads() {
             assert_eq!(context.is_read_candidate("read", &json!({})), used < 2);
             assert!(context.is_read_candidate("read", &json!({"other":true})));
             assert_eq!(
+                context.is_uncached_read_candidate("read", &json!({})),
+                used == 0
+            );
+            assert_eq!(
+                context.is_uncached_read_candidate("read", &json!({"other":true})),
+                used < 3
+            );
+            assert_eq!(
                 context.read_limit("read", &json!({})),
                 (used >= 2).then_some(ReadLimit::SameCall)
             );
             assert_eq!(context.read_limit("read", &json!({"other":true})), None);
             // Polls can repeat the same arguments but each consumes a read.
             assert_eq!(context.is_read_candidate("poll", &json!({})), used < 6);
+            assert_eq!(
+                context.is_uncached_read_candidate("poll", &json!({})),
+                used < 6
+            );
             assert_eq!(
                 context.read_limit("poll", &json!({})),
                 (used == 6).then_some(ReadLimit::PerTool)
