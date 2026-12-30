@@ -644,7 +644,7 @@ impl Engine<'_> {
             // A blank turn consumes the existing no-progress budget, but it
             // cannot answer a correction or enable tool-free finalization.
             if let Some(check) = &mut s.completion {
-                check.response_received();
+                check.response_received(&response.calls);
             }
             if response.calls.is_empty() {
                 let unfinished = s.cp.task.as_ref().is_some_and(|t| !t.complete())
@@ -1159,6 +1159,9 @@ impl Engine<'_> {
                         spec.policy.read_only(),
                     );
                     self.commit(s).await?;
+                    if let Some(check) = &mut s.completion {
+                        check.observe_read_denial(spec, &call, &reason);
+                    }
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -1350,6 +1353,7 @@ impl Engine<'_> {
                     (Err(cause), presentation)
                 }
             };
+            let mut denial = None;
             let result = match result {
                 Ok(r) => r,
                 Err(Error::ToolDefinitionChanged) => {
@@ -1370,7 +1374,9 @@ impl Engine<'_> {
                     if !spec.policy.read_only() {
                         s.progress.mutations -= 1;
                     }
-                    ToolResult::error(format!("TOOL_DENIED: {reason}"))
+                    let error = ToolResult::error(format!("TOOL_DENIED: {reason}"));
+                    denial = Some(reason);
+                    error
                 }
                 Err(Error::ToolCancelledBeforeDispatch) => {
                     s.cp.verifications
@@ -1414,11 +1420,15 @@ impl Engine<'_> {
             let result_index = s.cp.messages.len();
             self.settle(s, &id, result, spec.policy.read_only());
             self.commit(s).await?;
-            if let Some(check) = &mut s.completion
-                && let MessageData::Tool { result, .. } = s.cp.messages[result_index].as_ref()
-                && !result.is_error
-            {
-                check.policy.observe(&call, result);
+            if let Some(check) = &mut s.completion {
+                if let Some(reason) = denial {
+                    check.observe_read_denial(spec, &call, &reason);
+                } else if let MessageData::Tool { result, .. } =
+                    s.cp.messages[result_index].as_ref()
+                    && !result.is_error
+                {
+                    check.observe(&call, result);
+                }
             }
             self.emit(s, "tool_completed", Some(&call.name));
             if !spec.policy.read_only() && !s.cp.pending.is_empty() {
