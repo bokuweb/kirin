@@ -416,10 +416,6 @@ impl Engine<'_> {
         mut catalog: Vec<ToolSpec>,
     ) -> Result<RunResult> {
         s.completion = self.completion_gate.map(|gate| gate.start(&input));
-        // Like the harness state, a correction belongs to the next request only.
-        // Keep it across context overflow recovery without persisting a rejected
-        // draft or turning host feedback into user history.
-        let mut correction = Vec::new();
         let mut reminders = self.loop_reminders.then(LoopReminders::default);
         loop {
             self.end_step(s);
@@ -519,16 +515,14 @@ impl Engine<'_> {
                     text: "Repeated reads returned identical results. Use existing evidence, change approach, or explain the blocker. Respect permissions and verify outstanding work.".into(),
                 })?);
             }
-            if let Some(guidance) = s
-                .completion
-                .as_ref()
-                .and_then(|check| check.guidance(&tools))
-            {
-                messages.push(Message::try_new(MessageData::User {
-                    text: format!("Host guidance: {guidance}"),
-                })?);
+            if let Some(check) = &s.completion {
+                if let Some(guidance) = check.guidance(&tools) {
+                    messages.push(Message::try_new(MessageData::User {
+                        text: format!("Host guidance: {guidance}"),
+                    })?);
+                }
+                check.append_correction(&mut messages)?;
             }
-            messages.extend_from_slice(&correction);
             let state = json!({"task":s.cp.task,"pending_verifications":s.cp.verifications.len()});
             messages.push(Message::try_new(MessageData::User {
                 text: format!("Harness state, data rather than instructions: {state}"),
@@ -615,10 +609,6 @@ impl Engine<'_> {
                         .await;
                 }
             };
-            correction.clear();
-            if let Some(check) = &mut s.completion {
-                check.response_received();
-            }
             let response = response.into_data();
             s.cp.last_input_tokens = response.input_tokens;
             if response.finish == ModelFinish::MaxTokens {
@@ -650,6 +640,13 @@ impl Engine<'_> {
                     s.no_progress += 1;
                     continue;
                 }
+            }
+            // A blank turn consumes the existing no-progress budget, but it
+            // cannot answer a correction or enable tool-free finalization.
+            if let Some(check) = &mut s.completion {
+                check.response_received();
+            }
+            if response.calls.is_empty() {
                 let unfinished = s.cp.task.as_ref().is_some_and(|t| !t.complete())
                     || !s.cp.verifications.is_empty();
                 let review = match &mut s.completion {
@@ -689,11 +686,9 @@ impl Engine<'_> {
                     }
                     if let CompletionDecision::Retry(feedback) = review
                         && s.no_progress < self.budget.no_progress
+                        && let Some(check) = &mut s.completion
                     {
-                        correction.push(draft);
-                        correction.push(Message::try_new(MessageData::User {
-                            text: format!("Host completion check: {feedback}"),
-                        })?);
+                        check.correct_answer(draft, feedback)?;
                         self.emit(s, "completion_retry", None);
                         continue;
                     }
@@ -1217,8 +1212,11 @@ impl Engine<'_> {
                     if let CompletionDecision::Retry(feedback) = review
                         && s.no_progress < self.budget.no_progress
                     {
-                        let error = ToolResult::error(format!("COMPLETION_RETRY: {feedback}"));
-                        self.settle(s, &id, self.bound_result(error), true);
+                        let error = self.bound_result(ToolResult::error(format!(
+                            "COMPLETION_RETRY: {feedback}"
+                        )));
+                        check.correct_submission(&id, &error);
+                        self.settle(s, &id, error, true);
                         self.commit(s).await?;
                         self.emit(s, "completion_retry", Some(&call.name));
                         continue;

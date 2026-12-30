@@ -1,5 +1,5 @@
 //! Optional host checks on assistant answers and read-only submissions.
-use crate::{RunInput, ToolCall, ToolResult, ToolSpec};
+use crate::{Message, MessageData, Result, RunInput, ToolCall, ToolResult, ToolSpec};
 
 /// Host-owned configuration. The factory creates isolated state for each run,
 /// including each resume. It can seed the check from application-owned facts.
@@ -28,7 +28,7 @@ impl CompletionGate {
             policy: (self.start)(input),
             max_corrections: self.max_corrections,
             corrections: 0,
-            awaiting_correction: false,
+            pending: None,
         }
     }
 }
@@ -80,9 +80,16 @@ pub enum CompletionDecision {
 
 pub(super) struct RunCheck {
     pub policy: Box<dyn CompletionCheck>,
-    awaiting_correction: bool,
+    pending: Option<PendingCorrection>,
     max_corrections: u8,
     corrections: u8,
+}
+
+// Keep at most the latest correction. A rejected submission is already in
+// tool history, so only retain its bounded error for recovery after compaction.
+enum PendingCorrection {
+    Answer(Box<[Message; 2]>),
+    Submission { call_id: String, error: String },
 }
 
 fn valid_instruction(text: &str) -> bool {
@@ -90,12 +97,45 @@ fn valid_instruction(text: &str) -> bool {
 }
 
 impl RunCheck {
+    pub fn correct_answer(&mut self, draft: Message, feedback: String) -> Result<()> {
+        let instruction = Message::try_new(MessageData::User {
+            text: format!("Host completion check: {feedback}"),
+        })?;
+        self.pending = Some(PendingCorrection::Answer(Box::new([draft, instruction])));
+        Ok(())
+    }
+
+    pub fn correct_submission(&mut self, call_id: &str, error: &ToolResult) {
+        self.pending = Some(PendingCorrection::Submission {
+            call_id: call_id.to_owned(),
+            error: error.text_content(),
+        });
+    }
+
+    pub fn append_correction(&self, messages: &mut Vec<Message>) -> Result<()> {
+        match &self.pending {
+            Some(PendingCorrection::Answer(pair)) => messages.extend_from_slice(pair.as_ref()),
+            Some(PendingCorrection::Submission { call_id, error }) => {
+                let retained = messages.iter().rev().any(|m| {
+                    matches!(m.as_ref(), MessageData::Tool { call_id: id, .. } if id == call_id)
+                });
+                if !retained {
+                    messages.push(Message::try_new(MessageData::User {
+                        text: format!("Previous submission rejected by host: {error}"),
+                    })?);
+                }
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
     pub fn response_received(&mut self) {
-        self.awaiting_correction = false;
+        self.pending = None;
     }
 
     pub fn allow_partial_response(&self) -> bool {
-        !self.awaiting_correction && self.policy.allow_partial_response()
+        self.pending.is_none() && self.policy.allow_partial_response()
     }
 
     pub fn guidance(&self, tools: &[ToolSpec]) -> Option<String> {
@@ -118,7 +158,6 @@ impl RunCheck {
                 return CompletionDecision::Reject;
             }
             self.corrections += 1;
-            self.awaiting_correction = true;
         }
         decision
     }
