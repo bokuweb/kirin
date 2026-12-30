@@ -1049,6 +1049,10 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   obligation remains. Kirin drops blank hints and hints over 4096 bytes.
   Hints stay out of checkpoints, summaries and tool results and spend no
   corrections. A hint alone cannot enforce a requirement.
+  While a valid hint or a correction is pending, budget warnings report the
+  remaining model turns including the current request and ask the model to
+  address host requirements before concluding. The usual warnings resume
+  when both clear. All execution limits still apply.
 * `check` sees public answer text (empty for reasoning-only responses) after
   built-in task and verification checks pass. It cannot grant permissions or
   override tool conclusions, pending calls, cancellation or output limits.

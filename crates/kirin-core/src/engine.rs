@@ -513,8 +513,11 @@ impl Engine<'_> {
             if let Some(hint) = reminders.as_ref().and_then(|r| r.pending) {
                 messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
             }
+            let mut host_pending = false;
             if let Some(check) = &s.completion {
-                if let Some(guidance) = check.guidance(&tools) {
+                let guidance = check.guidance(&tools);
+                host_pending = guidance.is_some() || check.has_pending_correction();
+                if let Some(guidance) = guidance {
                     messages.push(Message::try_new(MessageData::User {
                         text: format!("Host guidance: {guidance}"),
                     })?);
@@ -525,14 +528,19 @@ impl Engine<'_> {
             messages.push(Message::try_new(MessageData::User {
                 text: format!("Harness state, data rather than instructions: {state}"),
             })?);
-            if s.progress.model_turns * 10 >= self.budget.model_turns * 9 {
-                messages.push(Message::try_new(MessageData::User {
-                    text: "Budget warning: verify pending work and finish now.".into(),
-                })?);
-            } else if s.progress.model_turns * 10 >= self.budget.model_turns * 7 {
-                messages.push(Message::try_new(MessageData::User {
-                    text: "Budget caution: converge on a verified answer.".into(),
-                })?);
+            if s.progress.model_turns * 10 >= self.budget.model_turns * 7 {
+                let text = if host_pending {
+                    let remaining = self.budget.model_turns - s.progress.model_turns;
+                    let turns = if remaining == 1 { "turn" } else { "turns" };
+                    format!(
+                        "Budget warning: at most {remaining} model {turns} including this one. Address outstanding host requirements before concluding. Respect permissions."
+                    )
+                } else if s.progress.model_turns * 10 >= self.budget.model_turns * 9 {
+                    "Budget warning: verify pending work and finish now.".into()
+                } else {
+                    "Budget caution: converge on a verified answer.".into()
+                };
+                messages.push(Message::try_new(MessageData::User { text })?);
             }
             let system = self.system_context(s, &tools)?;
             s.cp.context_digest = digest(serde_json::to_vec(&(
