@@ -3,26 +3,19 @@ use crate::{Message, MessageData, ToolSpec};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 
-// Two laps of up to four model steps. A single repeated read gets an extra
-// step of grace, still leaving room before the default same-call limit.
+// Two laps of up to four reads or batches. A single repeated item gets
+// an extra step of grace before the default same-call limit.
 const MAX_PERIOD: usize = 4;
 
 #[derive(Default)]
-pub(super) struct LoopReminders {
+struct CycleWindow {
     history: VecDeque<[u8; 32]>,
     period: Option<usize>,
-    last_read: [u8; 32],
-    streak: u8,
-    pub pending: bool,
+    notified: bool,
 }
 
-impl LoopReminders {
-    pub fn observe(&mut self, batch: &[Message], catalog: &[ToolSpec]) {
-        self.pending = false;
-        let Some(key) = self.observe_reads(batch, catalog) else {
-            *self = Self::default();
-            return;
-        };
+impl CycleWindow {
+    fn push(&mut self, key: [u8; 32]) {
         if self.history.len() == 2 * MAX_PERIOD {
             self.history.pop_front();
         }
@@ -35,15 +28,50 @@ impl LoopReminders {
                 tail[p..] == tail[..required - p]
             }
         });
-        // A single streak can cross several batch boundaries. Avoid a
-        // second hint when whole batches subsequently match as well.
-        self.pending |= self.streak < 3 && period.is_some() && self.period != period;
-        self.period = period;
+        if self.period != period {
+            self.notified = false;
+            self.period = period;
+        }
+    }
+
+    fn take_hint(&mut self) -> bool {
+        self.period.is_some() && !std::mem::replace(&mut self.notified, true)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct LoopReminders {
+    batches: CycleWindow,
+    reads: CycleWindow,
+    pub pending: bool,
+}
+
+impl LoopReminders {
+    pub fn observe(&mut self, batch: &[Message], catalog: &[ToolSpec]) {
+        let Some((key, count)) = self.observe_reads(batch, catalog) else {
+            *self = Self::default();
+            return;
+        };
+        let repeated = self.batches.history.back() == Some(&key);
+        self.batches.push(key);
+        let batch_hint = self.batches.take_hint();
+        // Prefer the underlying read cycle so regrouping it never produces
+        // a second reminder. Keep the three-batch threshold when each lap
+        // is exactly one identical batch.
+        self.pending = match self.reads.period {
+            None => batch_hint,
+            Some(p) if p == count && repeated && self.batches.period.is_none() => false,
+            Some(_) => self.reads.take_hint(),
+        };
     }
 
     // Ignore transport IDs and assistant prose. Include the whole result so a
     // changing observation never looks like a loop. Stream into a fixed-size key.
-    fn observe_reads(&mut self, batch: &[Message], catalog: &[ToolSpec]) -> Option<[u8; 32]> {
+    fn observe_reads(
+        &mut self,
+        batch: &[Message],
+        catalog: &[ToolSpec],
+    ) -> Option<([u8; 32], usize)> {
         let (first, results) = batch.split_first()?;
         let MessageData::Assistant { calls, .. } = first.as_ref() else {
             return None;
@@ -69,15 +97,8 @@ impl LoopReminders {
             serde_json::to_writer(&mut read, &(&call.name, &call.arguments, result)).ok()?;
             let key: [u8; 32] = read.finalize().into();
             hash.update(key);
-            if self.last_read != key {
-                self.last_read = key;
-                self.streak = 0;
-                // A different read later in this response already changed course.
-                self.pending = false;
-            }
-            self.streak = self.streak.saturating_add(1);
-            self.pending |= self.streak == 3;
+            self.reads.push(key);
         }
-        Some(hash.finalize().into())
+        Some((hash.finalize().into(), calls.len()))
     }
 }

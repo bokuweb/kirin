@@ -1132,15 +1132,15 @@ Call `engine.with_loop_reminders()` or `runtime.try_with_loop_reminders()?`
 before sharing the runtime. This works independently of completion gates.
 The next normal request receives one advisory message after three identical
 reads, three identical read batches or two laps of a cycle of two to four
-batches. Three consecutive reads can appear together or span responses.
-A different read later in the same response clears the single-read hint.
-For example, search, read, search, read with unchanged arguments and results
-prompts the model to use existing evidence, change approach or explain a
-blocker. Continued repetitions of the same cycle do not repeat the reminder.
+reads or batches. A cycle can span responses. For example, a search followed
+by a batch of read and search, then another read, can trigger the same hint
+as four separate calls. When each lap is one identical batch, the original
+three-batch threshold applies. Changing course before the response ends
+clears the pending read hint. Continuing the same cycle does not repeat it.
 
-The per-run window holds at most eight batch digests and the last read
-digest. They cover ordered tool names, arguments and complete results,
-including cache hits and read errors.
+The per-run windows hold at most eight read digests and eight batch digests.
+They cover ordered tool names, arguments and complete results, including
+cache hits and read errors.
 Call IDs and assistant prose are ignored. A poll, mutation, control, local
 handoff, additional tool context, toolbox definition change or answer breaks
 the sequence. A changed result changes the digest. No arguments are copied

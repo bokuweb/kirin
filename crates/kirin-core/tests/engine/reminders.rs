@@ -191,3 +191,47 @@ async fn repeated_reads_are_detected_across_uneven_batch_boundaries() {
         );
     }
 }
+
+#[tokio::test]
+async fn cycles_survive_regrouping_and_remind_once_even_when_batch_detection_catches_up() {
+    for (batches, expected) in [
+        (vec!["ABAB", "AB", "AB"], vec![1]),
+        (vec!["A", "BA", "B", "AB", "AB"], vec![3]),
+        (vec!["AB", "AB", "A"], vec![3]),
+        (vec!["ABC", "ABC"], vec![]),
+        (vec!["ABC", "ABC", "ABC"], vec![3]),
+        (vec!["AB", "CA", "BC"], vec![3]),
+        (vec!["ABCDA", "BCD"], vec![2]),
+        (vec!["ABABC"], vec![]),
+        (vec!["ABAB", "CDCD"], vec![1, 2]),
+        (vec!["ABCDE", "ABCDE", "ABCDE"], vec![3]),
+    ] {
+        assert_eq!(
+            run_script(&Tools::default(), &batches, true).await.1,
+            expected,
+            "{batches:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_partition_of_three_laps_produces_one_hint_without_redispatch() {
+    let reads = "ABABAB";
+    // Each of the five gaps may or may not end a model response.
+    for boundaries in 0..(1 << (reads.len() - 1)) {
+        let mut batches = Vec::new();
+        let mut start = 0;
+        for end in 1..reads.len() {
+            if boundaries & (1 << (end - 1)) != 0 {
+                batches.push(&reads[start..end]);
+                start = end;
+            }
+        }
+        batches.push(&reads[start..]);
+        let tools = Tools::default();
+        let (result, hints) = run_script(&tools, &batches, true).await;
+        assert_eq!(hints.len(), 1, "{batches:?}");
+        assert_eq!(result.progress.cache_hits, 4);
+        assert_eq!(*tools.calls.lock().unwrap(), ["read", "read"]);
+    }
+}
