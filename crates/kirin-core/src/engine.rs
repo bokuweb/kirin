@@ -979,6 +979,9 @@ impl Engine<'_> {
         {
             s.cache.clear();
             // A previous result may no longer describe the available operation.
+            if let Some(check) = &mut s.completion {
+                check.invalidate_changed_reads(catalog, &current);
+            }
             if let Some(detector) = reminders {
                 *detector = LoopReminders::default();
             }

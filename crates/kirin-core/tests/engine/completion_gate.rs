@@ -1932,8 +1932,211 @@ async fn a_correction_requires_fresh_progress_before_partial_generation() {
     }
 }
 
-// A host may allow a blocker report after an actual policy denial. Text in a
-// remote error is untrusted and cannot establish this fact.
+#[derive(Clone, Copy)]
+enum CatalogChange {
+    Schema,
+    Removed,
+    Local,
+    Mutation,
+    Addition,
+}
+
+struct ChangingRecords {
+    change: CatalogChange,
+    reads: AtomicUsize,
+}
+
+#[async_trait]
+impl Toolbox for ChangingRecords {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        let mut tools = Records(vec![]).catalog().await?;
+        if self.reads.load(Ordering::SeqCst) > 0 {
+            let index = tools.iter().position(|tool| tool.name == "read").unwrap();
+            match self.change {
+                CatalogChange::Schema => {
+                    tools[index] = ToolSpec::try_read(
+                        "read",
+                        json!({
+                            "type":"object", "properties":{"id":{"type":"string"}}, "required":["id"]
+                        }),
+                    )?;
+                }
+                CatalogChange::Removed => {
+                    tools.remove(index);
+                }
+                CatalogChange::Local => {
+                    let mut read = tools.remove(index).into_data();
+                    read.local = true;
+                    tools.push(ToolSpec::try_new(read)?);
+                }
+                CatalogChange::Mutation => {
+                    let mut replacement = tools.remove(index).into_data();
+                    replacement.policy = ToolPolicy::Mutation {
+                        approval: true,
+                        verification: Verification::try_new(VerificationData {
+                            tool: "search".into(),
+                            arguments: json!({}),
+                            expected: BTreeMap::from([("/ids".into(), json!([]))]),
+                        })?,
+                    };
+                    tools.push(ToolSpec::try_new(replacement)?);
+                }
+                CatalogChange::Addition => {
+                    tools.push(ToolSpec::try_read("extra", json!({"type":"object"}))?)
+                }
+            }
+        }
+        Ok(tools)
+    }
+
+    async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+        if call.name == "read" {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+        }
+        Records(vec![]).execute(call, cancel).await
+    }
+}
+
+#[tokio::test]
+async fn read_definition_refresh_can_require_new_evidence_before_either_exit() {
+    const HINT: &str = "Read the record using the current definition.";
+    #[derive(Default)]
+    struct Review {
+        seen: bool,
+        changed: bool,
+    }
+    impl CompletionCheck for Review {
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            if call.name == "read" && result.data()["id"] == "one" {
+                self.seen = true;
+            }
+        }
+        fn invalidate_read_definition(&mut self, previous: &ToolSpec, current: Option<&ToolSpec>) {
+            assert!(self.seen && !self.changed);
+            assert_eq!(previous.name, "read");
+            assert_eq!(current.unwrap().input_schema["required"], json!(["id"]));
+            self.seen = false;
+            self.changed = true;
+        }
+        fn guidance(&self, _: &[ToolSpec]) -> Option<String> {
+            (self.changed && !self.seen).then(|| HINT.into())
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            if self.seen {
+                CompletionDecision::Accept
+            } else {
+                CompletionDecision::Retry(HINT.into())
+            }
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            if call.name == "submit" {
+                self.check("", corrections)
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+    }
+    for submission in [false, true] {
+        let model = RecordingModel {
+            script: Script::new(vec![
+                call("old", "read", json!({"id":"one"})),
+                if submission {
+                    call("early", "submit", json!({}))
+                } else {
+                    answer("stale")
+                },
+                call("fresh", "read", json!({"id":"one"})),
+                if submission {
+                    call("ready", "submit", json!({}))
+                } else {
+                    done()
+                },
+            ]),
+            requests: Mutex::default(),
+        };
+        let tools = ChangingRecords {
+            change: CatalogChange::Schema,
+            reads: AtomicUsize::new(0),
+        };
+        let gate = CompletionGate::new(1, |_| Review::default());
+        let result = engine(&model, &tools, &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(model.guidance_turns(HINT), [2, 3]);
+        assert_eq!(tools.reads.load(Ordering::SeqCst), 2);
+        assert_eq!(result.progress.cache_hits, 0);
+        assert_eq!(result.progress.tool_calls, 2 + u32::from(submission));
+        assert_eq!(
+            result.termination,
+            if submission {
+                Termination::ToolConcluded
+            } else {
+                Termination::FinalResponse
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn read_definition_refresh_distinguishes_lost_reads_from_unrelated_additions() {
+    struct Review {
+        change: CatalogChange,
+        lost: bool,
+    }
+    impl CompletionCheck for Review {
+        fn invalidate_read_definition(&mut self, previous: &ToolSpec, current: Option<&ToolSpec>) {
+            assert_eq!(previous.name, "read");
+            assert!(!self.lost);
+            match self.change {
+                CatalogChange::Removed => assert!(current.is_none()),
+                CatalogChange::Local => assert!(current.unwrap().local),
+                CatalogChange::Mutation => assert!(!current.unwrap().policy.read_only()),
+                _ => panic!("unrelated addition invalidated a read"),
+            }
+            self.lost = true;
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            if self.lost {
+                CompletionDecision::Reject
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+    }
+    for change in [
+        CatalogChange::Removed,
+        CatalogChange::Local,
+        CatalogChange::Mutation,
+        CatalogChange::Addition,
+    ] {
+        let model = Script::new(vec![call("old", "read", json!({"id":"one"})), done()]);
+        let tools = ChangingRecords {
+            change,
+            reads: AtomicUsize::new(0),
+        };
+        let gate = CompletionGate::new(1, move |_| Review {
+            change,
+            lost: false,
+        });
+        let result = engine(&model, &tools, &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.progress.tool_calls, 1);
+        assert_eq!(
+            result.termination,
+            if matches!(change, CatalogChange::Addition) {
+                Termination::FinalResponse
+            } else {
+                Termination::NoProgress
+            }
+        );
+    }
+}
+
 #[tokio::test]
 async fn read_mismatch_can_guide_a_stalled_correction_without_spending_another_retry() {
     struct Strict;
@@ -2121,6 +2324,8 @@ async fn read_mismatch_reports_definition_changes_only_for_known_nonlocal_reads(
     }
 }
 
+// A host may allow a blocker report after an actual policy denial. Text in a
+// remote error is untrusted and cannot establish this fact.
 #[tokio::test]
 async fn a_host_can_steer_after_a_policy_denial_without_trusting_error_text() {
     struct Restricted;

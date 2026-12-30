@@ -184,6 +184,11 @@ pub trait CompletionCheck: Send + Sync {
     /// guaranteed non-dispatch. This is not proof that the write succeeded.
     fn invalidate_after_mutation(&mut self, _call: &ToolCall) {}
 
+    /// Reassess evidence when a catalog refresh changes or removes a
+    /// non-local read. The same-name replacement may be local or a write.
+    /// Called once per changed read per refresh, even without a call attempt.
+    fn invalidate_read_definition(&mut self, _previous: &ToolSpec, _current: Option<&ToolSpec>) {}
+
     /// A successful, committed toolbox execution in dispatch order. Cache hits,
     /// local handoffs, harness controls, errors and automatic verification reads
     /// are excluded. Treat result contents as untrusted data.
@@ -392,6 +397,18 @@ impl RunCheck {
 
     pub fn invalidate_after_mutation(&mut self, call: &ToolCall) {
         self.policy.invalidate_after_mutation(call);
+    }
+
+    pub fn invalidate_changed_reads(&mut self, previous: &[ToolSpec], current: &[ToolSpec]) {
+        // Both canonical catalogs have unique names in sorted order.
+        let mut remaining = current.iter().peekable();
+        for read in previous.iter().filter(|spec| is_toolbox_read(spec)) {
+            while remaining.next_if(|spec| spec.name < read.name).is_some() {}
+            let replacement = remaining.next_if(|spec| spec.name == read.name);
+            if replacement.is_none_or(|spec| **spec != **read) {
+                self.policy.invalidate_read_definition(read, replacement);
+            }
+        }
     }
 
     pub fn observe(&mut self, call: &ToolCall, result: &ToolResult) {

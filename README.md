@@ -960,7 +960,9 @@ The example assumes immutable records for one run. For mutable data, invalidate
 observations after writes or track the relevant version.
 
 For a simpler workflow where the host already knows the required ID, install a
-check on an engine dedicated to that workflow.
+check on an engine dedicated to that workflow. This host starts with a trusted
+non-local `read` and requires a fresh result after a definition change. If the
+read disappears or becomes incompatible, it stops accepting answers for this run.
 
 ```rust
 use kirin_core::{CompletionCheck, CompletionDecision, CompletionGate, PartialResponse, ToolCall, ToolResult, ToolSpec};
@@ -968,6 +970,7 @@ use kirin_core::{CompletionCheck, CompletionDecision, CompletionGate, PartialRes
 struct RequiredRead {
     id: String,
     seen: bool,
+    read_lost: bool,
 }
 
 impl CompletionCheck for RequiredRead {
@@ -976,13 +979,24 @@ impl CompletionCheck for RequiredRead {
         self.seen = false;
     }
 
+    fn invalidate_read_definition(&mut self, previous: &ToolSpec, current: Option<&ToolSpec>) {
+        if previous.name == "read" {
+            self.seen = false;
+            let args = serde_json::json!({"id": self.id});
+            self.read_lost |= current.is_none_or(|tool| {
+                tool.local || !tool.policy.read_only()
+                    || kirin_core::validate_arguments(tool, &args).is_err()
+            });
+        }
+    }
+
     fn requires_fresh_read(&self, call: &ToolCall) -> bool {
         // A prior response may have omitted the requested record.
-        !self.seen && call.name == "read" && call.arguments["id"] == self.id
+        !self.read_lost && !self.seen && call.name == "read" && call.arguments["id"] == self.id
     }
 
     fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
-        if call.name == "read"
+        if !self.read_lost && call.name == "read"
             && call.arguments["id"] == self.id
             && result.data()["id"] == self.id
         {
@@ -991,7 +1005,7 @@ impl CompletionCheck for RequiredRead {
     }
 
     fn guidance(&self, tools: &[ToolSpec]) -> Option<String> {
-        (!self.seen && tools.iter().any(|tool| tool.name == "read"))
+        (!self.read_lost && !self.seen && tools.iter().any(|tool| tool.name == "read"))
             .then(|| "Read the requested record before answering.".into())
     }
 
@@ -1010,7 +1024,9 @@ impl CompletionCheck for RequiredRead {
     }
 
     fn check(&self, _answer: &str, _corrections: u8) -> CompletionDecision {
-        if self.seen {
+        if self.read_lost {
+            CompletionDecision::Reject
+        } else if self.seen {
             CompletionDecision::Accept
         } else {
             CompletionDecision::Retry("Read the requested record before answering.".into())
@@ -1021,6 +1037,7 @@ impl CompletionCheck for RequiredRead {
 let gate = CompletionGate::new(1, move |_| RequiredRead {
     id: required_id.clone(),
     seen: false,
+    read_lost: false,
 });
 let engine = engine.with_completion_gate(&gate);
 ```
@@ -1038,6 +1055,16 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   Invalidate only affected records if the host knows the write's scope.
   The callback never authorizes a retry. For local handoffs and resumed runs,
   check the current version when initializing the gate.
+* `invalidate_read_definition` runs once for each non-local read that changed
+  or disappeared between consecutive validated catalogs in this run. The
+  replacement is `None` on removal and can be a write or a local tool.
+  Additions and unchanged definitions leave existing evidence alone.
+  The [refresh tests](crates/kirin-core/tests/engine/completion_gate.rs)
+  show how the same evidence can gate both answers and read-only submissions.
+  The hook uses existing refresh points and spends no corrections. It cannot
+  detect changes within a batch or data changes behind an unchanged definition.
+  A rejected call can also trigger `observe_read_mismatch` before the next
+  refresh, so make invalidation idempotent.
 * `observe` receives successful toolbox executions after checkpoint commit, in
   dispatch order. Errors, cache hits, controls, local handoffs and automatic
   verification reads do not count as fresh observations. The check survives
@@ -1189,7 +1216,7 @@ fn observe_read_mismatch(&mut self, tool: &str, reason: kirin_core::ReadMismatch
 }
 
 fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
-    if self.seen || !self.needs_hint {
+    if self.read_lost || self.seen || !self.needs_hint {
         return None;
     }
     let read = context.tools.iter().find(|tool| tool.name == "read")?;
