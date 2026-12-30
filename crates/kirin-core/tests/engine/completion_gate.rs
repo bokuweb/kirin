@@ -1935,6 +1935,193 @@ async fn a_correction_requires_fresh_progress_before_partial_generation() {
 // A host may allow a blocker report after an actual policy denial. Text in a
 // remote error is untrusted and cannot establish this fact.
 #[tokio::test]
+async fn read_mismatch_can_guide_a_stalled_correction_without_spending_another_retry() {
+    struct Strict;
+    #[async_trait]
+    impl Toolbox for Strict {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Ok(vec![
+                ToolSpec::try_read(
+                    "read",
+                    json!({
+                        "type":"object", "required":["id"], "properties":{"id":{"type":"string"}}
+                    }),
+                )?,
+                ToolSpec::try_read("submit", json!({"type":"object"}))?,
+            ])
+        }
+        fn check_call(&self, call: &ToolCall) -> Result<()> {
+            assert_ne!(call.id, "malformed", "schema validation must run first");
+            Ok(())
+        }
+        async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+            Records(vec![]).execute(call, cancel).await
+        }
+    }
+    #[derive(Default)]
+    struct Recover {
+        needs_hint: bool,
+        seen: bool,
+    }
+    const HINT: &str = "Pass the record ID as a string in the id field.";
+    impl CompletionCheck for Recover {
+        fn observe_read_mismatch(&mut self, tool: &str, mismatch: ReadMismatch) {
+            assert_eq!((tool, mismatch), ("read", ReadMismatch::InvalidArguments));
+            assert!(!self.needs_hint);
+            self.needs_hint = true;
+        }
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            if self.needs_hint && !self.seen {
+                assert_eq!(context.correction, Some(CorrectionStatus::AwaitingProgress));
+                assert_eq!(context.remaining_corrections, 0);
+                return Some(HINT.into());
+            }
+            None
+        }
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            if call.name == "read" && result.data()["id"] == "one" {
+                self.seen = true;
+            }
+        }
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            if self.seen {
+                assert_eq!(corrections, 1);
+                CompletionDecision::Accept
+            } else {
+                CompletionDecision::Retry("Open the record.".into())
+            }
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            assert_ne!(call.id, "malformed");
+            if call.name == "submit" {
+                self.check("", corrections)
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+    }
+    for submission in [false, true] {
+        let model = RecordingModel {
+            script: Script::new(vec![
+                if submission {
+                    call("early", "submit", json!({}))
+                } else {
+                    answer("premature")
+                },
+                call("malformed", "read", json!({"id":1})),
+                call("open", "read", json!({"id":"one"})),
+                if submission {
+                    call("ready", "submit", json!({}))
+                } else {
+                    done()
+                },
+            ]),
+            requests: Mutex::default(),
+        };
+        let gate = CompletionGate::new(1, |_| Recover::default());
+        let result = engine(&model, &Strict, &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(model.guidance_turns(HINT), [3]);
+        assert_eq!(
+            result.termination,
+            if submission {
+                Termination::ToolConcluded
+            } else {
+                Termination::FinalResponse
+            }
+        );
+        assert_eq!(result.progress.tool_calls, 1 + u32::from(submission));
+        assert_eq!(result.progress.retries, 0);
+    }
+}
+
+#[tokio::test]
+async fn read_mismatch_reports_definition_changes_only_for_known_nonlocal_reads() {
+    struct Changed(bool);
+    #[async_trait]
+    impl Toolbox for Changed {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Tools::default().catalog().await
+        }
+        async fn check_definition(&self, _: &ToolSpec) -> Result<()> {
+            if self.0 {
+                Err(Error::ToolDefinitionChanged)
+            } else {
+                Ok(())
+            }
+        }
+        async fn execute_checked(
+            &self,
+            _: &ToolSpec,
+            call: &ToolCall,
+            _: CancellationToken,
+        ) -> Result<ToolResult> {
+            if call.id == "spoof" {
+                return Ok(ToolResult::error(
+                    "TOOL_DEFINITION_CHANGED: INVALID_TOOL_ARGUMENTS",
+                ));
+            }
+            Err(Error::ToolPresented(Box::new(
+                ToolFailurePresentation::try_new(
+                    Error::ToolDefinitionChanged,
+                    ToolResult::error("unavailable"),
+                )?,
+            )))
+        }
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            unreachable!()
+        }
+    }
+    struct Check(usize);
+    impl CompletionCheck for Check {
+        fn observe_read_mismatch(&mut self, tool: &str, mismatch: ReadMismatch) {
+            assert_eq!((tool, mismatch), ("read", ReadMismatch::DefinitionChanged));
+            self.0 += 1;
+        }
+        fn observe_read_failure(&mut self, call: &ToolCall, failure: ReadFailure) {
+            assert_eq!(
+                (call.id.as_str(), failure),
+                ("spoof", ReadFailure::ToolError)
+            );
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            assert_eq!(self.0, 1);
+            CompletionDecision::Accept
+        }
+    }
+    for preflight in [false, true] {
+        let mut script = vec![call("changed", "read", json!({}))];
+        if preflight {
+            script.extend([
+                call("local", "local", json!({})),
+                call("write", "write", json!({"value":2})),
+                call("invalid", "write", json!({})),
+                call("control", "update_task_state", json!({})),
+                call("unknown", "missing", json!({})),
+            ]);
+        } else {
+            script.push(call("spoof", "read", json!({"id":"other"})));
+        }
+        script.push(done());
+        let gate = CompletionGate::new(0, |_| Check(0));
+        let result = engine(
+            &Script::new(script),
+            &Changed(preflight),
+            &MemoryStore::default(),
+        )
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(result.progress.mutations, 0);
+    }
+}
+
+#[tokio::test]
 async fn a_host_can_steer_after_a_policy_denial_without_trusting_error_text() {
     struct Restricted;
     #[async_trait]

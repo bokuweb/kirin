@@ -52,6 +52,16 @@ pub enum ReadFailure {
     OutputTooLarge,
 }
 
+/// A known non-local read did not match the toolbox contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReadMismatch {
+    /// Arguments failed schema validation before the permission check.
+    InvalidArguments,
+    /// The toolbox reported a changed definition before dispatch.
+    DefinitionChanged,
+}
+
 /// An engine limit that blocks a toolbox read before dispatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -119,7 +129,7 @@ impl GuidanceContext<'_> {
     /// that the tool can run. Dispatch checks admission and limits again.
     pub fn read_limit(&self, name: &str, arguments: &serde_json::Value) -> Option<ReadLimit> {
         let spec = self.tools.iter().find(|spec| spec.name == name)?;
-        if !spec.policy.read_only() || spec.local || HarnessControl::from_name(name).is_some() {
+        if !is_toolbox_read(spec) {
             return None;
         }
         self.state
@@ -200,6 +210,11 @@ pub trait CompletionCheck: Send + Sync {
     /// denial at the adapter's final admission check. Only a typed ToolDenied
     /// qualifies. A denial never establishes that a record was read.
     fn observe_read_denial(&mut self, _call: &ToolCall, _reason: &ToolDenial) {}
+
+    /// A committed schema or definition mismatch on a non-local toolbox read.
+    /// Only the catalog name is supplied. Rejected arguments may not have
+    /// passed permission checks. This is neither evidence nor authorization.
+    fn observe_read_mismatch(&mut self, _tool: &str, _mismatch: ReadMismatch) {}
 
     /// One committed failure per attempted non-local read, after retries.
     /// Excludes policy denials, cancellation, pre-dispatch checks, local
@@ -303,6 +318,10 @@ enum PendingCorrection {
 
 const MAX_INSTRUCTION_BYTES: usize = 4096;
 
+fn is_toolbox_read(spec: &ToolSpec) -> bool {
+    spec.policy.read_only() && !spec.local && HarnessControl::from_name(&spec.name).is_none()
+}
+
 fn valid_instruction(text: &str) -> bool {
     text.len() <= MAX_INSTRUCTION_BYTES && !text.trim().is_empty()
 }
@@ -395,9 +414,14 @@ impl RunCheck {
     }
 
     pub fn observe_read_denial(&mut self, spec: &ToolSpec, call: &ToolCall, reason: &ToolDenial) {
-        if spec.policy.read_only() && !spec.local && HarnessControl::from_name(&call.name).is_none()
-        {
+        if is_toolbox_read(spec) {
             self.policy.observe_read_denial(call, reason);
+        }
+    }
+
+    pub fn observe_read_mismatch(&mut self, spec: &ToolSpec, mismatch: ReadMismatch) {
+        if is_toolbox_read(spec) {
+            self.policy.observe_read_mismatch(&spec.name, mismatch);
         }
     }
 

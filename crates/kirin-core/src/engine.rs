@@ -3,7 +3,7 @@ use crate::*;
 mod completion;
 pub use completion::{
     CompletionCheck, CompletionDecision, CompletionGate, CorrectionStatus, GuidanceContext,
-    PartialResponse, ReadFailure, ReadLimit, SubmissionContext,
+    PartialResponse, ReadFailure, ReadLimit, ReadMismatch, SubmissionContext,
 };
 use completion::{RunCheck, SubmissionReview};
 mod history_projection;
@@ -1234,6 +1234,9 @@ impl Engine<'_> {
                     spec.policy.read_only(),
                 );
                 self.commit(s).await?;
+                if let Some(check) = &mut s.completion {
+                    check.observe_read_mismatch(spec, ReadMismatch::InvalidArguments);
+                }
                 continue;
             }
             match self.tools.check_call(&call) {
@@ -1281,6 +1284,9 @@ impl Engine<'_> {
                 Err(Error::ToolDefinitionChanged) => {
                     self.settle(s, &id, ToolResult::error("TOOL_DEFINITION_CHANGED: request a new call using the current definition"), false);
                     self.commit(s).await?;
+                    if let Some(check) = &mut s.completion {
+                        check.observe_read_mismatch(spec, ReadMismatch::DefinitionChanged);
+                    }
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -1449,6 +1455,7 @@ impl Engine<'_> {
                     (Err(cause), presentation)
                 }
             };
+            let definition_changed = matches!(&result, Err(Error::ToolDefinitionChanged));
             let mut denial = None;
             let mut failure = None;
             let result = match result {
@@ -1530,7 +1537,9 @@ impl Engine<'_> {
                 if may_have_mutated {
                     check.invalidate_after_mutation(&call);
                 }
-                if let Some(reason) = denial {
+                if definition_changed {
+                    check.observe_read_mismatch(spec, ReadMismatch::DefinitionChanged);
+                } else if let Some(reason) = denial {
                     check.observe_read_denial(spec, &call, &reason);
                 } else if spec.policy.read_only()
                     && let Some(failure) = failure

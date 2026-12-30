@@ -1057,6 +1057,12 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   uses the denial to suggest a blocker report and accepts only a structured
   blocked status. Scope denials to the required operation and record. Keep
   private policy reasons out of model guidance. Denials never count as reads.
+* `observe_read_mismatch` reports a known non-local read rejected for invalid
+  arguments or a changed tool definition. It runs after checkpoint commit.
+  The hook receives only the catalog name and a typed reason because schema
+  validation precedes permission checks. A definition change can be detected
+  during preflight or by the adapter's final check. Tool error text cannot
+  trigger this hook. Unknown tools, writes, controls and local calls are excluded.
 * `observe_read_failure` reports a failed non-local read once after retries
   and checkpoint commit. `ReadFailure::ToolError` means the tool returned an
   error, `AdapterError` includes transport and output validation failures,
@@ -1167,6 +1173,39 @@ fixed stop message in the result and checkpoint. Kirin discards the draft,
 its reasoning and provider replay. The stop reason and usage stay intact.
 No retry or tool dispatch follows. Observers may already have received
 streamed deltas, so wait for the final result before publishing text.
+
+### Recovering from a malformed read
+
+After a rejected answer or submission, the model might try the right read
+with the wrong argument shape. For a host that knows the target ID, track
+the mismatch in a per-run `needs_hint` flag and check the current schema
+before suggesting a correction.
+
+```rust
+fn observe_read_mismatch(&mut self, tool: &str, reason: kirin_core::ReadMismatch) {
+    if tool == "read" {
+        self.needs_hint = matches!(reason, kirin_core::ReadMismatch::InvalidArguments);
+    }
+}
+
+fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+    if self.seen || !self.needs_hint {
+        return None;
+    }
+    let read = context.tools.iter().find(|tool| tool.name == "read")?;
+    let args = serde_json::json!({"id": self.id});
+    (read.policy.read_only() && !read.local
+        && kirin_core::validate_arguments(read, &args).is_ok()
+        && context.read_limit("read", &args).is_none())
+        .then(|| "Pass the requested record ID in the id field of read.".into())
+}
+```
+
+Clear the flag when the target changes or a matching read succeeds.
+For `DefinitionChanged`, reassess the refreshed catalog before suggesting
+another call. The mismatch cannot establish which record was requested,
+clear a pending correction or authorize a retry. The [recovery test](crates/kirin-core/tests/engine/completion_gate.rs)
+covers both exit paths with no corrections left.
 
 ### Avoiding a blocked read
 
