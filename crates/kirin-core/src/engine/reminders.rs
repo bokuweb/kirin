@@ -21,17 +21,21 @@ impl CycleWindow {
         }
         self.history.push_back(key);
         let recent = self.history.make_contiguous();
-        let period = (1..=MAX_PERIOD).find(|&p| {
+        // A shorter repeat can be part of the active cycle. Preserve its
+        // notification state as long as the next observation matches.
+        if let Some(p) = self.period
+            && recent[recent.len() - 1 - p] == key
+        {
+            return;
+        }
+        self.notified = false;
+        self.period = (1..=MAX_PERIOD).find(|&p| {
             let required = if p == 1 { 3 } else { 2 * p };
             recent.len() >= required && {
                 let tail = &recent[recent.len() - required..];
                 tail[p..] == tail[..required - p]
             }
         });
-        if self.period != period {
-            self.notified = false;
-            self.period = period;
-        }
     }
 
     fn take_hint(&mut self) -> bool {
@@ -100,5 +104,18 @@ impl LoopReminders {
             self.reads.push(key);
         }
         Some((hash.finalize().into(), calls.len()))
+    }
+}
+
+#[test]
+fn a_short_repeat_inside_an_established_cycle_does_not_rearm_the_hint() {
+    let mut window = CycleWindow::default();
+    for key in b"AAABAAAB" {
+        window.push([*key; 32]);
+    }
+    assert!(window.take_hint());
+    for key in b"AAABAAAB" {
+        window.push([*key; 32]);
+        assert!(!window.take_hint());
     }
 }
