@@ -1,7 +1,9 @@
 use crate::context::{compacted_messages, fallback_summary};
 use crate::*;
 mod completion;
-pub use completion::{CompletionCheck, CompletionDecision, CompletionGate, ReadFailure, ReadLimit};
+pub use completion::{
+    CompletionCheck, CompletionDecision, CompletionGate, ReadFailure, ReadLimit, SubmissionContext,
+};
 use completion::{RunCheck, SubmissionReview};
 mod history_projection;
 use history_projection::{model_history_size, summary_history_json};
@@ -1136,18 +1138,19 @@ impl Engine<'_> {
         let order: Vec<_> =
             s.cp.messages
                 .iter()
-                .flat_map(|m| match m.as_ref() {
-                    MessageData::Assistant { calls, .. } => {
-                        calls.iter().map(|c| c.id.clone()).collect::<Vec<_>>()
-                    }
-                    _ => vec![],
+                .filter_map(|m| match m.as_ref() {
+                    MessageData::Assistant { calls, .. } => Some(calls),
+                    _ => None,
                 })
-                .filter(|id| s.cp.pending.contains_key(id))
+                .flatten()
+                .filter(|call| s.cp.pending.contains_key(&call.id))
+                .map(|call| call.id.clone())
                 .collect();
+        let batch_size = order.len();
         // Preserve terminal stops in mixed batches: sharing a correction
         // must never let a later write, control or local call run.
         let mut batch_retries = (s.completion.is_some()
-            && s.cp.pending.len() > 1
+            && batch_size > 1
             && s.cp.pending.values().all(|pending| {
                 let name = &pending.call.name;
                 HarnessControl::from_name(name).is_none()
@@ -1244,7 +1247,8 @@ impl Engine<'_> {
                 && !spec.local
                 && let Some(check) = &mut s.completion
             {
-                let review = check.review_submission(&call, batch_retries.as_mut());
+                let review =
+                    check.review_submission(&call, batch_size, &s.cp, batch_retries.as_mut());
                 if cancel.is_cancelled() {
                     Self::repair(&mut s.cp)?;
                     self.commit(s).await?;

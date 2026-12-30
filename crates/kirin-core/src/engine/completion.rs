@@ -1,7 +1,7 @@
 //! Optional host checks on assistant answers and read-only submissions.
 use crate::{
-    HarnessControl, Message, MessageData, Result, RunInput, ToolCall, ToolDenial, ToolResult,
-    ToolSpec, digest, fingerprint,
+    CheckpointData, HarnessControl, Message, MessageData, Result, RunInput, ToolCall, ToolDenial,
+    ToolResult, ToolSpec, digest, fingerprint,
 };
 
 use std::collections::BTreeSet;
@@ -63,6 +63,24 @@ pub enum ReadLimit {
     RepeatedError,
     /// Repeated operational failures blocked all reads on this tool.
     AdapterErrors,
+}
+
+/// Engine state immediately before the host reviews a read-only submission.
+/// Counts describe scheduling, not proof that earlier calls succeeded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SubmissionContext {
+    /// Corrections already charged across answers and tools in this run.
+    pub corrections: u8,
+    /// Calls in this dispatch batch, including earlier settled calls
+    /// and the current call.
+    pub batch_size: usize,
+    /// Calls still pending after this one, including local calls and writes.
+    pub remaining_calls: usize,
+    /// The current task has unfinished steps.
+    pub task_incomplete: bool,
+    /// Outstanding verification obligations at this point in dispatch.
+    pub pending_verifications: usize,
 }
 
 /// Keep only the facts needed for this run. Callbacks are synchronous and must
@@ -128,6 +146,17 @@ pub trait CompletionCheck: Send + Sync {
     /// still reviewed. This cannot override toolbox policy.
     fn check_submission(&self, _call: &ToolCall, _corrections: u8) -> CompletionDecision {
         CompletionDecision::Accept
+    }
+
+    /// Review with live task, verification and batch state. The default
+    /// delegates to `check_submission`. Overrides can call that method
+    /// explicitly to reuse their existing checks.
+    fn check_submission_with_context(
+        &self,
+        call: &ToolCall,
+        context: SubmissionContext,
+    ) -> CompletionDecision {
+        self.check_submission(call, context.corrections)
     }
 }
 
@@ -282,11 +311,22 @@ impl RunCheck {
     pub fn review_submission(
         &mut self,
         call: &ToolCall,
+        batch_size: usize,
+        cp: &CheckpointData,
         batch_retries: Option<&mut BTreeSet<(String, String)>>,
     ) -> SubmissionReview {
         // Review every call. Only an identical retry in this batch can share
         // the first correction. The model has not seen its feedback yet.
-        let decision = self.policy.check_submission(call, self.corrections);
+        let decision = self.policy.check_submission_with_context(
+            call,
+            SubmissionContext {
+                corrections: self.corrections,
+                batch_size,
+                remaining_calls: cp.pending.len() - 1,
+                task_incomplete: cp.task.as_ref().is_some_and(|task| !task.complete()),
+                pending_verifications: cp.verifications.len(),
+            },
+        );
         if let CompletionDecision::Retry(text) = &decision
             && valid_instruction(text)
             && let Some(retries) = batch_retries

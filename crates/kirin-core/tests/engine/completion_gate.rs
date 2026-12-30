@@ -621,6 +621,183 @@ impl Toolbox for SubmissionTools {
 }
 
 #[tokio::test]
+async fn a_host_can_require_a_separate_submission_after_a_verified_write() {
+    struct SubmitAlone(usize);
+    impl CompletionCheck for SubmitAlone {
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Reject
+        }
+        fn check_submission_with_context(
+            &self,
+            call: &ToolCall,
+            context: SubmissionContext,
+        ) -> CompletionDecision {
+            assert_eq!(call.name, "finish");
+            assert_eq!(context.pending_verifications, 0);
+            if context.batch_size > 1 {
+                assert_eq!(context.batch_size, 2);
+                assert_eq!(context.remaining_calls, self.0);
+                assert_eq!(context.corrections, 0);
+                return CompletionDecision::Retry(
+                    "Review the results and submit separately. Do not repeat completed actions."
+                        .into(),
+                );
+            }
+            assert_eq!(context.corrections, 1);
+            assert_eq!(context.remaining_calls, 0);
+            CompletionDecision::Accept
+        }
+    }
+    for remaining in [0, 1] {
+        let (tools, _) = SubmissionTools::for_run();
+        tools.evidence.0.store(true, Ordering::Release);
+        let gate = CompletionGate::new(1, move |_| SubmitAlone(remaining));
+        let mut calls = vec![
+            ToolCall::try_call("change", "write", json!({"value":7})).unwrap(),
+            ToolCall::try_call("early", "finish", json!({})).unwrap(),
+        ];
+        if remaining == 1 {
+            calls.reverse();
+        }
+        let model = Script::new(vec![
+            ModelResponse::try_new(ModelResponseData {
+                calls,
+                ..Default::default()
+            })
+            .unwrap(),
+            call("ready", "finish", json!({})),
+        ]);
+        let result = engine(&model, &tools, &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::ToolConcluded);
+        assert_eq!(result.progress.mutations, 1);
+        assert_eq!(
+            *tools.records.inner.calls.lock().unwrap(),
+            ["write", "read"]
+        );
+        assert_eq!(*tools.submissions.lock().unwrap(), ["ready"]);
+    }
+}
+
+#[tokio::test]
+async fn a_new_submission_after_resume_sees_failed_local_verification() {
+    struct Verified;
+    impl CompletionCheck for Verified {
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            unreachable!()
+        }
+        fn check_submission_with_context(
+            &self,
+            call: &ToolCall,
+            context: SubmissionContext,
+        ) -> CompletionDecision {
+            assert_eq!(call.name, "finish");
+            assert_eq!(call.id, "new");
+            assert_eq!(context.batch_size, 1);
+            assert_eq!(context.remaining_calls, 0);
+            if context.pending_verifications > 0 {
+                CompletionDecision::Reject
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+    }
+    let (mut tools, _) = SubmissionTools::for_run();
+    tools.records.local_write = true;
+    tools.evidence.0.store(true, Ordering::Release);
+    let model = Script::new(vec![
+        ModelResponse::try_new(ModelResponseData {
+            calls: vec![
+                ToolCall::try_call("change", "write", json!({"value":7})).unwrap(),
+                ToolCall::try_call("early", "finish", json!({})).unwrap(),
+            ],
+            ..Default::default()
+        })
+        .unwrap(),
+        call("new", "finish", json!({})),
+    ]);
+    let store = MemoryStore::default();
+    let gate = CompletionGate::new(0, |_| Verified);
+    let engine = engine(&model, &tools, &store).with_completion_gate(&gate);
+    let first = engine.run(input(), CancellationToken::new()).await.unwrap();
+    assert_eq!(first.termination, Termination::LocalToolPending);
+    let token = first
+        .pending
+        .iter()
+        .find_map(|p| match &p.state {
+            PendingState::Local { token } => Some(token.clone()),
+            _ => None,
+        })
+        .unwrap();
+    // The local caller reports success, but the hosted read still sees zero.
+    let mut resume = input().into_data();
+    resume.prompt = None;
+    resume.local_result = Some(
+        LocalResult::try_new(LocalResultData {
+            call_id: "change".into(),
+            token,
+            result: ToolResult::text("ok"),
+        })
+        .unwrap(),
+    );
+    let result = engine
+        .run(RunInput::try_new(resume).unwrap(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert_eq!(result.verifications.len(), 1);
+    assert_eq!(*tools.records.inner.calls.lock().unwrap(), ["read"]);
+    assert!(tools.submissions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_host_can_require_completed_task_steps_before_dispatching_a_submission() {
+    struct RequireTask;
+    impl CompletionCheck for RequireTask {
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Reject
+        }
+        fn check_submission_with_context(
+            &self,
+            call: &ToolCall,
+            context: SubmissionContext,
+        ) -> CompletionDecision {
+            assert_eq!(call.name, "submit");
+            if context.task_incomplete {
+                CompletionDecision::Retry("Complete the remaining task steps first.".into())
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+    }
+    let task = |status: &str| {
+        call(
+            status,
+            "update_task_state",
+            json!({"goal":"check","steps":[{"description":"work","status":status}]}),
+        )
+    };
+    let model = Script::new(vec![
+        task("pending"),
+        call("early", "submit", json!({})),
+        task("completed"),
+        call("ready", "submit", json!({})),
+    ]);
+    let gate = CompletionGate::new(1, |_| RequireTask);
+    let result = engine(&model, &Records(vec![]), &MemoryStore::default())
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::ToolConcluded);
+    assert!(result.task.as_ref().unwrap().complete());
+    assert_eq!(result.progress.model_turns, 4);
+}
+
+#[tokio::test]
 async fn guard_denies_early_finish_before_dispatch_without_replaying_a_mutation() {
     let (tools, gate) = SubmissionTools::for_run();
     let batch = ModelResponse::try_new(ModelResponseData {

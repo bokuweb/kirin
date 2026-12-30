@@ -1127,6 +1127,44 @@ cache lookup or dispatch. It skips mutations, local handoffs, harness controls
 and automatic verification. The default accepts all calls, leaving normal
 execution rules in force.
 
+To require a separate submission after the model has seen the results of
+earlier work, override `check_submission_with_context`. By default it delegates
+to `check_submission`. An override can reuse the existing evidence check as
+shown here.
+
+```rust
+fn check_submission_with_context(
+    &self,
+    call: &ToolCall,
+    context: SubmissionContext,
+) -> CompletionDecision {
+    let decision = self.check_submission(call, context.corrections);
+    if call.name == "submit" && matches!(decision, CompletionDecision::Accept) {
+        if context.pending_verifications > 0 {
+            return CompletionDecision::Reject;
+        }
+        if context.task_incomplete {
+            return CompletionDecision::Retry("Complete the remaining task steps first.".into());
+        }
+        if context.batch_size > 1 {
+            return CompletionDecision::Retry(
+                "Review the results and submit separately. Do not repeat completed actions.".into()
+            );
+        }
+    }
+    decision
+}
+```
+
+`batch_size` includes the current call and earlier calls in this dispatch
+batch. Use `remaining_calls > 0` instead if a submission may follow other
+calls but must be last. Neither count establishes that a read succeeded.
+Task and verification state reflect the checkpoint at review time.
+The [engine examples](crates/kirin-core/tests/engine/completion_gate.rs)
+cover submission before and after a write, unfinished tasks and failed
+verification after a local handoff. A retry blocks only the submission.
+Other calls still go through normal admission and execution limits.
+
 On `Retry`, the model receives a `COMPLETION_RETRY` tool error and can issue a
 new call. This feedback is part of the saved tool history and subject to tool
 output limits. Keep it short and free of secrets. If compaction removes the
