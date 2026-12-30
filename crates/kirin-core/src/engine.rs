@@ -59,7 +59,7 @@ impl<'a> Engine<'a> {
         self.completion_gate = Some(gate);
         self
     }
-    /// Suggest a change of strategy after repeated identical read batches.
+    /// Suggest a change of strategy after repeated reads or read failures.
     /// This never blocks calls, changes permissions or extends any budget.
     #[must_use]
     pub fn with_loop_reminders(mut self) -> Self {
@@ -510,9 +510,9 @@ impl Engine<'_> {
                 self.commit(s).await?;
             }
             let mut messages = s.cp.messages.clone();
-            if reminders.as_ref().is_some_and(|r| r.pending) {
+            if let Some(hint) = reminders.as_ref().and_then(|r| r.pending) {
                 messages.push(Message::try_new(MessageData::User {
-                    text: "Repeated reads returned identical results. Use existing evidence, change approach, or explain the blocker. Respect permissions and verify outstanding work.".into(),
+                    text: hint.into(),
                 })?);
             }
             if let Some(check) = &s.completion {

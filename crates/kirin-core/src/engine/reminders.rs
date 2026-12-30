@@ -47,7 +47,18 @@ impl CycleWindow {
 pub(super) struct LoopReminders {
     batches: CycleWindow,
     reads: CycleWindow,
-    pub pending: bool,
+    // Catalog changes reset the detector, so the index identifies a tool.
+    failures: Option<(usize, Failures)>,
+    pub pending: Option<&'static str>,
+}
+
+// Two failures with the same arguments reach the engine's exact read guard.
+// With different arguments, allow another attempt before offering advice.
+enum Failures {
+    First([u8; 32]),
+    DifferentArgs,
+    Pending,
+    Notified,
 }
 
 impl LoopReminders {
@@ -62,10 +73,23 @@ impl LoopReminders {
         // Prefer the underlying read cycle so regrouping it never produces
         // a second reminder. Keep the three-batch threshold when each lap
         // is exactly one identical batch.
-        self.pending = match self.reads.period {
+        let cycle = match self.reads.period {
             None => batch_hint,
             Some(p) if p == count && repeated && self.batches.period.is_none() => false,
             Some(_) => self.reads.take_hint(),
+        };
+        self.pending = match &mut self.failures {
+            Some((_, state @ Failures::Pending)) => {
+                *state = Failures::Notified;
+                Some(
+                    "Repeated reads failed. Review the errors and permissions. Use an authorized alternative or explain the blocker. Do not repeat denied requests.",
+                )
+            }
+            Some((_, Failures::Notified)) => None,
+            _ if cycle => Some(
+                "Repeated reads returned identical results. Use existing evidence, change approach, or explain the blocker. Respect permissions and verify outstanding work.",
+            ),
+            _ => None,
         };
     }
 
@@ -85,7 +109,8 @@ impl LoopReminders {
         }
         let mut hash = Sha256::new();
         for (call, message) in calls.iter().zip(results) {
-            let spec = catalog.iter().find(|spec| spec.name == call.name)?;
+            let index = catalog.iter().position(|spec| spec.name == call.name)?;
+            let spec = &catalog[index];
             let MessageData::Tool {
                 call_id,
                 result,
@@ -98,7 +123,20 @@ impl LoopReminders {
                 return None;
             }
             let mut read = Sha256::new();
-            serde_json::to_writer(&mut read, &(&call.name, &call.arguments, result)).ok()?;
+            serde_json::to_writer(&mut read, &(&call.name, &call.arguments)).ok()?;
+            if result.is_error {
+                let args = read.clone().finalize().into();
+                let state = match self.failures.take().filter(|(tool, _)| *tool == index) {
+                    None => Failures::First(args),
+                    Some((_, Failures::First(first))) if first != args => Failures::DifferentArgs,
+                    Some((_, Failures::Notified)) => Failures::Notified,
+                    _ => Failures::Pending,
+                };
+                self.failures = Some((index, state));
+            } else {
+                self.failures = None;
+            }
+            serde_json::to_writer(&mut read, result).ok()?;
             let key: [u8; 32] = read.finalize().into();
             hash.update(key);
             self.reads.push(key);

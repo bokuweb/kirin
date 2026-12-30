@@ -235,3 +235,48 @@ async fn every_partition_of_three_laps_produces_one_hint_without_redispatch() {
         assert_eq!(*tools.calls.lock().unwrap(), ["read", "read"]);
     }
 }
+
+#[tokio::test]
+async fn failure_hints_arrive_before_read_guards_and_reset_after_success() {
+    #[derive(Default)]
+    struct FailingReads(AtomicUsize);
+    #[async_trait]
+    impl Toolbox for FailingReads {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Tools::default().catalog().await
+        }
+        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            if call.arguments["private"] == "S" {
+                Ok(ToolResult::text("ok"))
+            } else {
+                Ok(ToolResult::error(format!("private: {}", call.id)))
+            }
+        }
+    }
+    for (batches, expected) in [
+        (vec!["A", "A", "A"], vec![2]),
+        (vec!["AA", "B", "C"], vec![1]),
+        (vec!["A", "BC", "D"], vec![2]),
+        (vec!["A", "B", "S", "C", "D"], vec![]),
+        (vec!["AAS", "B", "B"], vec![3]),
+        (vec!["AA", "S", "BB"], vec![1, 3]),
+        (vec!["P", "P", "P"], vec![]),
+    ] {
+        for enabled in [false, true] {
+            let tools = FailingReads::default();
+            let (result, hints) = run_script(&tools, &batches, enabled).await;
+            assert_eq!(
+                hints,
+                if enabled { expected.as_slice() } else { &[] },
+                "{batches:?}"
+            );
+            let calls: usize = batches.iter().map(|b| b.len()).sum();
+            // READ_GUARD still blocks a third identical failure, even for a poll.
+            let guarded = batches == ["A", "A", "A"] || batches == ["P", "P", "P"];
+            let dispatched = calls - usize::from(guarded);
+            assert_eq!(tools.0.load(Ordering::SeqCst), dispatched, "{batches:?}");
+            assert_eq!(result.progress.tool_calls as usize, dispatched);
+        }
+    }
+}

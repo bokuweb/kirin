@@ -391,8 +391,11 @@ async fn a_repeated_denial_can_steer_the_model_without_dispatching_or_granting_a
             request: ModelRequest,
             _: CancellationToken,
         ) -> Result<ModelResponse> {
-            let advised = request.messages.iter().any(|m|
-                matches!(m.as_ref(), MessageData::User { text } if text.starts_with("Repeated reads")));
+            let advised = request.messages.iter().any(|m| {
+                matches!(m.as_ref(), MessageData::User { text }
+                    if text.starts_with("Repeated reads failed")
+                        && text.contains("Do not repeat denied requests"))
+            });
             if advised {
                 return ModelResponse::try_new(ModelResponseData {
                     text: "Access is restricted.".into(),
@@ -435,7 +438,8 @@ async fn a_repeated_denial_can_steer_the_model_without_dispatching_or_granting_a
             .unwrap();
         assert_eq!(result.termination, Termination::FinalResponse);
         assert_eq!(result.output, "Access is restricted.");
-        assert_eq!(result.progress.model_turns, 4);
+        // Two identical refusals, then the model acts on the failure advisory.
+        assert_eq!(result.progress.model_turns, 3);
         assert_eq!(result.progress.tool_calls, 0);
     }
     runtime.shutdown().await.unwrap();

@@ -1148,6 +1148,14 @@ as four separate calls. When each lap is one identical batch, the original
 three-batch threshold applies. Changing course before the response ends
 clears the pending read hint. Continuing the same cycle does not repeat it.
 
+Failures get an earlier advisory. Two consecutive errors from the same read
+with the same arguments reach the existing exact-call guard, even when the
+error text changes. With different arguments, three consecutive errors on
+one tool trigger the hint. This uses the error flag on settled tool messages,
+including policy refusals. It suggests respecting permissions and reporting
+a blocker when necessary. A success or a different tool resets the failure
+streak. Only one hint is sent per streak.
+
 The per-run windows hold at most eight read digests and eight batch digests.
 They cover ordered tool names, arguments and complete results, including
 cache hits and read errors.
@@ -1159,7 +1167,7 @@ Reminders never force a stop, repeat a tool, alter permissions, change hard
 limits or enter persisted history. See the [engine tests](crates/kirin-core/tests/engine/reminders.rs).
 
 The design draws on [DeepSeek Harness advisory reminders](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/guard/repeat-tool-reminder/README.md),
-[Hermes Agent cycle detection](https://github.com/NousResearch/hermes-agent/blob/4d3003d885054a672897301f6320afe2408e0a91/agent/tool_guardrails.py)
+[Hermes Agent failure tracking and cycle detection](https://github.com/NousResearch/hermes-agent/blob/4d3003d885054a672897301f6320afe2408e0a91/agent/tool_guardrails.py)
 and [Pi's turn preparation and continuation hooks](https://github.com/earendil-works/pi/blob/6549fef836a13f6e9e8a073761c809616e5dd19a/packages/agent/src/agent-loop.ts).
 
 ## MCP tools
