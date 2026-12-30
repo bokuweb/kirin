@@ -116,6 +116,27 @@ impl RunState {
     fn operational_read_guard(&self, name: &str) -> bool {
         self.operational_errors.get(name).copied().unwrap_or(0) >= 2
     }
+
+    fn read_limit(
+        &self,
+        name: &str,
+        fp: &str,
+        same_call: bool,
+        per_tool: u32,
+    ) -> Option<ReadLimit> {
+        // Tell the host when changing arguments alone would still be blocked.
+        if self.reads.get(name).copied().unwrap_or(0) >= per_tool {
+            Some(ReadLimit::PerTool)
+        } else if self.operational_read_guard(name) {
+            Some(ReadLimit::AdapterErrors)
+        } else if same_call {
+            Some(ReadLimit::SameCall)
+        } else if self.exact_errors.get(fp).copied().unwrap_or(0) >= 2 {
+            Some(ReadLimit::RepeatedError)
+        } else {
+            None
+        }
+    }
 }
 
 struct AttemptObserver<'a> {
@@ -1288,20 +1309,24 @@ impl Engine<'_> {
             let cache_epoch = self.tools.cache_epoch()?;
             let fp = fingerprint(&call.name, &call.arguments);
             let count = s.same.get(&fp).copied().unwrap_or(0);
-            if !spec.policy.poll() && count >= self.budget.same_call {
-                self.settle(
-                    s,
-                    &id,
-                    ToolResult::error("SAME_CALL_LIMIT: change strategy"),
-                    spec.policy.read_only(),
-                );
+            let same_call = !spec.policy.poll() && count >= self.budget.same_call;
+            let read_limit = if spec.policy.read_only() && !spec.local {
+                s.read_limit(&call.name, &fp, same_call, self.budget.read_calls_per_tool)
+            } else {
+                None
+            };
+            if same_call || read_limit.is_some() {
+                // Keep the existing model-facing error precedence for all tools.
+                let error = if same_call {
+                    "SAME_CALL_LIMIT: change strategy"
+                } else {
+                    "READ_GUARD: use a different tool or explain the blocker"
+                };
+                self.settle(s, &id, ToolResult::error(error), spec.policy.read_only());
                 s.no_progress += 1;
                 self.commit(s).await?;
-                if spec.policy.read_only()
-                    && !spec.local
-                    && let Some(check) = &mut s.completion
-                {
-                    check.observe_read_limit(&call, ReadLimit::SameCall);
+                if let (Some(check), Some(limit)) = (&mut s.completion, read_limit) {
+                    check.observe_read_limit(&call, limit);
                 }
                 continue;
             }
@@ -1361,33 +1386,6 @@ impl Engine<'_> {
                 return Ok(Some(Termination::LocalToolPending));
             }
             if spec.policy.read_only() {
-                let read_count = s.reads.get(&call.name).copied().unwrap_or(0);
-                // Prefer a tool-wide reason when changing arguments cannot help.
-                let limit = if read_count >= self.budget.read_calls_per_tool {
-                    Some(ReadLimit::PerTool)
-                } else if s.operational_read_guard(&call.name) {
-                    Some(ReadLimit::AdapterErrors)
-                } else if s.exact_errors.get(&fp).copied().unwrap_or(0) >= 2 {
-                    Some(ReadLimit::RepeatedError)
-                } else {
-                    None
-                };
-                if let Some(limit) = limit {
-                    self.settle(
-                        s,
-                        &id,
-                        ToolResult::error(
-                            "READ_GUARD: use a different tool or explain the blocker",
-                        ),
-                        true,
-                    );
-                    s.no_progress += 1;
-                    self.commit(s).await?;
-                    if let Some(check) = &mut s.completion {
-                        check.observe_read_limit(&call, limit);
-                    }
-                    continue;
-                }
                 if !spec.policy.poll()
                     && let Some((epoch, result)) = s.cache.get(&fp)
                     && *epoch == cache_epoch

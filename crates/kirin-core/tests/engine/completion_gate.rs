@@ -1869,11 +1869,14 @@ async fn hosts_can_route_around_read_limits_using_only_committed_engine_signals(
             }
         }
     }
-    for expected in [
-        ReadLimit::SameCall,
-        ReadLimit::PerTool,
-        ReadLimit::RepeatedError,
-        ReadLimit::AdapterErrors,
+    for (expected, same_call) in [
+        (ReadLimit::SameCall, 1),
+        (ReadLimit::PerTool, 4),
+        (ReadLimit::RepeatedError, 4),
+        (ReadLimit::AdapterErrors, 4),
+        // The same call is blocked, and changing arguments cannot help.
+        (ReadLimit::PerTool, 1),
+        (ReadLimit::AdapterErrors, 2),
     ] {
         let mode = match expected {
             ReadLimit::RepeatedError => "error",
@@ -1883,7 +1886,11 @@ async fn hosts_can_route_around_read_limits_using_only_committed_engine_signals(
         let attempts = if mode == "ok" { 1 } else { 2 };
         let mut steps = Vec::new();
         for i in 0..=attempts {
-            let page = if mode == "offline" { i } else { 0 };
+            let page = if mode == "offline" && same_call > 2 {
+                i
+            } else {
+                0
+            };
             let id = if i == attempts {
                 "blocked"
             } else if i == 0 {
@@ -1911,11 +1918,7 @@ async fn hosts_can_route_around_read_limits_using_only_committed_engine_signals(
             skills: None,
             system: "Help".into(),
             budget: Budget::try_new(BudgetData {
-                same_call: if expected == ReadLimit::SameCall {
-                    1
-                } else {
-                    4
-                },
+                same_call,
                 read_calls_per_tool: if expected == ReadLimit::PerTool { 1 } else { 4 },
                 ..Default::default()
             })
@@ -1930,6 +1933,17 @@ async fn hosts_can_route_around_read_limits_using_only_committed_engine_signals(
         assert_eq!(result.progress.tool_calls as usize, attempts + 1);
         assert_eq!(result.progress.cache_hits, 0);
         let requests = model.requests.lock().unwrap();
+        // Preserve the established error text even when the host can see
+        // a more restrictive tool-wide limit.
+        let code = if same_call as usize == attempts {
+            "SAME_CALL_LIMIT:"
+        } else {
+            "READ_GUARD:"
+        };
+        assert!(requests[attempts + 1].messages.iter().any(|m| {
+            matches!(m.as_ref(), MessageData::Tool { call_id, result, .. }
+                if call_id == "blocked" && result.text_content().starts_with(code))
+        }));
         for (i, request) in requests.iter().enumerate() {
             let guidance = request.messages.iter().find_map(|m| match m.as_ref() {
                 MessageData::User { text } => text.strip_prefix("Host guidance: "),

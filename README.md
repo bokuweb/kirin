@@ -1061,7 +1061,9 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   before dispatch. The hook runs after checkpoint commit. `ReadLimit::SameCall`
   signals the repetition limit and `RepeatedError` signals repeated failures
   with the same arguments. For `PerTool` or `AdapterErrors`, changing arguments
-  alone cannot help. The [routing example](crates/kirin-core/tests/engine/completion_gate.rs)
+  alone cannot help. If both kinds of limits apply, the host receives the
+  tool-wide reason even when the model sees `SAME_CALL_LIMIT`.
+  The [routing example](crates/kirin-core/tests/engine/completion_gate.rs)
   uses the typed reason to suggest an authorized alternative and verifies
   its result. A tool returning text such as `READ_GUARD` cannot produce this
   signal. Limits still count toward no progress, consume no correction and
