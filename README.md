@@ -447,7 +447,7 @@ Observers should enqueue events without blocking. Reasoning, text and tool
 deltas are tentative previews; discard a failed/cancelled attempt's previews
 when retrying. Executable tool calls settle only after a validated complete
 response, a successful finish reason and `[DONE]` (Chat Completions) or
-`message_stop` (Messages). Explicit output limits save safe partial text/reasoning
+`message_stop` (Messages). By default, explicit output limits save partial text/reasoning
 after the terminal marker and return `model_output_limit` without dispatching tools.
 Normal reasoning-only completion saves the assistant once and returns an empty
 answer without another model request, subject to pending task/verification guards
@@ -960,14 +960,19 @@ The example assumes immutable records for one run. For mutable data, invalidate
 observations after writes or track the relevant version.
 
 For a simpler workflow where the host already knows the required ID, install a
-check on an engine dedicated to that workflow.
+check on an engine dedicated to that workflow. This host starts with a trusted
+non-local `read` and requires a fresh result if its definition or data source
+changes. If the read disappears or becomes incompatible, it stops accepting
+answers for this run.
 
 ```rust
-use kirin_core::{CompletionCheck, CompletionDecision, CompletionGate, ToolCall, ToolResult, ToolSpec};
+use kirin_core::{CompletionCheck, CompletionDecision, CompletionGate, GuidanceContext,
+    PartialResponse, ToolCall, ToolResult, ToolSpec};
 
 struct RequiredRead {
     id: String,
     seen: bool,
+    read_lost: bool,
 }
 
 impl CompletionCheck for RequiredRead {
@@ -976,8 +981,29 @@ impl CompletionCheck for RequiredRead {
         self.seen = false;
     }
 
+    fn invalidate_read_scope(&mut self) {
+        // The same ID may refer to a different record on the new source.
+        self.seen = false;
+    }
+
+    fn invalidate_read_definition(&mut self, previous: &ToolSpec, current: Option<&ToolSpec>) {
+        if previous.name == "read" {
+            self.seen = false;
+            let args = serde_json::json!({"id": self.id});
+            self.read_lost |= current.is_none_or(|tool| {
+                tool.local || !tool.policy.read_only()
+                    || kirin_core::validate_arguments(tool, &args).is_err()
+            });
+        }
+    }
+
+    fn requires_fresh_read(&self, call: &ToolCall) -> bool {
+        // A prior response may have omitted the requested record.
+        !self.read_lost && !self.seen && call.name == "read" && call.arguments["id"] == self.id
+    }
+
     fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
-        if call.name == "read"
+        if !self.read_lost && call.name == "read"
             && call.arguments["id"] == self.id
             && result.data()["id"] == self.id
         {
@@ -985,17 +1011,30 @@ impl CompletionCheck for RequiredRead {
         }
     }
 
-    fn guidance(&self, tools: &[ToolSpec]) -> Option<String> {
-        (!self.seen && tools.iter().any(|tool| tool.name == "read"))
+    fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+        let args = serde_json::json!({"id": self.id});
+        (!self.read_lost && !self.seen && context.is_read_candidate("read", &args))
             .then(|| "Read the requested record before answering.".into())
     }
 
-    fn allow_partial_response(&self) -> bool {
+    fn has_correction_progress(&self) -> bool {
         self.seen
     }
 
+    fn allow_partial_response(&self) -> bool {
+        // Skip tool-free generation if the record is still unread.
+        self.seen
+    }
+
+    fn accept_partial_response(&self, partial: PartialResponse<'_>) -> bool {
+        // Also cover a model output limit during a regular turn.
+        self.seen && partial.message_text == partial.output
+    }
+
     fn check(&self, _answer: &str, _corrections: u8) -> CompletionDecision {
-        if self.seen {
+        if self.read_lost {
+            CompletionDecision::Reject
+        } else if self.seen {
             CompletionDecision::Accept
         } else {
             CompletionDecision::Retry("Read the requested record before answering.".into())
@@ -1006,7 +1045,9 @@ impl CompletionCheck for RequiredRead {
 let gate = CompletionGate::new(1, move |_| RequiredRead {
     id: required_id.clone(),
     seen: false,
-});
+    read_lost: false,
+})
+.with_cache_epoch_tracking();
 let engine = engine.with_completion_gate(&gate);
 ```
 
@@ -1023,17 +1064,52 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   Invalidate only affected records if the host knows the write's scope.
   The callback never authorizes a retry. For local handoffs and resumed runs,
   check the current version when initializing the gate.
+* `invalidate_read_definition` runs once for each non-local read that changed
+  or disappeared between consecutive validated catalogs in this run. The
+  replacement is `None` on removal and can be a write or a local tool.
+  Additions and unchanged definitions leave existing evidence alone.
+  The [refresh tests](crates/kirin-core/tests/engine/completion_gate.rs)
+  show how the same evidence can gate both answers and read-only submissions.
+  The hook uses existing refresh points and spends no corrections. It cannot
+  detect changes within a batch or data changes behind an unchanged definition.
+  A rejected call can also trigger `observe_read_mismatch` before the next
+  refresh, so make invalidation idempotent.
+* Pair `with_cache_epoch_tracking()` with `invalidate_read_scope` when the
+  data source can change behind the same tool name and arguments. The example
+  clears the read flag and keeps any previous loss of access in effect.
+  Tracking is off by default. When enabled, Kirin samples `Toolbox::cache_epoch`
+  at run start and before guidance, correction progress checks, answer and
+  partial response reviews, and eligible read-only submissions. Each observed
+  change triggers the hook once for the whole toolbox. Sampling errors propagate.
+  The [scope tests](crates/kirin-core/tests/engine/completion_gate/read_scope.rs)
+  cover a route change between a read and a submission in one batch.
+  This check cannot detect updates within an epoch or prevent a change after
+  sampling. Keep authorization and route selection in the adapter.
 * `observe` receives successful toolbox executions after checkpoint commit, in
   dispatch order. Errors, cache hits, controls, local handoffs and automatic
   verification reads do not count as fresh observations. The check survives
   history pruning and compaction. Treat tool data as untrusted and keep secrets
   and tool-supplied instructions out of feedback.
+* `requires_fresh_read` defaults to false. When the model requests a read
+  with an eligible engine cache entry, return true to discard that entry and
+  run the requested read through the normal adapter. This is useful when the
+  previous result lacked a required field or the host needs a second sample.
+  A failed refresh leaves the old entry evicted. Other entries remain usable.
+  The hook runs after permission, submission and budget checks. It cannot
+  schedule calls, repeat writes, override adapter caches or guarantee that
+  the underlying data changed. Validate the returned evidence in `observe`.
 * `observe_read_denial` receives a committed `Error::ToolDenied` for a
   non-local toolbox read at admission or dispatch. A tool returning error text
   such as `TOOL_DENIED` cannot trigger it. The [access check example](crates/kirin-core/tests/engine/completion_gate.rs)
   uses the denial to suggest a blocker report and accepts only a structured
   blocked status. Scope denials to the required operation and record. Keep
   private policy reasons out of model guidance. Denials never count as reads.
+* `observe_read_mismatch` reports a known non-local read rejected for invalid
+  arguments or a changed tool definition. It runs after checkpoint commit.
+  The hook receives only the catalog name and a typed reason because schema
+  validation precedes permission checks. A definition change can be detected
+  during preflight or by the adapter's final check. Tool error text cannot
+  trigger this hook. Unknown tools, writes, controls and local calls are excluded.
 * `observe_read_failure` reports a failed non-local read once after retries
   and checkpoint commit. `ReadFailure::ToolError` means the tool returned an
   error, `AdapterError` includes transport and output validation failures,
@@ -1044,6 +1120,17 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   satisfies a pending correction. The [pagination example](crates/kirin-core/tests/engine/completion_gate.rs)
   uses `OutputTooLarge` to suggest a smaller read and checks the returned
   record before accepting a submission.
+* `observe_read_limit` reports a requested non-local read that Kirin stopped
+  before dispatch. The hook runs after checkpoint commit. `ReadLimit::SameCall`
+  signals the repetition limit and `RepeatedError` signals repeated failures
+  with the same arguments. For `PerTool` or `AdapterErrors`, changing arguments
+  alone cannot help. If both kinds of limits apply, the host receives the
+  tool-wide reason even when the model sees `SAME_CALL_LIMIT`.
+  The [routing example](crates/kirin-core/tests/engine/completion_gate.rs)
+  uses the typed reason to suggest an authorized alternative and verifies
+  its result. A tool returning text such as `READ_GUARD` cannot produce this
+  signal. Limits still count toward no progress, consume no correction and
+  never satisfy outstanding evidence requirements.
 * `guidance` receives the visible tool catalog after compaction and refresh,
   before each ordinary model step. Return a short, trusted next step while an
   obligation remains. Kirin drops blank hints and hints over 4096 bytes.
@@ -1053,6 +1140,23 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   remaining model turns including the current request and ask the model to
   address host requirements before concluding. The usual warnings resume
   when both clear. All execution limits still apply.
+* `guidance_with_context` lets the host check limits **before** suggesting
+  another read. Its default calls `guidance(context.tools)`. The context
+  reports the remaining ordinary model turns (including this request) and
+  global tool calls. Both counts are upper bounds. The same hint length
+  and persistence rules apply.
+  Use `context.task_incomplete` and `context.pending_verifications` to
+  address outstanding work before the model attempts to submit. These
+  reflect the current checkpoint, including after a local handoff. A
+  verification can remain pending after a successful write. Suggest
+  inspecting the outcome without repeating the write.
+* `context.correction` distinguishes feedback already included in this
+  request (`Answer` or `Submission`) from `AwaitingProgress`. The latter
+  means the model requested tools after feedback and the host is still
+  waiting for progress. By default any fresh success delivered to
+  `observe` clears that wait.
+  `context.remaining_corrections` counts further retries available across
+  both paths. A hint spends none and cannot extend a budget.
 * `check` sees public answer text (empty for reasoning-only responses) after
   built-in task and verification checks pass. It cannot grant permissions or
   override tool conclusions, pending calls, cancellation or output limits.
@@ -1061,17 +1165,27 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   or no-progress stops. It defaults to true. Returning false keeps the stop reason
   and records the fixed unfinished-work message. Use it when a partial answer
   without required evidence would be misleading. It never enables more work.
+* `accept_partial_response` reviews the generated text before Kirin returns it
+  or saves it. It also covers a regular turn cut short by a model output limit,
+  even during a correction. It defaults to true.
 * For assistant answers, `Retry` emits `completion_retry` and supplies the draft
-  and feedback until the model returns a nonblank answer, reasoning or tool calls.
-  Neither enters checkpoint history. An empty response still consumes a model
-  turn and counts toward `no_progress`. It keeps the correction pending and
-  cannot trigger an unchecked partial answer.
+  and feedback until an answer reaches host review or the model requests tools.
+  Neither enters checkpoint history. Empty responses and answers blocked by
+  unfinished tasks or pending verification still consume a model turn and
+  count toward `no_progress`. They cannot clear a pending correction or
+  unlock an unchecked partial answer.
 * When a correction prompts tool calls, Kirin stops repeating the draft.
-  Before allowing a tool-free partial answer, it waits for a fresh success
-  delivered to `observe`. Denied, failed, unknown and cached calls cannot
-  unlock partial generation. Ordinary responses still go through `check`, so a
-  host can accept a verified blocker report. Use `allow_partial_response` to
-  require specific evidence even after another tool succeeds.
+  Override `has_correction_progress` to keep the correction pending when
+  the requested read fails but an unrelated read succeeds. Kirin checks
+  once after dispatch if the batch supplied a fresh success and no new
+  submission correction superseded the wait. A later write in the same
+  batch can therefore invalidate an earlier read before this decision.
+  A false result keeps partial generation blocked without repeating any
+  calls or spending another correction. Denied, failed, unknown and cached
+  calls alone never unlock partial generation. Ordinary responses still
+  go through `check`, so a host can accept a verified blocker report.
+  Use `allow_partial_response` to skip generation even after a correction
+  has cleared.
   Normal tool admission and execution budgets apply. Corrections count toward
   `no_progress`. Successful tools can reset that counter, but the per-run
   correction count never resets. `progress.retries` still tracks transport retries.
@@ -1080,6 +1194,121 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   without an extra model call. Cancellation and exhausted execution budgets
   take precedence. If a budget expires while a correction is pending, Kirin
   skips the extra tool-free partial-answer request.
+
+### Reviewing partial answers
+
+For a workflow that permits a specific blocker report while the record is
+unread, leave `allow_partial_response` at its default and use this method
+in `RequiredRead`.
+
+```rust
+fn accept_partial_response(&self, partial: PartialResponse<'_>) -> bool {
+    partial.finish == kirin_core::ModelFinish::Complete
+        && partial.message_text == partial.output
+        && (self.seen || partial.output == "The requested record remains unread.")
+}
+```
+
+The tool-free request can return up to 16,000 characters in `output` while
+the checkpoint retains the full `message_text`. A regular turn stopped by
+the model output limit passes the same text in both fields. The host can
+also inspect the original `termination`, any pending `correction`,
+`task_incomplete` and the number of `pending_verifications`.
+
+Returning false emits `completion_partial_rejected` and substitutes the
+fixed stop message in the result and checkpoint. Kirin discards the draft,
+its reasoning and provider replay. The stop reason and usage stay intact.
+No retry or tool dispatch follows. Observers may already have received
+streamed deltas, so wait for the final result before publishing text.
+
+### Recovering from a malformed read
+
+After a rejected answer or submission, the model might try the right read
+with the wrong argument shape. For a host that knows the target ID, track
+the mismatch in a per-run `needs_hint` flag and check the current schema
+before suggesting a correction. Replace `guidance_with_context` in the
+example above and add the mismatch callback.
+
+```rust
+fn observe_read_mismatch(&mut self, tool: &str, reason: kirin_core::ReadMismatch) {
+    if tool == "read" {
+        self.needs_hint = matches!(reason, kirin_core::ReadMismatch::InvalidArguments);
+    }
+}
+
+fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+    if self.read_lost || self.seen || !self.needs_hint {
+        return None;
+    }
+    let args = serde_json::json!({"id": self.id});
+    context.is_read_candidate("read", &args)
+        .then(|| "Pass the requested record ID in the id field of read.".into())
+}
+```
+
+Clear the flag when the target changes or a matching read succeeds.
+For `DefinitionChanged`, reassess the refreshed catalog before suggesting
+another call. The mismatch cannot establish which record was requested,
+clear a pending correction or authorize a retry. The [recovery test](crates/kirin-core/tests/engine/completion_gate.rs)
+covers both exit paths with no corrections left.
+
+### Avoiding a blocked read
+
+If two authorized indexes can supply the same evidence, a host can suggest
+the second when the first reaches a limit or returns an incomplete record.
+Repeating the same call can consume a turn and return the cached record
+without giving `observe` new evidence. A host that checks both indexes in
+`observe` can steer the model before it spends that turn.
+
+```rust
+fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+    if self.seen || self.access_denied {
+        return None;
+    }
+    if context.remaining_model_turns() < 2 || context.remaining_tool_calls() < 2 {
+        return None;
+    }
+    if matches!(context.correction, Some(CorrectionStatus::Answer | CorrectionStatus::Submission)) {
+        return None; // The model already has feedback for this attempt.
+    }
+    let args = serde_json::json!({"id": self.id});
+    let stalled = context.correction == Some(CorrectionStatus::AwaitingProgress)
+        && context.remaining_corrections == 0
+        && self.primary_read_failed;
+    if !stalled && context.is_uncached_read_candidate("read", &args) {
+        return Some("Read the requested record.".into());
+    }
+    context.is_uncached_read_candidate("lookup", &args)
+        .then(|| "Use lookup for the requested record.".into())
+}
+```
+
+This example leaves room for a separate answer after the read. It can
+also suggest the alternate index after a failed read on the last
+correction. Track `primary_read_failed` in `observe_read_failure` for the
+requested record, clearing it on success or a change of target. Set
+`access_denied` in `observe_read_denial` when policy denies access to this
+record, so the host stops suggesting either index. Never infer from an
+outstanding correction that a write should run again.
+
+Both `is_read_candidate` and `is_uncached_read_candidate` check that the
+current catalog lists a non-local, read-only toolbox operation, its schema
+accepts the arguments and the read and repetition limits allow the request.
+Use `read_limit` to inspect a specific limit. It returns `None` for missing
+or ineligible tools as well as for reads without a known limit.
+
+`is_uncached_read_candidate` also skips matching entries in Kirin's cache.
+With `with_cache_epoch_tracking()`, it ignores entries from older epochs.
+Without tracking, it skips any matching entry. For an intentional refresh,
+use `is_read_candidate` and request a fresh read in `requires_fresh_read`.
+Kirin consults that hook at dispatch, so it does not affect the preview.
+
+These previews use the current snapshot without calling the toolbox or
+spending budget. They cannot establish permission or guarantee fresh data.
+Only suggest alternatives the host already trusts for this task. Kirin
+still checks each actual request, including changes earlier in the batch.
+See the [three-turn recovery test](crates/kirin-core/tests/engine/completion_gate.rs)
+for an example that verifies the alternate result before accepting an answer.
 
 ### When a tool ends the turn
 
@@ -1104,6 +1333,61 @@ once per eligible call after toolbox admission and definition checks, before
 cache lookup or dispatch. It skips mutations, local handoffs, harness controls
 and automatic verification. The default accepts all calls, leaving normal
 execution rules in force.
+
+To discourage early submissions, a host can suggest the next step while
+the task or a verification is outstanding.
+
+```rust
+fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+    if context.pending_verifications > 0 {
+        return Some("Check the outcome without repeating the action.".into());
+    }
+    if context.task_incomplete {
+        return Some("Complete the remaining steps before submitting.".into());
+    }
+    self.guidance(context.tools)
+}
+```
+
+Hints are advisory. Recheck the state at submission because the model can
+ignore a hint and earlier calls in the batch can change the checkpoint.
+To require a separate submission after the model has seen the results of
+earlier work, override `check_submission_with_context`. By default it delegates
+to `check_submission`. An override can reuse the existing evidence check as
+shown here.
+
+```rust
+fn check_submission_with_context(
+    &self,
+    call: &ToolCall,
+    context: SubmissionContext,
+) -> CompletionDecision {
+    let decision = self.check_submission(call, context.corrections);
+    if call.name == "submit" && matches!(decision, CompletionDecision::Accept) {
+        if context.pending_verifications > 0 {
+            return CompletionDecision::Reject;
+        }
+        if context.task_incomplete {
+            return CompletionDecision::Retry("Complete the remaining task steps first.".into());
+        }
+        if context.batch_size > 1 {
+            return CompletionDecision::Retry(
+                "Review the results and submit separately. Do not repeat completed actions.".into()
+            );
+        }
+    }
+    decision
+}
+```
+
+`batch_size` includes the current call and earlier calls in this dispatch
+batch. Use `remaining_calls > 0` instead if a submission may follow other
+calls but must be last. Neither count establishes that a read succeeded.
+Task and verification state reflect the checkpoint at review time.
+The [engine examples](crates/kirin-core/tests/engine/completion_gate.rs)
+cover submission before and after a write, unfinished tasks and failed
+verification after a local handoff. A retry blocks only the submission.
+Other calls still go through normal admission and execution limits.
 
 On `Retry`, the model receives a `COMPLETION_RETRY` tool error and can issue a
 new call. This feedback is part of the saved tool history and subject to tool

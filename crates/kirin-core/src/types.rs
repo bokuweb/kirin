@@ -2114,6 +2114,10 @@ impl TaskStateData {
 }
 
 impl CheckpointData {
+    pub(crate) fn task_incomplete(&self) -> bool {
+        self.task.as_ref().is_some_and(|task| !task.complete())
+    }
+
     pub(crate) fn flush_tool_contexts(&mut self) {
         if self.pending.is_empty() {
             self.messages.extend(
