@@ -1,8 +1,10 @@
 //! Optional host checks on assistant answers and read-only submissions.
 use crate::{
     HarnessControl, Message, MessageData, Result, RunInput, ToolCall, ToolDenial, ToolResult,
-    ToolSpec,
+    ToolSpec, digest, fingerprint,
 };
+
+use std::collections::BTreeSet;
 
 /// Host-owned configuration. The factory creates isolated state for each run,
 /// including each resume. It can seed the check from application-owned facts.
@@ -71,7 +73,9 @@ pub trait CompletionCheck: Send + Sync {
     /// Inspect a validated, non-local read before cache lookup or execution.
     /// Return Accept for unrelated tools. For submission tools, Retry denies
     /// dispatch and returns feedback as a tool error. Both exit paths share
-    /// the same correction limit. This cannot override toolbox policy.
+    /// the same correction limit. In a non-local read-only batch, identical
+    /// calls receiving the same Retry share one correction. Every call is
+    /// still reviewed. This cannot override toolbox policy.
     fn check_submission(&self, _call: &ToolCall, _corrections: u8) -> CompletionDecision {
         CompletionDecision::Accept
     }
@@ -84,6 +88,11 @@ pub enum CompletionDecision {
     Retry(String),
     /// Stop with NoProgress without another model request.
     Reject,
+}
+
+pub(super) enum SubmissionReview {
+    Decision(CompletionDecision),
+    DuplicateRetry,
 }
 
 pub(super) struct RunCheck {
@@ -175,8 +184,22 @@ impl RunCheck {
         self.limit(self.policy.check(answer, self.corrections))
     }
 
-    pub fn review_submission(&mut self, call: &ToolCall) -> CompletionDecision {
-        self.limit(self.policy.check_submission(call, self.corrections))
+    pub fn review_submission(
+        &mut self,
+        call: &ToolCall,
+        batch_retries: Option<&mut BTreeSet<(String, String)>>,
+    ) -> SubmissionReview {
+        // Review every call. Only an identical retry in this batch can share
+        // the first correction. The model has not seen its feedback yet.
+        let decision = self.policy.check_submission(call, self.corrections);
+        if let CompletionDecision::Retry(text) = &decision
+            && valid_instruction(text)
+            && let Some(retries) = batch_retries
+            && !retries.insert((fingerprint(&call.name, &call.arguments), digest(text)))
+        {
+            return SubmissionReview::DuplicateRetry;
+        }
+        SubmissionReview::Decision(self.limit(decision))
     }
 
     fn limit(&mut self, decision: CompletionDecision) -> CompletionDecision {

@@ -1,8 +1,8 @@
 use crate::context::{compacted_messages, fallback_summary};
 use crate::*;
 mod completion;
-use completion::RunCheck;
 pub use completion::{CompletionCheck, CompletionDecision, CompletionGate};
+use completion::{RunCheck, SubmissionReview};
 mod history_projection;
 use history_projection::{model_history_size, summary_history_json};
 mod lifecycle;
@@ -1116,6 +1116,18 @@ impl Engine<'_> {
                 })
                 .filter(|id| s.cp.pending.contains_key(id))
                 .collect();
+        // Preserve terminal stops in mixed batches: sharing a correction
+        // must never let a later write, control or local call run.
+        let mut batch_retries = (s.completion.is_some()
+            && s.cp.pending.len() > 1
+            && s.cp.pending.values().all(|pending| {
+                let name = &pending.call.name;
+                HarnessControl::from_name(name).is_none()
+                    && catalog
+                        .iter()
+                        .any(|spec| spec.name == *name && spec.policy.read_only() && !spec.local)
+            }))
+        .then(BTreeSet::new);
         for id in order {
             let pending = s.cp.pending.get(&id).cloned().ok_or(Error::Integrity)?;
             let pending = pending.into_data();
@@ -1204,12 +1216,20 @@ impl Engine<'_> {
                 && !spec.local
                 && let Some(check) = &mut s.completion
             {
-                let review = check.review_submission(&call);
+                let review = check.review_submission(&call, batch_retries.as_mut());
                 if cancel.is_cancelled() {
                     Self::repair(&mut s.cp)?;
                     self.commit(s).await?;
                     return Ok(Some(Termination::Cancelled));
                 }
+                let SubmissionReview::Decision(review) = review else {
+                    let error = self.bound_result(ToolResult::error(
+                        "COMPLETION_DUPLICATE: follow the earlier correction for this submission",
+                    ));
+                    self.settle(s, &id, error, true);
+                    self.commit(s).await?;
+                    continue;
+                };
                 if !matches!(review, CompletionDecision::Accept) {
                     s.no_progress += 1;
                     if let CompletionDecision::Retry(feedback) = review

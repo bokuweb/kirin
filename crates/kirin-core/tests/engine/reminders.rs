@@ -139,9 +139,11 @@ async fn pollers_mutations_and_changing_observations_do_not_trigger_hints() {
             ))
         }
     }
-    let (r, hints) = run_script(&Changing(AtomicUsize::new(0)), &["A", "A", "A", "A"], true).await;
-    assert_eq!(r.progress.cache_hits, 0);
-    assert!(hints.is_empty());
+    for batches in [&["A", "A", "A", "A"][..], &["AAA"]] {
+        let (r, hints) = run_script(&Changing(AtomicUsize::new(0)), batches, true).await;
+        assert_eq!(r.progress.cache_hits, 0);
+        assert!(hints.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -168,4 +170,24 @@ async fn a_changed_tool_definition_invalidates_a_pending_reminder_and_cached_dat
     let (r, hints) = run_script(&Reload(AtomicUsize::new(0)), &["A", "A", "A", "A"], true).await;
     assert_eq!(r.progress.cache_hits, 2);
     assert!(hints.is_empty());
+}
+
+#[tokio::test]
+async fn repeated_reads_are_detected_across_uneven_batch_boundaries() {
+    for (batches, expected) in [
+        (vec!["AAA", "A"], vec![1]),
+        (vec!["AAAA"], vec![1]),
+        (vec!["AA", "BB", "CC"], vec![]),
+        (vec!["A", "AA", "A"], vec![2]),
+        (vec!["AA", "A", "A"], vec![2]),
+        (vec!["BA", "AA"], vec![2]),
+        (vec!["AAAB"], vec![]),
+        (vec!["AA", "B", "A"], vec![]),
+    ] {
+        assert_eq!(
+            run_script(&Tools::default(), &batches, true).await.1,
+            expected,
+            "{batches:?}"
+        );
+    }
 }

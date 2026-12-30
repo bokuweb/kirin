@@ -1141,3 +1141,146 @@ async fn a_host_can_steer_after_a_policy_denial_without_trusting_error_text() {
         );
     }
 }
+
+fn submission_pair(second: &str) -> ModelResponse {
+    ModelResponse::try_new(ModelResponseData {
+        calls: vec![
+            ToolCall::try_call("first", "submit", json!({"answer":"draft"})).unwrap(),
+            ToolCall::try_call("second", "submit", json!({"answer":second})).unwrap(),
+        ],
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn duplicate_submissions_give_the_model_one_chance_to_act_on_feedback() {
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("find", "search", json!({})),
+            submission_pair("draft"),
+            call("open", "read", json!({"id":"one"})),
+            call("ready", "submit", json!({"answer":"verified"})),
+        ]),
+        requests: Mutex::default(),
+    };
+    let gate = CompletionGate::new(1, |_| ReadUnique::default());
+    let events = Events::default();
+    let result = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &Records(vec!["one"]),
+        store: &MemoryStore::default(),
+        events: &events,
+        skills: None,
+        system: "Help".into(),
+        budget: Budget::default(),
+    })
+    .unwrap()
+    .with_completion_gate(&gate)
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::ToolConcluded);
+    assert_eq!(result.progress.tool_calls, 3);
+    assert_eq!(*events.0.lock().unwrap(), ["completion_retry"]);
+    let requests = model.requests.lock().unwrap();
+    let errors: Vec<_> = requests[2]
+        .messages
+        .iter()
+        .filter_map(|m| match m.as_ref() {
+            MessageData::Tool {
+                call_id, result, ..
+            } if result.is_error => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors, ["first", "second"]);
+}
+
+#[tokio::test]
+async fn a_changed_review_or_submission_still_stops_at_the_limit() {
+    struct Review(&'static str);
+    impl CompletionCheck for Review {
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            unreachable!()
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            assert_eq!(corrections, u8::from(call.id == "second"));
+            match (self.0, corrections) {
+                ("reject", 1) => CompletionDecision::Reject,
+                ("feedback", 1) => CompletionDecision::Retry("Different correction".into()),
+                _ => CompletionDecision::Retry("Missing evidence".into()),
+            }
+        }
+    }
+    for kind in ["reject", "feedback", "arguments"] {
+        let second = if kind == "arguments" {
+            "revised"
+        } else {
+            "draft"
+        };
+        let model = Script::new(vec![submission_pair(second)]);
+        let gate = CompletionGate::new(1, move |_| Review(kind));
+        let result = engine(&model, &Records(vec![]), &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::NoProgress, "{kind}");
+        assert_eq!(result.progress.tool_calls, 0);
+    }
+}
+
+#[tokio::test]
+async fn a_duplicate_in_a_later_response_consumes_the_existing_limit() {
+    let model = Script::new(vec![
+        call("find", "search", json!({})),
+        submission_pair("draft"),
+        call("third", "submit", json!({"answer":"draft"})),
+    ]);
+    let gate = CompletionGate::new(1, |_| ReadUnique::default());
+    let result = engine(&model, &Records(vec!["one"]), &MemoryStore::default())
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert_eq!(result.progress.model_turns, 3);
+    assert_eq!(result.progress.tool_calls, 1);
+}
+
+#[tokio::test]
+async fn sharing_feedback_cannot_enable_a_later_mutation() {
+    struct Missing;
+    impl CompletionCheck for Missing {
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            unreachable!()
+        }
+        fn check_submission(&self, _: &ToolCall, _: u8) -> CompletionDecision {
+            CompletionDecision::Retry("Missing evidence".into())
+        }
+    }
+    let (tools, _) = SubmissionTools::for_run();
+    tools.evidence.0.store(true, Ordering::Release);
+    let gate = CompletionGate::new(1, |_| Missing);
+    let model = Script::new(vec![
+        ModelResponse::try_new(ModelResponseData {
+            calls: vec![
+                ToolCall::try_call("first", "finish", json!({})).unwrap(),
+                ToolCall::try_call("second", "finish", json!({})).unwrap(),
+                ToolCall::try_call("last", "write", json!({"value":2})).unwrap(),
+            ],
+            ..Default::default()
+        })
+        .unwrap(),
+    ]);
+    let result = engine(&model, &tools, &MemoryStore::default())
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert_eq!(result.progress.mutations, 0);
+    assert!(tools.records.inner.calls.lock().unwrap().is_empty());
+    assert!(tools.submissions.lock().unwrap().is_empty());
+}

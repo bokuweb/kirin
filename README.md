@@ -1085,6 +1085,15 @@ latest pending submission error, Kirin supplies its bounded text as a temporary
 reminder until the model responds. It omits the rejected arguments and never
 restores text discarded by the tool output limit.
 
+If the model submits the same draft twice in one read-only batch, it has
+had no opportunity to act on the first correction. Kirin checks both calls.
+When the tool name, arguments and retry instruction all match, it charges one
+correction and one no-progress step. Each duplicate gets a
+`COMPLETION_DUPLICATE` tool error without repeating the instruction. A changed
+decision still applies, including an explicit rejection. Sharing ends at the
+batch boundary and is disabled for batches containing writes, local calls,
+controls or unknown tools.
+
 A terminal rejection records
 `COMPLETION_REJECTED`, settles any unstarted calls and stops with `no_progress`.
 Neither decision executes the rejected call or replays previous operations.
@@ -1122,13 +1131,16 @@ in one batch and verifies that the write executes once.
 Call `engine.with_loop_reminders()` or `runtime.try_with_loop_reminders()?`
 before sharing the runtime. This works independently of completion gates.
 The next normal request receives one advisory message after three identical
-read batches or two laps of a cycle of two to four batches. For example,
-search, read, search, read with unchanged arguments and results prompts the
-model to use existing evidence, change approach or explain a blocker.
-Continued repetitions of the same cycle do not repeat the reminder.
+reads, three identical read batches or two laps of a cycle of two to four
+batches. Three consecutive reads can appear together or span responses.
+A different read later in the same response clears the single-read hint.
+For example, search, read, search, read with unchanged arguments and results
+prompts the model to use existing evidence, change approach or explain a
+blocker. Continued repetitions of the same cycle do not repeat the reminder.
 
-The per-run window holds at most eight digests. Each includes ordered tool
-names, arguments and complete results, including cache hits and read errors.
+The per-run window holds at most eight batch digests and the last read
+digest. They cover ordered tool names, arguments and complete results,
+including cache hits and read errors.
 Call IDs and assistant prose are ignored. A poll, mutation, control, local
 handoff, additional tool context, toolbox definition change or answer breaks
 the sequence. A changed result changes the digest. No arguments are copied
@@ -1137,8 +1149,8 @@ Reminders never force a stop, repeat a tool, alter permissions, change hard
 limits or enter persisted history. See the [engine tests](crates/kirin-core/tests/engine/reminders.rs).
 
 The design draws on [DeepSeek Harness advisory reminders](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/guard/repeat-tool-reminder/README.md),
-[Hermes Agent cycle detection](https://github.com/NousResearch/hermes-agent/blob/b0f071ddd9998a78116cf9cadaceb3826ee70388/agent/tool_guardrails.py)
-and [Pi's turn preparation and continuation hooks](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/agent/src/agent-loop.ts).
+[Hermes Agent cycle detection](https://github.com/NousResearch/hermes-agent/blob/4d3003d885054a672897301f6320afe2408e0a91/agent/tool_guardrails.py)
+and [Pi's turn preparation and continuation hooks](https://github.com/earendil-works/pi/blob/6549fef836a13f6e9e8a073761c809616e5dd19a/packages/agent/src/agent-loop.ts).
 
 ## MCP tools
 
