@@ -1029,7 +1029,10 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   and records the fixed unfinished-work message. Use it when a partial answer
   without required evidence would be misleading. It never enables more work.
 * For assistant answers, `Retry` emits `completion_retry` and supplies the draft
-  and feedback to the next model request only. Neither enters checkpoint history.
+  and feedback until the model returns a nonblank answer, reasoning or tool calls.
+  Neither enters checkpoint history. An empty response still consumes a model
+  turn and counts toward `no_progress`. It keeps the correction pending and
+  cannot trigger an unchecked partial answer.
   Normal tool admission and execution budgets apply. Corrections count toward
   `no_progress`. Successful tools can reset that counter, but the per-run
   correction count never resets. `progress.retries` still tracks transport retries.
@@ -1065,7 +1068,12 @@ execution rules in force.
 
 On `Retry`, the model receives a `COMPLETION_RETRY` tool error and can issue a
 new call. This feedback is part of the saved tool history and subject to tool
-output limits. Keep it short and free of secrets. A terminal rejection records
+output limits. Keep it short and free of secrets. If compaction removes the
+latest pending submission error, Kirin supplies its bounded text as a temporary
+reminder until the model responds. It omits the rejected arguments and never
+restores text discarded by the tool output limit.
+
+A terminal rejection records
 `COMPLETION_REJECTED`, settles any unstarted calls and stops with `no_progress`.
 Neither decision executes the rejected call or replays previous operations.
 

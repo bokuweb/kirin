@@ -642,10 +642,13 @@ async fn submission_uses_the_same_committed_evidence_as_an_answer() {
     assert_eq!(result.progress.tool_calls, 3);
     let requests = model.requests.lock().unwrap();
     assert_eq!(requests.len(), 4);
-    assert!(
-        serde_json::to_string(&requests[2])
-            .unwrap()
-            .contains("COMPLETION_RETRY: Read the unique match before answering.")
+    let messages = serde_json::to_string(&requests[2].messages).unwrap();
+    assert_eq!(
+        messages
+            .matches("COMPLETION_RETRY: Read the unique match before answering.")
+            .count(),
+        1,
+        "retained tool feedback must not be duplicated"
     );
 }
 
@@ -864,6 +867,95 @@ async fn a_host_can_skip_partial_generation_when_a_read_is_outstanding() {
                 .unwrap()
                 .contains("partial answer"),
             allow
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_blank_response_does_not_unlock_an_unreviewed_partial_answer() {
+    let gate = CompletionGate::new(1, |_| Retry("Provide evidence.".into()));
+    let model = Script::new(vec![done(), answer("  "), answer("unchecked partial")]);
+    let result = engine(&model, &Tools::default(), &MemoryStore::default())
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert_eq!(result.progress.model_turns, 2);
+    assert_eq!(model.responses.lock().unwrap().len(), 1);
+    assert_ne!(result.output, "unchecked partial");
+}
+
+#[tokio::test]
+async fn pending_feedback_survives_compaction_and_empty_responses_until_a_real_step() {
+    for (submission, tool_result_chars, expected) in [
+        (true, 4096, "Read the unique match before answering."),
+        // The record fits in 100 bytes, but the submission error does not.
+        (true, 100, "TOOL_OUTPUT_TOO_LARGE"),
+        (false, 4096, "Read the unique match before answering."),
+    ] {
+        let premature = if submission {
+            call("early", "submit", json!({"answer":"Which one?"}))
+        } else {
+            answer("Which one?")
+        };
+        let model = RecordingModel {
+            script: Script::new(vec![
+                call("find", "search", json!({})),
+                premature,
+                ModelResponse::default(),
+                call("open", "read", json!({"id":"one"})),
+                done(),
+            ]),
+            requests: Mutex::default(),
+        };
+        let gate = CompletionGate::new(1, |_| ReadUnique::default());
+        let store = MemoryStore::default();
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &Records(vec!["one"]),
+            store: &store,
+            events: &NoEvents,
+            skills: None,
+            system: "Help".into(),
+            budget: Budget::try_new(BudgetData {
+                history_messages: 3,
+                no_progress: 3,
+                tool_result_chars,
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap()
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(result.progress.tool_calls, 2);
+        assert!(result.progress.compactions > 0);
+        let requests = model.requests.into_inner().unwrap();
+        assert_eq!(requests.len(), 5);
+        for (i, request) in requests.iter().enumerate() {
+            let messages = serde_json::to_string(&request.messages).unwrap();
+            assert_eq!(
+                messages.matches(expected).count(),
+                usize::from(matches!(i, 2 | 3)),
+                "submission={submission}, step={i}"
+            );
+            if tool_result_chars == 100 {
+                assert!(!messages.contains("Read the unique match"));
+            }
+            if submission && matches!(i, 2 | 3) {
+                assert!(!messages.contains("Which one?"));
+            }
+        }
+        let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert!(
+            !serde_json::to_string(&cp)
+                .unwrap()
+                .contains("Read the unique match")
         );
     }
 }
