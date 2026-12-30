@@ -70,6 +70,11 @@ pub enum ReadLimit {
 pub struct GuidanceContext<'a> {
     /// The same catalog the model will see.
     pub tools: &'a [ToolSpec],
+    /// Whether the current task still has unfinished steps.
+    pub task_incomplete: bool,
+    /// Outstanding verification obligations before this request. A pending
+    /// verification is not evidence that the original action must be repeated.
+    pub pending_verifications: usize,
     state: &'a RunState,
     budget: &'a Budget,
 }
@@ -353,6 +358,8 @@ impl RunCheck {
         self.policy
             .guidance_with_context(GuidanceContext {
                 tools,
+                task_incomplete: state.cp.task_incomplete(),
+                pending_verifications: state.cp.verifications.len(),
                 state,
                 budget,
             })
@@ -379,7 +386,7 @@ impl RunCheck {
                 corrections: self.corrections,
                 batch_size,
                 remaining_calls: cp.pending.len() - 1,
-                task_incomplete: cp.task.as_ref().is_some_and(|task| !task.complete()),
+                task_incomplete: cp.task_incomplete(),
                 pending_verifications: cp.verifications.len(),
             },
         );

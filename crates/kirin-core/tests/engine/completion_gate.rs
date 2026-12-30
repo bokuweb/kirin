@@ -104,6 +104,22 @@ struct RecordingModel {
     script: Script,
     requests: Mutex<Vec<ModelRequest>>,
 }
+impl RecordingModel {
+    fn guidance_turns(&self, hint: &str) -> Vec<usize> {
+        let expected = format!("Host guidance: {hint}");
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, request)| {
+                request.messages.iter().any(|message| {
+                matches!(message.as_ref(), MessageData::User { text } if text == &expected)
+            }).then_some(i + 1)
+            })
+            .collect()
+    }
+}
 #[async_trait]
 impl Model for RecordingModel {
     async fn complete(
@@ -684,8 +700,13 @@ async fn a_host_can_require_a_separate_submission_after_a_verified_write() {
 
 #[tokio::test]
 async fn a_new_submission_after_resume_sees_failed_local_verification() {
+    const HINT: &str = "Verify the outcome before submitting. Do not repeat the write.";
     struct Verified;
     impl CompletionCheck for Verified {
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            assert!(!context.task_incomplete);
+            (context.pending_verifications == 1).then(|| HINT.into())
+        }
         fn check(&self, _: &str, _: u8) -> CompletionDecision {
             unreachable!()
         }
@@ -708,17 +729,20 @@ async fn a_new_submission_after_resume_sees_failed_local_verification() {
     let (mut tools, _) = SubmissionTools::for_run();
     tools.records.local_write = true;
     tools.evidence.0.store(true, Ordering::Release);
-    let model = Script::new(vec![
-        ModelResponse::try_new(ModelResponseData {
-            calls: vec![
-                ToolCall::try_call("change", "write", json!({"value":7})).unwrap(),
-                ToolCall::try_call("early", "finish", json!({})).unwrap(),
-            ],
-            ..Default::default()
-        })
-        .unwrap(),
-        call("new", "finish", json!({})),
-    ]);
+    let model = RecordingModel {
+        requests: Mutex::default(),
+        script: Script::new(vec![
+            ModelResponse::try_new(ModelResponseData {
+                calls: vec![
+                    ToolCall::try_call("change", "write", json!({"value":7})).unwrap(),
+                    ToolCall::try_call("early", "finish", json!({})).unwrap(),
+                ],
+                ..Default::default()
+            })
+            .unwrap(),
+            call("new", "finish", json!({})),
+        ]),
+    };
     let store = MemoryStore::default();
     let gate = CompletionGate::new(0, |_| Verified);
     let engine = engine(&model, &tools, &store).with_completion_gate(&gate);
@@ -749,14 +773,20 @@ async fn a_new_submission_after_resume_sees_failed_local_verification() {
         .unwrap();
     assert_eq!(result.termination, Termination::NoProgress);
     assert_eq!(result.verifications.len(), 1);
+    assert_eq!(model.guidance_turns(HINT), [2]);
     assert_eq!(*tools.records.inner.calls.lock().unwrap(), ["read"]);
     assert!(tools.submissions.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn a_host_can_require_completed_task_steps_before_dispatching_a_submission() {
+    const HINT: &str = "Finish the remaining steps before submitting.";
     struct RequireTask;
     impl CompletionCheck for RequireTask {
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            assert_eq!(context.pending_verifications, 0);
+            context.task_incomplete.then(|| HINT.into())
+        }
         fn check(&self, _: &str, _: u8) -> CompletionDecision {
             CompletionDecision::Reject
         }
@@ -780,12 +810,16 @@ async fn a_host_can_require_completed_task_steps_before_dispatching_a_submission
             json!({"goal":"check","steps":[{"description":"work","status":status}]}),
         )
     };
-    let model = Script::new(vec![
-        task("pending"),
-        call("early", "submit", json!({})),
-        task("completed"),
-        call("ready", "submit", json!({})),
-    ]);
+    let model = RecordingModel {
+        requests: Mutex::default(),
+        script: Script::new(vec![
+            task("pending"),
+            // Ignoring the hint still reaches the independent submission check.
+            call("early", "submit", json!({})),
+            task("completed"),
+            call("ready", "submit", json!({})),
+        ]),
+    };
     let gate = CompletionGate::new(1, |_| RequireTask);
     let result = engine(&model, &Records(vec![]), &MemoryStore::default())
         .with_completion_gate(&gate)
@@ -795,6 +829,7 @@ async fn a_host_can_require_completed_task_steps_before_dispatching_a_submission
     assert_eq!(result.termination, Termination::ToolConcluded);
     assert!(result.task.as_ref().unwrap().complete());
     assert_eq!(result.progress.model_turns, 4);
+    assert_eq!(model.guidance_turns(HINT), [2, 3]);
 }
 
 #[tokio::test]

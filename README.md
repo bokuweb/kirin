@@ -1082,6 +1082,11 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   reports the remaining ordinary model turns (including this request) and
   global tool calls. Both counts are upper bounds. The same hint length
   and persistence rules apply.
+  Use `context.task_incomplete` and `context.pending_verifications` to
+  address outstanding work before the model attempts to submit. These
+  reflect the current checkpoint, including after a local handoff. A
+  verification can remain pending after a successful write. Suggest
+  inspecting the outcome without repeating the write.
 * `check` sees public answer text (empty for reasoning-only responses) after
   built-in task and verification checks pass. It cannot grant permissions or
   override tool conclusions, pending calls, cancellation or output limits.
@@ -1166,6 +1171,23 @@ cache lookup or dispatch. It skips mutations, local handoffs, harness controls
 and automatic verification. The default accepts all calls, leaving normal
 execution rules in force.
 
+To discourage early submissions, a host can suggest the next step while
+the task or a verification is outstanding.
+
+```rust
+fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+    if context.pending_verifications > 0 {
+        return Some("Check the outcome without repeating the action.".into());
+    }
+    if context.task_incomplete {
+        return Some("Complete the remaining steps before submitting.".into());
+    }
+    self.guidance(context.tools)
+}
+```
+
+Hints are advisory. Recheck the state at submission because the model can
+ignore a hint and earlier calls in the batch can change the checkpoint.
 To require a separate submission after the model has seen the results of
 earlier work, override `check_submission_with_context`. By default it delegates
 to `check_submission`. An override can reuse the existing evidence check as

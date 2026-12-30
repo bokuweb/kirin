@@ -684,8 +684,7 @@ impl Engine<'_> {
                 }
             }
             if response.calls.is_empty() {
-                let unfinished = s.cp.task.as_ref().is_some_and(|t| !t.complete())
-                    || !s.cp.verifications.is_empty();
+                let unfinished = s.cp.task_incomplete() || !s.cp.verifications.is_empty();
                 let review = match &mut s.completion {
                     Some(check) if !unfinished => check.review(&response.text),
                     _ => CompletionDecision::Accept,
