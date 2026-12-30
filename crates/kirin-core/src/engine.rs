@@ -2,8 +2,8 @@ use crate::context::{compacted_messages, fallback_summary};
 use crate::*;
 mod completion;
 pub use completion::{
-    CompletionCheck, CompletionDecision, CompletionGate, GuidanceContext, ReadFailure, ReadLimit,
-    SubmissionContext,
+    CompletionCheck, CompletionDecision, CompletionGate, CorrectionStatus, GuidanceContext,
+    ReadFailure, ReadLimit, SubmissionContext,
 };
 use completion::{RunCheck, SubmissionReview};
 mod history_projection;

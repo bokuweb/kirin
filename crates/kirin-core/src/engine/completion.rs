@@ -66,10 +66,29 @@ pub enum ReadLimit {
     AdapterErrors,
 }
 
+/// State of the outstanding correction before the next ordinary model request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CorrectionStatus {
+    /// The request includes the rejected answer and its feedback.
+    Answer,
+    /// The request includes feedback for a rejected read-only submission.
+    Submission,
+    /// The model requested tools after feedback, but no fresh success has
+    /// reached `CompletionCheck::observe` since then. This does not imply
+    /// that a previous action is safe to repeat.
+    AwaitingProgress,
+}
+
 /// Read-only snapshot for choosing the next hint before an ordinary model request.
 pub struct GuidanceContext<'a> {
     /// The same catalog the model will see.
     pub tools: &'a [ToolSpec],
+    /// Pending feedback or recovery state. Absence does not prove completion.
+    pub correction: Option<CorrectionStatus>,
+    /// Further retries allowed across answers and submissions in this run.
+    /// Model, tool and no-progress budgets still apply.
+    pub remaining_corrections: u8,
     /// Whether the current task still has unfinished steps.
     pub task_incomplete: bool,
     /// Outstanding verification obligations before this request. A pending
@@ -358,6 +377,12 @@ impl RunCheck {
         self.policy
             .guidance_with_context(GuidanceContext {
                 tools,
+                correction: self.pending.as_ref().map(|pending| match pending {
+                    PendingCorrection::Answer(_) => CorrectionStatus::Answer,
+                    PendingCorrection::Submission { .. } => CorrectionStatus::Submission,
+                    PendingCorrection::AwaitingProgress => CorrectionStatus::AwaitingProgress,
+                }),
+                remaining_corrections: self.max_corrections - self.corrections,
                 task_incomplete: state.cp.task_incomplete(),
                 pending_verifications: state.cp.verifications.len(),
                 state,

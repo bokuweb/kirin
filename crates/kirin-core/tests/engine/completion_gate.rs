@@ -1478,7 +1478,112 @@ async fn an_unfinished_task_cannot_clear_a_correction_and_unlock_partial_generat
 }
 
 #[tokio::test]
+async fn guidance_can_recover_a_stalled_last_correction_for_answers_and_submissions() {
+    struct Recover {
+        found: bool,
+        submission: bool,
+    }
+    impl CompletionCheck for Recover {
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            match context.correction {
+                None => assert_eq!(context.remaining_corrections, u8::from(!self.found)),
+                Some(status) => {
+                    assert_eq!(context.remaining_corrections, 0);
+                    assert!(!self.found);
+                    if status == CorrectionStatus::AwaitingProgress {
+                        return Some("Search the alternate index.".into());
+                    }
+                    assert_eq!(
+                        status,
+                        if self.submission {
+                            CorrectionStatus::Submission
+                        } else {
+                            CorrectionStatus::Answer
+                        }
+                    );
+                }
+            }
+            None
+        }
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            if call.name == "search" && result.data()["ids"] == json!(["one"]) {
+                self.found = true;
+            }
+        }
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            if self.found {
+                assert_eq!(corrections, 1);
+                CompletionDecision::Accept
+            } else {
+                CompletionDecision::Retry("Read the record.".into())
+            }
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            if call.name == "submit" {
+                self.check("", corrections)
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+    }
+    for submission in [false, true] {
+        let gate = CompletionGate::new(1, move |_| Recover {
+            found: false,
+            submission,
+        });
+        let model = RecordingModel {
+            script: Script::new(vec![
+                if submission {
+                    call("early", "submit", json!({}))
+                } else {
+                    answer("premature")
+                },
+                call("failed", "read", json!({"id":"one"})),
+                call("alternate", "search", json!({})),
+                if submission {
+                    call("ready", "submit", json!({}))
+                } else {
+                    done()
+                },
+            ]),
+            requests: Mutex::default(),
+        };
+        let result = engine(&model, &Records(vec!["one"]), &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(model.guidance_turns("Search the alternate index."), [3]);
+        assert_eq!(result.progress.tool_calls, 2 + u32::from(submission));
+        assert_eq!(
+            result.termination,
+            if submission {
+                Termination::ToolConcluded
+            } else {
+                Termination::FinalResponse
+            }
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_correction_requires_fresh_progress_before_partial_generation() {
+    struct ExpectProgress(bool);
+    impl CompletionCheck for ExpectProgress {
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            if context.remaining_model_turns() == 1 {
+                assert_eq!(
+                    context.correction,
+                    (!self.0).then_some(CorrectionStatus::AwaitingProgress)
+                );
+                assert_eq!(context.remaining_corrections, 0);
+            }
+            None
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Retry("Gather fresh evidence.".into())
+        }
+    }
     for (kind, partial) in [
         ("failed", false),
         ("denied", false),
@@ -1499,10 +1604,12 @@ async fn a_correction_requires_fresh_progress_before_partial_generation() {
             "unknown" => call(kind, "missing", json!({})),
             _ => call(kind, "read", json!({"id":"one"})),
         });
+        // Give guidance one turn to see the outcome before the partial-answer guard.
+        steps.push(ModelResponse::default());
         let model_turns = steps.len() as u32;
         steps.push(answer("partial result"));
         let model = Script::new(steps);
-        let gate = CompletionGate::new(1, |_| Retry("Gather fresh evidence.".into()));
+        let gate = CompletionGate::new(1, move |_| ExpectProgress(partial));
         let result = Engine::try_new(EngineOptions {
             model: &model,
             tools: toolbox,

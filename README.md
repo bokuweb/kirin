@@ -1087,6 +1087,13 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   reflect the current checkpoint, including after a local handoff. A
   verification can remain pending after a successful write. Suggest
   inspecting the outcome without repeating the write.
+* `context.correction` distinguishes feedback already included in this
+  request (`Answer` or `Submission`) from `AwaitingProgress`. The latter
+  means the model requested tools after feedback and no fresh success
+  reached `observe`. Any such success clears that wait, even if unrelated.
+  Keep checking the required evidence in the host.
+  `context.remaining_corrections` counts further retries available across
+  both paths. A hint spends none and cannot extend a budget.
 * `check` sees public answer text (empty for reasoning-only responses) after
   built-in task and verification checks pass. It cannot grant permissions or
   override tool conclusions, pending calls, cancellation or output limits.
@@ -1128,9 +1135,15 @@ fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> 
     if self.seen || context.remaining_model_turns() < 2 || context.remaining_tool_calls() < 2 {
         return None;
     }
+    if matches!(context.correction, Some(CorrectionStatus::Answer | CorrectionStatus::Submission)) {
+        return None; // The model already has feedback for this attempt.
+    }
     let args = serde_json::json!({"id": self.id});
     let visible = |name: &str| context.tools.iter().any(|tool| tool.name == name);
-    if visible("read") && context.read_limit("read", &args).is_some() {
+    let stalled = context.correction == Some(CorrectionStatus::AwaitingProgress)
+        && context.remaining_corrections == 0
+        && self.primary_read_failed;
+    if stalled || (visible("read") && context.read_limit("read", &args).is_some()) {
         return (visible("lookup") && context.read_limit("lookup", &args).is_none())
             .then(|| "Use lookup for the requested record.".into());
     }
@@ -1138,7 +1151,12 @@ fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> 
 }
 ```
 
-This example leaves room for a separate answer after the read.
+This example leaves room for a separate answer after the read. It can
+also suggest the alternate index after a failed read on the last
+correction. Track `primary_read_failed` in `observe_read_failure` for the
+requested record, clearing it on success or a change of target. A policy
+denial has its own callback and must still be respected. Never infer from
+an outstanding correction that a write should run again.
 `read_limit` previews the same repetition and read guards used at dispatch.
 It consumes no budget and never calls the toolbox. A missing limit does
 not establish visibility, valid arguments, permission or success. Only
