@@ -1436,3 +1436,66 @@ async fn read_failures_report_the_final_cause_once_without_parsing_error_text() 
         assert_eq!(tools.0.load(Ordering::SeqCst), 5);
     }
 }
+
+#[tokio::test]
+async fn compaction_preserves_distinct_batch_feedback_within_one_bounded_reminder() {
+    struct Review(&'static str);
+    impl CompletionCheck for Review {
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            assert_eq!(corrections, 2);
+            CompletionDecision::Accept
+        }
+        fn check_submission(&self, call: &ToolCall, _: u8) -> CompletionDecision {
+            let instruction = match (call.id.as_str(), self.0) {
+                ("first", "large") => "First instruction".repeat(240),
+                ("first", "distinct") => "First instruction".into(),
+                _ => "Second instruction".into(),
+            };
+            CompletionDecision::Retry(instruction)
+        }
+    }
+    for mode in ["distinct", "same", "large"] {
+        let model = RecordingModel {
+            script: Script::new(vec![submission_pair("private draft"), done()]),
+            requests: Mutex::default(),
+        };
+        let gate = CompletionGate::new(2, move |_| Review(mode));
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &Records(vec![]),
+            store: &MemoryStore::default(),
+            events: &NoEvents,
+            skills: None,
+            system: "Help".into(),
+            budget: Budget::try_new(BudgetData {
+                history_messages: 3,
+                no_progress: 3,
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap()
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(result.progress.tool_calls, 0);
+        assert_eq!(result.progress.compactions, 1);
+        let requests = model.requests.into_inner().unwrap();
+        let context = serde_json::to_string(&requests[1].messages).unwrap();
+        assert_eq!(
+            context.matches("First instruction").count(),
+            usize::from(mode == "distinct"),
+            "{mode}"
+        );
+        assert_eq!(context.matches("Second instruction").count(), 1);
+        assert_eq!(
+            context
+                .matches("Previous submission rejected by host")
+                .count(),
+            1
+        );
+        assert!(!context.contains("private draft"));
+    }
+}

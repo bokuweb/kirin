@@ -511,9 +511,7 @@ impl Engine<'_> {
             }
             let mut messages = s.cp.messages.clone();
             if let Some(hint) = reminders.as_ref().and_then(|r| r.pending) {
-                messages.push(Message::try_new(MessageData::User {
-                    text: hint.into(),
-                })?);
+                messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
             }
             if let Some(check) = &s.completion {
                 if let Some(guidance) = check.guidance(&tools) {

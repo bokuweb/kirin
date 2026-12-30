@@ -1091,9 +1091,11 @@ execution rules in force.
 On `Retry`, the model receives a `COMPLETION_RETRY` tool error and can issue a
 new call. This feedback is part of the saved tool history and subject to tool
 output limits. Keep it short and free of secrets. If compaction removes the
-latest pending submission error, Kirin supplies its bounded text as a temporary
-reminder until the model responds. It omits the rejected arguments and never
-restores text discarded by the tool output limit.
+pending batch, Kirin combines distinct submission errors into one temporary
+reminder until the model responds. It keeps the newest messages that fit
+in 4096 bytes, always preserving the latest bounded error including its
+prefix. It omits rejected arguments and never restores text discarded by
+the tool output limit.
 
 If the model submits the same draft twice in one read-only batch, it has
 had no opportunity to act on the first correction. Kirin checks both calls.

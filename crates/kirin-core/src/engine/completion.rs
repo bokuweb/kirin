@@ -120,18 +120,23 @@ pub(super) struct RunCheck {
     corrections: u8,
 }
 
-// Keep at most the latest correction. A rejected submission is already in
-// tool history, so only retain its bounded error for recovery after compaction.
+// Keep only the current turn's correction. Compaction preserves or removes
+// an entire tool batch, so the last call ID also covers earlier errors.
 enum PendingCorrection {
     Answer(Box<[Message; 2]>),
-    Submission { call_id: String, error: String },
+    Submission {
+        call_id: String,
+        errors: Vec<String>,
+    },
     // The model requested tools, so stop replaying the draft. Keep the
     // partial-answer guard until a fresh tool result is committed.
     AwaitingProgress,
 }
 
+const MAX_INSTRUCTION_BYTES: usize = 4096;
+
 fn valid_instruction(text: &str) -> bool {
-    text.len() <= 4096 && !text.trim().is_empty()
+    text.len() <= MAX_INSTRUCTION_BYTES && !text.trim().is_empty()
 }
 
 impl RunCheck {
@@ -144,22 +149,38 @@ impl RunCheck {
     }
 
     pub fn correct_submission(&mut self, call_id: &str, error: &ToolResult) {
+        let mut errors = match self.pending.take() {
+            Some(PendingCorrection::Submission { errors, .. }) => errors,
+            _ => Vec::new(),
+        };
+        // Restore only bounded, model-visible errors. Keep the latest intact
+        // even when its error prefix takes it over the instruction limit.
+        let latest = error.text_content();
+        errors.retain(|previous| previous != &latest);
+        let mut bytes = latest.len() + errors.iter().map(|s| s.len() + 1).sum::<usize>();
+        while bytes > MAX_INSTRUCTION_BYTES && !errors.is_empty() {
+            bytes -= errors.remove(0).len() + 1;
+        }
+        errors.push(latest);
         self.pending = Some(PendingCorrection::Submission {
             call_id: call_id.to_owned(),
-            error: error.text_content(),
+            errors,
         });
     }
 
     pub fn append_correction(&self, messages: &mut Vec<Message>) -> Result<()> {
         match &self.pending {
             Some(PendingCorrection::Answer(pair)) => messages.extend_from_slice(pair.as_ref()),
-            Some(PendingCorrection::Submission { call_id, error }) => {
+            Some(PendingCorrection::Submission { call_id, errors }) => {
                 let retained = messages.iter().rev().any(|m| {
                     matches!(m.as_ref(), MessageData::Tool { call_id: id, .. } if id == call_id)
                 });
                 if !retained {
                     messages.push(Message::try_new(MessageData::User {
-                        text: format!("Previous submission rejected by host: {error}"),
+                        text: format!(
+                            "Previous submission rejected by host: {}",
+                            errors.join("\n")
+                        ),
                     })?);
                 }
             }
