@@ -1,7 +1,7 @@
 use crate::context::{compacted_messages, fallback_summary};
 use crate::*;
 mod completion;
-pub use completion::{CompletionCheck, CompletionDecision, CompletionGate, ReadFailure};
+pub use completion::{CompletionCheck, CompletionDecision, CompletionGate, ReadFailure, ReadLimit};
 use completion::{RunCheck, SubmissionReview};
 mod history_projection;
 use history_projection::{model_history_size, summary_history_json};
@@ -1293,6 +1293,12 @@ impl Engine<'_> {
                 );
                 s.no_progress += 1;
                 self.commit(s).await?;
+                if spec.policy.read_only()
+                    && !spec.local
+                    && let Some(check) = &mut s.completion
+                {
+                    check.observe_read_limit(&call, ReadLimit::SameCall);
+                }
                 continue;
             }
             if let ToolPolicy::Mutation {
@@ -1352,10 +1358,17 @@ impl Engine<'_> {
             }
             if spec.policy.read_only() {
                 let read_count = s.reads.get(&call.name).copied().unwrap_or(0);
-                if read_count >= self.budget.read_calls_per_tool
-                    || s.exact_errors.get(&fp).copied().unwrap_or(0) >= 2
-                    || s.operational_read_guard(&call.name)
-                {
+                // Prefer a tool-wide reason when changing arguments cannot help.
+                let limit = if read_count >= self.budget.read_calls_per_tool {
+                    Some(ReadLimit::PerTool)
+                } else if s.operational_read_guard(&call.name) {
+                    Some(ReadLimit::AdapterErrors)
+                } else if s.exact_errors.get(&fp).copied().unwrap_or(0) >= 2 {
+                    Some(ReadLimit::RepeatedError)
+                } else {
+                    None
+                };
+                if let Some(limit) = limit {
                     self.settle(
                         s,
                         &id,
@@ -1366,6 +1379,9 @@ impl Engine<'_> {
                     );
                     s.no_progress += 1;
                     self.commit(s).await?;
+                    if let Some(check) = &mut s.completion {
+                        check.observe_read_limit(&call, limit);
+                    }
                     continue;
                 }
                 if !spec.policy.poll()

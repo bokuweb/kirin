@@ -51,6 +51,20 @@ pub enum ReadFailure {
     OutputTooLarge,
 }
 
+/// A requested toolbox read was stopped by an engine limit before dispatch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReadLimit {
+    /// The same tool and arguments reached the configured repetition limit.
+    SameCall,
+    /// This tool reached its configured read allowance.
+    PerTool,
+    /// Repeated errors blocked this argument set.
+    RepeatedError,
+    /// Repeated operational failures blocked all reads on this tool.
+    AdapterErrors,
+}
+
 /// Keep only the facts needed for this run. Callbacks are synchronous and must
 /// be quick and nonblocking. They do not authorize or execute tools.
 pub trait CompletionCheck: Send + Sync {
@@ -82,6 +96,10 @@ pub trait CompletionCheck: Send + Sync {
     /// Excludes policy denials, cancellation, pre-dispatch checks, local
     /// handoffs, controls and automatic verification. Never counts as progress.
     fn observe_read_failure(&mut self, _call: &ToolCall, _failure: ReadFailure) {}
+
+    /// A committed read limit on a non-local toolbox call. No read was
+    /// attempted. A limit cannot count as evidence or authorize another call.
+    fn observe_read_limit(&mut self, _call: &ToolCall, _limit: ReadLimit) {}
 
     /// Optional host-authored next step based on current evidence. Recomputed
     /// after compaction for each ordinary model request. Never persisted or
@@ -237,6 +255,10 @@ impl RunCheck {
 
     pub fn observe_read_failure(&mut self, call: &ToolCall, failure: ReadFailure) {
         self.policy.observe_read_failure(call, failure);
+    }
+
+    pub fn observe_read_limit(&mut self, call: &ToolCall, limit: ReadLimit) {
+        self.policy.observe_read_limit(call, limit);
     }
 
     pub fn requires_fresh_read(&self, call: &ToolCall) -> bool {

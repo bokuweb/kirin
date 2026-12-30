@@ -1640,6 +1640,134 @@ async fn a_host_can_request_a_smaller_read_and_gate_submission_on_the_actual_res
 }
 
 #[tokio::test]
+async fn hosts_can_route_around_read_limits_using_only_committed_engine_signals() {
+    struct Limited;
+    #[async_trait]
+    impl Toolbox for Limited {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Records(vec![]).catalog().await
+        }
+        async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+            assert_ne!(call.id, "blocked");
+            match call.arguments["mode"].as_str() {
+                Some("offline") => Err(Error::Adapter("offline".into())),
+                Some("error") => Ok(ToolResult::error("READ_GUARD: simulated")),
+                _ => Records(vec!["one"]).execute(call, cancel).await,
+            }
+        }
+    }
+    struct Route {
+        expected: ReadLimit,
+        limit: Option<ReadLimit>,
+        found: bool,
+    }
+    impl CompletionCheck for Route {
+        fn observe_read_limit(&mut self, call: &ToolCall, limit: ReadLimit) {
+            assert_eq!(call.id, "blocked");
+            assert_eq!(limit, self.expected);
+            assert!(self.limit.replace(limit).is_none());
+        }
+        fn requires_fresh_read(&self, _: &ToolCall) -> bool {
+            panic!("limits must be checked before cache eligibility")
+        }
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            if call.name == "search" && result.data()["ids"] == json!(["one"]) {
+                self.found = true;
+            }
+        }
+        fn guidance(&self, _: &[ToolSpec]) -> Option<String> {
+            self.limit.filter(|_| !self.found).map(|limit| match limit {
+                ReadLimit::SameCall | ReadLimit::RepeatedError => {
+                    "Change the query or search.".into()
+                }
+                _ => "Use the alternate search tool.".into(),
+            })
+        }
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            assert_eq!(corrections, 0);
+            if self.found {
+                CompletionDecision::Accept
+            } else {
+                CompletionDecision::Reject
+            }
+        }
+    }
+    for expected in [
+        ReadLimit::SameCall,
+        ReadLimit::PerTool,
+        ReadLimit::RepeatedError,
+        ReadLimit::AdapterErrors,
+    ] {
+        let mode = match expected {
+            ReadLimit::RepeatedError => "error",
+            ReadLimit::AdapterErrors => "offline",
+            _ => "ok",
+        };
+        let attempts = if mode == "ok" { 1 } else { 2 };
+        let mut steps = Vec::new();
+        for i in 0..=attempts {
+            let page = if mode == "offline" { i } else { 0 };
+            let id = if i == attempts {
+                "blocked"
+            } else if i == 0 {
+                "first"
+            } else {
+                "second"
+            };
+            steps.push(call(id, "read", json!({"mode":mode, "page":page})));
+        }
+        steps.extend([call("alternate", "search", json!({})), done()]);
+        let model = RecordingModel {
+            script: Script::new(steps),
+            requests: Mutex::default(),
+        };
+        let gate = CompletionGate::new(0, move |_| Route {
+            expected,
+            limit: None,
+            found: false,
+        });
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &Limited,
+            store: &MemoryStore::default(),
+            events: &NoEvents,
+            skills: None,
+            system: "Help".into(),
+            budget: Budget::try_new(BudgetData {
+                same_call: if expected == ReadLimit::SameCall {
+                    1
+                } else {
+                    4
+                },
+                read_calls_per_tool: if expected == ReadLimit::PerTool { 1 } else { 4 },
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap()
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(result.progress.tool_calls as usize, attempts + 1);
+        assert_eq!(result.progress.cache_hits, 0);
+        let requests = model.requests.lock().unwrap();
+        for (i, request) in requests.iter().enumerate() {
+            let guidance = request.messages.iter().find_map(|m| match m.as_ref() {
+                MessageData::User { text } => text.strip_prefix("Host guidance: "),
+                _ => None,
+            });
+            assert_eq!(
+                guidance.is_some(),
+                i == attempts + 1,
+                "{expected:?} turn {i}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn read_failures_report_the_final_cause_once_without_parsing_error_text() {
     struct Failures(AtomicUsize);
     #[async_trait]
