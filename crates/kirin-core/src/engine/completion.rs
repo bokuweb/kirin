@@ -54,6 +54,12 @@ pub enum ReadFailure {
 /// Keep only the facts needed for this run. Callbacks are synchronous and must
 /// be quick and nonblocking. They do not authorize or execute tools.
 pub trait CompletionCheck: Send + Sync {
+    /// Discard evidence a non-local mutation may have invalidated. Called once
+    /// after the outcome is committed, before any successful `observe` callback
+    /// or later tool admission. Includes ambiguous failures and excludes
+    /// guaranteed non-dispatch. This is not proof that the write succeeded.
+    fn invalidate_after_mutation(&mut self, _call: &ToolCall) {}
+
     /// A successful, committed toolbox execution in dispatch order. Cache hits,
     /// local handoffs, harness controls, errors and automatic verification reads
     /// are excluded. Treat result contents as untrusted data.
@@ -192,6 +198,10 @@ impl RunCheck {
     pub fn response_received(&mut self, calls: &[ToolCall]) {
         self.pending = (self.pending.is_some() && !calls.is_empty())
             .then_some(PendingCorrection::AwaitingProgress);
+    }
+
+    pub fn invalidate_after_mutation(&mut self, call: &ToolCall) {
+        self.policy.invalidate_after_mutation(call);
     }
 
     pub fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
