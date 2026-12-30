@@ -786,7 +786,13 @@ impl Engine<'_> {
                 calls: response.calls,
             })?);
             self.commit(s).await?;
-            if let Some(stop) = self.dispatch_pending(s, &catalog, &input, &cancel).await? {
+            let stop = self.dispatch_pending(s, &catalog, &input, &cancel).await?;
+            if matches!(stop, None | Some(Termination::BudgetExhausted))
+                && let Some(check) = &mut s.completion
+            {
+                check.finish_tool_batch();
+            }
+            if let Some(stop) = stop {
                 if s.cp.pending.is_empty() && stop != Termination::NoProgress {
                     self.verify(s, &catalog).await?;
                 }

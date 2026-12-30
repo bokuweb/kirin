@@ -75,8 +75,8 @@ pub enum CorrectionStatus {
     /// The request includes feedback for a rejected read-only submission.
     Submission,
     /// The model requested tools after feedback, but no fresh success has
-    /// reached `CompletionCheck::observe` since then. This does not imply
-    /// that a previous action is safe to repeat.
+    /// met the host's progress requirement. This does not imply that a
+    /// previous action is safe to repeat.
     AwaitingProgress,
 }
 
@@ -159,6 +159,15 @@ pub trait CompletionCheck: Send + Sync {
     /// local handoffs, harness controls, errors and automatic verification reads
     /// are excluded. Treat result contents as untrusted data.
     fn observe(&mut self, _call: &ToolCall, _result: &ToolResult) {}
+
+    /// After a correction, decide whether a batch with at least one fresh
+    /// success made enough progress to clear the wait. Inspect evidence
+    /// recorded by `observe` and still valid after any later calls in the
+    /// batch. False keeps the wait without charging another correction.
+    /// Ordinary answers and submissions still require their usual review.
+    fn has_correction_progress(&self) -> bool {
+        true
+    }
 
     /// Require a fresh execution for this otherwise cacheable read. Called
     /// only on an eligible engine cache hit, after admission and read limits.
@@ -259,8 +268,10 @@ enum PendingCorrection {
         errors: Vec<String>,
     },
     // The model requested tools, so stop replaying the draft. Keep the
-    // partial-answer guard until a fresh tool result is committed.
-    AwaitingProgress,
+    // partial-answer guard until the host reviews the batch's progress.
+    AwaitingProgress {
+        observed: bool,
+    },
 }
 
 const MAX_INSTRUCTION_BYTES: usize = 4096;
@@ -322,14 +333,14 @@ impl RunCheck {
                     })?);
                 }
             }
-            Some(PendingCorrection::AwaitingProgress) | None => {}
+            Some(PendingCorrection::AwaitingProgress { .. }) | None => {}
         }
         Ok(())
     }
 
     pub fn tools_requested(&mut self) {
         if self.pending.is_some() {
-            self.pending = Some(PendingCorrection::AwaitingProgress);
+            self.pending = Some(PendingCorrection::AwaitingProgress { observed: false });
         }
     }
 
@@ -339,10 +350,21 @@ impl RunCheck {
 
     pub fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
         // A new submission correction in this same batch still needs delivery.
-        if matches!(self.pending, Some(PendingCorrection::AwaitingProgress)) {
-            self.pending = None;
+        if let Some(PendingCorrection::AwaitingProgress { observed }) = &mut self.pending {
+            *observed = true;
         }
         self.policy.observe(call, result);
+    }
+
+    pub fn finish_tool_batch(&mut self) {
+        // Later calls in the same batch may invalidate an earlier observation.
+        if matches!(
+            self.pending,
+            Some(PendingCorrection::AwaitingProgress { observed: true })
+        ) && self.policy.has_correction_progress()
+        {
+            self.pending = None;
+        }
     }
 
     pub fn observe_read_denial(&mut self, spec: &ToolSpec, call: &ToolCall, reason: &ToolDenial) {
@@ -380,7 +402,9 @@ impl RunCheck {
                 correction: self.pending.as_ref().map(|pending| match pending {
                     PendingCorrection::Answer(_) => CorrectionStatus::Answer,
                     PendingCorrection::Submission { .. } => CorrectionStatus::Submission,
-                    PendingCorrection::AwaitingProgress => CorrectionStatus::AwaitingProgress,
+                    PendingCorrection::AwaitingProgress { .. } => {
+                        CorrectionStatus::AwaitingProgress
+                    }
                 }),
                 remaining_corrections: self.max_corrections - self.corrections,
                 task_incomplete: state.cp.task_incomplete(),

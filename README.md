@@ -995,7 +995,12 @@ impl CompletionCheck for RequiredRead {
             .then(|| "Read the requested record before answering.".into())
     }
 
+    fn has_correction_progress(&self) -> bool {
+        self.seen
+    }
+
     fn allow_partial_response(&self) -> bool {
+        // Also cover stops before the first correction.
         self.seen
     }
 
@@ -1089,9 +1094,9 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   inspecting the outcome without repeating the write.
 * `context.correction` distinguishes feedback already included in this
   request (`Answer` or `Submission`) from `AwaitingProgress`. The latter
-  means the model requested tools after feedback and no fresh success
-  reached `observe`. Any such success clears that wait, even if unrelated.
-  Keep checking the required evidence in the host.
+  means the model requested tools after feedback and the host is still
+  waiting for progress. By default any fresh success delivered to
+  `observe` clears that wait.
   `context.remaining_corrections` counts further retries available across
   both paths. A hint spends none and cannot extend a budget.
 * `check` sees public answer text (empty for reasoning-only responses) after
@@ -1109,11 +1114,17 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   count toward `no_progress`. They cannot clear a pending correction or
   unlock an unchecked partial answer.
 * When a correction prompts tool calls, Kirin stops repeating the draft.
-  Before allowing a tool-free partial answer, it waits for a fresh success
-  delivered to `observe`. Denied, failed, unknown and cached calls cannot
-  unlock partial generation. Ordinary responses still go through `check`, so a
-  host can accept a verified blocker report. Use `allow_partial_response` to
-  require specific evidence even after another tool succeeds.
+  Override `has_correction_progress` to keep the correction pending when
+  the requested read fails but an unrelated read succeeds. Kirin checks
+  once after dispatch if the batch supplied a fresh success and no new
+  submission correction superseded the wait. A later write in the same
+  batch can therefore invalidate an earlier read before this decision.
+  A false result keeps partial generation blocked without repeating any
+  calls or spending another correction. Denied, failed, unknown and cached
+  calls alone never unlock partial generation. Ordinary responses still
+  go through `check`, so a host can accept a verified blocker report.
+  Use `allow_partial_response` to enforce evidence requirements at every
+  partial stop, including after a correction has cleared.
   Normal tool admission and execution budgets apply. Corrections count toward
   `no_progress`. Successful tools can reset that counter, but the per-run
   correction count never resets. `progress.retries` still tracks transport retries.

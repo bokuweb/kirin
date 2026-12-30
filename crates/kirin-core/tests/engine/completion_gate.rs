@@ -1510,6 +1510,9 @@ async fn guidance_can_recover_a_stalled_last_correction_for_answers_and_submissi
                 self.found = true;
             }
         }
+        fn has_correction_progress(&self) -> bool {
+            self.found
+        }
         fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
             if self.found {
                 assert_eq!(corrections, 1);
@@ -1531,6 +1534,13 @@ async fn guidance_can_recover_a_stalled_last_correction_for_answers_and_submissi
             found: false,
             submission,
         });
+        let mut calls = vec![
+            ToolCall::try_call("failed", "read", json!({"id":"one"})).unwrap(),
+            ToolCall::try_call("unrelated", "read", json!({"id":"two"})).unwrap(),
+        ];
+        if submission {
+            calls.reverse();
+        }
         let model = RecordingModel {
             script: Script::new(vec![
                 if submission {
@@ -1538,7 +1548,11 @@ async fn guidance_can_recover_a_stalled_last_correction_for_answers_and_submissi
                 } else {
                     answer("premature")
                 },
-                call("failed", "read", json!({"id":"one"})),
+                ModelResponse::try_new(ModelResponseData {
+                    calls,
+                    ..Default::default()
+                })
+                .unwrap(),
                 call("alternate", "search", json!({})),
                 if submission {
                     call("ready", "submit", json!({}))
@@ -1554,7 +1568,7 @@ async fn guidance_can_recover_a_stalled_last_correction_for_answers_and_submissi
             .await
             .unwrap();
         assert_eq!(model.guidance_turns("Search the alternate index."), [3]);
-        assert_eq!(result.progress.tool_calls, 2 + u32::from(submission));
+        assert_eq!(result.progress.tool_calls, 3 + u32::from(submission));
         assert_eq!(
             result.termination,
             if submission {
@@ -1563,6 +1577,84 @@ async fn guidance_can_recover_a_stalled_last_correction_for_answers_and_submissi
                 Termination::FinalResponse
             }
         );
+    }
+}
+
+#[tokio::test]
+async fn correction_progress_uses_evidence_still_valid_at_the_end_of_the_batch() {
+    #[derive(Default)]
+    struct Current(bool);
+    impl CompletionCheck for Current {
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            if call.name == "read" && result.data()["value"].is_number() {
+                self.0 = true;
+            }
+        }
+        fn invalidate_after_mutation(&mut self, _: &ToolCall) {
+            self.0 = false;
+        }
+        fn has_correction_progress(&self) -> bool {
+            self.0
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Retry("Read the current value.".into())
+        }
+    }
+    let gate = CompletionGate::new(1, |_| Current::default());
+    for (read_last, cut_short) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (tools, _) = SubmissionTools::for_run();
+        let mut calls = vec![
+            ToolCall::try_call("inspect", "read", json!({})).unwrap(),
+            ToolCall::try_call("change", "write", json!({"value":7})).unwrap(),
+        ];
+        if read_last {
+            calls.reverse();
+        }
+        if cut_short {
+            // The explicit read, write and automatic verification use all three calls.
+            calls.push(ToolCall::try_call("extra", "write", json!({"value":8})).unwrap());
+        }
+        let model = Script::new(vec![
+            answer("premature"),
+            ModelResponse::try_new(ModelResponseData {
+                calls,
+                ..Default::default()
+            })
+            .unwrap(),
+            answer("partial"),
+        ]);
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &tools,
+            store: &MemoryStore::default(),
+            events: &NoEvents,
+            skills: None,
+            system: "Help".into(),
+            budget: Budget::try_new(BudgetData {
+                model_turns: 2,
+                tool_calls: 3,
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap()
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::BudgetExhausted);
+        assert_eq!(result.progress.mutations, 1);
+        assert_eq!(result.progress.tool_calls, 3);
+        assert_eq!(
+            *tools.records.inner.calls.lock().unwrap(),
+            if read_last {
+                ["write", "read", "read"]
+            } else {
+                ["read", "write", "read"]
+            }
+        );
+        assert_eq!(model.responses.lock().unwrap().is_empty(), read_last);
+        assert_eq!(result.output == "partial", read_last);
     }
 }
 
