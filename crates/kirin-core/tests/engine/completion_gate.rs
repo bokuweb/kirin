@@ -20,6 +20,7 @@ struct ReadUnique {
     // This example reads one immutable dataset during the run.
     pending: BTreeSet<String>,
     seen: BTreeSet<String>,
+    suppress_guidance: bool,
 }
 impl CompletionCheck for ReadUnique {
     fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
@@ -40,8 +41,10 @@ impl CompletionCheck for ReadUnique {
         }
     }
     fn guidance(&self, tools: &[ToolSpec]) -> Option<String> {
-        (!self.pending.is_empty() && tools.iter().any(|tool| tool.name == "read"))
-            .then(|| "Open the matching record now.".into())
+        (!self.suppress_guidance
+            && !self.pending.is_empty()
+            && tools.iter().any(|tool| tool.name == "read"))
+        .then(|| "Open the matching record now.".into())
     }
     fn allow_partial_response(&self) -> bool {
         self.pending.is_empty()
@@ -895,6 +898,65 @@ async fn exhausted_turns_do_not_replace_a_pending_submission_correction_with_a_f
     assert_eq!(result.progress.tool_calls, 2);
     assert_eq!(model.responses.lock().unwrap().len(), 1);
     assert_ne!(result.output, "unchecked partial");
+}
+
+#[tokio::test]
+async fn budget_warnings_respect_guidance_and_both_kinds_of_correction() {
+    for (step, suppress_guidance) in [
+        (call("failed", "read", json!({"id":"one"})), false),
+        (answer("Which one?"), true),
+        (
+            call("early", "submit", json!({"answer":"Which one?"})),
+            true,
+        ),
+    ] {
+        let mut steps: Vec<_> = (0..16)
+            .map(|i| call(&format!("other-{i}"), "read", json!({"id":i})))
+            .collect();
+        steps.extend([
+            call("find", "search", json!({})),
+            step,
+            call("open", "read", json!({"id":"one"})),
+            done(),
+        ]);
+        let model = RecordingModel {
+            script: Script::new(steps),
+            requests: Mutex::default(),
+        };
+        let gate = CompletionGate::new(1, move |_| ReadUnique {
+            suppress_guidance,
+            ..Default::default()
+        });
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &Records(vec!["one"]),
+            store: &MemoryStore::default(),
+            events: &NoEvents,
+            skills: None,
+            system: "Help".into(),
+            budget: Budget::try_new(BudgetData {
+                model_turns: 20,
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap()
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 20);
+        let last_hint = |i: usize| match requests[i].messages.last().unwrap().as_ref() {
+            MessageData::User { text } => text.as_str(),
+            _ => panic!("expected a budget hint"),
+        };
+        assert_eq!(last_hint(17).contains("converge"), suppress_guidance);
+        assert!(last_hint(18).contains("2 model turns"), "{}", last_hint(18));
+        assert!(!last_hint(18).contains("finish now"));
+        assert!(last_hint(19).contains("finish now"));
+    }
 }
 
 #[tokio::test]

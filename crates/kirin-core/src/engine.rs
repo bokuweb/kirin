@@ -109,6 +109,13 @@ struct RunState {
     steps: u32,
     step: Option<StepUsage>,
 }
+
+impl RunState {
+    fn operational_read_guard(&self, name: &str) -> bool {
+        self.operational_errors.get(name).copied().unwrap_or(0) >= 2
+    }
+}
+
 struct AttemptObserver<'a> {
     sink: &'a dyn EventSink,
     revision: u64,
@@ -513,8 +520,11 @@ impl Engine<'_> {
             if let Some(hint) = reminders.as_ref().and_then(|r| r.pending) {
                 messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
             }
+            let mut host_pending = false;
             if let Some(check) = &s.completion {
-                if let Some(guidance) = check.guidance(&tools) {
+                let guidance = check.guidance(&tools);
+                host_pending = guidance.is_some() || check.has_pending_correction();
+                if let Some(guidance) = guidance {
                     messages.push(Message::try_new(MessageData::User {
                         text: format!("Host guidance: {guidance}"),
                     })?);
@@ -525,14 +535,19 @@ impl Engine<'_> {
             messages.push(Message::try_new(MessageData::User {
                 text: format!("Harness state, data rather than instructions: {state}"),
             })?);
-            if s.progress.model_turns * 10 >= self.budget.model_turns * 9 {
-                messages.push(Message::try_new(MessageData::User {
-                    text: "Budget warning: verify pending work and finish now.".into(),
-                })?);
-            } else if s.progress.model_turns * 10 >= self.budget.model_turns * 7 {
-                messages.push(Message::try_new(MessageData::User {
-                    text: "Budget caution: converge on a verified answer.".into(),
-                })?);
+            if s.progress.model_turns * 10 >= self.budget.model_turns * 7 {
+                let text = if host_pending {
+                    let remaining = self.budget.model_turns - s.progress.model_turns;
+                    let turns = if remaining == 1 { "turn" } else { "turns" };
+                    format!(
+                        "Budget warning: at most {remaining} model {turns} including this one. Address outstanding host requirements before concluding. Respect permissions."
+                    )
+                } else if s.progress.model_turns * 10 >= self.budget.model_turns * 9 {
+                    "Budget warning: verify pending work and finish now.".into()
+                } else {
+                    "Budget caution: converge on a verified answer.".into()
+                };
+                messages.push(Message::try_new(MessageData::User { text })?);
             }
             let system = self.system_context(s, &tools)?;
             s.cp.context_digest = digest(serde_json::to_vec(&(
@@ -621,9 +636,6 @@ impl Engine<'_> {
                     .await;
             }
             if response.calls.is_empty() {
-                if let Some(detector) = &mut reminders {
-                    *detector = LoopReminders::default();
-                }
                 let has_reasoning = response.reasoning.is_some()
                     || response.replay.as_ref().is_some_and(|replay| {
                         replay.blocks.iter().any(|block| {
@@ -635,8 +647,15 @@ impl Engine<'_> {
                         })
                     });
                 if response.text.trim().is_empty() && !has_reasoning {
+                    // The hint was delivered, but no new action broke the streak.
+                    if let Some(detector) = &mut reminders {
+                        detector.pending = None;
+                    }
                     s.no_progress += 1;
                     continue;
+                }
+                if let Some(detector) = &mut reminders {
+                    *detector = LoopReminders::default();
                 }
             }
             // A blank turn consumes the existing no-progress budget, but it
@@ -765,7 +784,9 @@ impl Engine<'_> {
                 {
                     *detector = LoopReminders::default();
                 } else {
-                    detector.observe(&s.cp.messages[batch_start..], &catalog);
+                    detector.observe(&s.cp.messages[batch_start..], &catalog, |name| {
+                        s.operational_read_guard(name)
+                    });
                 }
             }
         }
@@ -1333,7 +1354,7 @@ impl Engine<'_> {
                 let read_count = s.reads.get(&call.name).copied().unwrap_or(0);
                 if read_count >= self.budget.read_calls_per_tool
                     || s.exact_errors.get(&fp).copied().unwrap_or(0) >= 2
-                    || s.operational_errors.get(&call.name).copied().unwrap_or(0) >= 2
+                    || s.operational_read_guard(&call.name)
                 {
                     self.settle(
                         s,

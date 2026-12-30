@@ -174,6 +174,10 @@ impl RunCheck {
         });
     }
 
+    pub fn has_pending_correction(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn has_submission_correction(&self) -> bool {
         matches!(self.pending, Some(PendingCorrection::Submission { .. }))
     }
