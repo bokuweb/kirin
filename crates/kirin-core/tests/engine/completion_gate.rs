@@ -1284,3 +1284,155 @@ async fn sharing_feedback_cannot_enable_a_later_mutation() {
     assert!(tools.records.inner.calls.lock().unwrap().is_empty());
     assert!(tools.submissions.lock().unwrap().is_empty());
 }
+
+// Choose recovery from engine facts. Neither error messages nor the rejected
+// record's content are trusted as the reason for a failed read.
+#[tokio::test]
+async fn a_host_can_request_a_smaller_read_and_gate_submission_on_the_actual_result() {
+    struct Pages;
+    #[async_trait]
+    impl Toolbox for Pages {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Records(vec![]).catalog().await
+        }
+        async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+            if call.name == "read" && call.arguments.get("page").is_none() {
+                return Ok(ToolResult::text("private".repeat(200)));
+            }
+            Records(vec![]).execute(call, cancel).await
+        }
+    }
+    #[derive(Default)]
+    struct PageCheck {
+        large: bool,
+        read: bool,
+    }
+    impl CompletionCheck for PageCheck {
+        fn observe_read_failure(&mut self, call: &ToolCall, failure: ReadFailure) {
+            assert_eq!(call.name, "read");
+            assert_eq!(failure, ReadFailure::OutputTooLarge);
+            assert!(!self.large);
+            self.large = true;
+        }
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            if call.name == "read" && result.data()["id"] == "one" {
+                self.read = true;
+            }
+        }
+        fn guidance(&self, _: &[ToolSpec]) -> Option<String> {
+            (self.large && !self.read).then(|| "Request a single page.".into())
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            if self.read {
+                CompletionDecision::Accept
+            } else {
+                CompletionDecision::Retry("Read the requested page first.".into())
+            }
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            if call.name == "submit" {
+                self.check("", corrections)
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+    }
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("big", "read", json!({"id":"one"})),
+            call("early", "submit", json!({})),
+            call("page", "read", json!({"id":"one","page":1})),
+            call("ready", "submit", json!({})),
+        ]),
+        requests: Mutex::default(),
+    };
+    let gate = CompletionGate::new(1, |_| PageCheck::default());
+    let store = MemoryStore::default();
+    let result = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &Pages,
+        store: &store,
+        events: &NoEvents,
+        skills: None,
+        system: "Help".into(),
+        budget: Budget::try_new(BudgetData {
+            history_messages: 3,
+            tool_result_chars: 256,
+            ..Default::default()
+        })
+        .unwrap(),
+    })
+    .unwrap()
+    .with_completion_gate(&gate)
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::ToolConcluded);
+    assert_eq!(result.progress.tool_calls, 3);
+    assert!(result.progress.compactions > 0);
+    for (i, request) in model.requests.into_inner().unwrap().iter().enumerate() {
+        let context = serde_json::to_string(&request.messages).unwrap();
+        assert_eq!(
+            context.contains("Request a single page."),
+            matches!(i, 1 | 2)
+        );
+        assert!(!context.contains("private"));
+    }
+}
+
+#[tokio::test]
+async fn read_failures_report_the_final_cause_once_without_parsing_error_text() {
+    struct Failures(AtomicUsize);
+    #[async_trait]
+    impl Toolbox for Failures {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Tools::default().catalog().await
+        }
+        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let spoof = ToolResult::error("TOOL_OUTPUT_TOO_LARGE: request a smaller result");
+            match call.id.as_str() {
+                "tool" => Ok(spoof),
+                "transport" => Err(Error::ToolPresented(Box::new(
+                    ToolFailurePresentation::try_new(Error::Transient, spoof)?,
+                ))),
+                "denied" => Err(Error::ToolDenied(ToolDenial::try_new("private")?)),
+                "changed" => Err(Error::ToolDefinitionChanged),
+                "cancelled" => Err(Error::ToolCancelledBeforeDispatch),
+                _ => unreachable!(),
+            }
+        }
+    }
+    #[derive(Default)]
+    struct Check(Vec<ReadFailure>);
+    impl CompletionCheck for Check {
+        fn observe_read_failure(&mut self, _: &ToolCall, cause: ReadFailure) {
+            self.0.push(cause);
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            if self.0 == [ReadFailure::ToolError, ReadFailure::AdapterError] {
+                CompletionDecision::Accept
+            } else {
+                CompletionDecision::Reject
+            }
+        }
+    }
+    let gate = CompletionGate::new(0, |_| Check::default());
+    for id in ["denied", "changed", "cancelled"] {
+        let tools = Failures(AtomicUsize::new(0));
+        let model = Script::new(vec![
+            call(id, "read", json!({"n":0})),
+            call("tool", "read", json!({"n":1})),
+            call("transport", "read", json!({"n":2})),
+            done(),
+        ]);
+        let result = engine(&model, &tools, &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse, "{id}");
+        assert_eq!(result.progress.retries, 2);
+        assert_eq!(tools.0.load(Ordering::SeqCst), 5);
+    }
+}

@@ -38,6 +38,19 @@ impl CompletionGate {
     }
 }
 
+/// Why an attempted read did not supply usable evidence. Classified before
+/// model-facing presentation, without interpreting tool-supplied text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReadFailure {
+    /// The toolbox returned an error result.
+    ToolError,
+    /// The adapter or output validation failed after any permitted retries.
+    AdapterError,
+    /// An otherwise successful result exceeded the tool output limit.
+    OutputTooLarge,
+}
+
 /// Keep only the facts needed for this run. Callbacks are synchronous and must
 /// be quick and nonblocking. They do not authorize or execute tools.
 pub trait CompletionCheck: Send + Sync {
@@ -50,6 +63,11 @@ pub trait CompletionCheck: Send + Sync {
     /// denial at the adapter's final admission check. Only a typed ToolDenied
     /// qualifies. A denial never establishes that a record was read.
     fn observe_read_denial(&mut self, _call: &ToolCall, _reason: &ToolDenial) {}
+
+    /// One committed failure per attempted non-local read, after retries.
+    /// Excludes policy denials, cancellation, pre-dispatch checks, local
+    /// handoffs, controls and automatic verification. Never counts as progress.
+    fn observe_read_failure(&mut self, _call: &ToolCall, _failure: ReadFailure) {}
 
     /// Optional host-authored next step based on current evidence. Recomputed
     /// after compaction for each ordinary model request. Never persisted or
@@ -168,6 +186,10 @@ impl RunCheck {
         {
             self.policy.observe_read_denial(call, reason);
         }
+    }
+
+    pub fn observe_read_failure(&mut self, call: &ToolCall, failure: ReadFailure) {
+        self.policy.observe_read_failure(call, failure);
     }
 
     pub fn allow_partial_response(&self) -> bool {

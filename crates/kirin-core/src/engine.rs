@@ -1,7 +1,7 @@
 use crate::context::{compacted_messages, fallback_summary};
 use crate::*;
 mod completion;
-pub use completion::{CompletionCheck, CompletionDecision, CompletionGate};
+pub use completion::{CompletionCheck, CompletionDecision, CompletionGate, ReadFailure};
 use completion::{RunCheck, SubmissionReview};
 mod history_projection;
 use history_projection::{model_history_size, summary_history_json};
@@ -1374,8 +1374,14 @@ impl Engine<'_> {
                 }
             };
             let mut denial = None;
+            let mut failure = None;
             let result = match result {
-                Ok(r) => r,
+                Ok(r) => {
+                    if r.is_error {
+                        failure = Some(ReadFailure::ToolError);
+                    }
+                    r
+                }
                 Err(Error::ToolDefinitionChanged) => {
                     // The adapter guarantees no external request was dispatched.
                     // A definition change must not leave a phantom mutation to verify.
@@ -1407,14 +1413,18 @@ impl Engine<'_> {
                     ToolResult::error("CANCELLED")
                 }
                 Err(Error::Cancelled) => ToolResult::error("CANCELLED"),
-                Err(_) => ToolResult::error(if spec.policy.read_only() {
-                    "TOOL_TRANSPORT_ERROR"
-                } else {
-                    "TOOL_OUTCOME_UNKNOWN: verify external state"
-                }),
+                Err(_) if spec.policy.read_only() => {
+                    failure = Some(ReadFailure::AdapterError);
+                    ToolResult::error("TOOL_TRANSPORT_ERROR")
+                }
+                Err(_) => ToolResult::error("TOOL_OUTCOME_UNKNOWN: verify external state"),
             };
+            let successful = !result.is_error;
             let result = self.bound_result(presentation.unwrap_or(result));
             if result.is_error {
+                if successful {
+                    failure = Some(ReadFailure::OutputTooLarge);
+                }
                 s.consecutive_errors += 1;
                 *s.exact_errors.entry(fp.clone()).or_default() += 1;
                 if operational_failure {
@@ -1443,6 +1453,10 @@ impl Engine<'_> {
             if let Some(check) = &mut s.completion {
                 if let Some(reason) = denial {
                     check.observe_read_denial(spec, &call, &reason);
+                } else if spec.policy.read_only()
+                    && let Some(failure) = failure
+                {
+                    check.observe_read_failure(&call, failure);
                 } else if let MessageData::Tool { result, .. } =
                     s.cp.messages[result_index].as_ref()
                     && !result.is_error

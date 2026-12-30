@@ -1021,6 +1021,16 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   uses the denial to suggest a blocker report and accepts only a structured
   blocked status. Scope denials to the required operation and record. Keep
   private policy reasons out of model guidance. Denials never count as reads.
+* `observe_read_failure` reports a failed non-local read once after retries
+  and checkpoint commit. `ReadFailure::ToolError` means the tool returned an
+  error, `AdapterError` includes transport and output validation failures,
+  and `OutputTooLarge` means Kirin replaced an otherwise successful result.
+  These categories come from execution, independent of model-facing error
+  text. Pre-dispatch checks, denials, cancellations, controls, local handoffs
+  and verification reads do not trigger this callback. A failure never
+  satisfies a pending correction. The [pagination example](crates/kirin-core/tests/engine/completion_gate.rs)
+  uses `OutputTooLarge` to suggest a smaller read and checks the returned
+  record before accepting a submission.
 * `guidance` receives the visible tool catalog after compaction and refresh,
   before each ordinary model step. Return a short, trusted next step while an
   obligation remains. Kirin drops blank hints and hints over 4096 bytes.
