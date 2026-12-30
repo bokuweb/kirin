@@ -1373,6 +1373,76 @@ async fn pending_feedback_survives_compaction_and_empty_responses_until_a_real_s
 }
 
 #[tokio::test]
+async fn an_unfinished_task_cannot_clear_a_correction_and_unlock_partial_generation() {
+    struct RequireRead;
+    impl CompletionCheck for RequireRead {
+        fn check(&self, answer: &str, _: u8) -> CompletionDecision {
+            assert_eq!(answer, "premature", "unfinished answers must skip review");
+            CompletionDecision::Retry("Read the record first.".into())
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            assert_eq!(call.name, "submit");
+            self.check(call.arguments["answer"].as_str().unwrap(), corrections)
+        }
+    }
+    let gate = CompletionGate::new(1, |_| RequireRead);
+    for (kind, stop) in [
+        ("none", Termination::BudgetExhausted),
+        ("answer", Termination::BudgetExhausted),
+        ("submission", Termination::NoProgress),
+    ] {
+        let task = call(
+            "task",
+            "update_task_state",
+            json!({
+                "goal":"inspect", "steps":[{"description":"read","status":"pending"}]
+            }),
+        );
+        let mut steps = match kind {
+            "answer" => vec![answer("premature"), task],
+            "submission" => vec![task, call("early", "submit", json!({"answer":"premature"}))],
+            _ => vec![task],
+        };
+        steps.push(answer("still unfinished"));
+        let turns = steps.len() as u32;
+        steps.push(answer("optional partial"));
+        let model = Script::new(steps);
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &Records(vec![]),
+            store: &MemoryStore::default(),
+            events: &NoEvents,
+            skills: None,
+            system: "Help".into(),
+            budget: Budget::try_new(BudgetData {
+                model_turns: turns + u32::from(stop == Termination::NoProgress),
+                no_progress: 2,
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap()
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, stop, "{kind}");
+        assert!(!result.task.as_ref().unwrap().complete());
+        assert_eq!(result.progress.model_turns, turns);
+        assert_eq!(
+            model.responses.lock().unwrap().is_empty(),
+            kind == "none",
+            "{kind}"
+        );
+        assert_eq!(
+            result.output == "optional partial",
+            kind == "none",
+            "{kind}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_correction_requires_fresh_progress_before_partial_generation() {
     for (kind, partial) in [
         ("failed", false),

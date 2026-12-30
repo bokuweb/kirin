@@ -303,9 +303,10 @@ impl RunCheck {
         Ok(())
     }
 
-    pub fn response_received(&mut self, calls: &[ToolCall]) {
-        self.pending = (self.pending.is_some() && !calls.is_empty())
-            .then_some(PendingCorrection::AwaitingProgress);
+    pub fn tools_requested(&mut self) {
+        if self.pending.is_some() {
+            self.pending = Some(PendingCorrection::AwaitingProgress);
+        }
     }
 
     pub fn invalidate_after_mutation(&mut self, call: &ToolCall) {
@@ -359,6 +360,7 @@ impl RunCheck {
     }
 
     pub fn review(&mut self, answer: &str) -> CompletionDecision {
+        self.pending = None;
         self.limit(self.policy.check(answer, self.corrections))
     }
 

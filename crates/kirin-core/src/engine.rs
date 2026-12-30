@@ -683,11 +683,6 @@ impl Engine<'_> {
                     *detector = LoopReminders::default();
                 }
             }
-            // A blank turn consumes the existing no-progress budget, but it
-            // cannot answer a correction or enable tool-free finalization.
-            if let Some(check) = &mut s.completion {
-                check.response_received(&response.calls);
-            }
             if response.calls.is_empty() {
                 let unfinished = s.cp.task.as_ref().is_some_and(|t| !t.complete())
                     || !s.cp.verifications.is_empty();
@@ -769,6 +764,11 @@ impl Engine<'_> {
                 return self
                     .finish(s, Termination::FatalError, None, false, &cancel)
                     .await;
+            }
+            // Only a tool request retires the draft without host review.
+            // Blank and unfinished answers cannot lift the partial-answer guard.
+            if let Some(check) = &mut s.completion {
+                check.tools_requested();
             }
             let batch_start = s.cp.messages.len();
             for call in &response.calls {

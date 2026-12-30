@@ -1091,10 +1091,11 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   and records the fixed unfinished-work message. Use it when a partial answer
   without required evidence would be misleading. It never enables more work.
 * For assistant answers, `Retry` emits `completion_retry` and supplies the draft
-  and feedback until the model returns a nonblank answer, reasoning or tool calls.
-  Neither enters checkpoint history. An empty response still consumes a model
-  turn and counts toward `no_progress`. It keeps the correction pending and
-  cannot trigger an unchecked partial answer.
+  and feedback until an answer reaches host review or the model requests tools.
+  Neither enters checkpoint history. Empty responses and answers blocked by
+  unfinished tasks or pending verification still consume a model turn and
+  count toward `no_progress`. They cannot clear a pending correction or
+  unlock an unchecked partial answer.
 * When a correction prompts tool calls, Kirin stops repeating the draft.
   Before allowing a tool-free partial answer, it waits for a fresh success
   delivered to `observe`. Denied, failed, unknown and cached calls cannot
