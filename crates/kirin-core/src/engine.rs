@@ -757,7 +757,16 @@ impl Engine<'_> {
                     .await;
             }
             if let Some(detector) = &mut reminders {
-                detector.observe(&s.cp.messages[batch_start..], &catalog);
+                // Submission corrections are synthetic tool errors. Prioritize
+                // the host's next step over generic read or permission advice.
+                if s.completion
+                    .as_ref()
+                    .is_some_and(RunCheck::has_submission_correction)
+                {
+                    *detector = LoopReminders::default();
+                } else {
+                    detector.observe(&s.cp.messages[batch_start..], &catalog);
+                }
             }
         }
     }
@@ -1364,6 +1373,10 @@ impl Engine<'_> {
             let operational_failure = result
                 .as_ref()
                 .is_err_and(|error| !error.guarantees_no_tool_dispatch());
+            // A lost response or an error result can follow a completed write.
+            // Classify dispatch before presentation or output limits obscure it.
+            let may_have_mutated =
+                !spec.policy.read_only() && (result.is_ok() || operational_failure);
             let (result, presentation) = match result {
                 Ok(result) => (Ok(result), None),
                 Err(error) => {
@@ -1449,6 +1462,9 @@ impl Engine<'_> {
             self.settle(s, &id, result, spec.policy.read_only());
             self.commit(s).await?;
             if let Some(check) = &mut s.completion {
+                if may_have_mutated {
+                    check.invalidate_after_mutation(&call);
+                }
                 if let Some(reason) = denial {
                     check.observe_read_denial(spec, &call, &reason);
                 } else if spec.policy.read_only()

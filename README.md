@@ -971,6 +971,11 @@ struct RequiredRead {
 }
 
 impl CompletionCheck for RequiredRead {
+    fn invalidate_after_mutation(&mut self, _call: &ToolCall) {
+        // Conservatively require a fresh read after any possible write.
+        self.seen = false;
+    }
+
     fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
         if call.name == "read"
             && call.arguments["id"] == self.id
@@ -1010,6 +1015,14 @@ sharing it. The gate is optional and host-only. Its factory receives the admitte
 `RunInput` once per run, including resumes. Seed it from scoped application state
 if evidence must survive a resume. Keep callbacks short and nonblocking.
 
+* `invalidate_after_mutation` lets the host discard stale evidence after a
+  non-local write may have run. Kirin calls it once after committing the
+  outcome, before `observe` or admission of the next call in the batch.
+  A lost response, an error result or an oversized output can still follow a
+  write. Guaranteed non-dispatch, including a policy denial, skips the hook.
+  Invalidate only affected records if the host knows the write's scope.
+  The callback never authorizes a retry. For local handoffs and resumed runs,
+  check the current version when initializing the gate.
 * `observe` receives successful toolbox executions after checkpoint commit, in
   dispatch order. Errors, cache hits, controls, local handoffs and automatic
   verification reads do not count as fresh observations. The check survives
@@ -1115,8 +1128,9 @@ Neither decision executes the rejected call or replays previous operations.
 For access rules, keep using `Toolbox::check_call`. The
 [SubmissionTools example](crates/kirin-core/tests/engine/completion_gate.rs)
 creates a toolbox and a gate for one run. They share a flag that the gate sets
-after a successful explicit read and clears after a write. Both exit paths
-consult the same predicate.
+after a successful explicit read and clears whenever a write may have run,
+even if the response was lost. Both exit paths consult the same predicate.
+The example also suppresses tool-free partial answers until the read succeeds.
 
 ```rust
 // Inside the host's Toolbox implementation, using its existing policy first.
@@ -1157,6 +1171,11 @@ one tool trigger the hint. This uses the error flag on settled tool messages,
 including policy refusals. It suggests respecting permissions and reporting
 a blocker when necessary. A success or a different tool resets the failure
 streak. Only one hint is sent per streak.
+
+A batch with a host submission correction resets the detector. This keeps
+the specific correction visible without a competing warning about read
+failures or permissions. A tool returning similar error text cannot reset
+the detector this way.
 
 The per-run windows hold at most eight read digests and eight batch digests.
 They cover ordered tool names, arguments and complete results, including
