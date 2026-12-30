@@ -53,7 +53,7 @@ pub(super) struct LoopReminders {
 }
 
 // Two failures with the same arguments reach the engine's exact read guard.
-// With different arguments, allow another attempt before offering advice.
+// With different arguments, allow another attempt unless the tool is blocked.
 enum Failures {
     First([u8; 32]),
     DifferentArgs,
@@ -62,7 +62,12 @@ enum Failures {
 }
 
 impl LoopReminders {
-    pub fn observe(&mut self, batch: &[Message], catalog: &[ToolSpec]) {
+    pub fn observe(
+        &mut self,
+        batch: &[Message],
+        catalog: &[ToolSpec],
+        operational_read_guard: impl Fn(&str) -> bool,
+    ) {
         let Some((key, count)) = self.observe_reads(batch, catalog) else {
             *self = Self::default();
             return;
@@ -78,6 +83,13 @@ impl LoopReminders {
             Some(p) if p == count && repeated && self.batches.period.is_none() => false,
             Some(_) => self.reads.take_hint(),
         };
+        // Two adapter failures can block the entire tool even when arguments
+        // differ. Use the dispatch guard, never a model-visible error string.
+        if let Some((index, state @ Failures::DifferentArgs)) = &mut self.failures
+            && operational_read_guard(&catalog[*index].name)
+        {
+            *state = Failures::Pending;
+        }
         self.pending = match &mut self.failures {
             Some((_, state @ Failures::Pending)) => {
                 *state = Failures::Notified;

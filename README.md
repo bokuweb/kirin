@@ -1171,10 +1171,15 @@ clears the pending read hint. Continuing the same cycle does not repeat it.
 Failures get an earlier advisory. Two consecutive errors from the same read
 with the same arguments reach the existing exact-call guard, even when the
 error text changes. With different arguments, three consecutive errors on
-one tool trigger the hint. This uses the error flag on settled tool messages,
-including policy refusals. It suggests respecting permissions and reporting
+one tool trigger the hint. If two adapter failures already block that tool,
+the hint arrives after the second failure. Kirin checks the dispatch guard
+directly, so a tool returning the same error text cannot trigger this earlier
+warning. The ordinary streak counts settled errors, including policy refusals.
+The reminder suggests respecting permissions and reporting
 a blocker when necessary. A success or a different tool resets the failure
-streak. Only one hint is sent per streak.
+streak. Only one hint is sent per streak. An empty model response consumes
+the usual no-progress budget and preserves both read cycles and failure
+streaks without repeating a delivered hint.
 
 A batch with a host submission correction resets the detector. This keeps
 the specific correction visible without a competing warning about read

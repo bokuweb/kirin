@@ -94,6 +94,25 @@ async fn hints_are_opt_in_one_shot_and_leave_cache_and_dispatch_unchanged() {
 }
 
 #[tokio::test]
+async fn blank_responses_neither_break_read_cycles_nor_repeat_delivered_hints() {
+    for (batches, expected, distinct) in [
+        (vec!["A", "", "A", "A"], 4, 1),
+        (vec!["A", "A", "A", "", "A"], 3, 1),
+        (vec!["AB", "", "AB", "AB"], 4, 2),
+        (vec!["A", "B", "", "AB"], 4, 2),
+    ] {
+        let tools = Tools::default();
+        let (result, hints) = run_script(&tools, &batches, true).await;
+        assert_eq!(hints, [expected], "{batches:?}");
+        assert_eq!(tools.calls.lock().unwrap().len(), distinct);
+        assert_eq!(
+            result.progress.cache_hits as usize,
+            batches.concat().len() - distinct
+        );
+    }
+}
+
+#[tokio::test]
 async fn alternating_batches_trigger_once_and_changed_arguments_break_cycles() {
     for (batches, expected) in [
         (vec!["A", "B", "A", "B", "A", "B"], vec![4]),
@@ -247,15 +266,20 @@ async fn failure_hints_arrive_before_read_guards_and_reset_after_success() {
         }
         async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
             self.0.fetch_add(1, Ordering::SeqCst);
-            if call.arguments["private"] == "S" {
-                Ok(ToolResult::text("ok"))
-            } else {
-                Ok(ToolResult::error(format!("private: {}", call.id)))
+            match call.arguments["private"].as_str() {
+                Some("S") => Ok(ToolResult::text("ok")),
+                Some("X" | "Y") => Err(Error::Adapter("offline".into())),
+                Some("M" | "N") => Ok(ToolResult::error("TOOL_TRANSPORT_ERROR")),
+                _ => Ok(ToolResult::error(format!("private: {}", call.id))),
             }
         }
     }
     for (batches, expected) in [
         (vec!["A", "A", "A"], vec![2]),
+        (vec!["X", "Y", "C"], vec![2]),
+        (vec!["XY", "C"], vec![1]),
+        (vec!["M", "N"], vec![]),
+        (vec!["A", "", "A"], vec![3]),
         (vec!["AA", "B", "C"], vec![1]),
         (vec!["A", "BC", "D"], vec![2]),
         (vec!["A", "B", "S", "C", "D"], vec![]),
@@ -272,8 +296,9 @@ async fn failure_hints_arrive_before_read_guards_and_reset_after_success() {
                 "{batches:?}"
             );
             let calls: usize = batches.iter().map(|b| b.len()).sum();
-            // READ_GUARD still blocks a third identical failure, even for a poll.
-            let guarded = batches == ["A", "A", "A"] || batches == ["P", "P", "P"];
+            // READ_GUARD blocks a third identical failure or any read on
+            // the same tool after two adapter failures.
+            let guarded = matches!(batches.concat().as_str(), "AAA" | "PPP" | "XYC");
             let dispatched = calls - usize::from(guarded);
             assert_eq!(tools.0.load(Ordering::SeqCst), dispatched, "{batches:?}");
             assert_eq!(result.progress.tool_calls as usize, dispatched);

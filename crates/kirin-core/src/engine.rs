@@ -109,6 +109,13 @@ struct RunState {
     steps: u32,
     step: Option<StepUsage>,
 }
+
+impl RunState {
+    fn operational_read_guard(&self, name: &str) -> bool {
+        self.operational_errors.get(name).copied().unwrap_or(0) >= 2
+    }
+}
+
 struct AttemptObserver<'a> {
     sink: &'a dyn EventSink,
     revision: u64,
@@ -629,9 +636,6 @@ impl Engine<'_> {
                     .await;
             }
             if response.calls.is_empty() {
-                if let Some(detector) = &mut reminders {
-                    *detector = LoopReminders::default();
-                }
                 let has_reasoning = response.reasoning.is_some()
                     || response.replay.as_ref().is_some_and(|replay| {
                         replay.blocks.iter().any(|block| {
@@ -643,8 +647,15 @@ impl Engine<'_> {
                         })
                     });
                 if response.text.trim().is_empty() && !has_reasoning {
+                    // The hint was delivered, but no new action broke the streak.
+                    if let Some(detector) = &mut reminders {
+                        detector.pending = None;
+                    }
                     s.no_progress += 1;
                     continue;
+                }
+                if let Some(detector) = &mut reminders {
+                    *detector = LoopReminders::default();
                 }
             }
             // A blank turn consumes the existing no-progress budget, but it
@@ -773,7 +784,9 @@ impl Engine<'_> {
                 {
                     *detector = LoopReminders::default();
                 } else {
-                    detector.observe(&s.cp.messages[batch_start..], &catalog);
+                    detector.observe(&s.cp.messages[batch_start..], &catalog, |name| {
+                        s.operational_read_guard(name)
+                    });
                 }
             }
         }
@@ -1341,7 +1354,7 @@ impl Engine<'_> {
                 let read_count = s.reads.get(&call.name).copied().unwrap_or(0);
                 if read_count >= self.budget.read_calls_per_tool
                     || s.exact_errors.get(&fp).copied().unwrap_or(0) >= 2
-                    || s.operational_errors.get(&call.name).copied().unwrap_or(0) >= 2
+                    || s.operational_read_guard(&call.name)
                 {
                     self.settle(
                         s,
