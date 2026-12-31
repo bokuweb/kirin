@@ -176,6 +176,162 @@ async fn steering_is_scoped_and_never_overwrites_an_undelivered_update() {
     assert_eq!(result.progress.model_turns, 1);
 }
 
+#[test]
+fn steering_bounds_the_whole_queue_in_utf8_bytes() {
+    assert!(Steering::try_with_capacity(scope(), 0).is_err());
+    assert!(Steering::try_with_capacity(scope(), 10_001).is_err());
+    let inbox = Steering::try_with_capacity(scope(), 3).unwrap();
+    inbox.try_submit("a".repeat(999_997)).unwrap();
+    assert!(inbox.try_submit("日本").is_err());
+    inbox.try_submit("日").unwrap();
+    assert!(inbox.try_submit("a").is_err());
+    assert_eq!(inbox.pending_messages().len(), 2);
+}
+
+#[tokio::test]
+async fn a_batch_reaches_the_gate_and_model_in_order_in_one_turn() {
+    #[derive(Default)]
+    struct Check(Vec<String>);
+    impl CompletionCheck for Check {
+        fn observe_steering(&mut self, text: &str) {
+            self.0.push(text.to_owned());
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            assert_eq!(self.0, [UPDATE, "Use euros"]);
+            CompletionDecision::Accept
+        }
+    }
+    let gate = CompletionGate::new(1, |_| Check::default());
+    let steering = Steering::try_with_capacity(scope(), 2).unwrap();
+    steering.try_submit(UPDATE).unwrap();
+    steering.try_submit("Use euros").unwrap();
+    assert!(steering.try_submit("replace").is_err());
+    assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+    let inject = Inject {
+        steering: &steering,
+        on: "",
+        events: Mutex::default(),
+    };
+    let model = Recording {
+        script: Script::new(vec![done()]),
+        requests: Mutex::default(),
+    };
+    let store = MemoryStore::default();
+    let tools = Tools::default();
+    let result = configured(&model, &tools, &store, &inject, 1)
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    let events = inject.events.lock().unwrap();
+    assert_eq!(
+        events.iter().filter(|e| *e == "steering_applied").count(),
+        1
+    );
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let users: Vec<_> = requests[0]
+        .messages
+        .iter()
+        .filter_map(|m| match m.as_ref() {
+            MessageData::User { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(users.starts_with(&["Summarize the records", UPDATE, "Use euros"]));
+    assert!(steering.pending_messages().is_empty());
+    steering.try_submit("a".repeat(1_000_000)).unwrap();
+}
+
+#[tokio::test]
+async fn another_store_cannot_consume_an_active_runs_inbox() {
+    struct Waiting(tokio::sync::Notify);
+    #[async_trait]
+    impl Model for Waiting {
+        async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+            self.0.notify_one();
+            std::future::pending().await
+        }
+    }
+    let inbox = Steering::new(scope());
+    let tools = Tools::default();
+    let waiting = Waiting(Default::default());
+    let first_store = MemoryStore::default();
+    let first = engine(&waiting, &tools, &first_store).with_steering(&inbox);
+    let script = Script::new(vec![done()]);
+    let second_store = MemoryStore::default();
+    let second = engine(&script, &tools, &second_store).with_steering(&inbox);
+    let cancel = CancellationToken::new();
+    let (outcome, ()) = tokio::join!(first.run(input(), cancel.clone()), async {
+        waiting.0.notified().await;
+        assert!(matches!(
+            second.run(input(), CancellationToken::new()).await,
+            Err(Error::Invalid(_))
+        ));
+        cancel.cancel();
+    });
+    assert_eq!(outcome.unwrap().termination, Termination::Cancelled);
+    assert!(
+        second_store
+            .load(&scope().key().unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    inbox.try_submit(UPDATE).unwrap();
+    second.run(input(), CancellationToken::new()).await.unwrap();
+    assert!(inbox.pending().is_none());
+}
+
+#[tokio::test]
+async fn a_submission_during_commit_remains_queued_after_acknowledgement() {
+    struct Submit<'a>(&'a Steering, CancellationToken);
+    impl CheckpointObserver for Submit<'_> {
+        fn observe(&self, cp: &Checkpoint) {
+            if observations(&cp.messages) == 1 && !self.1.is_cancelled() {
+                self.0.try_submit("late").unwrap();
+                self.1.cancel();
+            }
+        }
+    }
+    let steering = Steering::try_with_capacity(scope(), 2).unwrap();
+    steering.try_submit(UPDATE).unwrap();
+    let cancel = CancellationToken::new();
+    let observer = Submit(&steering, cancel.clone());
+    let store = MemoryStore::default();
+    let result = Engine::try_new_observed(
+        EngineOptions {
+            model: &Script::new(vec![]),
+            tools: &Tools::default(),
+            store: &store,
+            skills: None,
+            events: &NoEvents,
+            budget: Budget::default(),
+            system: "Be useful".into(),
+        },
+        &observer,
+    )
+    .unwrap()
+    .with_steering(&steering)
+    .run(input(), cancel)
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::Cancelled);
+    let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert_eq!(observations(&saved.messages), 1);
+    assert!(
+        !saved
+            .messages
+            .iter()
+            .any(|m| matches!(m.as_ref(), MessageData::User { text } if text == "late"))
+    );
+    assert_eq!(steering.pending().as_deref(), Some("late"));
+    assert_eq!(steering.pending_messages().len(), 1);
+    assert!(steering.try_submit("a".repeat(999_997)).is_err());
+    steering.try_submit("a".repeat(999_996)).unwrap();
+}
+
 #[tokio::test]
 async fn approved_work_settles_once_before_steering_and_the_next_request() {
     let model = Recording {

@@ -659,7 +659,7 @@ async fn dropped_model_future_leaves_a_durable_step_that_recovers_once() {
 }
 
 #[tokio::test]
-async fn failed_steering_save_keeps_the_clarification_for_redelivery() {
+async fn failed_steering_save_keeps_the_whole_batch_for_redelivery() {
     let model = Model {
         call: false,
         calls: AtomicUsize::new(0),
@@ -669,8 +669,9 @@ async fn failed_steering_save_keeps_the_clarification_for_redelivery() {
     let events = Events::default();
     let request = input("hello");
     let key = request.scope.key().unwrap();
-    let steering = Steering::new(request.scope.clone());
+    let steering = Steering::try_with_capacity(request.scope.clone(), 2).unwrap();
     steering.try_submit("in Japanese").unwrap();
+    steering.try_submit("one line").unwrap();
     store.fail_save.store(2, Ordering::SeqCst);
     let engine = engine(&model, &tools, &store, &events).with_steering(&steering);
     assert!(matches!(
@@ -678,7 +679,11 @@ async fn failed_steering_save_keeps_the_clarification_for_redelivery() {
         Err(Error::Adapter(_))
     ));
     assert_eq!(model.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(steering.pending().as_deref(), Some("in Japanese"));
+    let pending = steering.pending_messages();
+    assert_eq!(
+        pending.iter().map(AsRef::as_ref).collect::<Vec<&str>>(),
+        ["in Japanese", "one line"]
+    );
     assert_eq!(store.load(&key).await.unwrap().unwrap().messages.len(), 1);
     let mut resume = request.into_data();
     resume.prompt = None;
@@ -692,8 +697,11 @@ async fn failed_steering_save_keeps_the_clarification_for_redelivery() {
         saved
             .messages
             .iter()
-            .filter(|m| matches!(m.as_ref(), MessageData::User { text } if text == "in Japanese"))
-            .count(),
-        1
+            .filter_map(|m| match m.as_ref() {
+                MessageData::User { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["hello", "in Japanese", "one line"]
     );
 }

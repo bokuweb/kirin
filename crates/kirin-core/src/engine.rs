@@ -250,6 +250,7 @@ impl Engine<'_> {
         let deadline = now + Duration::from_millis(self.budget.wall_time_ms);
         let work_deadline = deadline - Duration::from_millis(self.budget.finalization_ms);
         let _lease = self.store.acquire(&key).await?;
+        let _consumer = self.steering.map(Steering::claim).transpose()?;
         let saved = self.store.load(&key).await?;
         let mut cp = match (admission.as_ref(), saved) {
             (Some(admission), saved) => admission.try_checkpoint(saved)?,

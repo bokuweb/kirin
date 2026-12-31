@@ -998,34 +998,45 @@ async fn run_report(
     Engine::try_new(options)?.with_steering(inbox).run(input, cancel).await
 }
 
-// Create the inbox with Steering::new(input.scope.clone()) before running.
-// A concurrent input handler can share it through Arc<Steering>.
+// Share the inbox with an authenticated input handler through Arc<Steering>.
+fn report_inbox(input: &RunInput) -> Result<Steering> {
+    Steering::try_with_capacity(input.scope.clone(), 4)
+}
+
 fn narrow_report(inbox: &Steering) -> Result<()> {
     inbox.try_submit("Show only the total for each region.")
 }
 ```
 
-* The inbox accepts one nonblank message of up to 1,000,000 bytes. A full
-  inbox rejects the next message. Scope must match the principal, tenant and
-  session, including for `run_admitted`. The host authenticates each sender.
-* An update interrupts an in-flight model request (including a partial
-  answer) or its retry wait. Kirin signals the adapter's cancellation token
+* `Steering::new(scope)` accepts one pending message. Use
+  `Steering::try_with_capacity(scope, count)` for a queue of 1 to 10,000
+  nonblank messages. All pending text together can use up to 1,000,000
+  UTF-8 bytes. A full inbox rejects the next message and keeps earlier ones.
+* Only one run can consume an inbox at a time. Scope must match the
+  principal, tenant and session, including for `run_admitted`. The host
+  authenticates each sender.
+* An update interrupts ordinary response generation (including a partial
+  answer) or its retry wait. History summarization runs independently.
+  Kirin signals the adapter's cancellation token
   and emits `model_attempt_cancelled` for an interrupted attempt. Discard
   streamed previews on `model_response_superseded`. The draft and its
   proposed calls are discarded even if the update arrives as the attempt
   returns. The model turn and usage reported so far still count. Provider
   billing may differ.
-* After settling pending work, Kirin saves the clarification as user text,
-  clears the slot and emits `steering_applied`. The text cannot approve
-  actions or activate skill gestures. Use `CompletionCheck::observe_steering`
-  to update evidence requirements. Correction and tool limits still apply.
+* After settling pending work, Kirin saves the queued messages as separate
+  user entries in one checkpoint. It removes only the saved messages,
+  calls `CompletionCheck::observe_steering` for each in submission order
+  and emits one `steering_applied` event for the batch. The text cannot
+  approve actions or activate skill gestures. Correction and tool limits
+  still apply.
 * Already admitted batches follow normal approval and verification rules.
   Use cancellation and tool policy to stop work. A concluding tool can
   finish the run before another ordinary request.
-* Check `inbox.pending()` when the run ends, including on errors. Late input,
-  budget exhaustion or a failed save can leave a message queued. The inbox
-  lives in memory. Hosts that need crash recovery should persist input
-  separately and reconcile it with the saved conversation.
+* Check `inbox.pending_messages()` when the run ends, including on errors.
+  `inbox.pending()` returns just the oldest message. Late input, budget
+  exhaustion or a failed save can leave messages queued. The inbox lives
+  in memory. Hosts that need crash recovery should persist input separately
+  and reconcile it with the saved conversation.
 
 The [integration tests](crates/kirin-core/tests/engine/steering.rs) exercise
 delivery, rejection, cancellation, approvals and partial answers.
