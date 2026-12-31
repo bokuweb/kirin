@@ -1011,11 +1011,6 @@ impl Engine<'_> {
                     .finish(s, Termination::NoProgress, None, false, &cancel)
                     .await;
             }
-            // A tool request retires the draft without host review.
-            // Blank and unfinished answers cannot lift the partial-answer guard.
-            if let Some(check) = &mut s.completion {
-                check.await_correction_progress();
-            }
             let batch_start = s.cp.messages.len();
             for call in &response.calls {
                 s.cp.pending.insert(
@@ -1680,16 +1675,26 @@ impl Engine<'_> {
             if self.interrupt_batch(s, remaining).await? {
                 break;
             }
+            // Retire prior feedback on the first settled call. If steering
+            // skips the entire batch, its synthetic results bypass this path
+            // and the host can reassess the feedback after the clarification.
+            let settle = |s: &mut RunState, result, read_only| {
+                if index == 0
+                    && let Some(check) = &mut s.completion
+                {
+                    check.await_correction_progress();
+                }
+                self.settle(s, &id, result, read_only);
+            };
             let all = self.with_controls(catalog);
             let Some(spec) = all.iter().find(|t| t.name == call.name) else {
-                self.settle(s, &id, ToolResult::error("TOOL_NOT_ALLOWED"), false);
+                settle(s, ToolResult::error("TOOL_NOT_ALLOWED"), false);
                 self.commit(s).await?;
                 continue;
             };
             if validate_arguments(spec, &call.arguments).is_err() {
-                self.settle(
+                settle(
                     s,
-                    &id,
                     ToolResult::error("INVALID_TOOL_ARGUMENTS"),
                     spec.policy.read_only(),
                 );
@@ -1702,9 +1707,8 @@ impl Engine<'_> {
             match self.tools.check_call(&call) {
                 Ok(()) => {}
                 Err(Error::ToolDenied(reason)) => {
-                    self.settle(
+                    settle(
                         s,
-                        &id,
                         self.bound_result(ToolResult::error(format!("TOOL_DENIED: {reason}"))),
                         spec.policy.read_only(),
                     );
@@ -1740,7 +1744,7 @@ impl Engine<'_> {
             };
             if let Some(result) = controlled {
                 s.progress.tool_calls += 1;
-                self.settle(s, &id, result, true);
+                settle(s, result, true);
                 self.commit(s).await?;
                 continue;
             }
@@ -1763,7 +1767,13 @@ impl Engine<'_> {
             match checked {
                 Ok(()) => {}
                 Err(Error::ToolDefinitionChanged) => {
-                    self.settle(s, &id, ToolResult::error("TOOL_DEFINITION_CHANGED: request a new call using the current definition"), false);
+                    settle(
+                        s,
+                        ToolResult::error(
+                            "TOOL_DEFINITION_CHANGED: request a new call using the current definition",
+                        ),
+                        false,
+                    );
                     self.commit(s).await?;
                     if let Some(check) = &mut s.completion {
                         check.observe_read_mismatch(spec, ReadMismatch::DefinitionChanged);
@@ -1807,7 +1817,7 @@ impl Engine<'_> {
                     let error = self.bound_result(ToolResult::error(
                         "COMPLETION_DUPLICATE: follow the earlier correction for this submission",
                     ));
-                    self.settle(s, &id, error, true);
+                    settle(s, error, true);
                     self.commit(s).await?;
                     continue;
                 };
@@ -1819,13 +1829,16 @@ impl Engine<'_> {
                         let error = self.bound_result(ToolResult::error(format!(
                             "COMPLETION_RETRY: {feedback}"
                         )));
-                        check.correct_submission(&id, &error);
-                        self.settle(s, &id, error, true);
+                        let feedback = error.text_content();
+                        settle(s, error, true);
+                        if let Some(check) = &mut s.completion {
+                            check.correct_submission(&id, feedback);
+                        }
                         self.commit(s).await?;
                         self.emit(s, "completion_retry", Some(&call.name));
                         continue;
                     }
-                    self.settle(s, &id, ToolResult::error("COMPLETION_REJECTED"), true);
+                    settle(s, ToolResult::error("COMPLETION_REJECTED"), true);
                     Self::repair(&mut s.cp)?;
                     self.commit(s).await?;
                     self.emit(s, "completion_rejected", Some(&call.name));
@@ -1856,7 +1869,7 @@ impl Engine<'_> {
                 } else {
                     "READ_GUARD: use a different tool or explain the blocker"
                 };
-                self.settle(s, &id, ToolResult::error(error), spec.policy.read_only());
+                settle(s, ToolResult::error(error), spec.policy.read_only());
                 s.no_progress += 1;
                 self.commit(s).await?;
                 if let (Some(check), Some(limit)) = (&mut s.completion, read_limit) {
@@ -1887,7 +1900,7 @@ impl Engine<'_> {
                     spec,
                 ))?);
                 if input.rejected.contains(&intent) {
-                    self.settle(s, &id, ToolResult::error("APPROVAL_REJECTED"), false);
+                    settle(s, ToolResult::error("APPROVAL_REJECTED"), false);
                     self.commit(s).await?;
                     continue;
                 }
@@ -1978,7 +1991,7 @@ impl Engine<'_> {
                     break;
                 };
                 let error = ToolResult::error(format!("TOOL_NOT_STARTED: {reason}"));
-                self.settle(s, &id, error, false);
+                settle(s, error, false);
                 Self::repair(&mut s.cp)?;
                 self.commit(s).await?;
                 return Ok(Some(termination));
@@ -1987,7 +2000,7 @@ impl Engine<'_> {
                 let error = ToolResult::error(
                     "TOOL_NOT_STARTED: data source changed or unavailable before dispatch",
                 );
-                self.settle(s, &id, error, false);
+                settle(s, error, false);
                 Self::repair(&mut s.cp)?;
                 self.commit(s).await?;
                 dispatch_epoch?;
@@ -2001,7 +2014,7 @@ impl Engine<'_> {
                 let result = entry.result.clone();
                 s.progress.cache_hits += 1;
                 s.progress.tool_calls += 1;
-                self.settle(s, &id, result, true);
+                settle(s, result, true);
                 self.commit(s).await?;
                 continue;
             }
@@ -2095,7 +2108,7 @@ impl Engine<'_> {
                 *v = v.try_with_result(result.data())?;
             }
             let result_index = s.cp.messages.len();
-            self.settle(s, &id, result, spec.policy.read_only());
+            settle(s, result, spec.policy.read_only());
             self.commit(s).await?;
             if let Some(check) = &mut s.completion {
                 if may_have_mutated {

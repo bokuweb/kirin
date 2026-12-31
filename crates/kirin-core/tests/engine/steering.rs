@@ -1513,6 +1513,126 @@ async fn steering_or_cancellation_during_host_review_prevents_publication() {
 }
 
 #[tokio::test]
+async fn a_fully_superseded_batch_leaves_feedback_for_the_clarification() {
+    use std::sync::Arc;
+    struct Review {
+        inbox: Arc<Steering>,
+        interrupt_at: &'static str,
+        retain: bool,
+        expected: CorrectionStatus,
+        updated: bool,
+    }
+    const FEEDBACK: &str = "Verify the source before answering";
+    impl CompletionCheck for Review {
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            if corrections == 0 {
+                return CompletionDecision::Retry(FEEDBACK.into());
+            }
+            assert!(self.updated);
+            CompletionDecision::Accept
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            if call.id == "early" {
+                assert_eq!(corrections, 0);
+                return CompletionDecision::Retry(FEEDBACK.into());
+            }
+            assert_eq!(corrections, 1);
+            if call.id == self.interrupt_at {
+                self.inbox.try_submit(UPDATE).unwrap();
+            }
+            CompletionDecision::Accept
+        }
+        fn observe_steering(&mut self, _: &str) {
+            self.updated = true;
+        }
+        fn retain_feedback_after_steering(&self, _: CorrectionStatus) -> bool {
+            assert!(self.updated);
+            assert_eq!(self.interrupt_at, "first");
+            self.retain
+        }
+        fn has_correction_progress(&self) -> bool {
+            false
+        }
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            if self.updated {
+                assert_eq!(context.remaining_corrections, 0);
+                assert_eq!(context.correction, Some(self.expected));
+            }
+            None
+        }
+    }
+    for (submission, compact) in [(false, false), (true, false), (true, true)] {
+        for (interrupt_at, retain) in [("first", true), ("first", false), ("second", true)] {
+            let expected = match (interrupt_at, retain, submission) {
+                ("first", true, true) => CorrectionStatus::Submission,
+                ("first", true, false) => CorrectionStatus::Answer,
+                _ => CorrectionStatus::AwaitingProgress,
+            };
+            let inbox = Arc::new(Steering::new(scope()).with_batch_interruption());
+            let trigger = inbox.clone();
+            let gate = CompletionGate::new(1, move |_| Review {
+                inbox: trigger.clone(),
+                interrupt_at,
+                retain,
+                expected,
+                updated: false,
+            });
+            let first = if submission {
+                call("early", "read", json!({}))
+            } else {
+                ModelResponse::try_new(ModelResponseData {
+                    text: "outdated draft".into(),
+                    ..Default::default()
+                })
+                .unwrap()
+            };
+            let mut batch = call("first", "read", json!({})).into_data();
+            batch
+                .calls
+                .push(ToolCall::try_call("second", "read", json!({"id":2})).unwrap());
+            let mut replies = vec![first, ModelResponse::try_new(batch).unwrap()];
+            if compact {
+                replies.push(done()); // Summary omits the previous submission error.
+            }
+            replies.push(done());
+            let model = Recording {
+                script: Script::new(replies),
+                requests: Mutex::default(),
+            };
+            let tools = Tools::default();
+            let budget = BudgetData {
+                history_messages: if compact { 3 } else { 24 },
+                ..Default::default()
+            };
+            let result = engine_with_budget(&model, &tools, &MemoryStore::default(), budget)
+                .with_steering(&inbox)
+                .with_completion_gate(&gate)
+                .run(input(), CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert_eq!(result.progress.compactions, u32::from(compact));
+            assert_eq!(result.progress.model_turns, 3);
+            assert_eq!(
+                tools.calls.lock().unwrap().len(),
+                usize::from(interrupt_at == "second")
+            );
+            let requests = model.requests.lock().unwrap();
+            let messages = &requests.last().unwrap().messages;
+            assert_eq!(observations(messages), 1);
+            assert!(!messages.iter().any(|m| matches!(m.as_ref(), MessageData::Assistant { text, .. } if text == "outdated draft")));
+            assert_eq!(
+                messages.iter().any(
+                    |m| matches!(m.as_ref(), MessageData::User { text } if text.contains(FEEDBACK))
+                ),
+                expected == CorrectionStatus::Answer
+                    || (compact && expected == CorrectionStatus::Submission)
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_superseded_acceptance_keeps_the_correction_without_its_stale_draft() {
     use std::sync::Arc;
     struct Review(Arc<Steering>, bool);

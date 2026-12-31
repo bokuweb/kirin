@@ -1143,6 +1143,11 @@ Dropping the stream or waiter leaves the admitted run active.
   `TOOL_NOT_STARTED` results for the remaining calls in
   proposal order and emits `tool_batch_superseded`. Skipped calls use no
   tool or read budget and trigger no approval requests.
+  If steering skips every call, pending host feedback remains available
+  for `retain_feedback_after_steering`. For example, a request to cite a
+  source can still guide the next answer when the user narrows the scope
+  before the first lookup. The outdated draft is dropped. If the first
+  lookup already returned a result, the usual progress checks apply.
   A queued update also interrupts a slow tool definition check while the
   remaining batch is still unstarted. Cancellation takes priority. Kirin
   rechecks cancellation and the work deadline after policy, definition and
@@ -1421,7 +1426,7 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   or saves it. It also covers a regular turn cut short by a model output limit,
   even during a correction. It defaults to true.
 * For assistant answers, `Retry` emits `completion_retry` and supplies the draft
-  and feedback until an answer reaches host review or the model requests tools.
+  and feedback until an answer reaches host review or a tool call settles.
   A clarification drops the outdated draft and preserves the feedback by default.
   Neither enters checkpoint history. Empty responses and answers blocked by
   unfinished tasks or pending verification still consume a model turn and
@@ -1436,7 +1441,9 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   The [replacement record example](crates/kirin-core/tests/engine/completion_gate.rs)
   uses `guidance_with_context` to request the new record and checks the
   result before accepting an answer or dispatching a submission.
-* When a correction prompts tool calls, Kirin stops repeating the draft.
+* The first settled call retires the previous feedback, including when
+  the call fails or is denied. A batch skipped entirely by steering
+  preserves the feedback as described above.
   Override `has_correction_progress` to keep the correction pending when
   the requested read fails but an unrelated read succeeds. Kirin checks
   once after dispatch if the batch supplied a fresh success and no new

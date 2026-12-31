@@ -116,7 +116,7 @@ pub enum CorrectionStatus {
     Answer,
     /// The request includes feedback for a rejected read-only submission.
     Submission,
-    /// Tool requests or a host decision retired the feedback. No fresh
+    /// A settled call or a host decision retired the feedback. No fresh
     /// success has met the host's progress requirement. This does not
     /// imply that a previous action is safe to repeat.
     AwaitingProgress,
@@ -261,7 +261,8 @@ pub trait CompletionCheck: Send + Sync {
     fn observe_steering(&mut self, _text: &str) {}
 
     /// After observing an entire batch of clarifications, keep replaying the
-    /// current answer or submission feedback by default. Return false when
+    /// current answer or submission feedback by default. This includes feedback
+    /// still pending when steering skipped every proposed call. Return false when
     /// it no longer applies. This keeps the wait for progress and all limits.
     /// Committed tool results remain in history. Use `guidance_with_context`
     /// to suggest the revised next step.
@@ -461,14 +462,13 @@ impl RunCheck {
         Ok(())
     }
 
-    pub fn correct_submission(&mut self, call_id: &str, error: &ToolResult) {
+    pub fn correct_submission(&mut self, call_id: &str, latest: String) {
         let mut errors = match self.pending.take() {
             Some(PendingCorrection::Submission { errors, .. }) => errors,
             _ => Vec::new(),
         };
         // Restore only bounded, model-visible errors. Keep the latest intact
         // even when its error prefix takes it over the instruction limit.
-        let latest = error.text_content();
         errors.retain(|previous| previous != &latest);
         let mut bytes = latest.len() + errors.iter().map(|s| s.len() + 1).sum::<usize>();
         while bytes > MAX_INSTRUCTION_BYTES && !errors.is_empty() {
