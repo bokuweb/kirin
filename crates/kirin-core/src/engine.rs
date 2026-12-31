@@ -1,4 +1,4 @@
-use crate::context::{Compaction, fallback_summary};
+use crate::context::{Compaction, UNFINISHED_REMINDER, fallback_summary};
 use crate::*;
 mod completion;
 pub use completion::{
@@ -722,7 +722,9 @@ impl Engine<'_> {
                 })?;
                 if unfinished {
                     s.cp.messages.push(draft);
-                    s.cp.messages.push(Message::try_new(MessageData::User {text:"Work remains incomplete or unverified. Continue gather, act and verify, or explain the blocker without claiming completion.".into()})?);
+                    s.cp.messages.push(Message::try_new(MessageData::User {
+                        text: UNFINISHED_REMINDER.into(),
+                    })?);
                     s.no_progress += 1;
                     self.commit(s).await?;
                     continue;

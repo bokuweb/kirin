@@ -404,6 +404,13 @@ a session resumes or the model rejects an oversized request. If only unanswered
 input remains, Kirin stops overflow recovery without asking the summarizer to
 rewrite the request.
 
+When a summary fails or contains only whitespace, the fallback reuses prior
+context without nesting summary headers. After work begins it can also keep
+an excerpt of the latest follow-up from the discarded history as data. The
+excerpt uses at most half of `summary_chars` and preserves both ends of long
+updates when there is room. Keep critical authorization and verification
+requirements in host policy. A summary can still omit details.
+
 An explicit model context-window rejection triggers bounded history recovery.
 Chat Completions recognizes `context_length_exceeded`; Messages recognizes
 `invalid_request_error` with a `prompt is too long` message. Both HTTP 400

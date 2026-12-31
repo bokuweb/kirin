@@ -122,3 +122,77 @@ fn a_large_original_request_only_needs_a_short_fallback() {
         matches!(messages[0].as_ref(), MessageData::User { text } if text.len() == 32 * 1024 * 1024)
     );
 }
+
+#[test]
+fn repeated_failed_summaries_do_not_bury_the_goal_under_nested_labels() {
+    let mut history = vec![
+        Message::try_new(MessageData::User {
+            text: "甲と乙を比較する".into(),
+        })
+        .unwrap(),
+    ];
+    let limit = 180;
+    let first = fallback_summary(&history, limit);
+    for _ in 0..12 {
+        history = vec![summary_message(&fallback_summary(&history, limit))];
+    }
+    assert_eq!(fallback_summary(&history, limit), first);
+}
+
+#[test]
+fn failed_summaries_keep_the_latest_change_after_work_has_started() {
+    let previous = summary_message("Compare regions A and B.");
+    let change = "対象は A と C に変更。送信は不要。";
+    let input = Message::try_new(MessageData::User {
+        text: change.into(),
+    })
+    .unwrap();
+    let progress = Message::try_new(MessageData::Assistant {
+        text: "Work in progress.".into(),
+        reasoning: None,
+        replay: None,
+        calls: vec![],
+    })
+    .unwrap();
+    let history = [previous, input, progress];
+    let summary = fallback_summary(&history, 300);
+    assert!(summary.contains(change));
+    assert!(summary.contains("Compare regions A and B."));
+    assert!(summary.ends_with(SUFFIX));
+    assert_eq!(fallback_summary(&[summary_message(&summary)], 300), summary);
+}
+
+#[test]
+fn recovery_preserves_both_ends_of_a_long_update_and_ignores_the_engine_reminder() {
+    let update = format!("修正😀{}送信禁止", "文".repeat(100_000));
+    let history = [
+        summary_message("Initial goal"),
+        Message::try_new(MessageData::User { text: update }).unwrap(),
+        Message::try_new(MessageData::Assistant {
+            text: "draft".into(),
+            reasoning: None,
+            replay: None,
+            calls: vec![],
+        })
+        .unwrap(),
+        Message::try_new(MessageData::User {
+            text: UNFINISHED_REMINDER.into(),
+        })
+        .unwrap(),
+    ];
+    for limit in 0..=300 {
+        let summary = fallback_summary(&history, limit);
+        assert!(summary.chars().count() <= limit);
+        assert!(!summary.contains(UNFINISHED_REMINDER));
+        if limit >= 120 {
+            assert!(
+                summary.contains("修正😀") && summary.contains("…") && summary.contains("送信禁止")
+            );
+            assert!(summary.contains("Initial goal"));
+        }
+        assert_eq!(
+            fallback_summary(&[summary_message(&summary)], limit),
+            summary
+        );
+    }
+}

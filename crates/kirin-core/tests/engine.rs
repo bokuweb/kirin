@@ -1163,6 +1163,73 @@ async fn failed_semantic_compaction_preserves_the_original_request() {
     assert_eq!(result.progress.compactions, 1);
 }
 
+#[tokio::test]
+async fn repeated_empty_summaries_keep_the_correction_after_reads() {
+    #[derive(Default)]
+    struct Review {
+        turns: AtomicUsize,
+        summaries: AtomicUsize,
+    }
+    #[async_trait]
+    impl Model for Review {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            if request.system.starts_with("Summarize") {
+                self.summaries.fetch_add(1, Ordering::SeqCst);
+                return ModelResponse::try_new(ModelResponseData {
+                    text: "   ".into(),
+                    ..Default::default()
+                });
+            }
+            let turn = self.turns.fetch_add(1, Ordering::SeqCst);
+            if turn >= 2 {
+                let MessageData::Context { text } = request.messages[0].as_ref() else {
+                    panic!("expected compacted context");
+                };
+                assert!(text.contains("Compare delivery dates"));
+                assert_eq!(text.matches("Exclude weekends").count(), 1);
+            }
+            match turn {
+                0 | 4 => Ok(done()),
+                1..=3 => Ok(call(&turn.to_string(), "read", json!({"item":turn}))),
+                _ => panic!("unexpected retry"),
+            }
+        }
+    }
+    let model = Review::default();
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let engine = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &tools,
+        store: &store,
+        skills: None,
+        events: &NoEvents,
+        budget: Budget::try_new(BudgetData {
+            history_messages: 4,
+            ..Default::default()
+        })
+        .unwrap(),
+        system: "Help".into(),
+    })
+    .unwrap();
+    for prompt in ["Compare delivery dates", "Exclude weekends"] {
+        let result = engine
+            .run(
+                RunInput::try_prompt(scope(), prompt).unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+    }
+    assert_eq!(model.summaries.load(Ordering::SeqCst), 2);
+    assert_eq!(*tools.calls.lock().unwrap(), ["read", "read", "read"]);
+}
+
 #[test]
 fn rejected_state_transition_preserves_the_original_valid_instance() {
     let pending = PendingCall::try_new(PendingCallData {
