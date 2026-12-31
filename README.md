@@ -436,8 +436,11 @@ Kirin can send the opening request or prior context and the latest
 correction, with gaps for omitted history. If the user sends “Domestic
 records only” followed by “Just the total”, Kirin prioritizes the latest
 message and includes consecutive earlier updates that fit in full, in
-their original order. Long opening and latest messages keep both ends
-as labeled context excerpts, including any final qualifications. Even
+their original order. If space remains after those corrections, Kirin
+includes the newest complete tool batches that follow them. A verified
+total can therefore stay with its tool call and attached notices even
+when the original brief is long. For long requests and corrections,
+labeled excerpts preserve both ends, including final qualifications. Even
 without a follow-up, if the opening request or a prior summary alone
 exceeds the budget, Kirin keeps both ends and includes recent complete
 tool batches that fit. The limit includes JSON escaping. If even the

@@ -121,6 +121,15 @@ pub(super) fn summary_history_json(messages: &[Message], limit: usize) -> Result
 
 const GAP: &str = r#"{"role":"context","text":"[History omitted]"}"#;
 
+fn summary_groups(messages: &[Message]) -> impl DoubleEndedIterator<Item = &[Message]> {
+    messages.chunk_by(|_, next| {
+        matches!(
+            next.as_ref(),
+            MessageData::Tool { .. } | MessageData::ToolContext { .. }
+        )
+    })
+}
+
 // An oversized old result can otherwise hide all later corrections and evidence.
 // Emit complete excerpts with explicit gaps when they fit.
 pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<String> {
@@ -129,17 +138,15 @@ pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<Strin
         return Ok(prefix);
     }
     prefix.pop();
-    let latest = messages.iter().rposition(|m| user_update(m).is_some());
+    let latest = messages
+        .iter()
+        .rposition(|m| user_update(m).is_some())
+        .or_else(|| messages.first().and_then(summary_body).map(|_| 0));
     let fallback = || match latest {
-        Some(index) if index > 0 => Ok(request_excerpts(messages, index, limit)?.unwrap_or(prefix)),
+        Some(index) => Ok(request_excerpts(messages, index, limit)?.unwrap_or(prefix)),
         _ => Ok(prefix),
     };
-    let mut groups = messages.chunk_by(|_, next| {
-        matches!(
-            next.as_ref(),
-            MessageData::Tool { .. } | MessageData::ToolContext { .. }
-        )
-    });
+    let mut groups = summary_groups(messages);
     // Each group costs its JSON array without brackets, plus one comma.
     let mut remaining = limit.saturating_sub(GAP.len() + 2);
     let mut head = String::from("[");
@@ -155,49 +162,20 @@ pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<Strin
         allowance -= cost;
         remaining -= cost;
     }
-    // Reserve half for the only request or an earlier summary when it
-    // alone exceeds the limit. The forward scan already consumed its group.
-    let shorten_opening = head.len() == 1;
-    if shorten_opening {
-        let only_opening = latest == Some(0)
-            || (latest.is_none() && messages.first().and_then(summary_body).is_some());
-        if !only_opening || summary_group(&messages[..1], limit.saturating_sub(1))?.is_some() {
-            return fallback();
-        }
-        gap.start = 1;
+    if head.len() == 1 {
+        return fallback();
     }
     let after_head = remaining;
-    let reserve = if shorten_opening { remaining / 2 } else { 0 };
     let mut tail = Vec::new();
     for group in groups.rev() {
-        let Some((json, cost)) = summary_group(group, remaining - reserve)? else {
+        let Some((json, cost)) = summary_group(group, remaining)? else {
             break;
         };
         tail.push((json, cost));
         gap.end -= group.len();
         remaining -= cost;
     }
-    if shorten_opening {
-        // When the entire tail fits there is no missing row to mark.
-        if gap.is_empty() {
-            remaining = limit.saturating_sub(1 + after_head - remaining);
-        }
-        let opening = |budget| request_excerpt(&messages[0], "Opening context", budget);
-        let mut row = opening(remaining)?;
-        if row.is_none() && !tail.is_empty() {
-            // Even the excerpt label can exceed half a small budget.
-            tail.clear();
-            gap.end = messages.len();
-            row = opening(after_head)?;
-        }
-        let Some((row, _)) = row else {
-            return fallback();
-        };
-        head.push_str(&row[1..row.len() - 1]);
-        if !gap.is_empty() {
-            head.push(',');
-        }
-    } else if let Some(index) = latest.filter(|index| gap.contains(index)) {
+    if let Some(index) = latest.filter(|index| gap.contains(index)) {
         // Two large batches can hide the latest correction from both excerpts.
         // Give the complete request priority over later results or reminders.
         if index == gap.start || index + 1 == messages.len() {
@@ -279,39 +257,93 @@ fn request_excerpts(messages: &[Message], index: usize, limit: usize) -> Result<
     if !matches!(
         messages[0].as_ref(),
         MessageData::User { .. } | MessageData::Context { .. }
-    ) || summary_group(&messages[..=index], limit)?.is_some()
-    {
+    ) {
         return Ok(None);
     }
-    let between = if index > 1 { GAP.len() + 1 } else { 0 };
-    let after = if index + 1 < messages.len() {
-        format!(",{GAP}")
-    } else {
-        String::new()
-    };
-    let available = limit.saturating_sub(1 + after.len());
-    let half = available.saturating_sub(between) / 2;
-    let opening = summary_group(&messages[..1], half)?;
-    let reserve = opening.as_ref().map_or(half, |(_, cost)| *cost);
-    let Some((latest, cost)) = recent_requests(&messages[1..=index], available - reserve, true)?
-    else {
+    let after = &messages[index + 1..];
+    let gap_cost = if after.is_empty() { 0 } else { GAP.len() + 1 };
+    let Some(available) = limit.checked_sub(1 + gap_cost) else {
         return Ok(None);
     };
-    let first = match opening {
-        Some((first, _)) => first,
-        None => {
-            let Some((first, _)) =
-                request_excerpt(&messages[0], "Opening context", available - cost)?
-            else {
+    let between = if index > 1 { GAP.len() + 1 } else { 0 };
+    let half = available.saturating_sub(between) / 2;
+    let (latest, cost, full) = if index == 0 {
+        // No follow-up. Only abbreviate an opening that cannot fit on its own.
+        if summary_group(&messages[..1], limit.saturating_sub(1))?.is_some() {
+            return Ok(None);
+        }
+        (String::new(), 0, None)
+    } else {
+        if summary_group(&messages[..=index], limit)?.is_some() {
+            return Ok(None);
+        }
+        let opening = summary_group(&messages[..1], available)?;
+        let reserve = opening.as_ref().map_or(half, |(_, size)| half.min(*size));
+        let Some((latest, cost)) =
+            recent_requests(&messages[1..=index], available - reserve, true)?
+        else {
+            return Ok(None);
+        };
+        (
+            latest,
+            cost,
+            opening.filter(|(_, size)| *size <= available - cost),
+        )
+    };
+    // Preserve a complete opening whenever it fits. Otherwise share the
+    // space left by short updates with the newest complete tool groups.
+    let mut room = available - cost + gap_cost;
+    let reserve = full.as_ref().map_or(half, |(_, size)| *size);
+    let mut omitted = false;
+    let mut tail = Vec::new();
+    for group in summary_groups(after).rev() {
+        let Some((row, size)) = summary_group(group, room - reserve)? else {
+            omitted = true;
+            break;
+        };
+        room -= size;
+        tail.push((row, size));
+    }
+    // A short context row can cost less than the gap that would replace it.
+    // Charge for a gap only once we know the complete suffix cannot fit.
+    if omitted {
+        while room - reserve < gap_cost {
+            let Some((_, size)) = tail.pop() else {
                 return Ok(None);
             };
-            first
+            room += size;
         }
+        room -= gap_cost;
+    }
+    let opening = |budget| request_excerpt(&messages[0], "Opening context", budget);
+    let mut first = match full {
+        Some(row) => Some(row),
+        None => opening(room)?,
     };
-    Ok(Some(format!(
-        "[{},{latest}{after}]",
-        &first[1..first.len() - 1]
-    )))
+    if first.is_none() && !tail.is_empty() {
+        // Even the excerpt label can exceed half a small budget.
+        tail.clear();
+        omitted = true;
+        first = opening(available - cost)?;
+    }
+    let Some((mut prompt, _)) = first else {
+        return Ok(None);
+    };
+    prompt.pop();
+    if !latest.is_empty() {
+        prompt.push(',');
+        prompt.push_str(&latest);
+    }
+    if omitted {
+        prompt.push(',');
+        prompt.push_str(GAP);
+    }
+    for (row, _) in tail.iter().rev() {
+        prompt.push(',');
+        prompt.push_str(&row[1..row.len() - 1]);
+    }
+    prompt.push(']');
+    Ok(Some(prompt))
 }
 
 fn request_excerpt(

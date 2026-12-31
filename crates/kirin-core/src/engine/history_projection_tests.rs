@@ -489,6 +489,51 @@ fn oversized_opening_keeps_both_ends_and_complete_recent_evidence_when_possible(
 }
 
 #[test]
+fn long_opening_and_corrections_leave_room_for_recent_evidence() {
+    let mut messages = history(vec![
+        ("old".into(), 0),
+        ("国内のみ".into(), 0),
+        ("確定😀".into(), 62),
+    ]);
+    messages[0] = Message::try_new(MessageData::User {
+        text: format!("Compare {} in July", "地域\n\"\0".repeat(4096)),
+    })
+    .unwrap();
+    // Two adjacent corrections followed by a fully projected tool batch.
+    messages.drain(7..12);
+    let all: Vec<Value> = serde_json::from_str(&expected_summary(&messages)).unwrap();
+    // Split evenly between the opening excerpt and the corrections plus
+    // evidence, after charging one gap on each side of the corrections.
+    let gap = json!({"role":"context","text":"[History omitted]"});
+    let cost = |rows: &[Message]| expected_summary(rows).chars().count() - 1;
+    let batch_limit =
+        2 * (gap.to_string().len() + 1 + cost(&messages[6..8]) + cost(&messages[10..]));
+    let full_limit = 2 * cost(&messages[6..]);
+    for limit in [batch_limit - 1, batch_limit, full_limit] {
+        let prompt = summary_prompt(&messages, limit).unwrap();
+        assert!(prompt.chars().count() <= limit);
+        let rows: Vec<Value> = serde_json::from_str(&prompt).unwrap();
+        assert!(exact_or_excerpt(&rows[0], &all[0], "Opening context"));
+        assert!(rows[0]["text"].as_str().unwrap().ends_with("in July"));
+        assert_eq!(rows[1], gap);
+        assert_eq!(rows[2..4], all[6..8]);
+        if limit == full_limit {
+            assert_eq!(rows[4..], all[8..]);
+        } else {
+            assert_eq!(rows[4], gap);
+            if limit == batch_limit {
+                assert_eq!(rows[5..], all[10..]);
+            } else {
+                assert_eq!(rows.len(), 5);
+            }
+        }
+        assert!(!prompt.contains("opaque") && !prompt.contains("reason:"));
+        let projected: Vec<Message> = serde_json::from_str(&prompt).unwrap();
+        crate::validate_messages(&projected, false).unwrap();
+    }
+}
+
+#[test]
 fn oversized_requests_keep_the_goal_and_latest_qualification_as_data() {
     let huge = "項目😀\u{0000}\n\"\\".repeat(2000);
     for long_goal in [false, true] {
