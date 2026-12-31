@@ -72,7 +72,17 @@ pub(super) struct LoopReminders {
     reads: CycleWindow,
     // Catalog changes reset the detector, so the index identifies a tool.
     failures: Option<(usize, Failures)>,
-    pub pending: Option<&'static str>,
+    epoch: Option<u64>,
+    cycle_start: usize,
+    pending: Option<ReadHint>,
+}
+
+#[derive(Clone, Copy)]
+enum ReadHint {
+    Cycle,
+    BlockedTool,
+    BlockedCall,
+    Failed,
 }
 
 // Two failures with the same arguments reach the engine's exact read guard.
@@ -86,6 +96,36 @@ enum Failures {
 }
 
 impl LoopReminders {
+    // Reuse dispatch and guidance samples. Only the suffix after the last
+    // scope change can form a cycle. Failure limits span the entire run.
+    pub fn observe_epoch(&mut self, epoch: u64, index: usize) {
+        if self.epoch.replace(epoch).is_some_and(|old| old != epoch) {
+            self.reads = CycleWindow::default();
+            self.batches = CycleWindow::default();
+            self.cycle_start = index;
+            if matches!(self.pending, Some(ReadHint::Cycle)) {
+                self.pending = None;
+            }
+        }
+    }
+
+    pub fn pending_hint(&self) -> Option<&'static str> {
+        Some(match self.pending? {
+            ReadHint::BlockedTool => {
+                "Repeated reads are blocked on the last tool even with different arguments. Use existing evidence, try an authorized alternative or explain the blocker. Do not repeat denied requests."
+            }
+            ReadHint::BlockedCall => {
+                "Repeated reads failed or reached a limit. The last tool cannot be retried with the same arguments. Use existing evidence, try an authorized alternative or explain the blocker. Do not repeat denied requests."
+            }
+            ReadHint::Failed => {
+                "Repeated reads failed. Review the errors and permissions. Use an authorized alternative or explain the blocker. Do not repeat denied requests."
+            }
+            ReadHint::Cycle => {
+                "Repeated reads returned identical results. Use existing evidence, change approach, or explain the blocker. Respect permissions and verify outstanding work."
+            }
+        })
+    }
+
     pub fn observe_blank(&mut self) {
         // The previous hint was delivered. Preserve read and error streaks.
         self.pending = None;
@@ -125,22 +165,18 @@ impl LoopReminders {
                 if matches!(limit, Some(ReadLimit::AdapterErrors | ReadLimit::PerTool)) =>
             {
                 *state = Failures::ToolBlocked;
-                Some(
-                    "Repeated reads are blocked on the last tool even with different arguments. Use existing evidence, try an authorized alternative or explain the blocker. Do not repeat denied requests.",
-                )
+                Some(ReadHint::BlockedTool)
             }
             Some((_, Failures::Notified | Failures::ToolBlocked)) => None,
             Some((_, state)) if limit.is_some() || matches!(state, Failures::Pending) => {
                 *state = Failures::Notified;
                 Some(if limit.is_some() {
-                    "Repeated reads failed or reached a limit. The last tool cannot be retried with the same arguments. Use existing evidence, try an authorized alternative or explain the blocker. Do not repeat denied requests."
+                    ReadHint::BlockedCall
                 } else {
-                    "Repeated reads failed. Review the errors and permissions. Use an authorized alternative or explain the blocker. Do not repeat denied requests."
+                    ReadHint::Failed
                 })
             }
-            _ if cycle => Some(
-                "Repeated reads returned identical results. Use existing evidence, change approach, or explain the blocker. Respect permissions and verify outstanding work.",
-            ),
+            _ if cycle => Some(ReadHint::Cycle),
             _ => None,
         };
     }
@@ -157,11 +193,12 @@ impl LoopReminders {
         let MessageData::Assistant { calls, .. } = first.as_ref() else {
             return None;
         };
-        if calls.is_empty() || calls.len() != results.len() {
+        let cycle_start = std::mem::take(&mut self.cycle_start);
+        if cycle_start >= calls.len() || calls.len() != results.len() {
             return None;
         }
         let mut hash = Sha256::new();
-        for (call, message) in calls.iter().zip(results) {
+        for (position, (call, message)) in calls.iter().zip(results).enumerate() {
             let index = catalog.iter().position(|spec| spec.name == call.name)?;
             let spec = &catalog[index];
             let MessageData::Tool {
@@ -189,6 +226,9 @@ impl LoopReminders {
             } else {
                 self.failures = None;
             }
+            if position < cycle_start {
+                continue;
+            }
             serde_json::to_writer(&mut read, result).ok()?;
             let key: [u8; 32] = read.finalize().into();
             hash.update(key);
@@ -203,7 +243,7 @@ impl LoopReminders {
             Some((index, Failures::Notified)) => read_limit(&catalog[index], None),
             Some((index, _)) => read_limit(&catalog[index], calls.last()),
         };
-        Some((hash.finalize().into(), calls.len(), limit))
+        Some((hash.finalize().into(), calls.len() - cycle_start, limit))
     }
 }
 

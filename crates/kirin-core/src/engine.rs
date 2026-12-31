@@ -601,7 +601,9 @@ impl Engine<'_> {
                 self.verify(s, &catalog).await?;
             }
             if !s.cp.pending.is_empty()
-                && let Some(stop) = self.dispatch_pending(s, &catalog, &input, &cancel).await?
+                && let Some(stop) = self
+                    .dispatch_pending(s, &catalog, &input, &cancel, None)
+                    .await?
             {
                 if s.cp.pending.is_empty() && stop != Termination::NoProgress {
                     self.verify(s, &catalog).await?;
@@ -711,7 +713,7 @@ impl Engine<'_> {
                         .await;
                 }
                 let (messages, remind_task) =
-                    self.work_messages(s, &tools, reminders.as_ref(), recovery_hint, unfinished)?;
+                    self.work_messages(s, &tools, reminders.as_mut(), recovery_hint, unfinished)?;
                 // The step and its system/tool snapshot are durable. A late
                 // clarification changes only the messages and host guidance.
                 let system = if let Some(system) = started_system {
@@ -1004,7 +1006,9 @@ impl Engine<'_> {
                 calls: response.calls,
             })?);
             self.commit(s).await?;
-            let stop = self.dispatch_pending(s, &catalog, &input, &cancel).await?;
+            let stop = self
+                .dispatch_pending(s, &catalog, &input, &cancel, reminders.as_mut())
+                .await?;
             if stop.is_none() && s.settled_conclusion() {
                 // No further answer needs correction progress or reminders.
                 // Let the loop close the step and give cancellation priority.
@@ -1247,7 +1251,7 @@ impl Engine<'_> {
         &self,
         s: &mut RunState,
         tools: &[ToolSpec],
-        reminders: Option<&LoopReminders>,
+        mut reminders: Option<&mut LoopReminders>,
         recovery_hint: Option<&str>,
         unfinished: bool,
     ) -> Result<(Vec<Message>, bool)> {
@@ -1262,13 +1266,17 @@ impl Engine<'_> {
                 text: repetition::HINT.into(),
             })?);
         }
-        if let Some(hint) = reminders.and_then(|r| r.pending) {
+        if let Some(check) = &mut s.completion
+            && let Some(epoch) = check.refresh_read_scope(self.tools)?
+            && let Some(detector) = reminders.as_deref_mut()
+        {
+            detector.observe_epoch(epoch, 0);
+        }
+        let reminders = reminders.as_deref();
+        if let Some(hint) = reminders.and_then(LoopReminders::pending_hint) {
             messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
         }
         let mut host_pending = false;
-        if let Some(check) = &mut s.completion {
-            check.refresh_read_scope(self.tools)?;
-        }
         if let Some(check) = &s.completion {
             let guidance = check.guidance(tools, s, &self.budget);
             host_pending = guidance.is_some() || check.has_pending_correction();
@@ -1606,6 +1614,7 @@ impl Engine<'_> {
         catalog: &[ToolSpec],
         input: &RunInput,
         cancel: &CancellationToken,
+        mut reminders: Option<&mut LoopReminders>,
     ) -> Result<Option<Termination>> {
         let order: Vec<_> =
             s.cp.pending_in_proposal_order()
@@ -1792,6 +1801,9 @@ impl Engine<'_> {
                 Some(epoch) => epoch,
                 None => self.tools.cache_epoch()?,
             };
+            if let Some(detector) = reminders.as_deref_mut() {
+                detector.observe_epoch(cache_epoch, index);
+            }
             if let Some(stop) = self.preflight_stop(s, cancel).await? {
                 return Ok(Some(stop));
             }

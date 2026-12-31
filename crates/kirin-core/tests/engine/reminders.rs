@@ -198,6 +198,124 @@ async fn a_changed_tool_definition_invalidates_a_pending_reminder_and_cached_dat
 }
 
 #[tokio::test]
+async fn identical_results_from_different_read_scopes_do_not_form_a_cycle() {
+    struct Routes {
+        samples: AtomicUsize,
+        change_after: usize,
+    }
+    #[async_trait]
+    impl Toolbox for Routes {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Tools::default().catalog().await
+        }
+        fn cache_epoch(&self) -> Result<u64> {
+            Ok(u64::from(
+                self.samples.fetch_add(1, Ordering::SeqCst) >= self.change_after,
+            ))
+        }
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            Ok(ToolResult::text("same data"))
+        }
+    }
+    for (batches, change_after, expected) in [
+        (vec!["A", "A", "A", "A"], 1, vec![4]),
+        (vec!["A", "A", "A", "A"], 2, vec![]),
+        (vec!["AB", "AB", "AB", "AB"], 2, vec![4]),
+        (vec!["A", "B", "A", "B", "A", "B"], 2, vec![6]),
+        (vec!["AAA"], 2, vec![]),
+        (vec!["AAAA"], 1, vec![1]),
+        (vec!["AA", "A", "A"], 1, vec![3]),
+    ] {
+        let tools = Routes {
+            samples: AtomicUsize::new(0),
+            change_after,
+        };
+        let (result, hints) = run_script(&tools, &batches, true).await;
+        let count = batches.concat().len();
+        assert_eq!(tools.samples.load(Ordering::SeqCst), count);
+        assert_eq!(result.progress.tool_calls as usize, count);
+        assert_eq!(hints, expected, "{batches:?} after {change_after}");
+    }
+}
+
+#[tokio::test]
+async fn scope_tracking_discards_stale_cycle_advice_but_preserves_failure_advice() {
+    struct Refresh;
+    impl CompletionCheck for Refresh {
+        fn requires_fresh_read(&self, _: &ToolCall) -> bool {
+            true
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Accept
+        }
+    }
+    struct Routes {
+        reads: AtomicUsize,
+        change_after: usize,
+        fail: bool,
+    }
+    #[async_trait]
+    impl Toolbox for Routes {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Tools::default().catalog().await
+        }
+        fn cache_epoch(&self) -> Result<u64> {
+            Ok(u64::from(
+                self.reads.load(Ordering::SeqCst) >= self.change_after,
+            ))
+        }
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Ok(if self.fail {
+                ToolResult::error("private error")
+            } else {
+                ToolResult::text("same data")
+            })
+        }
+    }
+    let gate = CompletionGate::new(0, |_| Refresh).with_cache_epoch_tracking();
+    for (args, change_after, fail, expected) in [
+        ("AAA", 3, false, None),
+        ("AA", 2, true, Some("same arguments")),
+        ("ABC", 1, true, Some("Review the errors")),
+    ] {
+        let tools = Routes {
+            reads: AtomicUsize::new(0),
+            change_after,
+            fail,
+        };
+        let model = ListeningModel::default();
+        for (i, arg) in args.chars().enumerate() {
+            model.script.lock().unwrap().push_back(call(
+                &format!("read-{i}"),
+                "read",
+                json!({"private": arg}),
+            ));
+        }
+        let result = engine(&model, &tools, &MemoryStore::default())
+            .with_loop_reminders()
+            .with_completion_gate(&gate)
+            .run(
+                RunInput::try_prompt(scope(), "look up").unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(result.progress.cache_hits, 0);
+        assert_eq!(tools.reads.load(Ordering::SeqCst), args.len());
+        let hints = model.hints.into_inner().unwrap();
+        assert_eq!(
+            hints.iter().flatten().count(),
+            usize::from(expected.is_some())
+        );
+        if let Some(text) = expected {
+            assert!(hints[args.len()].as_ref().unwrap().contains(text));
+        }
+    }
+}
+
+#[tokio::test]
 async fn repeated_reads_are_detected_across_uneven_batch_boundaries() {
     for (batches, expected) in [
         (vec!["AAA", "A"], vec![1]),

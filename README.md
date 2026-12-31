@@ -1775,6 +1775,14 @@ as four separate calls. When each lap is one identical batch, the original
 three-batch threshold applies. Changing course before the response ends
 clears the pending read hint. Continuing the same cycle does not repeat it.
 
+When `Toolbox::cache_epoch()` changes, identical results from the previous
+data source no longer count toward a cycle. If the source changes mid-batch,
+reads from the new source can start a fresh cycle in that same batch.
+Reminders reuse the epoch sampled at dispatch. A completion gate with
+`with_cache_epoch_tracking()` also checks the scope before the next model
+request and drops stale cycle advice. No extra lookups are needed.
+Failure streaks, dispatch limits and advice about blocked retries still apply.
+
 When a read batch ends in an error, Kirin checks whether the dispatch guard
 would block the last read. The hint distinguishes a limit on those arguments
 from a limit on the entire tool. For example, if `read(A)` fails, `read(B)`
