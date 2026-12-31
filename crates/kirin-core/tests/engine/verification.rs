@@ -31,7 +31,12 @@ impl Toolbox for Receipts {
         if call.name == "write" {
             return self.receipt.clone().ok_or(Error::Transient);
         }
-        assert_eq!(call.arguments, json!({"id":"created"}));
+        let id = if self.pointer.is_empty() {
+            json!(null)
+        } else {
+            json!("created")
+        };
+        assert_eq!(call.arguments, json!({"id":id}));
         ToolResult::try_new(ToolResultData {
             structured_content: Some(json!({"value":7})),
             ..ToolResult::text("verbose status".repeat(100)).into_data()
@@ -128,6 +133,97 @@ async fn large_presentations_keep_small_verification_values_across_reopen() {
                 .all(|r| r.is_error && r.text_content().starts_with("TOOL_OUTPUT_TOO_LARGE"))
         );
         assert!(!serde_json::to_string(&cp).unwrap().contains("verbose"));
+    }
+}
+
+#[test]
+fn legacy_receipts_keep_their_meaning_and_conflicting_null_markers_are_rejected() {
+    let mut wire = json!({
+        "mutation_id": "saved",
+        "verification": {"tool":"read", "arguments":{}, "expected":{"/value":7}},
+        "arguments": {}
+    });
+    let decode =
+        |value: &serde_json::Value| serde_json::from_value::<PendingVerification>(value.clone());
+    let unknown = decode(&wire).unwrap();
+    assert_eq!(unknown.result, None);
+    wire["result"] = json!(null);
+    assert_eq!(decode(&wire).unwrap(), unknown);
+    assert_eq!(serde_json::to_value(&unknown).unwrap(), wire);
+
+    let explicit = unknown.try_with_result(json!(null)).unwrap();
+    assert_ne!(unknown, explicit);
+    wire["result_is_null"] = json!(true);
+    assert_eq!(serde_json::to_value(&explicit).unwrap(), wire);
+    assert_eq!(decode(&wire).unwrap().result, Some(json!(null)));
+    wire.as_object_mut().unwrap().remove("result");
+    assert!(decode(&wire).is_err());
+    wire["result"] = json!({"result_is_null":true});
+    assert!(decode(&wire).is_err());
+    wire.as_object_mut().unwrap().remove("result_is_null");
+    let object = decode(&wire).unwrap();
+    assert_eq!(object.result.as_ref(), Some(&wire["result"]));
+    assert_eq!(serde_json::to_value(object).unwrap(), wire);
+}
+
+#[tokio::test]
+async fn root_null_receipt_remains_distinct_from_a_lost_response_on_resume() {
+    for returned in [false, true] {
+        let tools = Receipts {
+            local: false,
+            receipt: returned.then(|| {
+                ToolResult::try_new(ToolResultData {
+                    value: Some(json!(null)),
+                    ..ToolResult::text("ok").into_data()
+                })
+                .unwrap()
+            }),
+            pointer: "",
+            calls: Mutex::default(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileStore::try_new(dir.path()).unwrap();
+        let model = Script::new(vec![call("change", "write", json!({"value":7})), done()]);
+        let first = engine_with_budget(
+            &model,
+            &tools,
+            &store,
+            BudgetData {
+                tool_calls: 1,
+                ..budget()
+            },
+        )
+        .run(
+            RunInput::try_prompt(scope(), "change").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let expected = returned.then_some(json!(null));
+        assert_eq!(first.verifications[0].result, expected);
+        drop(store);
+
+        let store = FileStore::try_new(dir.path()).unwrap();
+        let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert_eq!(cp.verifications[0].result, expected);
+        let model = Script::new(vec![done(), done(), done()]);
+        let next = engine_with_budget(&model, &tools, &store, budget())
+            .run(
+                RunInput::try_prompt(scope(), "continue").unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let calls = tools.calls.into_inner().unwrap();
+        if returned {
+            assert_eq!(next.termination, Termination::FinalResponse);
+            assert!(next.verifications.is_empty());
+            assert_eq!(calls, ["write", "read"]);
+        } else {
+            assert_eq!(next.termination, Termination::NoProgress);
+            assert_eq!(next.verifications.len(), 1);
+            assert_eq!(calls, ["write"]);
+        }
     }
 }
 

@@ -57,7 +57,7 @@ struct ToolPresentation<'a> {
     concludes_turn: bool,
     is_error: bool,
 }
-fn present_json<'de, D: serde::Deserializer<'de>>(
+pub(super) fn present_json<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)

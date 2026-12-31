@@ -66,6 +66,7 @@ use json_budget::bounded_json_encoded;
 pub(crate) use json_budget::remaining_json_bytes;
 mod tool_result;
 pub use tool_result::*;
+mod pending_verification;
 mod tool_context;
 pub use tool_context::*;
 mod session_projection;
@@ -388,11 +389,13 @@ impl PendingCall {
         Self::try_new(data)
     }
 }
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PendingVerificationData {
     pub mutation_id: String,
     pub verification: Verification,
     pub arguments: Value,
+    /// A successful receipt, including an explicit JSON null. None leaves
+    /// references to the mutation result unresolved.
     pub result: Option<Value>,
 }
 validated_type!(PendingVerification, PendingVerificationData);
