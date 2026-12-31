@@ -344,6 +344,77 @@ async fn a_followup_at_delivery_does_not_spend_the_last_turn_on_an_unsent_reques
 }
 
 #[tokio::test]
+async fn steering_before_dispatch_rebuilds_guidance_without_spending_the_last_turn() {
+    struct Check(bool);
+    impl CompletionCheck for Check {
+        fn observe_steering(&mut self, text: &str) {
+            self.0 = text == UPDATE;
+        }
+        fn guidance(&self, _: &[ToolSpec]) -> Option<String> {
+            Some(if self.0 { "Report total" } else { "List items" }.into())
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            assert!(self.0);
+            CompletionDecision::Accept
+        }
+    }
+    let steering = Steering::new(scope());
+    steering.try_submit("Use euros").unwrap();
+    let inject = Inject {
+        steering: &steering,
+        on: "model_started",
+        events: Mutex::default(),
+    };
+    let gate = CompletionGate::new(0, |_| Check(false));
+    let model = Recording {
+        script: Script::new(vec![done()]),
+        requests: Mutex::default(),
+    };
+    let store = MemoryStore::default();
+    let tools = Tools::default();
+    let result = configured(&model, &tools, &store, &inject, 1)
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.model_turns, 1);
+    assert!(steering.pending().is_none());
+    let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert_eq!(observations(&saved.messages), 1);
+    let journal = saved.run_journal.as_ref().unwrap();
+    assert_eq!(
+        journal
+            .events
+            .iter()
+            .filter(|e| matches!(***e, RunLifecycleData::StepStart { .. }))
+            .count(),
+        1
+    );
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let users: Vec<_> = requests[0]
+        .messages
+        .iter()
+        .filter_map(|m| match m.as_ref() {
+            MessageData::User { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(users.starts_with(&[
+        "Summarize the records",
+        "Use euros",
+        UPDATE,
+        "Host guidance: Report total"
+    ]));
+    assert!(!users.contains(&"Host guidance: List items"));
+    let events = inject.events.lock().unwrap();
+    for kind in ["model_started", "model_attempt_started"] {
+        assert_eq!(events.iter().filter(|e| *e == kind).count(), 1);
+    }
+}
+
+#[tokio::test]
 async fn continuous_submissions_cannot_force_unbounded_saves_or_stale_calls() {
     struct Refill<'a>(&'a Steering, AtomicUsize);
     impl EventSink for Refill<'_> {

@@ -665,15 +665,22 @@ impl Engine<'_> {
             {
                 self.commit(s).await?;
             }
-            if !cancel.is_cancelled() && self.apply_steering(s).await? {
-                reminders = self.loop_reminders.then(LoopReminders::default);
-                s.unchanged_task_turns = 0;
-                s.repetition_pending = false;
-                // Include arrivals during the save before charging a model
-                // turn. Limit this to one more snapshot so a busy producer
-                // cannot keep the run inside an unbounded save loop.
-                if !cancel.is_cancelled() && Instant::now() < s.work_deadline {
-                    self.apply_steering(s).await?;
+            // The budget hint and the answer guard must agree on this turn.
+            let unfinished = s.cp.task_incomplete() || !s.cp.verifications.is_empty();
+            // Delivery, request preparation and the step checkpoint share a
+            // two-batch limit. Continuous input must still spend turn budget.
+            let mut deliveries = 0;
+            let mut started_system = None;
+            let (system, messages, remind_task) = loop {
+                while deliveries < 2
+                    && !cancel.is_cancelled()
+                    && Instant::now() < s.work_deadline
+                    && self.apply_steering(s).await?
+                {
+                    deliveries += 1;
+                    reminders = self.loop_reminders.then(LoopReminders::default);
+                    s.unchanged_task_turns = 0;
+                    s.repetition_pending = false;
                 }
                 if cancel.is_cancelled() {
                     return self
@@ -685,93 +692,28 @@ impl Engine<'_> {
                         .finish(s, Termination::BudgetExhausted, Some(reason), true, &cancel)
                         .await;
                 }
-            }
-            let mut messages = s.cp.messages.clone();
-            if let Some(reason) = recovery_hint {
-                messages.push(Message::try_new(MessageData::User {
-                    text: format!("{reason} Use existing evidence and respond concisely. Only reads and harness controls remain available. Report any unfinished work accurately."),
-                })?);
-            }
-            if s.repetition_pending {
-                messages.push(Message::try_new(MessageData::User {
-                    text: repetition::HINT.into(),
-                })?);
-            }
-            if let Some(hint) = reminders.as_ref().and_then(|r| r.pending) {
-                messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
-            }
-            let mut host_pending = false;
-            if let Some(check) = &mut s.completion {
-                check.refresh_read_scope(self.tools)?;
-            }
-            if let Some(check) = &s.completion {
-                let guidance = check.guidance(&tools, s, &self.budget);
-                host_pending = guidance.is_some() || check.has_pending_correction();
-                if let Some(guidance) = guidance {
-                    messages.push(Message::try_new(MessageData::User {
-                        text: format!("Host guidance: {guidance}"),
-                    })?);
-                }
-                check.append_correction(&mut messages)?;
-            }
-            messages.push(s.harness_state()?);
-            let remind_task = if let Some(interval) = self.task_reminder_interval
-                && s.unchanged_task_turns >= interval.get()
-                && !host_pending
-                && tools
-                    .iter()
-                    .any(|tool| tool.name == HarnessControl::UpdateTaskState.name())
-                && let Some(text) = s.cp.task.as_ref().and_then(reminders::task_hint)
-            {
-                messages.push(Message::try_new(MessageData::User { text })?);
-                true
-            } else {
-                false
-            };
-            if !host_pending
-                && !remind_task
-                && recovery_hint.is_none()
-                && !s.repetition_pending
-                && let Some(hint) = reminders.as_ref().and_then(LoopReminders::blank_hint)
-            {
-                messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
-            }
-            // The budget hint and the answer guard must agree on this turn.
-            let unfinished = s.cp.task_incomplete() || !s.cp.verifications.is_empty();
-            let remaining = self.budget.model_turns - s.progress.model_turns;
-            let pending = unfinished || host_pending;
-            if s.progress.model_turns * 10 >= self.budget.model_turns * 7
-                || (remaining == 1 && pending)
-            {
-                let text = if pending {
-                    let turns = if remaining == 1 { "turn" } else { "turns" };
-                    let mut warning = format!(
-                        "Budget warning: at most {remaining} model {turns} including this one."
-                    );
-                    if unfinished {
-                        warning.push_str(" Address unfinished work before answering. Keep task status accurate and verify changes without repeating them.");
-                    }
-                    if host_pending {
-                        warning
-                            .push_str(" Address outstanding host requirements before concluding.");
-                    }
-                    warning.push_str(" Respect permissions.");
-                    warning
-                } else if s.progress.model_turns * 10 >= self.budget.model_turns * 9 {
-                    "Budget warning: verify pending work and finish now.".into()
+                let (messages, remind_task) =
+                    self.work_messages(s, &tools, reminders.as_ref(), recovery_hint, unfinished)?;
+                // The step and its system/tool snapshot are durable. A late
+                // clarification changes only the messages and host guidance.
+                let system = if let Some(system) = started_system {
+                    system
                 } else {
-                    "Budget caution: converge on a verified answer.".into()
+                    let system = self.system_context(s, &tools)?;
+                    s.cp.context_digest = digest(serde_json::to_vec(&(
+                        system.as_str(),
+                        &tools,
+                        &s.cp.active_skills,
+                    ))?);
+                    self.start_step(s).await?;
+                    self.emit(s, "model_started", None);
+                    system
                 };
-                messages.push(Message::try_new(MessageData::User { text })?);
-            }
-            let system = self.system_context(s, &tools)?;
-            s.cp.context_digest = digest(serde_json::to_vec(&(
-                system.as_str(),
-                &tools,
-                &s.cp.active_skills,
-            ))?);
-            self.start_step(s).await?;
-            self.emit(s, "model_started", None);
+                if deliveries == 2 || !self.steering_pending() {
+                    break (system, messages, remind_task);
+                }
+                started_system = Some(system);
+            };
             s.progress.model_turns += 1;
             let response = match self
                 .model_request(
@@ -1253,6 +1195,90 @@ impl Engine<'_> {
             return Err(Error::Invalid("reserved tool name".into()));
         }
         Ok(catalog)
+    }
+    fn work_messages(
+        &self,
+        s: &mut RunState,
+        tools: &[ToolSpec],
+        reminders: Option<&LoopReminders>,
+        recovery_hint: Option<&str>,
+        unfinished: bool,
+    ) -> Result<(Vec<Message>, bool)> {
+        let mut messages = s.cp.messages.clone();
+        if let Some(reason) = recovery_hint {
+            messages.push(Message::try_new(MessageData::User {
+                text: format!("{reason} Use existing evidence and respond concisely. Only reads and harness controls remain available. Report any unfinished work accurately."),
+            })?);
+        }
+        if s.repetition_pending {
+            messages.push(Message::try_new(MessageData::User {
+                text: repetition::HINT.into(),
+            })?);
+        }
+        if let Some(hint) = reminders.and_then(|r| r.pending) {
+            messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
+        }
+        let mut host_pending = false;
+        if let Some(check) = &mut s.completion {
+            check.refresh_read_scope(self.tools)?;
+        }
+        if let Some(check) = &s.completion {
+            let guidance = check.guidance(tools, s, &self.budget);
+            host_pending = guidance.is_some() || check.has_pending_correction();
+            if let Some(guidance) = guidance {
+                messages.push(Message::try_new(MessageData::User {
+                    text: format!("Host guidance: {guidance}"),
+                })?);
+            }
+            check.append_correction(&mut messages)?;
+        }
+        messages.push(s.harness_state()?);
+        let remind_task = if let Some(interval) = self.task_reminder_interval
+            && s.unchanged_task_turns >= interval.get()
+            && !host_pending
+            && tools
+                .iter()
+                .any(|tool| tool.name == HarnessControl::UpdateTaskState.name())
+            && let Some(text) = s.cp.task.as_ref().and_then(reminders::task_hint)
+        {
+            messages.push(Message::try_new(MessageData::User { text })?);
+            true
+        } else {
+            false
+        };
+        if !host_pending
+            && !remind_task
+            && recovery_hint.is_none()
+            && !s.repetition_pending
+            && let Some(hint) = reminders.and_then(LoopReminders::blank_hint)
+        {
+            messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
+        }
+        let remaining = self.budget.model_turns - s.progress.model_turns;
+        let pending = unfinished || host_pending;
+        if s.progress.model_turns * 10 >= self.budget.model_turns * 7 || (remaining == 1 && pending)
+        {
+            let text = if pending {
+                let turns = if remaining == 1 { "turn" } else { "turns" };
+                let mut warning = format!(
+                    "Budget warning: at most {remaining} model {turns} including this one."
+                );
+                if unfinished {
+                    warning.push_str(" Address unfinished work before answering. Keep task status accurate and verify changes without repeating them.");
+                }
+                if host_pending {
+                    warning.push_str(" Address outstanding host requirements before concluding.");
+                }
+                warning.push_str(" Respect permissions.");
+                warning
+            } else if s.progress.model_turns * 10 >= self.budget.model_turns * 9 {
+                "Budget warning: verify pending work and finish now.".into()
+            } else {
+                "Budget caution: converge on a verified answer.".into()
+            };
+            messages.push(Message::try_new(MessageData::User { text })?);
+        }
+        Ok((messages, remind_task))
     }
     fn system_context(&self, s: &RunState, tools: &[ToolSpec]) -> Result<String> {
         let tool_instructions = self.tools.instructions()?;

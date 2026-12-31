@@ -1104,9 +1104,11 @@ Dropping the stream or waiter leaves the admitted run active.
   and emits one `steering_applied` event for the batch. The text cannot
   approve actions or activate skill gestures. Correction and tool limits
   still apply.
-* Kirin checks once more for messages that arrived during that save before
-  spending a model turn. This limits delivery to two batches per turn.
-  Continuous input can still exhaust the turn budget.
+* Kirin checks for new messages after saving the updates and again after
+  saving the step and emitting `model_started`. If a clarification arrives
+  during preparation, Kirin rebuilds the messages and host guidance in the
+  same step before the first attempt. Delivery is limited to two batches
+  total per turn. Continuous input can still exhaust the turn budget.
 * By default Kirin finishes a batch of tool calls before applying an update.
   With `with_batch_interruption()` as above, Kirin checks the inbox between
   calls, during preflight and after saving the dispatch checkpoint. For
