@@ -1722,6 +1722,151 @@ async fn pending_feedback_survives_compaction_and_empty_responses_until_a_real_s
 }
 
 #[tokio::test]
+async fn revised_target_retires_obsolete_feedback_but_still_requires_progress() {
+    struct Redirect(Steering);
+    impl EventSink for Redirect {
+        fn emit(&self, event: Event) {
+            if event.kind == "completion_retry" {
+                self.0
+                    .try_submit("The original record was replaced.")
+                    .unwrap();
+                self.0.try_submit("Use the new record.").unwrap();
+            }
+        }
+    }
+    #[derive(Default)]
+    struct Review {
+        updates: usize,
+        verified: bool,
+    }
+    impl CompletionCheck for Review {
+        fn observe_steering(&mut self, _: &str) {
+            self.updates += 1;
+        }
+        fn retain_feedback_after_steering(&self, _: CorrectionStatus) -> bool {
+            assert_eq!(self.updates, 2);
+            false
+        }
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            if call.name == "read" && call.arguments["id"] == "new" && result.data()["id"] == "new"
+            {
+                self.verified = true;
+            }
+        }
+        fn has_correction_progress(&self) -> bool {
+            self.verified
+        }
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            if self.updates > 0 && !self.verified {
+                assert_eq!(context.remaining_corrections, 0);
+                assert_eq!(context.correction, Some(CorrectionStatus::AwaitingProgress));
+                return Some("Read the replacement record.".into());
+            }
+            assert_eq!(context.correction, None);
+            None
+        }
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            if self.updates == 0 {
+                return CompletionDecision::Retry("Read the original record.".into());
+            }
+            assert_eq!(corrections, 1);
+            if self.verified {
+                CompletionDecision::Accept
+            } else {
+                CompletionDecision::Retry("Read the replacement record.".into())
+            }
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            if call.name == "submit" {
+                self.check("", corrections)
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+    }
+
+    for (submission, compact) in [(false, false), (true, false), (true, true)] {
+        // Leave one spare turn to distinguish a host rejection from budget exhaustion.
+        for (fail, turns) in [(false, 4), (true, 3), (true, 5)] {
+            let submit = |id| {
+                if submission {
+                    call(id, "submit", json!({}))
+                } else {
+                    done()
+                }
+            };
+            let model = RecordingModel {
+                script: Script::new(vec![
+                    call("find", "search", json!({})),
+                    submit("early"),
+                    call(
+                        if fail { "failed" } else { "open" },
+                        "read",
+                        json!({"id":"new"}),
+                    ),
+                    submit("ready"),
+                ]),
+                requests: Mutex::default(),
+            };
+            let events = Redirect(Steering::try_with_capacity(scope(), 2).unwrap());
+            let gate = CompletionGate::new(1, |_| Review::default());
+            let result = Engine::try_new(EngineOptions {
+                model: &model,
+                tools: &Records(vec!["old"]),
+                store: &MemoryStore::default(),
+                events: &events,
+                skills: None,
+                system: "Help".into(),
+                budget: Budget::try_new(BudgetData {
+                    history_messages: if compact { 3 } else { 24 },
+                    model_turns: turns,
+                    no_progress: 3,
+                    ..Default::default()
+                })
+                .unwrap(),
+            })
+            .unwrap()
+            .with_steering(&events.0)
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+            let expected = match (fail, submission) {
+                (true, _) if turns == 3 => Termination::BudgetExhausted,
+                (true, _) => Termination::NoProgress,
+                (false, true) => Termination::ToolConcluded,
+                (false, false) => Termination::FinalResponse,
+            };
+            assert_eq!(result.termination, expected);
+            assert_eq!(
+                result.progress.tool_calls,
+                2 + u32::from(submission && !fail)
+            );
+            let hints = model.guidance_turns("Read the replacement record.");
+            assert_eq!(
+                hints,
+                if fail && turns == 5 {
+                    vec![3, 4]
+                } else {
+                    vec![3]
+                }
+            );
+            let requests = model.requests.lock().unwrap();
+            assert_eq!(requests.len(), turns.min(4) as usize);
+            assert_eq!(result.progress.compactions > 0, compact);
+            let context = serde_json::to_string(&requests[2].messages).unwrap();
+            let (history, instructions) = context.split_once("Use the new record.").unwrap();
+            // The original tool error stays in uncompacted history in proposal order.
+            assert_eq!(
+                history.contains("Read the original record."),
+                submission && !compact
+            );
+            assert!(!instructions.contains("Read the original record."));
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_unfinished_task_cannot_clear_a_correction_and_unlock_partial_generation() {
     struct RequireRead;
     impl CompletionCheck for RequireRead {

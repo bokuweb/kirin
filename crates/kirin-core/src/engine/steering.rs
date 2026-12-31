@@ -224,9 +224,7 @@ impl Engine<'_> {
             s.cache.clear();
         }
         if let Some(check) = &mut s.completion {
-            for text in batch {
-                check.observe_steering(&text);
-            }
+            check.observe_steering(&batch);
         }
         self.emit(s, "steering_applied", None);
         Ok(true)

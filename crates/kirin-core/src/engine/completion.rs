@@ -95,13 +95,13 @@ pub enum ReadLimit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CorrectionStatus {
-    /// The request includes the rejected answer and its feedback.
+    /// The request includes answer feedback and, until clarified, the draft.
     Answer,
     /// The request includes feedback for a rejected read-only submission.
     Submission,
-    /// The model requested tools after feedback, but no fresh success has
-    /// met the host's progress requirement. This does not imply that a
-    /// previous action is safe to repeat.
+    /// Tool requests or a host decision retired the feedback. No fresh
+    /// success has met the host's progress requirement. This does not
+    /// imply that a previous action is safe to repeat.
     AwaitingProgress,
 }
 
@@ -242,6 +242,15 @@ pub trait CompletionCheck: Send + Sync {
     /// A same-task clarification committed before the next model request.
     /// Reassess evidence as needed. This never resets the correction limit.
     fn observe_steering(&mut self, _text: &str) {}
+
+    /// After observing an entire batch of clarifications, keep replaying the
+    /// current answer or submission feedback by default. Return false when
+    /// it no longer applies. This keeps the wait for progress and all limits.
+    /// Committed tool results remain in history. Use `guidance_with_context`
+    /// to suggest the revised next step.
+    fn retain_feedback_after_steering(&self, _correction: CorrectionStatus) -> bool {
+        true
+    }
 
     /// Discard evidence a non-local mutation may have invalidated. Called once
     /// after the outcome is committed, before any successful `observe` callback
@@ -388,8 +397,8 @@ enum PendingCorrection {
         call_id: String,
         errors: Vec<String>,
     },
-    // The model requested tools, so stop replaying the draft. Keep the
-    // partial-answer guard until the host reviews the batch's progress.
+    // Feedback is retired. Keep the partial-answer guard until the host
+    // reviews fresh progress.
     AwaitingProgress {
         observed: bool,
     },
@@ -406,13 +415,21 @@ fn valid_instruction(text: &str) -> bool {
 }
 
 impl RunCheck {
-    pub fn observe_steering(&mut self, text: &str) {
+    pub fn observe_steering(&mut self, batch: &[std::sync::Arc<str>]) {
+        for text in batch {
+            self.policy.observe_steering(text);
+        }
+        if let Some(status @ (CorrectionStatus::Answer | CorrectionStatus::Submission)) =
+            self.correction_status()
+            && !self.policy.retain_feedback_after_steering(status)
+        {
+            self.await_correction_progress();
+        }
         // The rejected draft predates this clarification. Replaying it
         // after the new user message would misrepresent what it answered.
         if let Some(PendingCorrection::Answer { draft, .. }) = &mut self.pending {
             *draft = None;
         }
-        self.policy.observe_steering(text);
     }
 
     pub fn correct_answer(&mut self, draft: Message, feedback: String) -> Result<()> {
@@ -480,7 +497,7 @@ impl RunCheck {
         Ok(())
     }
 
-    pub fn tools_requested(&mut self) {
+    pub fn await_correction_progress(&mut self) {
         if self.pending.is_some() {
             self.pending = Some(PendingCorrection::AwaitingProgress { observed: false });
         }

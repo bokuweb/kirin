@@ -997,7 +997,7 @@ impl Engine<'_> {
             // A tool request retires the draft without host review.
             // Blank and unfinished answers cannot lift the partial-answer guard.
             if let Some(check) = &mut s.completion {
-                check.tools_requested();
+                check.await_correction_progress();
             }
             let batch_start = s.cp.messages.len();
             for call in &response.calls {

@@ -1382,11 +1382,11 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   reflect the current checkpoint, including after a local handoff. A
   verification can remain pending after a successful write. Suggest
   inspecting the outcome without repeating the write.
-* `context.correction` distinguishes feedback already included in this
-  request (`Answer` or `Submission`) from `AwaitingProgress`. The latter
-  means the model requested tools after feedback and the host is still
-  waiting for progress. By default any fresh success delivered to
-  `observe` clears that wait.
+* `context.correction` distinguishes active feedback (`Answer` or
+  `Submission`) from `AwaitingProgress`. The latter means the model
+  requested tools or the host retired obsolete feedback after a
+  clarification. By default any fresh success delivered to `observe`
+  clears that wait.
   `context.remaining_corrections` counts further retries available across
   both paths. A hint spends none and cannot extend a budget.
 * `check` sees public answer text (empty for reasoning-only responses) after
@@ -1406,11 +1406,20 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   even during a correction. It defaults to true.
 * For assistant answers, `Retry` emits `completion_retry` and supplies the draft
   and feedback until an answer reaches host review or the model requests tools.
-  A clarification drops the outdated draft and preserves the feedback.
+  A clarification drops the outdated draft and preserves the feedback by default.
   Neither enters checkpoint history. Empty responses and answers blocked by
   unfinished tasks or pending verification still consume a model turn and
   count toward `no_progress`. They cannot clear a pending correction or
   unlock an unchecked partial answer.
+* If a clarification changes the target of a correction, return false from
+  `retain_feedback_after_steering`. Kirin asks once after `observe_steering`
+  has received the entire saved batch, only for active answer or submission
+  feedback. It stops repeating that instruction, including after compaction.
+  Existing tool errors stay in their original place in history. The correction
+  still counts and partial generation stays blocked while awaiting progress.
+  The [replacement record example](crates/kirin-core/tests/engine/completion_gate.rs)
+  uses `guidance_with_context` to request the new record and checks the
+  result before accepting an answer or dispatching a submission.
 * When a correction prompts tool calls, Kirin stops repeating the draft.
   Override `has_correction_progress` to keep the correction pending when
   the requested read fails but an unrelated read succeeds. Kirin checks
