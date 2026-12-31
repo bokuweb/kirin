@@ -1444,9 +1444,25 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
 
 ### Reviewing partial answers
 
+If a workflow requires a reviewed answer or an admitted submission, disable
+partial responses when installing the gate.
+
+```rust
+let gate = gate.without_partial_responses();
+let engine = engine.with_completion_gate(&gate);
+```
+
+Kirin skips the extra tool-free model call on budget or no-progress stops.
+If a regular response hits the output limit, any configured
+[output recovery](#recovering-from-output-limits-and-missing-answers) runs first.
+If recovery is unavailable or the next draft is also truncated, Kirin emits
+`completion_partial_rejected` and saves only the fixed stop message for that
+response. This applies even before the first correction. Neither partial
+response hook runs. Normal answer checks and submission guards still apply.
+
 For a workflow that permits a specific blocker report while the record is
-unread, leave `allow_partial_response` at its default and use this method
-in `RequiredRead`.
+unread, keep partial responses enabled, leave `allow_partial_response` at
+its default and use this method in `RequiredRead`.
 
 ```rust
 fn accept_partial_response(&self, partial: PartialResponse<'_>) -> bool {

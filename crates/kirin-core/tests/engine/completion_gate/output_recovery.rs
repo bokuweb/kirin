@@ -5,6 +5,93 @@ fn cut(text: &str) -> ModelResponse {
 }
 
 #[tokio::test]
+async fn without_partial_responses_discards_truncation_before_and_during_correction() {
+    for attempt in [
+        None,
+        Some(answer("premature")),
+        Some(call("early", "submit", json!({"answer":"premature"}))),
+    ] {
+        for disable in [false, true] {
+            let mut script = vec![call("find", "search", json!({}))];
+            script.extend(attempt.clone());
+            script.extend([cut("Unverified"), done()]);
+            let model = Script::new(script);
+            let store = MemoryStore::default();
+            let mut gate = CompletionGate::new(1, |_| ReadUnique::default());
+            if disable {
+                gate = gate.without_partial_responses();
+            }
+            let result = engine(&model, &Records(vec!["one"]), &store)
+                .with_completion_gate(&gate)
+                .run(input(), CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(result.termination, Termination::ModelOutputLimit);
+            assert_eq!(model.responses.lock().unwrap().len(), 1);
+            assert_eq!(
+                result.output,
+                if disable {
+                    "Model output limit reached. Resume from the saved checkpoint."
+                } else {
+                    "Unverified"
+                }
+            );
+            assert_saved_partial(&store, &result.output, !disable).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn without_partial_responses_skips_extra_generation_and_policy_hooks() {
+    struct Review;
+    impl CompletionCheck for Review {
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            panic!("no complete answer")
+        }
+        fn allow_partial_response(&self) -> bool {
+            panic!("generation disabled")
+        }
+        fn accept_partial_response(&self, _: PartialResponse<'_>) -> bool {
+            panic!("review disabled")
+        }
+    }
+    let gate = CompletionGate::new(1, |_| Review).without_partial_responses();
+    for (mut script, stop) in [
+        (
+            vec![call("find", "search", json!({}))],
+            Termination::BudgetExhausted,
+        ),
+        (vec![answer(" "), answer(" ")], Termination::NoProgress),
+        (vec![cut("Unverified")], Termination::ModelOutputLimit),
+    ] {
+        let turns = if stop == Termination::BudgetExhausted {
+            1
+        } else {
+            4
+        };
+        script.push(done());
+        let model = Script::new(script);
+        let store = MemoryStore::default();
+        let result = engine_with_budget(
+            &model,
+            &Records(vec!["one"]),
+            &store,
+            BudgetData {
+                model_turns: turns,
+                ..Default::default()
+            },
+        )
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, stop);
+        assert_eq!(model.responses.lock().unwrap().len(), 1);
+        assert_saved_partial(&store, &result.output, false).await;
+    }
+}
+
+#[tokio::test]
 async fn blank_output_limit_reports_the_stop_without_rewriting_native_history() {
     let fallback = "Model output limit reached. Resume from the saved checkpoint.";
     for (text, expected) in [
@@ -50,6 +137,12 @@ async fn blank_output_limit_reports_the_stop_without_rewriting_native_history() 
 
 #[tokio::test]
 async fn recover_from_committed_evidence_without_replaying_a_write_or_the_draft() {
+    for disable_partials in [false, true] {
+        assert_recovery_after_write(disable_partials).await;
+    }
+}
+
+async fn assert_recovery_after_write(disable_partials: bool) {
     let model = RecordingModel {
         script: Script::new(vec![
             call("w", "write", json!({"value": 7})),
@@ -59,7 +152,10 @@ async fn recover_from_committed_evidence_without_replaying_a_write_or_the_draft(
         ]),
         requests: Mutex::default(),
     };
-    let (tools, gate) = SubmissionTools::for_run();
+    let (tools, mut gate) = SubmissionTools::for_run();
+    if disable_partials {
+        gate = gate.without_partial_responses();
+    }
     let store = MemoryStore::default();
     let result = engine(&model, &tools, &store)
         .with_completion_gate(&gate)

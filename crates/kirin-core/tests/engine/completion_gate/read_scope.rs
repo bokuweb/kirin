@@ -318,6 +318,29 @@ async fn a_stale_read_does_not_clear_the_last_pending_correction() {
 }
 
 #[tokio::test]
+async fn discarding_a_truncated_answer_does_not_require_a_live_scope() {
+    let routes = Routes::new(
+        vec![
+            call("old", "read", json!({"id":"one"})),
+            partial_with_replay("stale", ModelFinish::MaxTokens),
+        ],
+        UnavailableDuringGeneration,
+    );
+    let store = MemoryStore::default();
+    let result = engine(&routes, &routes, &store)
+        .with_completion_gate(&gate().without_partial_responses())
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::ModelOutputLimit);
+    assert_eq!(
+        result.output,
+        "Model output limit reached. Resume from the saved checkpoint."
+    );
+    assert_saved_partial(&store, &result.output, false).await;
+}
+
+#[tokio::test]
 async fn an_unavailable_epoch_cannot_approve_an_answer() {
     let routes = Routes::new(
         vec![call("old", "read", json!({"id":"one"})), answer("stale")],

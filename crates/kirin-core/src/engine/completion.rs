@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 pub struct CompletionGate {
     max_corrections: u8,
     track_cache_epoch: bool,
+    partial_responses: bool,
     start: Box<StartCheck>,
 }
 
@@ -28,6 +29,7 @@ impl CompletionGate {
         Self {
             max_corrections,
             track_cache_epoch: false,
+            partial_responses: true,
             start: Box::new(move |input| Box::new(start(input))),
         }
     }
@@ -40,6 +42,16 @@ impl CompletionGate {
         self
     }
 
+    /// Skip tool-free finalization and discard responses cut off by the
+    /// model output limit, including their reasoning and replay. Neither
+    /// partial-response hook runs. Configured output recovery still runs
+    /// first, and observers can still receive tentative streaming deltas.
+    #[must_use]
+    pub fn without_partial_responses(mut self) -> Self {
+        self.partial_responses = false;
+        self
+    }
+
     pub(super) fn start(&self, input: &RunInput, tools: &dyn Toolbox) -> Result<RunCheck> {
         Ok(RunCheck {
             cache_epoch: self
@@ -47,6 +59,7 @@ impl CompletionGate {
                 .then(|| tools.cache_epoch())
                 .transpose()?,
             policy: (self.start)(input),
+            partial_responses: self.partial_responses,
             max_corrections: self.max_corrections,
             corrections: 0,
             pending: None,
@@ -380,6 +393,7 @@ pub(super) enum SubmissionReview {
 
 pub(super) struct RunCheck {
     policy: Box<dyn CompletionCheck>,
+    partial_responses: bool,
     cache_epoch: Option<u64>,
     pending: Option<PendingCorrection>,
     max_corrections: u8,
@@ -577,8 +591,12 @@ impl RunCheck {
         self.policy.requires_fresh_read(call)
     }
 
+    pub fn reviews_partial_responses(&self) -> bool {
+        self.partial_responses
+    }
+
     pub fn allow_partial_response(&mut self, tools: &dyn Toolbox) -> Result<bool> {
-        if self.pending.is_some() {
+        if !self.partial_responses || self.pending.is_some() {
             return Ok(false);
         }
         self.refresh_read_scope(tools)?;
@@ -592,6 +610,9 @@ impl RunCheck {
         response: &ModelResponseData,
         output: &str,
     ) -> bool {
+        if !self.partial_responses {
+            return false;
+        }
         self.policy.accept_partial_response(PartialResponse {
             output,
             message_text: &response.text,

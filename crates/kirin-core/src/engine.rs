@@ -822,7 +822,12 @@ impl Engine<'_> {
                 {
                     continue;
                 }
-                if !self.prepare_response_review(s, &cancel)? {
+                // An unconditional discard needs no fresh evidence.
+                if s.completion
+                    .as_ref()
+                    .is_some_and(RunCheck::reviews_partial_responses)
+                    && !self.prepare_response_review(s, &cancel)?
+                {
                     continue;
                 }
                 let accepted = self.accept_partial_response(
