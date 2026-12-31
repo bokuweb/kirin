@@ -1916,6 +1916,12 @@ For example, if a batch starts with a search and ends with two passes over
 the same two records, repeating the entire batch or continuing to read
 just those records in the same order produces no extra reminder.
 
+If the last read came from the engine cache, the cycle reminder explains
+that it provides no independent confirmation. For example, three identical
+account lookups can represent one observation and two cache hits. Forcing
+a fresh final lookup with `requires_fresh_read` removes the cache warning
+even when the returned balance is unchanged.
+
 Reads with attached `ToolContext` notices still count toward cycles and
 failure streaks. A change to a notice counts as a change to the result,
 even if the main text stays the same. These reads remain uncached.
@@ -1984,7 +1990,7 @@ The per-run windows hold at most eight read digests and eight batch digests.
 They cover ordered tool names, arguments and complete results, including
 cache hits and read errors.
 Call IDs and assistant prose are ignored. A poll, mutation, control, local
-handoff, additional tool context, toolbox definition change or answer breaks
+handoff, steering update, toolbox definition change or answer breaks
 the sequence. Tracking can restart within the same batch. For example,
 after a poll followed by two identical reads, one more identical read in
 the next batch triggers a reminder. Reads before the poll do not count

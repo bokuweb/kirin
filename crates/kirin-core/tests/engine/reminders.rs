@@ -113,6 +113,62 @@ async fn hints_are_opt_in_one_shot_and_leave_cache_and_dispatch_unchanged() {
 }
 
 #[tokio::test]
+async fn cycle_advice_distinguishes_the_last_cache_hit_from_an_identical_refresh() {
+    struct Refresh(&'static str);
+    impl CompletionCheck for Refresh {
+        fn requires_fresh_read(&self, call: &ToolCall) -> bool {
+            call.id == self.0
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Accept
+        }
+    }
+
+    // Both orders produce one hit and two identical toolbox observations.
+    for (refresh, split) in [
+        ("second", false),
+        ("third", false),
+        ("second", true),
+        ("third", true),
+    ] {
+        let gate = CompletionGate::new(0, move |_| Refresh(refresh));
+        let model = ListeningModel::default();
+        let tools = Tools::default();
+        let ids = ["first", "second", "third"];
+        for batch in ids.chunks(if split { 1 } else { 3 }) {
+            let calls = batch
+                .iter()
+                .map(|id| ToolCall::try_call(id, "read", json!({"private":"A"})).unwrap())
+                .collect();
+            model.script.lock().unwrap().push_back(
+                ModelResponse::try_new(ModelResponseData {
+                    calls,
+                    ..Default::default()
+                })
+                .unwrap(),
+            );
+        }
+        let result = engine(&model, &tools, &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .with_loop_reminders()
+            .run(
+                RunInput::try_prompt(scope(), "look up").unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(result.progress.cache_hits, 1);
+        assert_eq!(*tools.calls.lock().unwrap(), ["read", "read"]);
+        let hints = model.hints.into_inner().unwrap();
+        assert_eq!(hints.iter().flatten().count(), 1);
+        let hint = hints.last().unwrap().as_deref().unwrap();
+        assert!(hint.contains("identical results"));
+        assert_eq!(hint.contains("cache"), refresh == "second");
+    }
+}
+
+#[tokio::test]
 async fn read_reminders_account_for_notices_flushed_after_the_batch() {
     struct WithNotices;
     #[async_trait]
@@ -674,7 +730,7 @@ async fn an_input_rejected_for_length_keeps_the_read_hint_after_compaction() {
     assert_eq!(tools.0.load(Ordering::SeqCst), 1);
     let hints = model.0.hints.into_inner().unwrap();
     assert_eq!(hints.len(), 5);
-    assert!(hints[3].is_some());
+    assert!(hints[3].as_deref().unwrap().contains("cache"));
     assert_eq!(hints[3], hints[4]);
 }
 

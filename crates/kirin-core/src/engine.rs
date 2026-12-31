@@ -93,7 +93,8 @@ impl<'a> Engine<'a> {
         self
     }
     /// Flag repeated reads, read failures, empty responses, the last two tool calls
-    /// and the last work turn with tools available. Include the observed
+    /// and the last work turn with tools available. Cycle reminders identify
+    /// when the last read came from the engine cache. Include the observed
     /// reasons for open verification checks in work and partial answer requests.
     /// This never blocks calls, changes permissions or extends any budget.
     #[must_use]
@@ -2131,6 +2132,11 @@ impl Engine<'_> {
                 entry.latest = s.cp.messages.len();
                 let result = entry.result.clone();
                 s.progress.cache_hits += 1;
+                if index + 1 == batch_size
+                    && let Some(detector) = reminders.as_deref_mut()
+                {
+                    detector.record_final_cache_hit();
+                }
                 s.progress.tool_calls += 1;
                 settle(s, result, true);
                 self.commit(s).await?;

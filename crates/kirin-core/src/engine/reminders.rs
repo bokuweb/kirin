@@ -75,12 +75,13 @@ pub(super) struct LoopReminders {
     failures: Option<(usize, Failures)>,
     epoch: Option<u64>,
     cycle_start: usize,
+    final_cache_hit: bool,
     pending: Option<ReadHint>,
 }
 
 #[derive(Clone, Copy)]
 enum ReadHint {
-    Cycle,
+    Cycle { cached: bool },
     BlockedTool,
     BlockedCall,
     Failed,
@@ -104,10 +105,14 @@ impl LoopReminders {
             self.reads = CycleWindow::default();
             self.batches = CycleWindow::default();
             self.cycle_start = index;
-            if matches!(self.pending, Some(ReadHint::Cycle)) {
+            if matches!(self.pending, Some(ReadHint::Cycle { .. })) {
                 self.pending = None;
             }
         }
+    }
+
+    pub fn record_final_cache_hit(&mut self) {
+        self.final_cache_hit = true;
     }
 
     pub fn pending_hint(&self) -> Option<&'static str> {
@@ -121,7 +126,10 @@ impl LoopReminders {
             ReadHint::Failed => {
                 "Repeated reads failed. Review the errors and permissions. Use an authorized alternative or explain the blocker. Do not repeat denied requests."
             }
-            ReadHint::Cycle => {
+            ReadHint::Cycle { cached: true } => {
+                "Repeated reads returned identical results. The last read came from the engine cache and provides no independent confirmation. Use existing evidence, try an authorized alternative or explain the blocker. Verify outstanding work."
+            }
+            ReadHint::Cycle { cached: false } => {
                 "Repeated reads returned identical results. Use existing evidence, change approach, or explain the blocker. Respect permissions and verify outstanding work."
             }
         })
@@ -169,6 +177,9 @@ impl LoopReminders {
         read_limit: impl FnOnce(&ToolSpec, Option<&ToolCall>) -> Option<ReadLimit>,
     ) {
         self.blank_streak = 0;
+        // Provenance affects advice, not cycle identity. A refresh can
+        // produce the very same observation as a cache hit.
+        let cached = std::mem::take(&mut self.final_cache_hit);
         let notified_period = self.reads.period.filter(|_| self.reads.notified);
         let Some((key, count, limit)) = self.observe_reads(batch, catalog, read_limit) else {
             *self = Self::default();
@@ -210,7 +221,7 @@ impl LoopReminders {
                     ReadHint::Failed
                 })
             }
-            _ if cycle => Some(ReadHint::Cycle),
+            _ if cycle => Some(ReadHint::Cycle { cached }),
             _ => None,
         };
     }
