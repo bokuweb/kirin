@@ -999,7 +999,7 @@ impl Engine<'_> {
                 if !unfinished && !self.prepare_response_review(s, &cancel)? {
                     continue;
                 }
-                let review = match &mut s.completion {
+                let review = match &s.completion {
                     Some(check) if !unfinished => check.review(&response.text),
                     _ => CompletionDecision::Accept,
                 };
@@ -1032,6 +1032,9 @@ impl Engine<'_> {
                         .finish(s, Termination::Cancelled, None, false, &cancel)
                         .await;
                 }
+                if !matches!(review, CompletionDecision::Reject) && self.response_superseded(s) {
+                    continue;
+                }
                 if !matches!(review, CompletionDecision::Accept) {
                     s.no_progress += 1;
                     if let Some(reason) = self.exhaustion(s) {
@@ -1057,9 +1060,6 @@ impl Engine<'_> {
                     return self
                         .finish(s, Termination::NoProgress, None, false, &cancel)
                         .await;
-                }
-                if self.response_superseded(s) {
-                    continue;
                 }
                 if self.empty_answer_recovery && empty_answer {
                     if self.try_recover_output(
@@ -1936,13 +1936,21 @@ impl Engine<'_> {
                     break;
                 }
             }
-            if reviewable && let Some(check) = &mut s.completion {
+            if reviewable && let Some(check) = &s.completion {
                 let review =
                     check.review_submission(&call, batch_size, &s.cp, batch_retries.as_mut());
                 if cancel.is_cancelled() {
                     Self::repair(&mut s.cp)?;
                     self.commit(s).await?;
                     return Ok(Some(Termination::Cancelled));
+                }
+                if matches!(
+                    review,
+                    SubmissionReview::DuplicateRetry
+                        | SubmissionReview::Decision(CompletionDecision::Retry(_))
+                ) && self.interrupt_batch(s, remaining).await?
+                {
+                    break;
                 }
                 let SubmissionReview::Decision(review) = review else {
                     let error = self.bound_result(ToolResult::error(

@@ -484,6 +484,7 @@ impl RunCheck {
         let instruction = Message::try_new(MessageData::User {
             text: format!("Host completion check: {feedback}"),
         })?;
+        self.corrections += 1;
         self.pending = Some(PendingCorrection::Answer {
             draft: Some(Box::new(draft)),
             instruction: Box::new(instruction),
@@ -492,6 +493,7 @@ impl RunCheck {
     }
 
     pub fn correct_submission(&mut self, call_id: &str, latest: String) {
+        self.corrections += 1;
         let mut errors = match self.pending.take() {
             Some(PendingCorrection::Submission { errors, .. }) => errors,
             _ => Vec::new(),
@@ -692,14 +694,12 @@ impl RunCheck {
             .filter(|text| valid_instruction(text))
     }
 
-    pub fn review(&mut self, answer: &str) -> CompletionDecision {
-        // A clarification during review can supersede an accepted draft.
-        // Keep its outstanding instruction until we actually stop or replace it.
+    pub fn review(&self, answer: &str) -> CompletionDecision {
         self.limit(self.policy.check(answer, self.corrections))
     }
 
     pub fn review_submission(
-        &mut self,
+        &self,
         call: &ToolCall,
         batch_size: usize,
         cp: &CheckpointData,
@@ -727,12 +727,13 @@ impl RunCheck {
         SubmissionReview::Decision(self.limit(decision))
     }
 
-    fn limit(&mut self, decision: CompletionDecision) -> CompletionDecision {
-        if let CompletionDecision::Retry(feedback) = &decision {
-            if self.corrections >= self.max_corrections || !valid_instruction(feedback) {
-                return CompletionDecision::Reject;
-            }
-            self.corrections += 1;
+    // A clarification can arrive inside either review callback. Charge only
+    // when installing the correction, after the engine checks for new input.
+    fn limit(&self, decision: CompletionDecision) -> CompletionDecision {
+        if let CompletionDecision::Retry(feedback) = &decision
+            && (self.corrections >= self.max_corrections || !valid_instruction(feedback))
+        {
+            return CompletionDecision::Reject;
         }
         decision
     }

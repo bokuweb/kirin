@@ -1730,6 +1730,131 @@ async fn a_fully_superseded_batch_leaves_feedback_for_the_clarification() {
 }
 
 #[tokio::test]
+async fn steering_during_review_spends_only_corrections_for_current_work() {
+    use std::sync::Arc;
+    struct Review {
+        inbox: Arc<Steering>,
+        updated: bool,
+    }
+    impl CompletionCheck for Review {
+        fn observe_steering(&mut self, _: &str) {
+            self.updated = true;
+        }
+        fn check_submission(&self, _: &ToolCall, corrections: u8) -> CompletionDecision {
+            self.check("", corrections)
+        }
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            if !self.updated {
+                self.inbox.try_submit(UPDATE).unwrap();
+                CompletionDecision::Retry("Include every record".into())
+            } else if corrections == 0 {
+                CompletionDecision::Retry("Round the total".into())
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+    }
+    for submission in [false, true] {
+        let steering = Arc::new(Steering::new(scope()).with_batch_interruption());
+        let inbox = steering.clone();
+        let gate = CompletionGate::new(1, move |_| Review {
+            inbox: inbox.clone(),
+            updated: false,
+        });
+        let inject = Inject {
+            steering: &steering,
+            on: "unused",
+            events: Mutex::default(),
+        };
+        let candidate = if submission {
+            call("f", "read", json!({}))
+        } else {
+            done()
+        };
+        let model = Recording {
+            script: Script::new(vec![candidate, done(), done()]),
+            requests: Mutex::default(),
+        };
+        let tools = Tools::default();
+        let result = configured_with_budget(
+            &model,
+            &tools,
+            &MemoryStore::default(),
+            &inject,
+            BudgetData {
+                model_turns: 3,
+                no_progress: 2,
+                ..Default::default()
+            },
+        )
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(result.progress.model_turns, 3);
+        assert!(tools.calls.lock().unwrap().is_empty());
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(observations(&requests[1].messages), 1);
+        let has_instruction = |request: &ModelRequest, instruction: &str| {
+            request.messages.iter().any(
+                |m| matches!(m.as_ref(), MessageData::User { text } if text.contains(instruction)),
+            )
+        };
+        assert!(!has_instruction(&requests[1], "Include every record"));
+        assert!(has_instruction(&requests[2], "Round the total"));
+        let events = inject.events.lock().unwrap();
+        let expected = if submission {
+            "tool_batch_superseded"
+        } else {
+            "model_response_superseded"
+        };
+        assert!(events.iter().any(|e| e == expected));
+        assert_eq!(
+            events.iter().filter(|e| *e == "completion_retry").count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn steering_during_review_cannot_override_a_rejection() {
+    use std::sync::Arc;
+    struct Review(Arc<Steering>, Option<&'static str>);
+    impl CompletionCheck for Review {
+        fn check_submission(&self, _: &ToolCall, corrections: u8) -> CompletionDecision {
+            self.check("", corrections)
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            self.0.try_submit(UPDATE).unwrap();
+            match self.1 {
+                None => CompletionDecision::Reject,
+                Some(text) => CompletionDecision::Retry(text.into()),
+            }
+        }
+    }
+    for (limit, feedback) in [(1, None), (1, Some(" ")), (0, Some("Cite the source"))] {
+        for candidate in [done(), call("f", "read", json!({}))] {
+            let steering = Arc::new(Steering::new(scope()).with_batch_interruption());
+            let inbox = steering.clone();
+            let gate = CompletionGate::new(limit, move |_| Review(inbox.clone(), feedback));
+            let tools = Tools::default();
+            let model = Script::new(vec![candidate]);
+            let result = engine(&model, &tools, &MemoryStore::default())
+                .with_steering(&steering)
+                .with_completion_gate(&gate)
+                .run(input(), CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(result.termination, Termination::NoProgress);
+            assert_eq!(result.progress.model_turns, 1);
+            assert!(steering.pending().is_some());
+            assert!(tools.calls.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_superseded_acceptance_keeps_the_correction_without_its_stale_draft() {
     use std::sync::Arc;
     struct Review(Arc<Steering>, bool);

@@ -1126,11 +1126,14 @@ Dropping the stream or waiter leaves the admitted run active.
   and emits `model_attempt_cancelled` for an interrupted attempt. Discard
   streamed previews on `model_response_superseded`. The draft and its
   proposed calls are discarded even if the update arrives as the attempt
-  returns. Kirin checks again after host review before publishing an
-  accepted answer. A superseded acceptance preserves pending correction
-  instructions. If the run has ended, the update stays in the inbox and a
-  stale finalizer draft is discarded. The model turn and usage still count. Provider
-  billing may differ.
+  returns. Kirin checks again after host review. If the user changes the
+  request during review, Kirin discards the obsolete answer and any new
+  retry instruction. Earlier corrections stay pending and the discarded
+  retry consumes neither a correction nor a no-progress step. The model
+  turn and usage still count. An explicit rejection, invalid feedback or
+  exhausted correction limit still stops the run. After a stop the update
+  stays in the inbox and Kirin discards any stale finalizer draft.
+  Provider billing may differ.
 * After settling pending work, Kirin saves the queued messages as separate
   user entries in one checkpoint. It removes only the saved messages,
   calls `CompletionCheck::observe_steering` for each in submission order
@@ -1159,6 +1162,8 @@ Dropping the stream or waiter leaves the admitted run active.
   `TOOL_NOT_STARTED` results for the remaining calls in
   proposal order and emits `tool_batch_superseded`. Skipped calls use no
   tool or read budget and trigger no approval requests.
+  If input arrives during submission review, the same rules for discarding
+  a retry apply to skipped calls. An explicit rejection still stops the run.
   If steering skips every call, pending host feedback remains available
   for `retain_feedback_after_steering`. For example, a request to cite a
   source can still guide the next answer when the user narrows the scope
