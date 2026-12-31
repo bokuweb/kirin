@@ -1787,3 +1787,6 @@ mod reminders;
 
 #[path = "engine/steering.rs"]
 mod steering;
+
+#[path = "engine/repetition.rs"]
+mod repetition;

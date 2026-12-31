@@ -1562,6 +1562,34 @@ not restart it. Retries and summaries do not advance it. The reminder
 never changes task status, grants permissions or extends a budget.
 This draws on [DeepSeek Harness task reminders](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/todo/tool-todo/README.md).
 
+### Optional protection against repetitive model output
+
+For models that sometimes repeat a phrase until the output limit, use
+`engine.with_repetition_guard()` or `runtime.try_with_repetition_guard()?`
+before sharing the runtime. This is off by default. Leave it off for tasks
+that intentionally produce long exact repetitions.
+
+Kirin checks generated text and reasoning separately. A 2,048-character
+window must consist of exact repetitions of a pattern at most 256 Unicode
+scalar values long, allowing an incomplete last copy. This requires at
+least eight copies. Stream checks advance by 512 characters and use bounded
+memory. A settled response is checked at the end of each channel, including
+on output limit. Tool arguments, user input and tool results are excluded.
+
+* An interrupted stream receives cancellation. The reported usage still
+  counts. Discard previews on `model_repetition_detected`, which can also
+  follow a completed attempt when Kirin rejects the settled output.
+* Kirin discards the draft and its proposed calls before admission. The
+  turn counts against the model and no-progress limits. If work can continue,
+  Kirin asks for a different approach without saving the hint to history.
+  Pending host corrections, approvals and verification rules still apply.
+* A repetitive tool-free finalizer falls back to the built-in stop message.
+  History summarization runs independently.
+
+This draws on the [Hermes Agent stream guard](https://github.com/NousResearch/hermes-agent/blob/b0f071ddd9998a78116cf9cadaceb3826ee70388/agent/repetition_guard.py).
+See the [engine tests](crates/kirin-core/tests/engine/repetition.rs) for
+interrupted streams, rejected proposals and verified writes.
+
 ### Optional read-loop reminders
 
 Call `engine.with_loop_reminders()` or `runtime.try_with_loop_reminders()?`

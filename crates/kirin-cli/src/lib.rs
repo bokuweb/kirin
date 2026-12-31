@@ -94,6 +94,7 @@ struct Inner {
     spill: Option<kirin_spill::SpillConfig>,
     completion_gate: Option<CompletionGate>,
     loop_reminders: bool,
+    repetition_guard: bool,
     task_reminder_interval: Option<NonZeroU32>,
 }
 #[derive(Default)]
@@ -191,6 +192,7 @@ impl Runtime {
                 spill: None,
                 completion_gate: None,
                 loop_reminders: false,
+                repetition_guard: false,
                 task_reminder_interval: None,
             }),
         }
@@ -200,6 +202,14 @@ impl Runtime {
         let inner = Arc::get_mut(&mut self.inner)
             .ok_or_else(|| Error::Invalid("configure reminders before sharing runtime".into()))?;
         inner.loop_reminders = true;
+        Ok(self)
+    }
+    /// Interrupt sustained exact repetition in model text or reasoning.
+    pub fn try_with_repetition_guard(mut self) -> Result<Self> {
+        let inner = Arc::get_mut(&mut self.inner).ok_or_else(|| {
+            Error::Invalid("configure repetition guard before sharing runtime".into())
+        })?;
+        inner.repetition_guard = true;
         Ok(self)
     }
     /// Remind the model of unchanged open plans at a host-selected interval.
@@ -385,6 +395,11 @@ impl Runtime {
                 };
                 let engine = if inner.loop_reminders {
                     engine.with_loop_reminders()
+                } else {
+                    engine
+                };
+                let engine = if inner.repetition_guard {
+                    engine.with_repetition_guard()
                 } else {
                     engine
                 };

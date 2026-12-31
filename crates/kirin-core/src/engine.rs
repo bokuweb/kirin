@@ -10,6 +10,7 @@ mod history_projection;
 use history_projection::{model_history_size, summary_prompt};
 mod lifecycle;
 mod reminders;
+mod repetition;
 mod steering;
 use lifecycle::StepUsage;
 use reminders::LoopReminders;
@@ -45,6 +46,7 @@ pub struct Engine<'a> {
     completion_gate: Option<&'a CompletionGate>,
     steering: Option<&'a Steering>,
     loop_reminders: bool,
+    repetition_guard: bool,
     task_reminder_interval: Option<NonZeroU32>,
 }
 impl<'a> std::ops::Deref for Engine<'a> {
@@ -84,6 +86,13 @@ impl<'a> Engine<'a> {
         self.loop_reminders = true;
         self
     }
+    /// Interrupt sustained exact repetition in generated text or reasoning.
+    /// Discard the entire proposal and charge the ordinary no-progress budget.
+    #[must_use]
+    pub fn with_repetition_guard(mut self) -> Self {
+        self.repetition_guard = true;
+        self
+    }
     /// Remind the model after this many ordinary responses with an unchanged
     /// open plan. The interval is local to one run and never grants tool access.
     #[must_use]
@@ -111,6 +120,7 @@ impl<'a> Engine<'a> {
             completion_gate: None,
             steering: None,
             loop_reminders: false,
+            repetition_guard: false,
             task_reminder_interval: None,
         })
     }
@@ -139,6 +149,7 @@ struct RunState {
     operational_errors: BTreeMap<String, u32>,
     consecutive_errors: u32,
     no_progress: u32,
+    repetition_pending: bool,
     unchanged_task_turns: u32,
     completion: Option<RunCheck>,
     active: BTreeMap<String, ActiveSkill>,
@@ -197,6 +208,7 @@ struct AttemptObserver<'a> {
     tool_calls: u32,
     attempt: u32,
     usage: std::sync::Mutex<Option<ModelUsage>>,
+    repetition: Option<repetition::Watch>,
 }
 impl AttemptObserver<'_> {
     fn event(&self, kind: &str, model_delta: Option<ModelDelta>) {
@@ -220,6 +232,9 @@ impl AttemptObserver<'_> {
 }
 impl ModelObserver for AttemptObserver<'_> {
     fn emit(&self, delta: ModelDelta) {
+        if let Some(watch) = &self.repetition {
+            watch.observe(&delta);
+        }
         if let Some(usage) = delta.usage() {
             *self.usage.lock().expect("usage observer") = Some(usage);
         }
@@ -374,6 +389,7 @@ impl Engine<'_> {
             consecutive_errors: 0,
             no_progress: 0,
             unchanged_task_turns: 0,
+            repetition_pending: false,
             completion: None,
             active: BTreeMap::new(),
             prepared: BTreeMap::new(),
@@ -604,6 +620,7 @@ impl Engine<'_> {
             if !cancel.is_cancelled() && self.apply_steering(s).await? {
                 reminders = self.loop_reminders.then(LoopReminders::default);
                 s.unchanged_task_turns = 0;
+                s.repetition_pending = false;
                 // Include arrivals during the save before charging a model
                 // turn. Limit this to one more snapshot so a busy producer
                 // cannot keep the run inside an unbounded save loop.
@@ -622,6 +639,11 @@ impl Engine<'_> {
                 }
             }
             let mut messages = s.cp.messages.clone();
+            if s.repetition_pending {
+                messages.push(Message::try_new(MessageData::User {
+                    text: repetition::HINT.into(),
+                })?);
+            }
             if let Some(hint) = reminders.as_ref().and_then(|r| r.pending) {
                 messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
             }
@@ -703,7 +725,7 @@ impl Engine<'_> {
                 )
                 .await
             {
-                // A superseded attempt still counts toward the model budget.
+                // Discarded attempts still count toward the model budget.
                 Ok(None) => continue,
                 Ok(Some(r)) => r,
                 Err(Error::ContextLengthExceeded) => {
@@ -756,6 +778,7 @@ impl Engine<'_> {
                         .await;
                 }
             };
+            s.repetition_pending = false;
             // Only accepted ordinary responses advance the interval. Failed
             // attempts, summarization and superseded requests leave it alone.
             if self.task_reminder_interval.is_some() {
@@ -1228,7 +1251,7 @@ impl Engine<'_> {
             None
         }
     }
-    // None means a new user clarification superseded this attempt.
+    // None means steering or the repetition guard discarded the entire proposal.
     async fn model_attempt(
         &self,
         request: ModelRequest,
@@ -1247,9 +1270,11 @@ impl Engine<'_> {
             tool_calls: s.progress.tool_calls,
             attempt,
             usage: std::sync::Mutex::new(None),
+            repetition: self.repetition_guard.then(repetition::Watch::default),
         };
         observer.lifecycle("model_attempt_started");
         let child = cancel.child_token();
+        let mut interrupted = false;
         let result = {
             let request = self
                 .model
@@ -1261,6 +1286,11 @@ impl Engine<'_> {
                 _ = self.wait_for_steering() => {
                     // Signal adapter-owned work before dropping its future.
                     child.cancel();
+                    Ok(None)
+                }
+                _ = repetition::Watch::wait(observer.repetition.as_ref()) => {
+                    child.cancel();
+                    interrupted = true;
                     Ok(None)
                 }
                 r = timeout_at(deadline, &mut request) => r.unwrap_or(Err(Error::Transient)).map(Some),
@@ -1296,6 +1326,19 @@ impl Engine<'_> {
         ) && self.steering_pending()
         {
             self.emit(s, "model_response_superseded", None);
+            return Ok(None);
+        }
+        // A synchronous final poll may settle before we can interrupt it.
+        // In that case use only the authoritative response, never previews.
+        if interrupted
+            || (self.repetition_guard
+                && matches!(&result, Ok(Some(r)) if repetition::looping_response(r)))
+        {
+            if matches!(phase, ModelAttempt::Work(_)) {
+                s.no_progress += 1;
+                s.repetition_pending = true;
+            }
+            self.emit(s, "model_repetition_detected", None);
             return Ok(None);
         }
         result

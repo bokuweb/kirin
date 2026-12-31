@@ -523,3 +523,39 @@ async fn a_repeated_denial_can_steer_the_model_without_dispatching_or_granting_a
     }
     runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn repetition_detection_is_a_host_option_for_generated_output() {
+    let repeated = "same answer ".repeat(200);
+    let invocation = || InvocationData {
+        session: "s".into(),
+        prompt: Some(repeated.clone()),
+        ..Default::default()
+    };
+    assert!(
+        serde_json::from_value::<InvocationData>(json!({
+            "session":"s","prompt":"hello","repetition_guard":true
+        }))
+        .is_err()
+    );
+
+    let default = runtime();
+    let echo = default
+        .invoke(invocation(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(echo.termination, Termination::FinalResponse);
+    assert_eq!(echo.output, repeated);
+    default.shutdown().await.unwrap();
+
+    let guarded = runtime().try_with_repetition_guard().unwrap();
+    assert!(guarded.clone().try_with_repetition_guard().is_err());
+    let stopped = guarded
+        .invoke(invocation(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(stopped.termination, Termination::NoProgress);
+    assert_eq!(stopped.progress.model_turns, 2);
+    assert!(!stopped.output.contains("same answer"));
+    guarded.shutdown().await.unwrap();
+}
