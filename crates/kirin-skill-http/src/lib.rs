@@ -123,6 +123,8 @@ pub struct WellKnownSource {
     deadline: Duration,
     #[cfg(test)]
     test_addresses: Option<BTreeMap<String, Vec<std::net::SocketAddr>>>,
+    #[cfg(test)]
+    test_throttled: tokio::sync::Notify,
 }
 impl WellKnownSource {
     pub fn try_new(deadline: Duration) -> Result<Self> {
@@ -133,6 +135,8 @@ impl WellKnownSource {
             deadline,
             #[cfg(test)]
             test_addresses: None,
+            #[cfg(test)]
+            test_throttled: tokio::sync::Notify::new(),
         })
     }
     pub async fn catalog(

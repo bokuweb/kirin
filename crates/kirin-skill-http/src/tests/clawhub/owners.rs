@@ -369,18 +369,18 @@ async fn owner_budget_cancel_deadline_and_rejections_do_not_start_later_requests
             vec![row, json!({"status":200,"data":{"owner":"alice"}})],
         );
         if mode == "deadline" {
-            r.source.http.deadline = Duration::from_millis(100);
+            r.source.http.deadline = Duration::from_secs(1);
         }
         let original = catalog(&["research", "later"]);
         let token = CancellationToken::new();
-        let opts = options(1, if mode == "budget" { 100 } else { 110_000 });
+        let opts = options(1, if mode == "budget" { 1_000 } else { 110_000 });
         let operation = r.source.enrich_owners(&original, &opts, token.clone());
         tokio::pin!(operation);
         if ["budget", "cancel", "deadline"].contains(&mode) {
             tokio::select! {
                 biased;
-                value = &mut operation => panic!("completed before first request: {mode}: {value:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(30)) => {}
+                value = &mut operation => panic!("completed before backoff: {mode}: {value:?}"),
+                _ = r.source.http.test_throttled.notified() => {}
             }
         }
         // Cancellation must win when requested.
