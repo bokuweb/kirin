@@ -1802,35 +1802,42 @@ impl Engine<'_> {
                         continue;
                     }
                 }
+            } else {
+                s.progress.mutations += 1;
+            }
+            // Capture eligibility before replacing an existing approval with
+            // Started. Steering must never supersede an approved resume.
+            let interruptible = self.can_interrupt_batch(s);
+            Self::pending_state(&mut s.cp, &id, PendingState::Started)?;
+            self.commit(s).await?; // No dispatch is allowed if this fails.
+            // Only this live dispatcher knows the reserved call never started.
+            let cancelled = cancel.is_cancelled();
+            let expired = Instant::now() >= s.work_deadline;
+            if cancelled || expired || (interruptible && self.steering_pending()) {
+                if !spec.policy.read_only() {
+                    Self::release_undispatched_write(s, &id);
+                }
+                let (reason, termination) = if cancelled {
+                    ("cancelled before dispatch", Termination::Cancelled)
+                } else if expired {
+                    ("work deadline reached", Termination::BudgetExhausted)
+                } else {
+                    self.skip_unstarted_batch(s, remaining).await?;
+                    break;
+                };
+                let error = ToolResult::error(format!("TOOL_NOT_STARTED: {reason}"));
+                self.settle(s, &id, error, false);
+                Self::repair(&mut s.cp)?;
+                self.commit(s).await?;
+                return Ok(Some(termination));
+            }
+            *s.same.entry(fp.clone()).or_default() += 1;
+            if spec.policy.read_only() {
                 *s.reads.entry(call.name.clone()).or_default() += 1;
             } else {
                 s.cache.clear();
                 s.exact_errors.clear();
                 s.operational_errors.clear();
-                s.progress.mutations += 1;
-            }
-            *s.same.entry(fp.clone()).or_default() += 1;
-            Self::pending_state(&mut s.cp, &id, PendingState::Started)?;
-            self.commit(s).await?; // No dispatch is allowed if this fails.
-            if Instant::now() >= s.work_deadline {
-                // The durable reservation took the last of the work budget.
-                // Only this live dispatcher knows the call never started.
-                if !spec.policy.read_only() {
-                    Self::release_undispatched_write(s, &id);
-                }
-                self.settle(
-                    s,
-                    &id,
-                    ToolResult::error("TOOL_NOT_STARTED: work deadline reached"),
-                    false,
-                );
-                Self::repair(&mut s.cp)?;
-                self.commit(s).await?;
-                return Ok(Some(if cancel.is_cancelled() {
-                    Termination::Cancelled
-                } else {
-                    Termination::BudgetExhausted
-                }));
             }
             self.emit(s, "tool_started", Some(&call.name));
             let result = self.execute(s, spec, &call, cancel).await;

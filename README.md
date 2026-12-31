@@ -509,10 +509,11 @@ ends at or after that deadline, Kirin leaves the reserved time for a
 tool-free partial answer. A read that uses the last tool call skips the
 delay and keeps its failure message. Only retries that start count toward
 `progress.retries`.
-Kirin checks the work deadline again after saving the dispatch checkpoint.
-If saving used the remaining time, the pending tool gets `TOOL_NOT_STARTED`
-and consumes no call or mutation budget. A write already in flight may
-still finish and be verified within the overall deadline.
+Kirin checks cancellation and the work deadline again after saving the
+dispatch checkpoint. If either stops the run before `tool_started`, the
+pending tool gets `TOOL_NOT_STARTED` and consumes no call or mutation
+budget. A write already in flight may still finish and be verified within
+the overall deadline.
 
 Observers should enqueue events without blocking. Reasoning, text and tool
 deltas are tentative previews; discard a failed/cancelled attempt's previews
@@ -1105,10 +1106,12 @@ Dropping the stream or waiter leaves the admitted run active.
   Continuous input can still exhaust the turn budget.
 * By default Kirin finishes a batch of tool calls before applying an update.
   With `with_batch_interruption()` as above, Kirin checks the inbox between
-  calls and again during preflight. If the user narrows a report during the
-  first read, the remaining calls get `TOOL_NOT_STARTED` results in proposal
-  order. Kirin saves them together and emits `tool_batch_superseded`. Skipped
-  calls use no tool budget and trigger no approval requests.
+  calls, during preflight and after saving the dispatch checkpoint. For
+  example, if the user narrows a report during the save for the first read,
+  Kirin skips the entire batch. If that read has already started, it can
+  finish. Kirin saves `TOOL_NOT_STARTED` results for the remaining calls in
+  proposal order and emits `tool_batch_superseded`. Skipped calls use no
+  tool or read budget and trigger no approval requests.
   A queued update also interrupts a slow tool definition check while the
   remaining batch is still unstarted. Cancellation takes priority. If the
   work deadline expires during preflight, Kirin settles unstarted calls

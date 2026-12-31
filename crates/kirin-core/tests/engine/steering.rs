@@ -472,6 +472,138 @@ async fn a_submission_during_commit_remains_queued_after_acknowledgement() {
 }
 
 #[tokio::test]
+async fn cancellation_during_dispatch_save_prevents_the_write_and_keeps_input_queued() {
+    dispatch_save_update("write", true, true).await;
+}
+
+#[tokio::test]
+async fn interruptible_dispatch_save_skips_the_batch_without_spending_read_limits() {
+    for first in ["write", "read"] {
+        dispatch_save_update(first, true, false).await;
+    }
+}
+
+#[tokio::test]
+async fn default_dispatch_save_still_finishes_the_batch_before_applying_input() {
+    dispatch_save_update("write", false, false).await;
+}
+
+async fn dispatch_save_update(first: &str, interrupt: bool, cancel: bool) {
+    struct Submit<'a>(&'a Steering, Option<CancellationToken>);
+    impl CheckpointObserver for Submit<'_> {
+        fn observe(&self, cp: &Checkpoint) {
+            if cp
+                .pending
+                .get("z")
+                .is_some_and(|p| matches!(p.state, PendingState::Started))
+            {
+                self.0.try_submit(UPDATE).unwrap();
+                if let Some(token) = &self.1 {
+                    token.cancel();
+                }
+            }
+        }
+    }
+    let mut inbox = Steering::new(scope());
+    if interrupt {
+        inbox = inbox.with_batch_interruption();
+    }
+    let token = CancellationToken::new();
+    let observer = Submit(&inbox, cancel.then(|| token.clone()));
+    let args = if first == "write" {
+        json!({"value": 7})
+    } else {
+        json!({})
+    };
+    let mut batch = call("z", first, args).into_data();
+    batch
+        .calls
+        .push(ToolCall::try_call("a", "poll", json!({})).unwrap());
+    let mut replies = vec![ModelResponse::try_new(batch).unwrap()];
+    if interrupt {
+        replies.push(call("fresh", "read", json!({})));
+    }
+    replies.push(done());
+    let model = Recording {
+        script: Script::new(replies),
+        requests: Mutex::default(),
+    };
+    let store = MemoryStore::default();
+    let events = Inject {
+        steering: &inbox,
+        on: "unused",
+        events: Mutex::default(),
+    };
+    let tools = PolicyTools {
+        inner: Tools::default(),
+        local_write: false,
+    };
+    let result = Engine::try_new_observed(
+        EngineOptions {
+            model: &model,
+            tools: &tools,
+            store: &store,
+            skills: None,
+            events: &events,
+            budget: Budget::try_new(BudgetData {
+                same_call: 1,
+                read_calls_per_tool: 1,
+                ..Default::default()
+            })
+            .unwrap(),
+            system: "Be useful".into(),
+        },
+        &observer,
+    )
+    .unwrap()
+    .with_steering(&inbox)
+    .run(input(), token)
+    .await
+    .unwrap();
+    let calls = tools.inner.calls.into_inner().unwrap();
+    let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert!(cp.pending.is_empty() && cp.verifications.is_empty());
+    let events = events.events.into_inner().unwrap();
+    let count = |kind| events.iter().filter(|e| *e == kind).count();
+    assert_eq!(
+        count("tool_batch_superseded"),
+        usize::from(interrupt && !cancel)
+    );
+    if cancel {
+        assert!(calls.is_empty());
+        assert_eq!(result.termination, Termination::Cancelled);
+        assert_eq!(inbox.pending().as_deref(), Some(UPDATE));
+        assert_eq!(observations(&cp.messages), 0);
+    } else {
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert!(inbox.pending().is_none());
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(observations(&requests[1].messages), 1);
+        if interrupt {
+            assert_eq!(calls, ["read"]);
+        } else {
+            assert_eq!(calls, ["write", "read", "poll"]);
+            assert_eq!(result.progress.mutations, 1);
+            return;
+        }
+    }
+    assert_eq!(result.progress.mutations, 0);
+    assert_eq!(result.progress.tool_calls, u32::from(!cancel));
+    assert_eq!(count("tool_started"), usize::from(!cancel));
+    let skipped: Vec<_> = cp
+        .messages
+        .iter()
+        .filter_map(|m| match m.as_ref() {
+            MessageData::Tool {
+                call_id, result, ..
+            } if result.text_content().starts_with("TOOL_NOT_STARTED") => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(skipped, ["z", "a"]);
+}
+
+#[tokio::test]
 async fn steering_can_skip_the_rest_of_a_batch_after_verifying_the_started_write() {
     for interrupt in [false, true] {
         let steering = Steering::new(scope());
