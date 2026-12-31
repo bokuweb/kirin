@@ -508,6 +508,8 @@ async fn waiting_for_progress_keeps_the_gate_but_only_live_instructions_defer_re
             assert_eq!(reminder(&requests[4]).is_some(), !guide);
             assert!(requests[4].messages.iter().any(|m| matches!(m.as_ref(),
                 MessageData::User { text } if text.starts_with("Budget warning")
+                    && text.contains("no later work turn")
+                    && !text.contains("Answer or submit")
                     && text.contains("outstanding host requirements"))));
         }
     }

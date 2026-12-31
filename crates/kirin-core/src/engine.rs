@@ -88,7 +88,8 @@ impl<'a> Engine<'a> {
         self.steering = Some(steering);
         self
     }
-    /// Flag repeated reads, read failures, empty responses and the last two tool calls.
+    /// Flag repeated reads, read failures, empty responses, the last two tool calls
+    /// and the last work turn with tools available.
     /// This never blocks calls, changes permissions or extends any budget.
     #[must_use]
     pub fn with_loop_reminders(mut self) -> Self {
@@ -1331,7 +1332,8 @@ impl Engine<'_> {
         // Leave room for a final read followed by a concluding submission.
         // Use charged calls, not proposed calls or the model turn count.
         let calls_left = self.budget.tool_calls.saturating_sub(s.progress.tool_calls);
-        if reminders.is_some() && !tools.is_empty() && matches!(calls_left, 1 | 2) {
+        let show_tool_limits = reminders.is_some() && !tools.is_empty();
+        if show_tool_limits && matches!(calls_left, 1 | 2) {
             let unit = if calls_left == 1 { "call" } else { "calls" };
             messages.push(Message::try_new(MessageData::User {
                 text: format!(
@@ -1380,13 +1382,22 @@ impl Engine<'_> {
         // warning must still account for the outstanding requirement.
         let host_pending = host_instruction || awaiting_progress;
         let pending = unfinished || host_pending;
-        if s.progress.model_turns * 10 >= self.budget.model_turns * 7 || (remaining == 1 && pending)
+        let last_work_turn = remaining == 1 && show_tool_limits;
+        if s.progress.model_turns * 10 >= self.budget.model_turns * 7
+            || (remaining == 1 && pending)
+            || last_work_turn
         {
-            let text = if pending {
+            let text = if pending || last_work_turn {
                 let turns = if remaining == 1 { "turn" } else { "turns" };
                 let mut warning = format!(
                     "Budget warning: at most {remaining} model {turns} including this one."
                 );
+                if last_work_turn {
+                    warning.push_str(" There is no later work turn to act on new tool results.");
+                    if !pending {
+                        warning.push_str(" Answer or submit only if supported by the evidence.");
+                    }
+                }
                 if unfinished {
                     warning.push_str(" Address unfinished work before answering. Keep task status accurate and verify changes without repeating them.");
                 }

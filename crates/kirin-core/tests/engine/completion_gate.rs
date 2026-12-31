@@ -1250,6 +1250,64 @@ async fn exhausted_turns_do_not_replace_a_pending_submission_correction_with_a_f
 }
 
 #[tokio::test]
+async fn last_work_turn_is_visible_even_with_spare_tool_calls() {
+    for reminders in [false, true] {
+        let model = RecordingModel {
+            script: Script::new(vec![
+                call("read", "read", json!({"id":"one"})),
+                call("ready", "submit", json!({"answer":"Found it"})),
+            ]),
+            requests: Mutex::default(),
+        };
+        let tools = Records(vec!["one"]);
+        let store = MemoryStore::default();
+        let engine = engine_with_budget(
+            &model,
+            &tools,
+            &store,
+            BudgetData {
+                model_turns: 2,
+                tool_calls: 5,
+                ..Default::default()
+            },
+        );
+        let engine = if reminders {
+            engine.with_loop_reminders()
+        } else {
+            engine
+        };
+        let result = engine.run(input(), CancellationToken::new()).await.unwrap();
+        assert_eq!(result.termination, Termination::ToolConcluded);
+        assert_eq!(result.progress.tool_calls, 2);
+        let checkpoint = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert!(
+            !serde_json::to_string(&checkpoint)
+                .unwrap()
+                .contains("Budget warning")
+        );
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for (i, request) in requests.iter().enumerate() {
+            let warnings: Vec<_> = request
+                .messages
+                .iter()
+                .filter_map(|m| match m.as_ref() {
+                    MessageData::User { text } if text.starts_with("Budget ") => Some(text),
+                    _ => None,
+                })
+                .collect();
+            if reminders && i == 1 {
+                assert_eq!(warnings.len(), 1);
+                assert!(warnings[0].contains("1 model turn"));
+                assert!(warnings[0].contains("no later work turn"));
+            } else {
+                assert!(warnings.is_empty());
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn budget_warnings_respect_unfinished_tasks_even_without_a_host_gate() {
     let task = |status: &str| {
         call(
