@@ -1430,6 +1430,13 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   clears that wait.
   `context.remaining_corrections` counts further retries available across
   both paths. A hint spends none and cannot extend a budget.
+* `remaining_no_progress()` and `remaining_consecutive_errors()` include
+  the event that reaches the stop threshold. With one no-progress charge
+  left, another rejected answer or submission cannot receive a correction,
+  even if the gate has retries left. With one consecutive error left, a
+  failed tool execution can end the run at the next batch boundary.
+  Internal retries count as one failure if they all fail. A fresh toolbox
+  success resets both counters. A cache hit leaves both unchanged.
 * `check` sees public answer text (empty for reasoning-only responses) after
   built-in task and verification checks pass. It cannot grant permissions or
   override tool conclusions, pending calls, cancellation or output limits.
@@ -1583,9 +1590,12 @@ fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> 
         return None; // The model already has feedback for this attempt.
     }
     let args = serde_json::json!({"id": self.id});
-    let stalled = context.correction == Some(CorrectionStatus::AwaitingProgress)
-        && context.remaining_corrections == 0
-        && self.primary_read_failed;
+    let last_correction = context.correction == Some(CorrectionStatus::AwaitingProgress)
+        && context.remaining_corrections == 0;
+    let stalled = self.primary_read_failed
+        && (last_correction
+            || context.remaining_no_progress() == 1
+            || context.remaining_consecutive_errors() == 1);
     if !stalled && context.is_uncached_read_candidate("read", &args) {
         return Some("Read the requested record.".into());
     }
@@ -1594,9 +1604,10 @@ fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> 
 }
 ```
 
-This example leaves room for a separate answer after the read. It can
-also suggest the alternate index after a failed read on the last
-correction. Track `primary_read_failed` in `observe_read_failure` for the
+This example leaves room for a separate answer after the read. After a
+failed read it suggests the alternate index on the last correction or
+when one more error or rejected submission could end the run.
+Track `primary_read_failed` in `observe_read_failure` for the
 requested record, clearing it on success or a change of target. Set
 `access_denied` in `observe_read_denial` when policy denies access to this
 record, so the host stops suggesting either index. Never infer from an

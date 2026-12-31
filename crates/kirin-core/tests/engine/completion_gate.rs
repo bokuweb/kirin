@@ -3124,6 +3124,80 @@ async fn a_host_can_request_a_smaller_read_and_gate_submission_on_the_actual_res
 }
 
 #[tokio::test]
+async fn guidance_can_distinguish_stop_thresholds_from_correction_retries() {
+    #[derive(Default)]
+    struct Recover(ReadUnique);
+    impl CompletionCheck for Recover {
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            let limits = (
+                context.remaining_corrections,
+                context.remaining_no_progress(),
+                context.remaining_consecutive_errors(),
+            );
+            match context.correction {
+                None => assert_eq!(limits, (if self.0.seen.is_empty() { 3 } else { 2 }, 2, 3)),
+                Some(CorrectionStatus::AwaitingProgress) => {
+                    assert_eq!(limits, (2, 1, 2));
+                    return Some("Retry the missing read before submitting.".into());
+                }
+                Some(_) => assert_eq!(limits, (2, 1, 3)),
+            }
+            None
+        }
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            self.0.observe(call, result);
+        }
+        fn check(&self, answer: &str, corrections: u8) -> CompletionDecision {
+            self.0.check(answer, corrections)
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            self.0.check_submission(call, corrections)
+        }
+    }
+    let gate = CompletionGate::new(3, |_| Recover::default());
+    for (early, ready, expected) in [
+        (answer("premature"), done(), Termination::FinalResponse),
+        (
+            call("early", "submit", json!({})),
+            call("ready", "submit", json!({})),
+            Termination::ToolConcluded,
+        ),
+    ] {
+        let model = RecordingModel {
+            script: Script::new(vec![
+                call("find", "search", json!({})),
+                early,
+                call("failed", "read", json!({"id":"one"})),
+                call("cached", "search", json!({})),
+                call("retry", "read", json!({"id":"one"})),
+                ready,
+            ]),
+            requests: Mutex::default(),
+        };
+        let result = engine_with_budget(
+            &model,
+            &Records(vec!["one"]),
+            &MemoryStore::default(),
+            BudgetData {
+                no_progress: 2,
+                consecutive_errors: 3,
+                ..Default::default()
+            },
+        )
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, expected);
+        assert_eq!(result.progress.cache_hits, 1);
+        assert_eq!(
+            model.guidance_turns("Retry the missing read before submitting."),
+            [4, 5]
+        );
+    }
+}
+
+#[tokio::test]
 async fn guidance_can_avoid_a_blocked_or_cached_read_before_the_last_chance_to_gather_evidence() {
     struct FollowHint {
         turn: AtomicUsize,
@@ -3163,7 +3237,8 @@ async fn guidance_can_avoid_a_blocked_or_cached_read_before_the_last_chance_to_g
                 return None;
             }
             let args = json!({"id":"one"});
-            (!context.is_uncached_read_candidate("read", &args)
+            ((context.remaining_consecutive_errors() == 1
+                || !context.is_uncached_read_candidate("read", &args))
                 && context.is_uncached_read_candidate("search", &json!({})))
             .then(|| "Search the alternate index.".into())
         }
@@ -3191,7 +3266,12 @@ async fn guidance_can_avoid_a_blocked_or_cached_read_before_the_last_chance_to_g
         }
     }
     let gate = CompletionGate::new(0, |_| Recover::default());
-    for (first, same_call) in [("failed", 1), ("incomplete", 3)] {
+    for (first, same_call, consecutive_errors) in [
+        ("failed", 1, 5),
+        ("incomplete", 3, 5),
+        // Another error would end the run even though the primary read is eligible.
+        ("failed", 3, 2),
+    ] {
         for (submit, expected) in [
             (false, Termination::FinalResponse),
             (true, Termination::ToolConcluded),
@@ -3209,6 +3289,7 @@ async fn guidance_can_avoid_a_blocked_or_cached_read_before_the_last_chance_to_g
                 system: "Help".into(),
                 budget: Budget::try_new(BudgetData {
                     same_call,
+                    consecutive_errors,
                     model_turns: 3,
                     tool_calls: 3,
                     ..Default::default()

@@ -161,6 +161,25 @@ impl GuidanceContext<'_> {
             .saturating_sub(self.state.progress.tool_calls)
     }
 
+    /// No-progress charges left, including the one that stops the run.
+    /// At one, another rejected answer or submission cannot trigger a
+    /// correction even with retries left in [`Self::remaining_corrections`].
+    /// A successful toolbox execution resets the count. Cache hits do not.
+    pub fn remaining_no_progress(&self) -> u32 {
+        self.budget
+            .no_progress
+            .saturating_sub(self.state.no_progress)
+    }
+
+    /// Consecutive tool errors left until the stop threshold checked between
+    /// batches. A failed execution after retries counts once. A successful
+    /// execution resets the count. Cache hits leave it unchanged.
+    pub fn remaining_consecutive_errors(&self) -> u32 {
+        self.budget
+            .consecutive_errors
+            .saturating_sub(self.state.consecutive_errors)
+    }
+
     /// Whether the visible catalog and current read guards support suggesting
     /// this non-local toolbox read with these arguments. Excludes controls.
     /// Does not contact the toolbox, check permissions, reserve budget or
