@@ -1784,3 +1784,6 @@ mod completion_gate;
 
 #[path = "engine/reminders.rs"]
 mod reminders;
+
+#[path = "engine/steering.rs"]
+mod steering;

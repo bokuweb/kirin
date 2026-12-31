@@ -10,6 +10,7 @@ mod history_projection;
 use history_projection::{model_history_size, summary_prompt};
 mod lifecycle;
 mod reminders;
+mod steering;
 use lifecycle::StepUsage;
 use reminders::LoopReminders;
 use serde_json::json;
@@ -17,6 +18,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
+pub use steering::Steering;
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 
@@ -40,6 +42,7 @@ pub struct Engine<'a> {
     options: EngineOptions<'a>,
     observer: Option<&'a dyn CheckpointObserver>,
     completion_gate: Option<&'a CompletionGate>,
+    steering: Option<&'a Steering>,
     loop_reminders: bool,
 }
 impl<'a> std::ops::Deref for Engine<'a> {
@@ -63,6 +66,13 @@ impl<'a> Engine<'a> {
     #[must_use]
     pub fn with_completion_gate(mut self, gate: &'a CompletionGate) -> Self {
         self.completion_gate = Some(gate);
+        self
+    }
+    /// Receive same-task clarifications before ordinary model requests.
+    /// The steering scope must match the run, including on admitted resumes.
+    #[must_use]
+    pub fn with_steering(mut self, steering: &'a Steering) -> Self {
+        self.steering = Some(steering);
         self
     }
     /// Suggest a change of strategy after repeated reads or read failures.
@@ -90,6 +100,7 @@ impl<'a> Engine<'a> {
             options,
             observer: None,
             completion_gate: None,
+            steering: None,
             loop_reminders: false,
         })
     }
@@ -213,10 +224,16 @@ impl Engine<'_> {
         admission: Option<SessionAdmission>,
     ) -> Result<RunResult> {
         self.budget.validate()?;
+        if self
+            .steering
+            .is_some_and(|inbox| inbox.scope != input.scope)
+        {
+            return Err(Error::Invalid("steering scope mismatch".into()));
+        }
         if input
             .prompt
             .as_ref()
-            .is_some_and(|p| p.trim().is_empty() || p.len() > 1_000_000)
+            .is_some_and(|p| !types::valid_prompt(p))
         {
             return Err(Error::Invalid("prompt".into()));
         }
@@ -556,6 +573,9 @@ impl Engine<'_> {
             {
                 self.commit(s).await?;
             }
+            if !cancel.is_cancelled() && self.apply_steering(s).await? {
+                reminders = self.loop_reminders.then(LoopReminders::default);
+            }
             let mut messages = s.cp.messages.clone();
             if let Some(hint) = reminders.as_ref().and_then(|r| r.pending) {
                 messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
@@ -628,6 +648,14 @@ impl Engine<'_> {
                 )
                 .await
             {
+                // Charge the step, but never admit stale text, replay or calls.
+                // Leave the clarification queued until the next ordinary step.
+                Ok(_) | Err(Error::Transient | Error::ContextLengthExceeded)
+                    if self.steering_pending() =>
+                {
+                    self.emit(s, "model_response_superseded", None);
+                    continue;
+                }
                 Ok(r) => r,
                 Err(Error::ContextLengthExceeded) => {
                     self.end_step(s);
@@ -813,7 +841,7 @@ impl Engine<'_> {
                     .finish(s, Termination::FatalError, None, false, &cancel)
                     .await;
             }
-            // Only a tool request retires the draft without host review.
+            // A tool request retires the draft without host review.
             // Blank and unfinished answers cannot lift the partial-answer guard.
             if let Some(check) = &mut s.completion {
                 check.tools_requested();
@@ -1184,12 +1212,21 @@ impl Engine<'_> {
                 Err(Error::Cancelled) => "model_attempt_cancelled",
                 Err(_) => "model_attempt_failed",
             });
+            // The terminal attempt event is also a host callback.
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
             match result {
                 Err(Error::Transient)
-                    if attempt < self.budget.model_retries && Instant::now() < s.work_deadline =>
+                    if attempt < self.budget.model_retries
+                        && Instant::now() < s.work_deadline
+                        && !self.steering_pending() =>
                 {
-                    s.progress.retries += 1;
                     self.retry_pause(attempt, s.work_deadline, cancel).await?;
+                    if self.steering_pending() {
+                        return Err(Error::Transient);
+                    }
+                    s.progress.retries += 1;
                 }
                 r => return r,
             }
@@ -2012,6 +2049,7 @@ impl Engine<'_> {
         let mut final_message_text = None;
         // A tool-free partial answer cannot satisfy a pending correction.
         if finalize
+            && !self.steering_pending()
             && s.cp.pending.is_empty()
             && Instant::now() < s.deadline
             && !cancel.is_cancelled()
@@ -2066,7 +2104,10 @@ impl Engine<'_> {
                 if let Some(step) = &mut s.step {
                     step.add(usage);
                 }
-                if let Some(r) = response
+                if response.is_some() && self.steering_pending() {
+                    self.emit(s, "model_response_superseded", None);
+                } else if let Some(r) = response
+                    && !cancel.is_cancelled()
                     && r.calls.is_empty()
                     && !r.text.is_empty()
                 {

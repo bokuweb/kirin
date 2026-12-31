@@ -554,3 +554,69 @@ async fn a_tool_concluded_turn_does_not_complete_an_unfinished_task() {
     let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
     assert_eq!(cp.task, Some(task));
 }
+
+#[tokio::test]
+async fn steering_replaces_a_proposed_conclusion_but_never_replays_a_completed_one() {
+    struct Submit<'a>(&'a Steering);
+    #[async_trait]
+    impl Model for Submit<'_> {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            let revised = request.messages.iter().any(|m| matches!(m.as_ref(), MessageData::User {text} if text == "Use the updated total"));
+            if !revised {
+                self.0.try_submit("Use the updated total")?;
+            }
+            ModelResponse::try_new(ModelResponseData {
+                calls: vec![ToolCall::try_call(
+                    "submit",
+                    "finish",
+                    json!({"updated": revised}),
+                )?],
+                ..Default::default()
+            })
+        }
+    }
+    struct Finish<'a>(&'a Steering, AtomicUsize);
+    #[async_trait]
+    impl Toolbox for Finish<'_> {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Ok(vec![ToolSpec::try_read(
+                "finish",
+                json!({"type":"object"}),
+            )?])
+        }
+        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            assert_eq!(call.arguments["updated"], true);
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.try_submit("Also show subtotals")?;
+            ToolResult::text("submitted").try_with_conclusion(true)
+        }
+    }
+    let inbox = Steering::new(scope());
+    let tools = Finish(&inbox, AtomicUsize::new(0));
+    let store = kirin_store::MemoryStore::default();
+    let result = Engine::try_new(EngineOptions {
+        model: &Submit(&inbox),
+        tools: &tools,
+        store: &store,
+        skills: None,
+        events: &NoEvents,
+        system: "help".into(),
+        budget: Budget::default(),
+    })
+    .unwrap()
+    .with_steering(&inbox)
+    .run(
+        RunInput::try_prompt(scope(), "Report a total").unwrap(),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::ToolConcluded);
+    assert_eq!(result.progress.model_turns, 2);
+    assert_eq!(tools.1.load(Ordering::SeqCst), 1);
+    assert_eq!(inbox.pending().as_deref(), Some("Also show subtotals"));
+}

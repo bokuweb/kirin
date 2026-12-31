@@ -979,6 +979,54 @@ custom `Toolbox`. Resume with `local_result` containing the exact `call_id`, ret
 The token is scoped to that pending call and revision; duplicate submissions fail.
 Mutating local tools still require a hosted read tool for verification.
 
+## Clarifying a running request
+
+Rust hosts can attach a `Steering` inbox to one running session. Share the
+inbox with the authenticated input handler. For example, a user may narrow a
+report to totals while the model is preparing a longer answer.
+
+```rust
+use kirin_core::{Engine, EngineOptions, Result, RunInput, RunResult, Steering};
+use tokio_util::sync::CancellationToken;
+
+async fn run_report(
+    options: EngineOptions<'_>,
+    input: RunInput,
+    inbox: &Steering,
+    cancel: CancellationToken,
+) -> Result<RunResult> {
+    Engine::try_new(options)?.with_steering(inbox).run(input, cancel).await
+}
+
+// Create the inbox with Steering::new(input.scope.clone()) before running.
+// A concurrent input handler can share it through Arc<Steering>.
+fn narrow_report(inbox: &Steering) -> Result<()> {
+    inbox.try_submit("Show only the total for each region.")
+}
+```
+
+* The inbox accepts one nonblank message of up to 1,000,000 bytes. A full
+  inbox rejects the next message. Scope must match the principal, tenant and
+  session, including for `run_admitted`. The host authenticates each sender.
+* Kirin checks for updates before ordinary model requests and when a model
+  attempt returns. An update during generation supersedes the draft and its
+  proposed calls. Discard streamed previews on `model_response_superseded`.
+  The spent model turn and usage still count.
+* After settling pending work, Kirin saves the clarification as user text,
+  clears the slot and emits `steering_applied`. The text cannot approve
+  actions or activate skill gestures. Use `CompletionCheck::observe_steering`
+  to update evidence requirements. Correction and tool limits still apply.
+* Already admitted batches follow normal approval and verification rules.
+  Use cancellation and tool policy to stop work. A concluding tool can
+  finish the run before another ordinary request.
+* Check `inbox.pending()` when the run ends, including on errors. Late input,
+  budget exhaustion or a failed save can leave a message queued. The inbox
+  lives in memory. Hosts that need crash recovery should persist input
+  separately and reconcile it with the saved conversation.
+
+The [integration tests](crates/kirin-core/tests/engine/steering.rs) exercise
+delivery, rejection, cancellation, approvals and partial answers.
+
 ## Host completion gates
 
 Rust hosts can require evidence before accepting an assistant answer. For
@@ -1203,6 +1251,7 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   even during a correction. It defaults to true.
 * For assistant answers, `Retry` emits `completion_retry` and supplies the draft
   and feedback until an answer reaches host review or the model requests tools.
+  A clarification drops the outdated draft and preserves the feedback.
   Neither enters checkpoint history. Empty responses and answers blocked by
   unfinished tasks or pending verification still consume a model turn and
   count toward `no_progress`. They cannot clear a pending correction or

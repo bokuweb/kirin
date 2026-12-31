@@ -2065,16 +2065,17 @@ impl Validate for LocalResultData {
         )
     }
 }
+pub(crate) fn valid_prompt(text: &str) -> bool {
+    text.len() <= 1_000_000 && !text.trim().is_empty()
+}
+
 impl Validate for RunInputData {
     fn check(&self) -> Result<()> {
         self.scope.validate()?;
         invalid_if(
             (self.prompt.is_some() && self.skill_command.is_some())
                 || (self.invoke_skill_gestures && self.prompt.is_none())
-                || self
-                    .prompt
-                    .as_ref()
-                    .is_some_and(|p| p.trim().is_empty() || p.len() > 1_000_000)
+                || self.prompt.as_ref().is_some_and(|p| !valid_prompt(p))
                 || self
                     .approved
                     .iter()
