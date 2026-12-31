@@ -1127,6 +1127,7 @@ async fn policy_denial_precedes_submission_review_and_cache_cannot_bypass_it() {
     impl CompletionCheck for Review {
         fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
             // Clear counters say nothing about admission. The toolbox still denies this.
+            assert_eq!(context.tool_read_limit("finish"), None);
             assert_eq!(context.read_limit("finish", &json!({})), None);
             assert!(context.is_read_candidate("finish", &json!({})));
             None
@@ -2993,6 +2994,8 @@ async fn guidance_distinguishes_cache_hits_and_polling_from_fresh_reads() {
         fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
             let used = 7 - context.remaining_tool_calls();
             // One ordinary read and a cache hit reach the repetition cap only.
+            assert_eq!(context.tool_read_limit("read"), None);
+            assert_eq!(context.tool_read_limit("unknown"), None);
             assert_eq!(context.is_read_candidate("read", &json!({})), used < 2);
             assert!(context.is_read_candidate("read", &json!({"other":true})));
             assert_eq!(
@@ -3009,6 +3012,10 @@ async fn guidance_distinguishes_cache_hits_and_polling_from_fresh_reads() {
             );
             assert_eq!(context.read_limit("read", &json!({"other":true})), None);
             // Polls can repeat the same arguments but each consumes a read.
+            assert_eq!(
+                context.tool_read_limit("poll"),
+                (used == 6).then_some(ReadLimit::PerTool)
+            );
             assert_eq!(context.is_read_candidate("poll", &json!({})), used < 6);
             assert_eq!(
                 context.is_uncached_read_candidate("poll", &json!({})),
@@ -3109,6 +3116,11 @@ async fn hosts_can_route_around_read_limits_using_only_committed_engine_signals(
                 preview.is_none()
             );
             let other = context.read_limit("read", &json!({"mode":self.mode, "page":99}));
+            assert_eq!(context.tool_read_limit("read"), other);
+            assert_eq!(
+                context.tool_read_limit("search"),
+                (self.found && self.expected == ReadLimit::PerTool).then_some(ReadLimit::PerTool)
+            );
             assert_eq!(
                 other,
                 preview.filter(|l| matches!(l, ReadLimit::PerTool | ReadLimit::AdapterErrors))
@@ -3116,12 +3128,13 @@ async fn hosts_can_route_around_read_limits_using_only_committed_engine_signals(
             if let Some(limit) = self.limit {
                 assert_eq!(preview, Some(limit));
             }
-            preview.filter(|_| !self.found).map(|limit| match limit {
-                ReadLimit::SameCall | ReadLimit::RepeatedError => {
-                    "Change the query or search.".into()
-                }
-                _ => "Use the alternate search tool.".into(),
-            })
+            if self.found {
+                return None;
+            }
+            if context.tool_read_limit("read").is_some() {
+                return Some("Use the alternate search tool.".into());
+            }
+            preview.map(|_| "Change the query or search.".into())
         }
         fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
             assert_eq!(corrections, 0);

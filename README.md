@@ -1506,8 +1506,14 @@ outstanding correction that a write should run again.
 Both `is_read_candidate` and `is_uncached_read_candidate` check that the
 current catalog lists a non-local, read-only toolbox operation, its schema
 accepts the arguments and the read and repetition limits allow the request.
-Use `read_limit` to inspect a specific limit. It returns `None` for missing
-or ineligible tools as well as for reads without a known limit.
+Use `read_limit` to inspect a specific call. Before choosing arguments,
+`context.tool_read_limit("read")` tells you whether the entire tool is
+blocked by its read allowance (`PerTool`) or repeated adapter failures
+(`AdapterErrors`). In either case, changing the query cannot help. The
+[routing example](crates/kirin-core/tests/engine/completion_gate.rs)
+uses this check to choose between revising a query and switching tools.
+Both methods return `None` for missing or ineligible tools as well as
+for reads without a known limit at the requested scope.
 
 `is_uncached_read_candidate` also skips matching entries in Kirin's cache.
 With `with_cache_epoch_tracking()`, it ignores entries from older epochs.
@@ -1781,7 +1787,11 @@ failure. Successful reads reaching a limit alone do not trigger this advice.
 The ordinary failure streak also counts settled errors such as policy
 refusals. It triggers advice after two consecutive failures with the same
 arguments or three consecutive failures on one tool. A success or a different
-tool resets the streak. Only one hint is sent per streak. An empty model
+tool resets the streak. Kirin sends one failure hint per streak, with one
+possible update if the entire tool becomes blocked later. For example, if
+two calls with the same arguments fail and two subsequent calls exhaust
+the tool's allowance, the update tells the model that changing arguments
+can no longer help. A single batch gets at most one hint. An empty model
 response consumes the usual no-progress budget and preserves both read
 cycles and failure streaks without repeating a delivered hint.
 

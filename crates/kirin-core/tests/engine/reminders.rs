@@ -288,6 +288,11 @@ async fn failure_hints_arrive_before_read_guards_and_reset_after_success() {
         (vec!["A", "S", "B"], vec![]),
         (vec!["X", "P", "Y"], vec![3]),
         (vec!["M", "P", "N"], vec![]),
+        (vec!["A", "A", "X", "Y", "C"], vec![2, 4]),
+        (vec!["AA", "XY"], vec![1, 2]),
+        (vec!["AAXY"], vec![1]),
+        (vec!["AA", "BB"], vec![1]),
+        (vec!["AA", "M", "N"], vec![1]),
         (vec!["X", "Y", "C"], vec![2]),
         (vec!["XY", "C"], vec![1]),
         (vec!["M", "N"], vec![]),
@@ -310,11 +315,63 @@ async fn failure_hints_arrive_before_read_guards_and_reset_after_success() {
             let calls: usize = batches.iter().map(|b| b.len()).sum();
             // READ_GUARD blocks a third identical failure or any read on
             // the same tool after two adapter failures.
-            let guarded = matches!(batches.concat().as_str(), "AAA" | "PPP" | "XYC" | "ASAA");
+            let guarded = matches!(
+                batches.concat().as_str(),
+                "AAA" | "PPP" | "XYC" | "ASAA" | "AAXYC"
+            );
             let dispatched = calls - usize::from(guarded);
             assert_eq!(tools.0.load(Ordering::SeqCst), dispatched, "{batches:?}");
             assert_eq!(result.progress.tool_calls as usize, dispatched);
         }
+    }
+}
+
+#[tokio::test]
+async fn tool_exhaustion_updates_earlier_advice_once_before_the_next_attempt() {
+    for sequence in ["AABC", "ABCD"] {
+        let model = ListeningModel::default();
+        for (index, arg) in sequence.chars().chain(['E']).enumerate() {
+            model.script.lock().unwrap().push_back(call(
+                &format!("call-{index}"),
+                "read",
+                json!({"private": arg}),
+            ));
+        }
+        let tools = FailingReads::default();
+        let result = engine_with_budget(
+            &model,
+            &tools,
+            &MemoryStore::default(),
+            BudgetData {
+                read_calls_per_tool: 4,
+                ..Default::default()
+            },
+        )
+        .with_loop_reminders()
+        .run(
+            RunInput::try_prompt(scope(), "look up").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(tools.0.load(Ordering::SeqCst), 4);
+        let hints = model.hints.into_inner().unwrap();
+        let earlier = if sequence == "AABC" { 2 } else { 3 };
+        assert!(
+            hints[earlier]
+                .as_ref()
+                .unwrap()
+                .starts_with("Repeated reads failed")
+        );
+        assert!(
+            hints[4]
+                .as_ref()
+                .unwrap()
+                .contains("even with different arguments")
+        );
+        assert_eq!(hints.iter().flatten().count(), 2);
+        assert!(hints[5].is_none());
     }
 }
 

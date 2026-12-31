@@ -82,6 +82,7 @@ enum Failures {
     DifferentArgs,
     Pending,
     Notified,
+    ToolBlocked,
 }
 
 impl LoopReminders {
@@ -101,7 +102,7 @@ impl LoopReminders {
         &mut self,
         batch: &[Message],
         catalog: &[ToolSpec],
-        read_limit: impl FnOnce(&ToolSpec, &ToolCall) -> Option<ReadLimit>,
+        read_limit: impl FnOnce(&ToolSpec, Option<&ToolCall>) -> Option<ReadLimit>,
     ) {
         self.blank_streak = 0;
         let Some((key, count, limit)) = self.observe_reads(batch, catalog, read_limit) else {
@@ -120,19 +121,21 @@ impl LoopReminders {
             Some(_) => self.reads.take_hint(),
         };
         self.pending = match &mut self.failures {
-            Some((_, Failures::Notified)) => None,
+            Some((_, state))
+                if matches!(limit, Some(ReadLimit::AdapterErrors | ReadLimit::PerTool)) =>
+            {
+                *state = Failures::ToolBlocked;
+                Some(
+                    "Repeated reads are blocked on the last tool even with different arguments. Use existing evidence, try an authorized alternative or explain the blocker. Do not repeat denied requests.",
+                )
+            }
+            Some((_, Failures::Notified | Failures::ToolBlocked)) => None,
             Some((_, state)) if limit.is_some() || matches!(state, Failures::Pending) => {
                 *state = Failures::Notified;
-                Some(match limit {
-                    Some(ReadLimit::AdapterErrors | ReadLimit::PerTool) => {
-                        "Repeated reads are blocked on the last tool even with different arguments. Use existing evidence, try an authorized alternative or explain the blocker. Do not repeat denied requests."
-                    }
-                    Some(ReadLimit::SameCall | ReadLimit::RepeatedError) => {
-                        "Repeated reads failed or reached a limit. The last tool cannot be retried with the same arguments. Use existing evidence, try an authorized alternative or explain the blocker. Do not repeat denied requests."
-                    }
-                    None => {
-                        "Repeated reads failed. Review the errors and permissions. Use an authorized alternative or explain the blocker. Do not repeat denied requests."
-                    }
+                Some(if limit.is_some() {
+                    "Repeated reads failed or reached a limit. The last tool cannot be retried with the same arguments. Use existing evidence, try an authorized alternative or explain the blocker. Do not repeat denied requests."
+                } else {
+                    "Repeated reads failed. Review the errors and permissions. Use an authorized alternative or explain the blocker. Do not repeat denied requests."
                 })
             }
             _ if cycle => Some(
@@ -148,7 +151,7 @@ impl LoopReminders {
         &mut self,
         batch: &[Message],
         catalog: &[ToolSpec],
-        read_limit: impl FnOnce(&ToolSpec, &ToolCall) -> Option<ReadLimit>,
+        read_limit: impl FnOnce(&ToolSpec, Option<&ToolCall>) -> Option<ReadLimit>,
     ) -> Option<([u8; 32], usize, Option<ReadLimit>)> {
         let (first, results) = batch.split_first()?;
         let MessageData::Assistant { calls, .. } = first.as_ref() else {
@@ -179,7 +182,7 @@ impl LoopReminders {
                 let state = match self.failures.take().filter(|(tool, _)| *tool == index) {
                     None => Failures::First(args),
                     Some((_, Failures::First(first))) if first != args => Failures::DifferentArgs,
-                    Some((_, Failures::Notified)) => Failures::Notified,
+                    Some((_, state @ (Failures::Notified | Failures::ToolBlocked))) => state,
                     _ => Failures::Pending,
                 };
                 self.failures = Some((index, state));
@@ -194,8 +197,11 @@ impl LoopReminders {
         // Dispatch counters can outlive a failure streak. Check only the
         // final failed read after validating the entire batch.
         let limit = match self.failures {
-            None | Some((_, Failures::Notified)) => None,
-            Some((index, _)) => read_limit(&catalog[index], calls.last()?),
+            None | Some((_, Failures::ToolBlocked)) => None,
+            // After the first hint, only a newly blocked tool merits an
+            // update. Skip fingerprinting another set of arguments.
+            Some((index, Failures::Notified)) => read_limit(&catalog[index], None),
+            Some((index, _)) => read_limit(&catalog[index], calls.last()),
         };
         Some((hash.finalize().into(), calls.len(), limit))
     }

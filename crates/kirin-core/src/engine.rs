@@ -204,8 +204,14 @@ impl RunState {
         })
     }
 
-    fn operational_read_guard(&self, name: &str) -> bool {
-        self.operational_errors.get(name).copied().unwrap_or(0) >= 2
+    fn tool_read_limit(&self, name: &str, budget: &Budget) -> Option<ReadLimit> {
+        if self.reads.get(name).copied().unwrap_or(0) >= budget.read_calls_per_tool {
+            Some(ReadLimit::PerTool)
+        } else if self.operational_errors.get(name).copied().unwrap_or(0) >= 2 {
+            Some(ReadLimit::AdapterErrors)
+        } else {
+            None
+        }
     }
 
     fn call_limits(&self, spec: &ToolSpec, fp: &str, budget: &Budget) -> (bool, Option<ReadLimit>) {
@@ -214,13 +220,11 @@ impl RunState {
         if !spec.policy.read_only() || spec.local {
             return (same_call, None);
         }
-        let name = &spec.name;
         // Tell the host when changing arguments alone would still be blocked.
-        let reason = if self.reads.get(name).copied().unwrap_or(0) >= budget.read_calls_per_tool {
-            Some(ReadLimit::PerTool)
-        } else if self.operational_read_guard(name) {
-            Some(ReadLimit::AdapterErrors)
-        } else if same_call {
+        if let Some(limit) = self.tool_read_limit(&spec.name, budget) {
+            return (same_call, Some(limit));
+        }
+        let reason = if same_call {
             Some(ReadLimit::SameCall)
         } else if self.exact_errors.get(fp).copied().unwrap_or(0) >= 2 {
             Some(ReadLimit::RepeatedError)
@@ -1034,6 +1038,9 @@ impl Engine<'_> {
                     *detector = LoopReminders::default();
                 } else {
                     detector.observe(&s.cp.messages[batch_start..], &catalog, |spec, call| {
+                        let Some(call) = call else {
+                            return s.tool_read_limit(&spec.name, &self.budget);
+                        };
                         let fp = fingerprint(&call.name, &call.arguments);
                         s.call_limits(spec, &fp, &self.budget).1
                     });

@@ -171,6 +171,15 @@ impl GuidanceContext<'_> {
         self.limit_for(spec, &key).is_none().then_some(key)
     }
 
+    /// Check whether every argument set for this visible toolbox read is
+    /// blocked by the tool's read budget or repeated adapter failures.
+    /// Returns `None` for ineligible tools and argument-specific limits.
+    /// This does not check permissions or guarantee a call can run.
+    pub fn tool_read_limit(&self, name: &str) -> Option<ReadLimit> {
+        let spec = self.visible_read(name)?;
+        self.state.tool_read_limit(&spec.name, self.budget)
+    }
+
     /// Preview the current repetition and read guards for a visible non-local
     /// toolbox read. None means no known limit, including for ineligible tools.
     /// This does not check arguments or permissions, reserve a call, or prove
