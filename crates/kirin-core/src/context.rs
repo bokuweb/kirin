@@ -30,7 +30,7 @@ pub(crate) fn fallback_summary(messages: &[Message], limit: usize) -> String {
     // Once work has started, a later request can change the original goal.
     // Keep it as historical data. Leave at least half the budget for prior context.
     let rest = history.as_slice();
-    let mut summary = String::new();
+    let mut recent = String::new();
     let prior_work = prior_summary
         || rest
             .iter()
@@ -44,23 +44,25 @@ pub(crate) fn fallback_summary(messages: &[Message], limit: usize) -> String {
         })
         && latest != original
     {
-        push_recent_excerpt(&mut summary, latest, limit / 2);
+        push_recent_excerpt(&mut recent, latest, limit / 2);
     }
     let label = if prior_summary { "" } else { ORIGINAL };
-    let remaining = limit - summary.chars().count();
-    summary.extend(
-        label
-            .chars()
-            .chain(original.chars())
-            .chain(OMISSION.chars())
-            .take(remaining),
-    );
-    summary
+    // Keep the goal at the front across successive failed summaries. Reserve
+    // space for the latest change before truncating earlier context.
+    let remaining = limit - recent.chars().count();
+    label
+        .chars()
+        .chain(original.chars())
+        .take(remaining)
+        .chain(recent.chars())
+        .chain(OMISSION.chars())
+        .take(limit)
+        .collect()
 }
 
 fn push_recent_excerpt(summary: &mut String, latest: &str, limit: usize) {
-    const RECENT: &str = "Recent user input (excerpt): ";
-    let available = limit.saturating_sub(RECENT.len() + 1);
+    const RECENT: &str = "\nRecent user input (excerpt): ";
+    let available = limit.saturating_sub(RECENT.len());
     if available >= 3 {
         summary.push_str(RECENT);
         if latest.chars().nth(available).is_none() {
@@ -78,7 +80,6 @@ fn push_recent_excerpt(summary: &mut String, latest: &str, limit: usize) {
                 .expect("bounded suffix");
             summary.push_str(&latest[start..]);
         }
-        summary.push('\n');
     }
 }
 

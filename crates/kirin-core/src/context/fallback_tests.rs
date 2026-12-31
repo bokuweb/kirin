@@ -140,6 +140,28 @@ fn repeated_failed_summaries_do_not_bury_the_goal_under_nested_labels() {
 }
 
 #[test]
+fn successive_corrections_keep_the_goal_and_latest_change_in_order() {
+    let goal = "Compare fees in EUR.";
+    let user = |text| Message::try_new(MessageData::User { text }).unwrap();
+    for limit in [128, 179, 300] {
+        let mut summary = fallback_summary(&[user(goal.into())], limit);
+        for round in 1..=12 {
+            let change = format!("締切は{round}日😀");
+            let history = [summary_message(&summary), user(change.clone())];
+            summary = fallback_summary(&history, limit);
+            assert!(summary.chars().count() <= limit);
+            assert!(summary.contains(goal), "round {round}: {summary}");
+            assert!(summary.contains(&change), "round {round}: {summary}");
+            assert_eq!(
+                fallback_summary(&[summary_message(&summary)], limit),
+                summary
+            );
+        }
+        assert!(summary.find(goal) < summary.find("締切は12日😀"));
+    }
+}
+
+#[test]
 fn failed_summaries_keep_the_latest_change_after_work_has_started() {
     let previous = summary_message("Compare regions A and B.");
     let change = "対象は A と C に変更。送信は不要。";

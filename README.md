@@ -436,7 +436,9 @@ When a summary fails or contains only whitespace, the fallback reuses prior
 context without nesting summary headers. After work begins it can also keep
 an excerpt of the latest follow-up from the discarded history as data. The
 excerpt uses at most half of `summary_chars` and preserves both ends of long
-updates when there is room. Keep critical authorization and verification
+updates when there is room. The fallback keeps the beginning of the original
+context first so successive corrections cannot consume the entire budget.
+Keep critical authorization and verification
 requirements in host policy. A summary can still omit details.
 
 An explicit model context-window rejection triggers bounded history recovery.
