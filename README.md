@@ -499,9 +499,11 @@ Rust hosts receive validated reasoning, text, tool-argument and usage observatio
 Engine events group each attempt by `(revision, model_turns, model_attempt)`:
 `model_attempt_started`, zero or more `model_delta` events, then
 `model_attempt_completed`, `model_attempt_failed` or `model_attempt_cancelled`.
-When a model request times out, Kirin signals its cancellation token before
-dropping the request. This also applies to summaries and tool-free partial
-answers. Adapters should stop any background work on that signal.
+When a model request or a read times out, Kirin signals its cancellation
+token before dropping the request. This includes summaries, tool-free partial
+answers and verification reads. Adapters should stop background work on that
+signal. Each retry gets a fresh token. Verification still runs independently
+of user cancellation, and a timeout leaves the verification pending.
 Model and read retries share the run's work deadline. If the retry delay
 ends at or after that deadline, Kirin leaves the reserved time for a
 tool-free partial answer. A read that uses the last tool call skips the

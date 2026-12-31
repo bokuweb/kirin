@@ -1005,6 +1005,83 @@ async fn model_deadlines_signal_each_adapter_before_dropping_its_request() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn timed_out_reads_signal_the_adapter_before_retry_or_verification_exit() {
+    #[derive(Default)]
+    struct SlowReads {
+        calls: Mutex<Vec<(String, CancellationToken)>>,
+        dropped: Mutex<Vec<bool>>,
+    }
+    struct Pending<'a>(&'a SlowReads, CancellationToken);
+    impl Drop for Pending<'_> {
+        fn drop(&mut self) {
+            self.0.dropped.lock().unwrap().push(self.1.is_cancelled());
+        }
+    }
+    #[async_trait]
+    impl Toolbox for SlowReads {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            PolicyTools {
+                inner: Tools::default(),
+                local_write: false,
+            }
+            .catalog()
+            .await
+        }
+        async fn execute(&self, call: &ToolCall, token: CancellationToken) -> Result<ToolResult> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((call.name.clone(), token.clone()));
+            if call.name == "read" && self.dropped.lock().unwrap().is_empty() {
+                let _pending = Pending(self, token);
+                return std::future::pending().await;
+            }
+            Ok(ToolResult::text("ok"))
+        }
+    }
+    for write in [false, true] {
+        let first = if write {
+            call("1", "write", json!({"value":7}))
+        } else {
+            call("1", "read", json!({}))
+        };
+        let model = Script::new(vec![first, done()]);
+        let tools = SlowReads::default();
+        let store = MemoryStore::default();
+        let parent = CancellationToken::new();
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &tools,
+            store: &store,
+            skills: None,
+            events: &NoEvents,
+            system: "Help".into(),
+            budget: Budget::try_new(BudgetData {
+                tool_calls: 2,
+                tool_timeout_ms: 10,
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap()
+        .run(RunInput::try_prompt(scope(), "go").unwrap(), parent.clone())
+        .await
+        .unwrap();
+        assert_eq!(tools.dropped.into_inner().unwrap(), [true]);
+        assert!(!parent.is_cancelled());
+        let calls = tools.calls.into_inner().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, if write { "write" } else { "read" });
+        assert_eq!(calls[1].0, "read");
+        assert_eq!(calls[0].1.is_cancelled(), !write);
+        assert_eq!(calls[1].1.is_cancelled(), write);
+        assert_eq!(result.progress.retries, u32::from(!write));
+        let checkpoint = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert_eq!(checkpoint.verifications.len(), usize::from(write));
+    }
+}
+
 struct RetryModel {
     attempts: AtomicUsize,
 }

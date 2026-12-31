@@ -221,16 +221,20 @@ enum ModelAttempt {
     Finalizer,
 }
 
-async fn model_before(
+async fn adapter_before<T>(
     deadline: Instant,
     child: CancellationToken,
-    request: impl Future<Output = Result<ModelResponse>>,
-) -> Result<ModelResponse> {
+    request: impl Future<Output = Result<T>>,
+) -> Result<T> {
     // Drop the guard before the request so adapter-owned work sees cancellation
     // on timeout or interruption. A settled response (including errors) owns
     // its normal cleanup.
     tokio::pin!(request);
     let guard = child.drop_guard();
+    // A ready future can win timeout_at's first poll even after the deadline.
+    if Instant::now() >= deadline {
+        return Err(Error::Transient);
+    }
     let result = timeout_at(deadline, &mut request)
         .await
         .map_err(|_| Error::Transient)?;
@@ -1408,7 +1412,7 @@ impl Engine<'_> {
                     interrupted = true;
                     Ok(None)
                 }
-                r = model_before(deadline, child, request) => r.map(Some),
+                r = adapter_before(deadline, child, request) => r.map(Some),
             }
         };
         // An observer may cancel synchronously during the model's final poll.
@@ -2062,17 +2066,21 @@ impl Engine<'_> {
                     s.deadline
                 },
             );
-            let token = if spec.policy.read_only() {
-                cancel.child_token()
-            } else {
-                CancellationToken::new()
-            };
             let result = if spec.policy.read_only() {
-                tokio::select! {_=cancel.cancelled()=>Err(Error::Cancelled),r=timeout_at(until,self.tools.execute_checked(spec,call,token))=>r.unwrap_or(Err(Error::Transient))}
+                let token = cancel.child_token();
+                let read = self.tools.execute_checked(spec, call, token.clone());
+                tokio::select! {
+                    _ = cancel.cancelled() => Err(Error::Cancelled),
+                    result = adapter_before(until, token, read) => result,
+                }
             } else {
-                timeout_at(until, self.tools.execute_checked(spec, call, token))
-                    .await
-                    .unwrap_or(Err(Error::Transient))
+                timeout_at(
+                    until,
+                    self.tools
+                        .execute_checked(spec, call, CancellationToken::new()),
+                )
+                .await
+                .unwrap_or(Err(Error::Transient))
             };
             match result {
                 Err(error)
@@ -2158,13 +2166,9 @@ impl Engine<'_> {
             // Verification is independent of cancellation and read cache.
             let until = (Instant::now() + Duration::from_millis(self.budget.tool_timeout_ms))
                 .min(s.deadline);
-            let result = timeout_at(
-                until,
-                self.tools
-                    .execute_checked(spec, &call, CancellationToken::new()),
-            )
-            .await
-            .unwrap_or(Err(Error::Transient));
+            let token = CancellationToken::new();
+            let read = self.tools.execute_checked(spec, &call, token.clone());
+            let result = adapter_before(until, token, read).await;
             let result = match result {
                 Ok(r) if validate_output(spec, &r).is_ok() => self.bound_result(r),
                 _ => ToolResult::error("VERIFICATION_TRANSPORT_ERROR"),
@@ -2270,7 +2274,7 @@ impl Engine<'_> {
         let summary = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(false),
-            response = model_before(until, child, response) => match response {
+            response = adapter_before(until, child, response) => match response {
                 Ok(r) if r.finish == ModelFinish::Complete
                     && r.calls.is_empty()
                     && !r.text.trim().is_empty()
