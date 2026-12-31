@@ -681,6 +681,106 @@ async fn approvals_are_bound_and_resume_the_original_call_then_verify() {
             .is_empty()
     );
 }
+struct RevisedTools {
+    inner: Tools,
+    write: ToolSpec,
+}
+#[async_trait]
+impl Toolbox for RevisedTools {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        let mut catalog = self.inner.catalog().await?;
+        *catalog.iter_mut().find(|t| t.name == "write").unwrap() = self.write.clone();
+        Ok(catalog)
+    }
+    async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+        self.inner.execute(call, cancel).await
+    }
+}
+
+#[tokio::test]
+async fn pending_approval_cannot_be_bypassed_by_replacing_the_tool() {
+    let original = Tools::default();
+    let mut revised = original
+        .catalog()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name == "write")
+        .unwrap()
+        .into_data();
+    revised.description = "Changed operation".into();
+    let mut relaxed = revised.clone();
+    let ToolPolicy::Mutation { approval, .. } = &mut relaxed.policy else {
+        unreachable!()
+    };
+    *approval = false;
+    let mut read = revised.clone();
+    read.policy = ToolPolicy::ReadOnly { poll: false };
+    let mut local = read.clone();
+    local.local = true;
+    for definition in [relaxed, read, local, revised] {
+        let tools = RevisedTools {
+            inner: Tools::default(),
+            write: ToolSpec::try_new(definition).unwrap(),
+        };
+        for decision in [None, Some(false), Some(true)] {
+            let model = Script::new(vec![call("1", "write", json!({"value":7})), done()]);
+            let store = MemoryStore::default();
+            let pending = engine(&model, &original, &store)
+                .run(
+                    RunInput::try_prompt(scope(), "change").unwrap(),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            let PendingState::Approval { intent } = &pending.pending[0].state else {
+                panic!()
+            };
+            let mut resume = RunInput::try_prompt(scope(), "placeholder")
+                .unwrap()
+                .into_data();
+            resume.prompt = None;
+            match decision {
+                Some(true) => {
+                    resume.approved.insert(intent.clone());
+                }
+                Some(false) => {
+                    resume.rejected.insert(intent.clone());
+                }
+                None => {}
+            }
+            let result = engine(&model, &tools, &store)
+                .run(RunInput::try_new(resume).unwrap(), CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(tools.inner.calls.lock().unwrap().is_empty());
+            assert!(result.verifications.is_empty());
+            if decision != Some(false)
+                && matches!(
+                    tools.write.policy,
+                    ToolPolicy::Mutation { approval: true, .. }
+                )
+            {
+                assert_eq!(result.termination, Termination::ApprovalPending);
+                assert!(
+                    matches!(&result.pending[0].state, PendingState::Approval { intent: new } if new != intent)
+                );
+                continue;
+            }
+            assert_eq!(result.termination, Termination::FinalResponse);
+            let expected = if decision == Some(false) {
+                "APPROVAL_REJECTED"
+            } else {
+                "TOOL_DEFINITION_CHANGED"
+            };
+            let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+            assert!(cp.messages.iter().any(|m| matches!(m.as_ref(),
+                MessageData::Tool { call_id, result, read_only: false }
+                if call_id == "1" && result.is_error && result.text_content().starts_with(expected)
+            )));
+        }
+    }
+}
 #[tokio::test]
 async fn cached_reads_are_invalidated_by_mutations_and_pollers_are_fresh() {
     let model = Script::new(vec![

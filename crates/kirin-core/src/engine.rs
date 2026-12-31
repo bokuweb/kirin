@@ -26,6 +26,8 @@ use tokio_util::sync::CancellationToken;
 
 const MODEL_OUTPUT_LIMIT_MESSAGE: &str =
     "Model output limit reached. Resume from the saved checkpoint.";
+const TOOL_DEFINITION_CHANGED: &str =
+    "TOOL_DEFINITION_CHANGED: request a new call using the current definition";
 
 // A nonempty model response can still yield a blank summary or partial answer.
 // Validate the exact prefix without shifting the public/checkpoint boundary.
@@ -1746,12 +1748,30 @@ impl Engine<'_> {
                 }
                 self.settle(s, &id, result, read_only);
             };
+            // A rejection addresses the proposal the host actually reviewed,
+            // even if the current catalog would yield a different intent.
+            if let PendingState::Approval { intent } = &pending.state
+                && input.rejected.contains(intent)
+            {
+                settle(s, ToolResult::error("APPROVAL_REJECTED"), false);
+                self.commit(s).await?;
+                continue;
+            }
             let all = self.with_controls(catalog);
             let Some(spec) = all.iter().find(|t| t.name == call.name) else {
                 settle(s, ToolResult::error("TOOL_NOT_ALLOWED"), false);
                 self.commit(s).await?;
                 continue;
             };
+            // Only the mutation approval path below can revalidate this
+            // proposal. Never reinterpret it as an ungated call or handoff.
+            if matches!(pending.state, PendingState::Approval { .. })
+                && !matches!(spec.policy, ToolPolicy::Mutation { approval: true, .. })
+            {
+                settle(s, ToolResult::error(TOOL_DEFINITION_CHANGED), false);
+                self.commit(s).await?;
+                continue;
+            }
             if validate_arguments(spec, &call.arguments).is_err() {
                 settle(
                     s,
@@ -1827,13 +1847,7 @@ impl Engine<'_> {
             match checked {
                 Ok(()) => {}
                 Err(Error::ToolDefinitionChanged) => {
-                    settle(
-                        s,
-                        ToolResult::error(
-                            "TOOL_DEFINITION_CHANGED: request a new call using the current definition",
-                        ),
-                        false,
-                    );
+                    settle(s, ToolResult::error(TOOL_DEFINITION_CHANGED), false);
                     self.commit(s).await?;
                     if let Some(check) = &mut s.completion {
                         check.observe_read_mismatch(spec, ReadMismatch::DefinitionChanged);
@@ -2114,9 +2128,7 @@ impl Engine<'_> {
                     }
                     r
                 }
-                Err(Error::ToolDefinitionChanged) => ToolResult::error(
-                    "TOOL_DEFINITION_CHANGED: request a new call using the current definition",
-                ),
+                Err(Error::ToolDefinitionChanged) => ToolResult::error(TOOL_DEFINITION_CHANGED),
                 Err(Error::ToolDenied(reason)) => {
                     let error = ToolResult::error(format!("TOOL_DENIED: {reason}"));
                     denial = Some(reason);

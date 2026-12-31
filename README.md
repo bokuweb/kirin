@@ -1027,7 +1027,11 @@ request with the same session and **without** a new prompt:
 ```
 
 Use `rejected` instead to reject it. The digest binds identity, session, call ID,
-arguments, schema and policy; a changed tool or another session needs fresh approval.
+arguments, schema and policy. A rejection of the saved intent still closes that
+proposal if the tool changes while waiting. If the current definition still
+requires approval, Kirin checks the current intent before dispatch. If the
+approval requirement disappears, Kirin returns `TOOL_DEFINITION_CHANGED` for
+the pending call and the model must propose a new call under the current policy.
 An approval is not authentication: the host must authorize the caller that submits it.
 
 Local tools are an embedding API capability: set `ToolSpecData.local = true` in a
