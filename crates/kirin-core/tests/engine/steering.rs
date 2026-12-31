@@ -1249,6 +1249,172 @@ async fn clarification_after_truncation_does_not_restore_writes_or_rearm_recover
 }
 
 #[tokio::test]
+async fn scope_invalidation_can_supersede_an_unreviewed_candidate() {
+    use std::sync::Arc;
+
+    struct Routes {
+        model: Script,
+        epoch: AtomicUsize,
+    }
+    #[async_trait]
+    impl Model for Routes {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            cancel: CancellationToken,
+        ) -> Result<ModelResponse> {
+            let response = self.model.complete(request, cancel).await?;
+            if !response.text.is_empty() || !response.calls.is_empty() {
+                self.epoch.store(1, Ordering::SeqCst);
+            }
+            Ok(response)
+        }
+    }
+    #[async_trait]
+    impl Toolbox for Routes {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Ok(vec![ToolSpec::try_read(
+                "finish",
+                json!({"type":"object"}),
+            )?])
+        }
+        fn cache_epoch(&self) -> Result<u64> {
+            Ok(self.epoch.load(Ordering::SeqCst) as u64)
+        }
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            panic!("obsolete submission dispatched")
+        }
+    }
+    #[derive(Clone)]
+    struct Review {
+        inbox: Arc<Steering>,
+        obsolete: Arc<AtomicUsize>,
+        cancel: Option<CancellationToken>,
+    }
+    impl CompletionCheck for Review {
+        fn invalidate_read_scope(&mut self) {
+            self.inbox.try_submit(UPDATE).unwrap();
+            if let Some(cancel) = &self.cancel {
+                cancel.cancel();
+            }
+        }
+        fn check(&self, answer: &str, corrections: u8) -> CompletionDecision {
+            assert_eq!(corrections, 0);
+            if answer == "done" {
+                return CompletionDecision::Accept;
+            }
+            self.obsolete.fetch_add(1, Ordering::SeqCst);
+            CompletionDecision::Reject
+        }
+        fn check_submission(&self, _: &ToolCall, corrections: u8) -> CompletionDecision {
+            self.check("obsolete", corrections)
+        }
+        fn accept_partial_response(&self, _: PartialResponse<'_>) -> bool {
+            self.obsolete.fetch_add(1, Ordering::SeqCst);
+            false
+        }
+    }
+
+    for phase in [
+        "submission",
+        "answer",
+        "truncated",
+        "finalizer",
+        "default_batch",
+        "cancel_submission",
+        "cancel_answer",
+        "cancel_truncated",
+    ] {
+        let mut steering = Steering::new(scope());
+        if phase != "default_batch" {
+            steering = steering.with_batch_interruption();
+        }
+        let inbox = Arc::new(steering);
+        let obsolete = Arc::new(AtomicUsize::new(0));
+        let cancel = CancellationToken::new();
+        let review = Review {
+            inbox: inbox.clone(),
+            obsolete: obsolete.clone(),
+            cancel: phase.starts_with("cancel_").then(|| cancel.clone()),
+        };
+        let gate = CompletionGate::new(0, move |_| review.clone()).with_cache_epoch_tracking();
+        let candidate = match phase {
+            "submission" | "default_batch" | "cancel_submission" => call("f", "finish", json!({})),
+            _ => ModelResponse::try_new(ModelResponseData {
+                text: "obsolete".into(),
+                finish: if phase.ends_with("truncated") {
+                    ModelFinish::MaxTokens
+                } else {
+                    ModelFinish::Complete
+                },
+                ..Default::default()
+            })
+            .unwrap(),
+        };
+        let script = if phase == "finalizer" {
+            vec![
+                ModelResponse::try_new(ModelResponseData::default()).unwrap(),
+                candidate,
+            ]
+        } else {
+            vec![candidate, done()]
+        };
+        let routes = Routes {
+            model: Script::new(script),
+            epoch: AtomicUsize::new(0),
+        };
+        let inject = Inject {
+            steering: &inbox,
+            on: "unused",
+            events: Mutex::default(),
+        };
+        let turns = if phase == "finalizer" { 1 } else { 2 };
+        let store = MemoryStore::default();
+        let result = configured(&routes, &routes, &store, &inject, turns)
+            .with_completion_gate(&gate)
+            .run(input(), cancel)
+            .await
+            .unwrap();
+        assert_eq!(
+            obsolete.load(Ordering::SeqCst),
+            usize::from(phase == "default_batch"),
+            "{phase}"
+        );
+        assert_eq!(result.progress.tool_calls, 0);
+        let expected = match phase {
+            "default_batch" => Termination::NoProgress,
+            _ if phase.starts_with("cancel_") => Termination::Cancelled,
+            "finalizer" => Termination::BudgetExhausted,
+            _ => Termination::FinalResponse,
+        };
+        assert_eq!(result.termination, expected, "{phase}");
+        let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert!(saved.pending.is_empty());
+        let events = inject.events.lock().unwrap();
+        let event = match phase {
+            "submission" => Some("tool_batch_superseded"),
+            "default_batch" => Some("completion_rejected"),
+            _ if expected == Termination::Cancelled => None,
+            _ => Some("model_response_superseded"),
+        };
+        if let Some(event) = event {
+            assert_eq!(
+                events.iter().filter(|kind| *kind == event).count(),
+                1,
+                "{phase}"
+            );
+        }
+        if expected == Termination::FinalResponse {
+            assert_eq!(result.output, "done");
+            assert_eq!(observations(&saved.messages), 1);
+            assert!(inbox.pending().is_none());
+        } else {
+            assert_eq!(inbox.pending().as_deref(), Some(UPDATE));
+        }
+    }
+}
+
+#[tokio::test]
 async fn steering_or_cancellation_during_host_review_prevents_publication() {
     use std::sync::Arc;
     struct Review {

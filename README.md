@@ -1285,6 +1285,13 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   at run start and before guidance, correction progress checks, answer and
   partial response reviews, and eligible read-only submissions. Each observed
   change triggers the hook once for the whole toolbox. Sampling errors propagate.
+  If a clarification arrives while Kirin refreshes the scope, Kirin discards
+  the outdated answer before host review. This includes partial answers.
+  With `with_batch_interruption()`, Kirin also skips unstarted submissions
+  before they can consume a correction. For example, if a report changes
+  accounts while the model proposes `finish`, the next turn can address
+  the user's clarification without reviewing the old account's submission.
+  The usual turn limits apply and an existing host rejection remains final.
   The [scope tests](crates/kirin-core/tests/engine/completion_gate/read_scope.rs)
   cover a route change between a read and a submission in one batch.
   This check cannot detect updates within an epoch or prevent a change after

@@ -186,6 +186,13 @@ struct RunState {
 }
 
 impl RunState {
+    fn refresh_read_scope(&mut self, tools: &dyn Toolbox) -> Result<Option<u64>> {
+        match &mut self.completion {
+            Some(check) => check.refresh_read_scope(tools),
+            None => Ok(None),
+        }
+    }
+
     // A submission can close the remote session. Only skip further lookups
     // once every call and verification in the batch has settled.
     fn settled_conclusion(&self) -> bool {
@@ -815,12 +822,15 @@ impl Engine<'_> {
                 {
                     continue;
                 }
+                if !self.prepare_response_review(s, &cancel)? {
+                    continue;
+                }
                 let accepted = self.accept_partial_response(
                     s,
                     Termination::ModelOutputLimit,
                     &response,
                     &response.text,
-                )?;
+                );
                 if cancel.is_cancelled() {
                     return self
                         .finish(s, Termination::Cancelled, None, false, &cancel)
@@ -869,11 +879,11 @@ impl Engine<'_> {
                 if let Some(detector) = &mut reminders {
                     *detector = LoopReminders::default();
                 }
+                if !unfinished && !self.prepare_response_review(s, &cancel)? {
+                    continue;
+                }
                 let review = match &mut s.completion {
-                    Some(check) if !unfinished => {
-                        check.refresh_read_scope(self.tools)?;
-                        check.review(&response.text)
-                    }
+                    Some(check) if !unfinished => check.review(&response.text),
                     _ => CompletionDecision::Accept,
                 };
                 let draft = Message::try_new(MessageData::Assistant {
@@ -1266,8 +1276,7 @@ impl Engine<'_> {
                 text: repetition::HINT.into(),
             })?);
         }
-        if let Some(check) = &mut s.completion
-            && let Some(epoch) = check.refresh_read_scope(self.tools)?
+        if let Some(epoch) = s.refresh_read_scope(self.tools)?
             && let Some(detector) = reminders.as_deref_mut()
         {
             detector.observe_epoch(epoch, 0);
@@ -1753,12 +1762,23 @@ impl Engine<'_> {
             }
             // A submission may end the turn without an assistant answer. Check
             // it once, after policy admission and before any cache hit or body.
-            let mut reviewed_epoch = None;
-            if spec.policy.read_only()
-                && !spec.local
-                && let Some(check) = &mut s.completion
-            {
-                reviewed_epoch = check.refresh_read_scope(self.tools)?;
+            let reviewable = spec.policy.read_only() && !spec.local;
+            let reviewed_epoch = if reviewable {
+                s.refresh_read_scope(self.tools)?
+            } else {
+                None
+            };
+            if reviewed_epoch.is_some() {
+                // Scope invalidation is a host callback. An unstarted batch
+                // may have become obsolete before review can charge a retry.
+                if let Some(stop) = self.preflight_stop(s, cancel).await? {
+                    return Ok(Some(stop));
+                }
+                if self.interrupt_batch(s, remaining).await? {
+                    break;
+                }
+            }
+            if reviewable && let Some(check) = &mut s.completion {
                 let review =
                     check.review_submission(&call, batch_size, &s.cp, batch_retries.as_mut());
                 if cancel.is_cancelled() {
@@ -2447,22 +2467,34 @@ impl Engine<'_> {
         self.commit(s).await?;
         Ok(true)
     }
-    fn accept_partial_response(
+    // A scope change can enqueue a clarification before the policy sees the
+    // draft. Discard it at the same boundary as a superseded model attempt.
+    fn prepare_response_review(
         &self,
         s: &mut RunState,
+        cancel: &CancellationToken,
+    ) -> Result<bool> {
+        if s.refresh_read_scope(self.tools)?.is_some() {
+            return Ok(!cancel.is_cancelled() && !self.response_superseded(s));
+        }
+        Ok(true)
+    }
+
+    fn accept_partial_response(
+        &self,
+        s: &RunState,
         termination: Termination,
         response: &ModelResponseData,
         output: &str,
-    ) -> Result<bool> {
-        let Some(check) = &mut s.completion else {
-            return Ok(true);
+    ) -> bool {
+        let Some(check) = &s.completion else {
+            return true;
         };
-        check.refresh_read_scope(self.tools)?;
         let accepted = check.accept_partial_response(&s.cp, termination, response, output);
         if !accepted {
             self.emit(s, "completion_partial_rejected", None);
         }
-        Ok(accepted)
+        accepted
     }
 
     async fn finish_wall_time(
@@ -2553,7 +2585,8 @@ impl Engine<'_> {
                     .await
                     && r.calls.is_empty()
                     && let Some(candidate) = nonblank_prefix(&r.text, 16_000)
-                    && self.accept_partial_response(s, termination, &r, &candidate)?
+                    && self.prepare_response_review(s, cancel)?
+                    && self.accept_partial_response(s, termination, &r, &candidate)
                     && !cancel.is_cancelled()
                     && !self.response_superseded(s)
                 {
