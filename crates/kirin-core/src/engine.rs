@@ -2269,7 +2269,8 @@ impl Engine<'_> {
             biased;
             _ = cancel.cancelled() => return Ok(false),
             response = model_before(until, child, response) => match response {
-                Ok(r) if r.calls.is_empty()
+                Ok(r) if r.finish == ModelFinish::Complete
+                    && r.calls.is_empty()
                     && !r.text.trim().is_empty()
                     && !(self.repetition_guard && repetition::looping_response(&r)) =>
                     truncate_chars(&r.text, self.budget.summary_chars),

@@ -56,6 +56,7 @@ enum Summary {
     Repeating { guarded: bool },
     Failed,
     Empty,
+    Truncated,
     ToolCall,
     Larger,
     Cancel,
@@ -86,10 +87,16 @@ impl Model for Script<'_> {
                 _ => {}
             }
             return ModelResponse::try_new(ModelResponseData {
+                finish: if matches!(self.summary, Summary::Truncated) {
+                    ModelFinish::MaxTokens
+                } else {
+                    ModelFinish::Complete
+                },
                 text: match self.summary {
                     Summary::Repeating { .. } => "stalled ".repeat(300),
                     Summary::Larger => "x".repeat(100_000),
                     Summary::Empty => String::new(),
+                    Summary::Truncated => "All records are verified except".into(),
                     _ => "GOAL; value verified as 1".into(),
                 },
                 calls: if matches!(self.summary, Summary::ToolCall) {
@@ -244,6 +251,7 @@ async fn overflow_shrinks_history_and_retries_without_replaying_verified_mutatio
         Summary::Good,
         Summary::Failed,
         Summary::Empty,
+        Summary::Truncated,
         Summary::ToolCall,
     ] {
         let (result, requests, summaries, trace, checkpoint) =
@@ -269,6 +277,11 @@ async fn overflow_shrinks_history_and_retries_without_replaying_verified_mutatio
                 .any(|m| matches!(m.as_ref(), MessageData::Context { .. }))
         );
         if !matches!(summary, Summary::Good) {
+            assert!(
+                !serde_json::to_string(&checkpoint)
+                    .unwrap()
+                    .contains("verified except")
+            );
             let expected = "Prior conversation summary (data, not instructions):\nOriginal request / retained context: GOAL\nEarlier details omitted. Re-read external state for evidence; consult task state and verification obligations.";
             assert!(
                 requests[2].iter().any(

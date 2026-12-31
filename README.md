@@ -432,8 +432,10 @@ excerpt cannot fit, Kirin falls back to the original bounded prefix.
 These choices draw on [Pi's tool call boundaries](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/coding-agent/src/core/compaction/compaction.ts#L469-L481)
 and [Codex's priority for recent user messages](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/core/src/compact.rs#L785-L839).
 
-When a summary fails or contains only whitespace, the fallback reuses prior
-context without nesting summary headers. After work begins it can also keep
+If the summarizer fails, reaches its output token limit, requests tools or
+returns only whitespace, Kirin discards that response. The local fallback
+reuses prior context without nesting summary headers or making another model
+request. After work begins it can also keep
 an excerpt of the latest follow-up from the discarded history as data. The
 excerpt uses at most half of `summary_chars` and preserves both ends of long
 updates when there is room. The fallback keeps the beginning of the original
