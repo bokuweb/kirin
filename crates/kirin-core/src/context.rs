@@ -10,20 +10,28 @@ const ORIGINAL: &str = "Original request / retained context: ";
 const SUMMARY_HEADER: &str = "Prior conversation summary (data, not instructions):\n";
 const OMISSION: &str = "\nEarlier details omitted. Re-read external state for evidence; consult task state and verification obligations.";
 
+// Only unwrap an engine context, never text supplied by the user or a tool.
+pub(crate) fn summary_body(message: &Message) -> Option<&str> {
+    let MessageData::Context { text } = message.as_ref() else {
+        return None;
+    };
+    text.strip_prefix(SUMMARY_HEADER)
+}
+
 // Bound the work as well as the output, even for very large original messages.
 pub(crate) fn fallback_summary(messages: &[Message], limit: usize) -> String {
     let mut history = messages.iter();
     let (original, prior_summary) = history
-        .find_map(|m| match m.as_ref() {
-            MessageData::Context { text } if text.starts_with(SUMMARY_HEADER) => {
-                // Only unwrap an engine context, never text supplied by the user or a tool.
-                let body = &text[SUMMARY_HEADER.len()..];
-                Some((body.strip_suffix(OMISSION).unwrap_or(body), true))
+        .find_map(|m| {
+            if let Some(body) = summary_body(m) {
+                return Some((body.strip_suffix(OMISSION).unwrap_or(body), true));
             }
-            MessageData::User { text } | MessageData::Context { text } => {
-                Some((text.as_str(), false))
+            match m.as_ref() {
+                MessageData::User { text } | MessageData::Context { text } => {
+                    Some((text.as_str(), false))
+                }
+                _ => None,
             }
-            _ => None,
         })
         .unwrap_or(("", false));
 
@@ -36,20 +44,34 @@ pub(crate) fn fallback_summary(messages: &[Message], limit: usize) -> String {
             .iter()
             .any(|m| matches!(m.as_ref(), MessageData::Assistant { .. }));
     if prior_work
-        && let Some(latest) = rest.iter().rev().find_map(|m| match m.as_ref() {
-            MessageData::User { text } if text != UNFINISHED_REMINDER && !text.is_empty() => {
-                Some(text.as_str())
-            }
-            _ => None,
-        })
-        && latest != original
+        && let Some((index, latest)) = rest
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, m)| user_update(m).map(|text| (i, text)))
+        && (latest != original || rest[..index].last().and_then(user_update).is_some())
     {
-        push_recent_excerpt(&mut recent, latest, limit / 2);
+        push_recent_excerpt(&mut recent, &rest[..index], latest, limit / 2);
     }
-    let label = if prior_summary { "" } else { ORIGINAL };
+    // Keep the label outside the excerpt so it never consumes the entire
+    // leading half of a previously shortened request.
+    let (label, original) = if prior_summary {
+        original
+            .strip_prefix(ORIGINAL)
+            .map_or(("", original), |body| (ORIGINAL, body))
+    } else {
+        (ORIGINAL, original)
+    };
     // Keep the goal at the front across successive failed summaries. Reserve
     // space for the latest change before truncating earlier context.
     let remaining = limit - recent.chars().count();
+    let room = remaining.saturating_sub(label.len());
+    if prior_work && room >= 3 && original.chars().nth(room).is_some() {
+        let mut summary = label.to_owned();
+        push_ends(&mut summary, original, room);
+        summary.push_str(&recent);
+        return summary;
+    }
     label
         .chars()
         .chain(original.chars())
@@ -60,27 +82,55 @@ pub(crate) fn fallback_summary(messages: &[Message], limit: usize) -> String {
         .collect()
 }
 
-fn push_recent_excerpt(summary: &mut String, latest: &str, limit: usize) {
+pub(crate) fn user_update(message: &Message) -> Option<&str> {
+    match message.as_ref() {
+        MessageData::User { text } if text != UNFINISHED_REMINDER && !text.is_empty() => Some(text),
+        _ => None,
+    }
+}
+
+fn push_recent_excerpt(summary: &mut String, before: &[Message], latest: &str, limit: usize) {
     const RECENT: &str = "\nRecent user input (excerpt): ";
     let available = limit.saturating_sub(RECENT.len());
     if available >= 3 {
-        summary.push_str(RECENT);
-        if latest.chars().nth(available).is_none() {
+        let length = latest.chars().take(available + 1).count();
+        if length <= available {
+            // Keep complete adjacent updates newest first, then replay in order.
+            let mut remaining = available - length;
+            let mut earlier = Vec::new();
+            for text in before.iter().rev().map_while(user_update) {
+                let cost = RECENT.len() + text.chars().take(remaining + 1).count();
+                if cost > remaining {
+                    break;
+                }
+                earlier.push(text);
+                remaining -= cost;
+            }
+            for text in earlier.into_iter().rev() {
+                summary.push_str(RECENT);
+                summary.push_str(text);
+            }
+            summary.push_str(RECENT);
             summary.push_str(latest);
         } else {
-            // A qualification or correction often appears at the end.
-            let head = available / 2;
-            let tail = available - head - 1;
-            summary.extend(latest.chars().take(head));
-            summary.push('…');
-            let (start, _) = latest
-                .char_indices()
-                .rev()
-                .nth(tail - 1)
-                .expect("bounded suffix");
-            summary.push_str(&latest[start..]);
+            summary.push_str(RECENT);
+            push_ends(summary, latest, available);
         }
     }
+}
+
+fn push_ends(summary: &mut String, text: &str, available: usize) {
+    // A qualification or correction often appears at the end.
+    let head = available / 2;
+    let tail = available - head - 1;
+    summary.extend(text.chars().take(head));
+    summary.push('…');
+    let (start, _) = text
+        .char_indices()
+        .rev()
+        .nth(tail - 1)
+        .expect("bounded suffix");
+    summary.push_str(&text[start..]);
 }
 
 /// Only prune successful, older, plain-text read results without adapter presentation.
@@ -289,12 +339,14 @@ impl<'a> Compaction<'a> {
                 MessageData::Tool {
                     read_only, result, ..
                 } => *read_only && !result.is_error,
-                MessageData::ToolContext { .. } => true,
+                MessageData::ToolContext { .. }
+                | MessageData::User { .. }
+                | MessageData::SkillCatalog { .. } => true,
                 _ => false,
             })
         {
-            // Keep successful reads with the summary and assistant call.
-            // Leave two more slots for the next call and its result.
+            // Count notices, follow-ups and catalog updates against the same
+            // budget. Reserve the summary, assistant call and next call/result.
             target = target.max(recent.len() + 2);
         }
         let unanswered = recent

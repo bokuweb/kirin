@@ -383,6 +383,157 @@ fn keep_the_latest_request_between_oversized_batches() {
 }
 
 #[test]
+fn adjacent_updates_between_large_results_keep_their_order_and_json_budget() {
+    let mut messages = history(vec![("old".into(), 0), ("Totals only".into(), 0)]);
+    for i in [4, 10] {
+        messages[i] = Message::try_new(MessageData::Tool {
+            call_id: format!("call-{}", i / 6),
+            result: ToolResult::text("large ".repeat(1024)),
+            read_only: true,
+        })
+        .unwrap();
+    }
+    let change = Message::try_new(MessageData::User {
+        text: "地域😀\n\"A\"\0".into(),
+    })
+    .unwrap();
+    messages.insert(6, change);
+    for limit in [384, 511, 672, 768] {
+        let prompt = summary_prompt(&messages, limit).unwrap();
+        assert!(prompt.chars().count() <= limit);
+        let rows: Vec<Message> = serde_json::from_str(&prompt).unwrap();
+        crate::validate_messages(&rows, false).unwrap();
+        assert!(
+            rows.windows(2).any(|pair| pair == &messages[6..8]),
+            "{prompt}"
+        );
+        assert_eq!(prompt.matches("[History omitted]").count(), 2);
+        assert!(!prompt.contains("call-"));
+    }
+}
+
+#[test]
+fn only_mark_missing_updates_when_they_do_not_fit() {
+    let user = |text: String| Message::try_new(MessageData::User { text }).unwrap();
+    let mut messages = [
+        user("opening ".repeat(1024)),
+        user("国内のみ".into()),
+        user("Totals only".into()),
+    ];
+    for omitted in [false, true] {
+        let prompt = summary_prompt(&messages, 384).unwrap();
+        assert!(prompt.chars().count() <= 384);
+        let rows: Vec<Message> = serde_json::from_str(&prompt).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2], messages[2]);
+        if omitted {
+            assert!(
+                matches!(rows[1].as_ref(), MessageData::Context { text } if text == "[History omitted]")
+            );
+        } else {
+            assert_eq!(rows[1], messages[1]);
+        }
+        messages[1] = user("long update ".repeat(1024));
+    }
+}
+
+#[test]
+fn oversized_opening_keeps_both_ends_and_complete_recent_evidence_when_possible() {
+    let mut messages = history(vec![("verified".into(), 0)]);
+    let opening = format!("Compare {} only in Japan", "😀日\0\n\"".repeat(1000));
+    messages[0] = Message::try_new(MessageData::User {
+        text: opening.clone(),
+    })
+    .unwrap();
+    let all: Vec<Value> = serde_json::from_str(&expected_summary(&messages)).unwrap();
+    let batch_budget = 2 * expected_summary(&messages[3..]).chars().count() + 64;
+    let full_tail_budget = 2 * expected_summary(&messages[1..]).chars().count() + 64;
+    for limit in [160, 256, batch_budget, full_tail_budget] {
+        let prompt = summary_prompt(&messages, limit).unwrap();
+        assert!(prompt.chars().count() <= limit);
+        let rows: Vec<Value> = serde_json::from_str(&prompt).unwrap();
+        assert!(exact_or_excerpt(&rows[0], &all[0], "Opening context"));
+        assert!(rows[0]["text"].as_str().unwrap().ends_with("only in Japan"));
+        if limit <= 256 {
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[1]["text"], "[History omitted]");
+        } else {
+            assert!(rows.ends_with(&all[3..]));
+            let projected: Vec<Message> = serde_json::from_str(&prompt).unwrap();
+            crate::validate_messages(&projected, false).unwrap();
+        }
+        if limit == batch_budget {
+            assert_eq!(rows[1]["text"], "[History omitted]");
+        } else if limit == full_tail_budget {
+            assert_eq!(rows[1..], all[1..]);
+        }
+    }
+    // A short final row may fit in half the budget even when the opening
+    // excerpt cannot. Keep the request ahead of that row.
+    messages.push(
+        Message::try_new(MessageData::Context {
+            text: "Info".into(),
+        })
+        .unwrap(),
+    );
+    let tiny = summary_prompt(&messages, 128).unwrap();
+    let rows: Vec<Value> = serde_json::from_str(&tiny).unwrap();
+    assert!(tiny.chars().count() <= 128);
+    assert!(exact_or_excerpt(&rows[0], &all[0], "Opening context"));
+    assert_eq!(rows[1]["text"], "[History omitted]");
+
+    let single = summary_prompt(&messages[..1], 128).unwrap();
+    let rows: Vec<Value> = serde_json::from_str(&single).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(exact_or_excerpt(&rows[0], &all[0], "Opening context"));
+}
+
+#[test]
+fn long_opening_and_corrections_leave_room_for_recent_evidence() {
+    let mut messages = history(vec![
+        ("old".into(), 0),
+        ("国内のみ".into(), 0),
+        ("確定😀".into(), 62),
+    ]);
+    messages[0] = Message::try_new(MessageData::User {
+        text: format!("Compare {} in July", "地域\n\"\0".repeat(4096)),
+    })
+    .unwrap();
+    // Two adjacent corrections followed by a fully projected tool batch.
+    messages.drain(7..12);
+    let all: Vec<Value> = serde_json::from_str(&expected_summary(&messages)).unwrap();
+    // Split evenly between the opening excerpt and the corrections plus
+    // evidence, after charging one gap on each side of the corrections.
+    let gap = json!({"role":"context","text":"[History omitted]"});
+    let cost = |rows: &[Message]| expected_summary(rows).chars().count() - 1;
+    let batch_limit =
+        2 * (gap.to_string().len() + 1 + cost(&messages[6..8]) + cost(&messages[10..]));
+    let full_limit = 2 * cost(&messages[6..]);
+    for limit in [batch_limit - 1, batch_limit, full_limit] {
+        let prompt = summary_prompt(&messages, limit).unwrap();
+        assert!(prompt.chars().count() <= limit);
+        let rows: Vec<Value> = serde_json::from_str(&prompt).unwrap();
+        assert!(exact_or_excerpt(&rows[0], &all[0], "Opening context"));
+        assert!(rows[0]["text"].as_str().unwrap().ends_with("in July"));
+        assert_eq!(rows[1], gap);
+        assert_eq!(rows[2..4], all[6..8]);
+        if limit == full_limit {
+            assert_eq!(rows[4..], all[8..]);
+        } else {
+            assert_eq!(rows[4], gap);
+            if limit == batch_limit {
+                assert_eq!(rows[5..], all[10..]);
+            } else {
+                assert_eq!(rows.len(), 5);
+            }
+        }
+        assert!(!prompt.contains("opaque") && !prompt.contains("reason:"));
+        let projected: Vec<Message> = serde_json::from_str(&prompt).unwrap();
+        crate::validate_messages(&projected, false).unwrap();
+    }
+}
+
+#[test]
 fn oversized_requests_keep_the_goal_and_latest_qualification_as_data() {
     let huge = "項目😀\u{0000}\n\"\\".repeat(2000);
     for long_goal in [false, true] {
@@ -424,6 +575,39 @@ fn oversized_requests_keep_the_goal_and_latest_qualification_as_data() {
             }
         }
     }
+}
+
+#[test]
+fn keep_a_visible_correction_and_the_newest_read_when_the_opening_exceeds_half() {
+    let mut messages = history(vec![("確定😀".into(), 62)]);
+    messages[0] = Message::try_new(MessageData::User {
+        text: "Compare regions. ".repeat(48),
+    })
+    .unwrap();
+    messages[1] = Message::try_new(MessageData::User {
+        text: "国内のみ".into(),
+    })
+    .unwrap();
+    messages[2] = Message::try_new(MessageData::Context {
+        text: "earlier notes".repeat(1024),
+    })
+    .unwrap();
+
+    let mut projected = messages.clone();
+    projected[2] = Message::try_new(MessageData::Context {
+        text: "[History omitted]".into(),
+    })
+    .unwrap();
+    let expected = expected_summary(&projected);
+    let limit = expected.chars().count();
+    let prefix = summary_history_json(&messages, limit).unwrap();
+    assert!(prefix.contains("国内のみ") && !prefix.contains("確定"));
+    assert_eq!(summary_prompt(&messages, limit).unwrap(), expected);
+    // With no room for the complete read, the original prefix is more useful.
+    assert_eq!(
+        summary_prompt(&messages, limit - 1).unwrap(),
+        summary_history_json(&messages, limit - 1).unwrap()
+    );
 }
 
 #[test]
@@ -473,4 +657,19 @@ fn large_semantic_history_keeps_only_the_requested_summary_prefix() {
         unreachable!()
     };
     assert_eq!(text.len(), 14 * 1024 * 1024);
+}
+
+#[test]
+fn recompression_keeps_the_previous_scope_without_a_new_user_message() {
+    let mut messages = history(vec![("read".into(), 0)]);
+    let body = format!("Compare {} 国内のみ", "😀文".repeat(1000));
+    crate::compact_messages(&mut messages, 4, &body);
+    let all: Vec<Value> = serde_json::from_str(&expected_summary(&messages)).unwrap();
+    let prompt = summary_prompt(&messages, 384).unwrap();
+    let rows: Vec<Value> = serde_json::from_str(&prompt).unwrap();
+    assert!(prompt.chars().count() <= 384);
+    assert!(exact_or_excerpt(&rows[0], &all[0], "Opening context"));
+    let text = rows[0]["text"].as_str().unwrap();
+    assert!(text.contains("Compare ") && text.ends_with("国内のみ"));
+    assert_eq!(rows[1]["text"], "[History omitted]");
 }

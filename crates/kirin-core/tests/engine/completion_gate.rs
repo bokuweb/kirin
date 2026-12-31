@@ -1014,6 +1014,12 @@ async fn repeated_finish_denials_obey_the_model_turn_budget() {
 
 #[tokio::test]
 async fn submission_uses_the_same_committed_evidence_as_an_answer() {
+    for reminders in [false, true] {
+        assert_submission_on_last_call(reminders).await;
+    }
+}
+
+async fn assert_submission_on_last_call(reminders: bool) {
     let model = RecordingModel {
         script: Script::new(vec![
             call("search", "search", json!({})),
@@ -1024,15 +1030,47 @@ async fn submission_uses_the_same_committed_evidence_as_an_answer() {
         requests: Mutex::default(),
     };
     let gate = CompletionGate::new(1, |_| ReadUnique::default());
-    let result = engine(&model, &Records(vec!["one"]), &MemoryStore::default())
-        .with_completion_gate(&gate)
-        .run(input(), CancellationToken::new())
-        .await
-        .unwrap();
+    let tools = Records(vec!["one"]);
+    let store = MemoryStore::default();
+    let engine = engine_with_budget(
+        &model,
+        &tools,
+        &store,
+        BudgetData {
+            tool_calls: 3,
+            ..Default::default()
+        },
+    )
+    .with_completion_gate(&gate);
+    let engine = if reminders {
+        engine.with_loop_reminders()
+    } else {
+        engine
+    };
+    let result = engine.run(input(), CancellationToken::new()).await.unwrap();
     assert_eq!(result.termination, Termination::ToolConcluded);
     assert_eq!(result.progress.tool_calls, 3);
+    let checkpoint = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert!(
+        !serde_json::to_string(&checkpoint)
+            .unwrap()
+            .contains("Tool budget:")
+    );
     let requests = model.requests.lock().unwrap();
     assert_eq!(requests.len(), 4);
+    // The rejected submission spends a correction but no tool call.
+    for (request, remaining) in requests.iter().zip([3, 2, 2, 1]) {
+        let mut warnings = request.messages.iter().filter_map(|m| match m.as_ref() {
+            MessageData::User { text } => text.strip_prefix("Tool budget: "),
+            _ => None,
+        });
+        if reminders && remaining <= 2 {
+            let warning = warnings.next().expect("missing tool budget");
+            assert!(warning.starts_with(&format!("at most {remaining} call")));
+            assert!(warning.contains("submission"));
+        }
+        assert!(warnings.next().is_none());
+    }
     let messages = serde_json::to_string(&requests[2].messages).unwrap();
     assert_eq!(
         messages
@@ -1127,6 +1165,7 @@ async fn policy_denial_precedes_submission_review_and_cache_cannot_bypass_it() {
     impl CompletionCheck for Review {
         fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
             // Clear counters say nothing about admission. The toolbox still denies this.
+            assert_eq!(context.tool_read_limit("finish"), None);
             assert_eq!(context.read_limit("finish", &json!({})), None);
             assert!(context.is_read_candidate("finish", &json!({})));
             None
@@ -1208,6 +1247,64 @@ async fn exhausted_turns_do_not_replace_a_pending_submission_correction_with_a_f
         MessageData::User { text } if text.contains("1 model turn") && text.contains("host requirements")
     ));
     assert_ne!(result.output, "unchecked partial");
+}
+
+#[tokio::test]
+async fn last_work_turn_is_visible_even_with_spare_tool_calls() {
+    for reminders in [false, true] {
+        let model = RecordingModel {
+            script: Script::new(vec![
+                call("read", "read", json!({"id":"one"})),
+                call("ready", "submit", json!({"answer":"Found it"})),
+            ]),
+            requests: Mutex::default(),
+        };
+        let tools = Records(vec!["one"]);
+        let store = MemoryStore::default();
+        let engine = engine_with_budget(
+            &model,
+            &tools,
+            &store,
+            BudgetData {
+                model_turns: 2,
+                tool_calls: 5,
+                ..Default::default()
+            },
+        );
+        let engine = if reminders {
+            engine.with_loop_reminders()
+        } else {
+            engine
+        };
+        let result = engine.run(input(), CancellationToken::new()).await.unwrap();
+        assert_eq!(result.termination, Termination::ToolConcluded);
+        assert_eq!(result.progress.tool_calls, 2);
+        let checkpoint = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert!(
+            !serde_json::to_string(&checkpoint)
+                .unwrap()
+                .contains("Budget warning")
+        );
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for (i, request) in requests.iter().enumerate() {
+            let warnings: Vec<_> = request
+                .messages
+                .iter()
+                .filter_map(|m| match m.as_ref() {
+                    MessageData::User { text } if text.starts_with("Budget ") => Some(text),
+                    _ => None,
+                })
+                .collect();
+            if reminders && i == 1 {
+                assert_eq!(warnings.len(), 1);
+                assert!(warnings[0].contains("1 model turn"));
+                assert!(warnings[0].contains("no later work turn"));
+            } else {
+                assert!(warnings.is_empty());
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -1429,6 +1526,39 @@ async fn assert_saved_partial(store: &MemoryStore, output: &str, accepted: bool)
     assert_eq!(text, output);
     assert_eq!(replay.is_some(), accepted);
     assert_eq!(reasoning.is_some(), accepted);
+}
+
+#[tokio::test]
+async fn blank_public_finalizer_keeps_the_stop_reason_and_discards_replay() {
+    let padded = format!("{}Hidden", "　".repeat(16_000));
+    for text in [" \n\t", padded.as_str()] {
+        let model = Script::new(vec![
+            call("find", "search", json!({})),
+            partial_with_replay(text, ModelFinish::Complete),
+            done(),
+        ]);
+        let store = MemoryStore::default();
+        let result = engine_with_budget(
+            &model,
+            &Records(vec!["one"]),
+            &store,
+            BudgetData {
+                model_turns: 1,
+                ..Default::default()
+            },
+        )
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::BudgetExhausted);
+        assert_eq!(result.progress.tool_calls, 1);
+        assert_eq!(model.responses.lock().unwrap().len(), 1);
+        assert_eq!(
+            result.output,
+            "Execution paused with unfinished work. Resume from the saved checkpoint."
+        );
+        assert_saved_partial(&store, &result.output, false).await;
+    }
 }
 
 #[tokio::test]
@@ -1684,6 +1814,151 @@ async fn pending_feedback_survives_compaction_and_empty_responses_until_a_real_s
                 .unwrap()
                 .contains("Read the unique match")
         );
+    }
+}
+
+#[tokio::test]
+async fn revised_target_retires_obsolete_feedback_but_still_requires_progress() {
+    struct Redirect(Steering);
+    impl EventSink for Redirect {
+        fn emit(&self, event: Event) {
+            if event.kind == "completion_retry" {
+                self.0
+                    .try_submit("The original record was replaced.")
+                    .unwrap();
+                self.0.try_submit("Use the new record.").unwrap();
+            }
+        }
+    }
+    #[derive(Default)]
+    struct Review {
+        updates: usize,
+        verified: bool,
+    }
+    impl CompletionCheck for Review {
+        fn observe_steering(&mut self, _: &str) {
+            self.updates += 1;
+        }
+        fn retain_feedback_after_steering(&self, _: CorrectionStatus) -> bool {
+            assert_eq!(self.updates, 2);
+            false
+        }
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            if call.name == "read" && call.arguments["id"] == "new" && result.data()["id"] == "new"
+            {
+                self.verified = true;
+            }
+        }
+        fn has_correction_progress(&self) -> bool {
+            self.verified
+        }
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            if self.updates > 0 && !self.verified {
+                assert_eq!(context.remaining_corrections, 0);
+                assert_eq!(context.correction, Some(CorrectionStatus::AwaitingProgress));
+                return Some("Read the replacement record.".into());
+            }
+            assert_eq!(context.correction, None);
+            None
+        }
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            if self.updates == 0 {
+                return CompletionDecision::Retry("Read the original record.".into());
+            }
+            assert_eq!(corrections, 1);
+            if self.verified {
+                CompletionDecision::Accept
+            } else {
+                CompletionDecision::Retry("Read the replacement record.".into())
+            }
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            if call.name == "submit" {
+                self.check("", corrections)
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+    }
+
+    for (submission, compact) in [(false, false), (true, false), (true, true)] {
+        // Leave one spare turn to distinguish a host rejection from budget exhaustion.
+        for (fail, turns) in [(false, 4), (true, 3), (true, 5)] {
+            let submit = |id| {
+                if submission {
+                    call(id, "submit", json!({}))
+                } else {
+                    done()
+                }
+            };
+            let model = RecordingModel {
+                script: Script::new(vec![
+                    call("find", "search", json!({})),
+                    submit("early"),
+                    call(
+                        if fail { "failed" } else { "open" },
+                        "read",
+                        json!({"id":"new"}),
+                    ),
+                    submit("ready"),
+                ]),
+                requests: Mutex::default(),
+            };
+            let events = Redirect(Steering::try_with_capacity(scope(), 2).unwrap());
+            let gate = CompletionGate::new(1, |_| Review::default());
+            let result = Engine::try_new(EngineOptions {
+                model: &model,
+                tools: &Records(vec!["old"]),
+                store: &MemoryStore::default(),
+                events: &events,
+                skills: None,
+                system: "Help".into(),
+                budget: Budget::try_new(BudgetData {
+                    history_messages: if compact { 3 } else { 24 },
+                    model_turns: turns,
+                    no_progress: 3,
+                    ..Default::default()
+                })
+                .unwrap(),
+            })
+            .unwrap()
+            .with_steering(&events.0)
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+            let expected = match (fail, submission) {
+                (true, _) if turns == 3 => Termination::BudgetExhausted,
+                (true, _) => Termination::NoProgress,
+                (false, true) => Termination::ToolConcluded,
+                (false, false) => Termination::FinalResponse,
+            };
+            assert_eq!(result.termination, expected);
+            assert_eq!(
+                result.progress.tool_calls,
+                2 + u32::from(submission && !fail)
+            );
+            let hints = model.guidance_turns("Read the replacement record.");
+            assert_eq!(
+                hints,
+                if fail && turns == 5 {
+                    vec![3, 4]
+                } else {
+                    vec![3]
+                }
+            );
+            let requests = model.requests.lock().unwrap();
+            assert_eq!(requests.len(), turns.min(4) as usize);
+            assert_eq!(result.progress.compactions > 0, compact);
+            let context = serde_json::to_string(&requests[2].messages).unwrap();
+            let (history, instructions) = context.split_once("Use the new record.").unwrap();
+            // The original tool error stays in uncompacted history in proposal order.
+            assert_eq!(
+                history.contains("Read the original record."),
+                submission && !compact
+            );
+            assert!(!instructions.contains("Read the original record."));
+        }
     }
 }
 
@@ -2849,6 +3124,80 @@ async fn a_host_can_request_a_smaller_read_and_gate_submission_on_the_actual_res
 }
 
 #[tokio::test]
+async fn guidance_can_distinguish_stop_thresholds_from_correction_retries() {
+    #[derive(Default)]
+    struct Recover(ReadUnique);
+    impl CompletionCheck for Recover {
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            let limits = (
+                context.remaining_corrections,
+                context.remaining_no_progress(),
+                context.remaining_consecutive_errors(),
+            );
+            match context.correction {
+                None => assert_eq!(limits, (if self.0.seen.is_empty() { 3 } else { 2 }, 2, 3)),
+                Some(CorrectionStatus::AwaitingProgress) => {
+                    assert_eq!(limits, (2, 1, 2));
+                    return Some("Retry the missing read before submitting.".into());
+                }
+                Some(_) => assert_eq!(limits, (2, 1, 3)),
+            }
+            None
+        }
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            self.0.observe(call, result);
+        }
+        fn check(&self, answer: &str, corrections: u8) -> CompletionDecision {
+            self.0.check(answer, corrections)
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            self.0.check_submission(call, corrections)
+        }
+    }
+    let gate = CompletionGate::new(3, |_| Recover::default());
+    for (early, ready, expected) in [
+        (answer("premature"), done(), Termination::FinalResponse),
+        (
+            call("early", "submit", json!({})),
+            call("ready", "submit", json!({})),
+            Termination::ToolConcluded,
+        ),
+    ] {
+        let model = RecordingModel {
+            script: Script::new(vec![
+                call("find", "search", json!({})),
+                early,
+                call("failed", "read", json!({"id":"one"})),
+                call("cached", "search", json!({})),
+                call("retry", "read", json!({"id":"one"})),
+                ready,
+            ]),
+            requests: Mutex::default(),
+        };
+        let result = engine_with_budget(
+            &model,
+            &Records(vec!["one"]),
+            &MemoryStore::default(),
+            BudgetData {
+                no_progress: 2,
+                consecutive_errors: 3,
+                ..Default::default()
+            },
+        )
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, expected);
+        assert_eq!(result.progress.cache_hits, 1);
+        assert_eq!(
+            model.guidance_turns("Retry the missing read before submitting."),
+            [4, 5]
+        );
+    }
+}
+
+#[tokio::test]
 async fn guidance_can_avoid_a_blocked_or_cached_read_before_the_last_chance_to_gather_evidence() {
     struct FollowHint {
         turn: AtomicUsize,
@@ -2888,7 +3237,8 @@ async fn guidance_can_avoid_a_blocked_or_cached_read_before_the_last_chance_to_g
                 return None;
             }
             let args = json!({"id":"one"});
-            (!context.is_uncached_read_candidate("read", &args)
+            ((context.remaining_consecutive_errors() == 1
+                || !context.is_uncached_read_candidate("read", &args))
                 && context.is_uncached_read_candidate("search", &json!({})))
             .then(|| "Search the alternate index.".into())
         }
@@ -2916,7 +3266,12 @@ async fn guidance_can_avoid_a_blocked_or_cached_read_before_the_last_chance_to_g
         }
     }
     let gate = CompletionGate::new(0, |_| Recover::default());
-    for (first, same_call) in [("failed", 1), ("incomplete", 3)] {
+    for (first, same_call, consecutive_errors) in [
+        ("failed", 1, 5),
+        ("incomplete", 3, 5),
+        // Another error would end the run even though the primary read is eligible.
+        ("failed", 3, 2),
+    ] {
         for (submit, expected) in [
             (false, Termination::FinalResponse),
             (true, Termination::ToolConcluded),
@@ -2934,6 +3289,7 @@ async fn guidance_can_avoid_a_blocked_or_cached_read_before_the_last_chance_to_g
                 system: "Help".into(),
                 budget: Budget::try_new(BudgetData {
                     same_call,
+                    consecutive_errors,
                     model_turns: 3,
                     tool_calls: 3,
                     ..Default::default()
@@ -2960,6 +3316,8 @@ async fn guidance_distinguishes_cache_hits_and_polling_from_fresh_reads() {
         fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
             let used = 7 - context.remaining_tool_calls();
             // One ordinary read and a cache hit reach the repetition cap only.
+            assert_eq!(context.tool_read_limit("read"), None);
+            assert_eq!(context.tool_read_limit("unknown"), None);
             assert_eq!(context.is_read_candidate("read", &json!({})), used < 2);
             assert!(context.is_read_candidate("read", &json!({"other":true})));
             assert_eq!(
@@ -2976,6 +3334,10 @@ async fn guidance_distinguishes_cache_hits_and_polling_from_fresh_reads() {
             );
             assert_eq!(context.read_limit("read", &json!({"other":true})), None);
             // Polls can repeat the same arguments but each consumes a read.
+            assert_eq!(
+                context.tool_read_limit("poll"),
+                (used == 6).then_some(ReadLimit::PerTool)
+            );
             assert_eq!(context.is_read_candidate("poll", &json!({})), used < 6);
             assert_eq!(
                 context.is_uncached_read_candidate("poll", &json!({})),
@@ -3076,6 +3438,11 @@ async fn hosts_can_route_around_read_limits_using_only_committed_engine_signals(
                 preview.is_none()
             );
             let other = context.read_limit("read", &json!({"mode":self.mode, "page":99}));
+            assert_eq!(context.tool_read_limit("read"), other);
+            assert_eq!(
+                context.tool_read_limit("search"),
+                (self.found && self.expected == ReadLimit::PerTool).then_some(ReadLimit::PerTool)
+            );
             assert_eq!(
                 other,
                 preview.filter(|l| matches!(l, ReadLimit::PerTool | ReadLimit::AdapterErrors))
@@ -3083,12 +3450,13 @@ async fn hosts_can_route_around_read_limits_using_only_committed_engine_signals(
             if let Some(limit) = self.limit {
                 assert_eq!(preview, Some(limit));
             }
-            preview.filter(|_| !self.found).map(|limit| match limit {
-                ReadLimit::SameCall | ReadLimit::RepeatedError => {
-                    "Change the query or search.".into()
-                }
-                _ => "Use the alternate search tool.".into(),
-            })
+            if self.found {
+                return None;
+            }
+            if context.tool_read_limit("read").is_some() {
+                return Some("Use the alternate search tool.".into());
+            }
+            preview.map(|_| "Change the query or search.".into())
         }
         fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
             assert_eq!(corrections, 0);

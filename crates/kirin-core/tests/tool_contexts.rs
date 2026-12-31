@@ -206,6 +206,99 @@ fn delivered(cp: &Checkpoint) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn resumed_follow_up_keeps_the_last_read_and_notice_within_the_count_budget() -> Result<()> {
+    const FOLLOW_UP: &str = "Give only the total and its status";
+    struct Review<'a>(&'a [Message]);
+    #[async_trait]
+    impl Model for Review<'_> {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            if request.system.starts_with("Summarize conversation") {
+                return ModelResponse::try_new(ModelResponseData {
+                    text: "Report requested".into(),
+                    ..Default::default()
+                });
+            }
+            validate_messages(&request.messages, false)?;
+            assert!(matches!(
+                request.messages[0].as_ref(),
+                MessageData::Context { .. }
+            ));
+            assert_eq!(&request.messages[1..4], self.0);
+            assert!(
+                matches!(request.messages[4].as_ref(), MessageData::User { text } if text == FOLLOW_UP)
+            );
+            ModelResponse::try_new(ModelResponseData {
+                text: "42 (provisional)".into(),
+                ..Default::default()
+            })
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut messages = vec![
+        Message::try_new(MessageData::User {
+            text: "Earlier request".into()
+        })?;
+        4
+    ];
+    messages.extend([
+        Message::try_new(MessageData::Assistant {
+            text: String::new(),
+            calls: vec![ToolCall::try_call("r", "read", json!({}))?],
+            reasoning: None,
+            replay: None,
+        })?,
+        Message::try_new(MessageData::Tool {
+            call_id: "r".into(),
+            read_only: true,
+            result: ToolResult::text("Total: 42")
+                .try_with_contexts(vec![context("provisional")])?,
+        })?,
+        Message::try_new(MessageData::ToolContext {
+            context: context("provisional"),
+        })?,
+    ]);
+    let checkpoint = Checkpoint::try_new(CheckpointData {
+        messages,
+        ..Default::default()
+    })?;
+    let key = scope().key()?;
+    FileStore::try_new(root.path())?
+        .save(&key, 0, &checkpoint)
+        .await?;
+    let store = FileStore::try_new(root.path())?;
+    let tools = ContextTools::default();
+    let result = Engine::try_new(EngineOptions {
+        model: &Review(&checkpoint.messages[4..]),
+        tools: &tools,
+        store: &store,
+        skills: None,
+        events: &NoEvents,
+        budget: Budget::try_new(BudgetData {
+            history_messages: 7,
+            ..Default::default()
+        })?,
+        system: "help".into(),
+    })?
+    .run(
+        RunInput::try_prompt(scope(), FOLLOW_UP)?,
+        CancellationToken::new(),
+    )
+    .await?;
+    assert_eq!(result.progress.compactions, 1);
+    assert_eq!(result.output, "42 (provisional)");
+    assert_eq!(tools.0.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        delivered(&store.load(&key).await?.unwrap()),
+        ["provisional"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn compaction_keeps_the_latest_read_with_its_notice_or_summarizes_both() {
     struct Review {
         pressure: bool,

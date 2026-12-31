@@ -182,6 +182,63 @@ async fn a_live_loop_cancels_only_its_attempt_and_preserves_usage() {
 }
 
 #[tokio::test]
+async fn only_explicit_truncation_with_recovery_restricts_the_next_batch_after_a_loop() {
+    for (finish, recover, restricted) in [
+        (ModelFinish::MaxTokens, true, true),
+        (ModelFinish::MaxTokens, false, false),
+        (ModelFinish::Complete, true, false),
+    ] {
+        check_batch_after_loop(finish, recover, restricted).await;
+    }
+}
+
+async fn check_batch_after_loop(finish: ModelFinish, recover: bool, restricted: bool) {
+    let draft = ModelResponse::try_new(ModelResponseData {
+        text: looping(),
+        finish,
+        ..Default::default()
+    })
+    .unwrap();
+    let model = Replies::new(vec![draft, call("w", "write", json!({"value": 9})), done()]);
+    let store = MemoryStore::default();
+    let events = Events::default();
+    let tools = Tools::default();
+    let mut engine = guarded(&model, &tools, &store, &events, 3);
+    if recover {
+        engine = engine.with_output_limit_recovery();
+    }
+    let result = engine.run(input(), CancellationToken::new()).await.unwrap();
+    assert!(tools.calls.lock().unwrap().is_empty());
+    assert_eq!(result.progress.model_turns, 2);
+    let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    let requests = model.requests.lock().unwrap();
+    let messages = serde_json::to_string(&requests[1].messages).unwrap();
+    assert!(messages.contains("Repetition detected"));
+    assert!(!messages.contains("Still checking"));
+    if !restricted {
+        assert!(requests[1].tools.iter().any(|tool| tool.name == "write"));
+        assert_eq!(result.termination, Termination::ApprovalPending);
+        assert!(saved.pending.contains_key("w"));
+        return;
+    }
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert!(
+        requests[1]
+            .tools
+            .iter()
+            .all(|tool| tool.policy.read_only() && !tool.local)
+    );
+    assert!(messages.contains("Only reads and harness controls remain available"));
+    assert!(saved.pending.is_empty());
+    assert!(saved.verifications.is_empty());
+    assert!(
+        !serde_json::to_string(&saved.messages)
+            .unwrap()
+            .contains("write")
+    );
+}
+
+#[tokio::test]
 async fn truncated_loops_cannot_contaminate_a_partial_answer_or_bypass_turn_limits() {
     for reasoning in [false, true] {
         let mut draft = ModelResponseData {

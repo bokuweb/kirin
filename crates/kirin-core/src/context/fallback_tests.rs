@@ -185,6 +185,35 @@ fn failed_summaries_keep_the_latest_change_after_work_has_started() {
 }
 
 #[test]
+fn fallback_keeps_a_bounded_suffix_of_consecutive_updates() {
+    let user = |text: &str| Message::try_new(MessageData::User { text: text.into() }).unwrap();
+    let history = [
+        summary_message("Original goal"),
+        user("Older request"),
+        user(UNFINISHED_REMINDER),
+        user("対象は国内のみ"),
+        user("Use EUR 😀"),
+        user("Totals only"),
+    ];
+    for limit in 0..=400 {
+        let summary = fallback_summary(&history, limit);
+        assert!(summary.chars().count() <= limit);
+        assert!(!summary.contains("Older request") && !summary.contains(UNFINISHED_REMINDER));
+        if limit >= 100 {
+            assert!(summary.contains("Original goal") && summary.contains("Totals only"));
+        }
+        if limit >= 300 {
+            assert!(summary.find("対象は国内のみ").unwrap() < summary.find("Use EUR 😀").unwrap());
+            assert!(summary.find("Use EUR 😀").unwrap() < summary.find("Totals only").unwrap());
+        }
+        assert_eq!(
+            fallback_summary(&[summary_message(&summary)], limit),
+            summary
+        );
+    }
+}
+
+#[test]
 fn recovery_preserves_both_ends_of_a_long_update_and_ignores_the_engine_reminder() {
     let update = format!("修正😀{}送信禁止", "文".repeat(100_000));
     let history = [
@@ -216,5 +245,57 @@ fn recovery_preserves_both_ends_of_a_long_update_and_ignores_the_engine_reminder
             fallback_summary(&[summary_message(&summary)], limit),
             summary
         );
+    }
+}
+
+#[test]
+fn fallback_retains_the_scope_at_the_end_of_a_long_opening_after_work_starts() {
+    let user = |text| Message::try_new(MessageData::User { text }).unwrap();
+    let mut history = vec![
+        user(format!("Compare {} 日本国内のみ", "😀文".repeat(1000))),
+        Message::try_new(MessageData::Assistant {
+            text: "Checking records".into(),
+            reasoning: None,
+            replay: None,
+            calls: vec![],
+        })
+        .unwrap(),
+    ];
+    for updated in [false, true] {
+        if updated {
+            history.push(user("Totals only".into()));
+        }
+        for limit in 0..=400 {
+            let summary = fallback_summary(&history, limit);
+            assert!(summary.chars().count() <= limit);
+            assert_eq!(
+                fallback_summary(&[summary_message(&summary)], limit),
+                summary
+            );
+            if limit >= 180 {
+                assert!(summary.starts_with(&format!("{PREFIX}Compare ")));
+                assert!(summary.contains('…') && summary.contains("日本国内のみ"));
+                assert_eq!(summary.ends_with("Totals only"), updated);
+            }
+        }
+    }
+}
+
+#[test]
+fn recompression_keeps_the_previous_scope_when_a_new_update_needs_space() {
+    let body = format!("Compare {} 国内のみ", "😀文".repeat(1000));
+    let later = Message::try_new(MessageData::User {
+        text: "Totals only".into(),
+    })
+    .unwrap();
+    for label in ["", PREFIX] {
+        let saved = summary_message(&format!("{label}{body}"));
+        let first = fallback_summary(&[saved], 240);
+        let second = fallback_summary(&[summary_message(&first), later.clone()], 240);
+        assert!(second.starts_with(&format!("{label}Compare ")));
+        assert!(second.contains("国内のみ"));
+        assert!(second.ends_with("Totals only"));
+        assert_eq!(second.chars().count(), 240);
+        assert_eq!(fallback_summary(&[summary_message(&second)], 240), second);
     }
 }

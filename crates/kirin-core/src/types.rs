@@ -63,8 +63,10 @@ mod json_depth;
 pub(crate) use json_depth::{MAX_JSON_DEPTH, bounded_json_depth, bounded_json_depth_at};
 mod json_budget;
 use json_budget::bounded_json_encoded;
+pub(crate) use json_budget::remaining_json_bytes;
 mod tool_result;
 pub use tool_result::*;
+mod pending_verification;
 mod tool_context;
 pub use tool_context::*;
 mod session_projection;
@@ -387,11 +389,13 @@ impl PendingCall {
         Self::try_new(data)
     }
 }
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PendingVerificationData {
     pub mutation_id: String,
     pub verification: Verification,
     pub arguments: Value,
+    /// A successful receipt, including an explicit JSON null. None leaves
+    /// references to the mutation result unresolved.
     pub result: Option<Value>,
 }
 validated_type!(PendingVerification, PendingVerificationData);
@@ -500,6 +504,7 @@ pub struct CheckpointData {
     /// A committed tool requested turn completion; pending work still drains.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tool_conclusion_pending: bool,
+    /// Outstanding checks in next-attempt order.
     pub verifications: Vec<PendingVerification>,
     pub task: Option<TaskState>,
     pub active_skills: BTreeMap<String, String>,
@@ -783,10 +788,9 @@ impl Checkpoint {
     /// local-result waits remain pending; no external operation is dispatched.
     pub fn repair_interrupted_tools(&mut self) -> usize {
         let ids: Vec<_> = self
-            .pending
-            .iter()
-            .filter(|(_, p)| matches!(p.state, PendingState::Started | PendingState::Unstarted))
-            .map(|(id, _)| id.clone())
+            .pending_in_proposal_order()
+            .filter(|p| matches!(p.state, PendingState::Started | PendingState::Unstarted))
+            .map(|p| p.call.id.clone())
             .collect();
         let mut data = self.to_data();
         for id in &ids {
@@ -945,6 +949,7 @@ pub enum Termination {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunResultData {
+    /// Outstanding checks in next-attempt order.
     #[serde(default)]
     pub verifications: Vec<PendingVerification>,
     pub output: String,
@@ -1713,6 +1718,8 @@ impl Validate for ScopeData {
         )
     }
 }
+pub(crate) const MAX_TOOL_ARGUMENT_BYTES: usize = 1_000_000;
+
 impl Validate for ToolCallData {
     fn check(&self) -> Result<()> {
         invalid_if(
@@ -1722,7 +1729,7 @@ impl Validate for ToolCallData {
                 || !crate::valid_tool_name(&self.name)
                 || !self.arguments.is_object()
                 || !bounded_json_depth(&self.arguments)
-                || !bounded_json_encoded(&self.arguments, 1_000_000),
+                || !bounded_json_encoded(&self.arguments, MAX_TOOL_ARGUMENT_BYTES),
             "tool call",
         )
     }
@@ -1757,19 +1764,40 @@ fn valid_pointer(pointer: &str) -> bool {
     true
 }
 fn valid_bindings(value: &Value) -> bool {
+    visit_bindings(value, 0, &mut |_, pointer, _| {
+        pointer
+            .as_str()
+            .is_some_and(valid_pointer)
+            .then_some(())
+            .ok_or(())
+    })
+    .is_ok()
+}
+
+// Only a single-key object is a reference. Keep preflight and domain validation
+// in agreement about nested literals and the depth at each insertion point.
+pub(crate) fn visit_bindings<E>(
+    value: &Value,
+    depth: usize,
+    check: &mut impl FnMut(&str, &Value, usize) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
     match value {
         Value::Object(fields) => {
             if fields.len() == 1 {
                 for key in ["$args", "$result"] {
                     if let Some(pointer) = fields.get(key) {
-                        return pointer.as_str().is_some_and(valid_pointer);
+                        return check(key, pointer, depth);
                     }
                 }
             }
-            fields.values().all(valid_bindings)
+            fields
+                .values()
+                .try_for_each(|v| visit_bindings(v, depth + 1, check))
         }
-        Value::Array(values) => values.iter().all(valid_bindings),
-        _ => true,
+        Value::Array(values) => values
+            .iter()
+            .try_for_each(|v| visit_bindings(v, depth + 1, check)),
+        _ => Ok(()),
     }
 }
 impl Validate for ToolSpecData {
@@ -2118,6 +2146,21 @@ impl TaskStateData {
 }
 
 impl CheckpointData {
+    pub(crate) fn pending_in_proposal_order(&self) -> impl Iterator<Item = &PendingCall> {
+        // Validated history can only have unresolved calls in the last
+        // assistant batch. Some of its results may already be durable.
+        self.messages
+            .iter()
+            .rev()
+            .find_map(|message| match message.as_ref() {
+                MessageData::Assistant { calls, .. } => Some(calls),
+                _ => None,
+            })
+            .into_iter()
+            .flatten()
+            .filter_map(|call| self.pending.get(&call.id))
+    }
+
     pub(crate) fn task_incomplete(&self) -> bool {
         self.task.as_ref().is_some_and(|task| !task.complete())
     }

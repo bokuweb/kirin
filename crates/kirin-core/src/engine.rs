@@ -12,6 +12,7 @@ mod lifecycle;
 mod reminders;
 mod repetition;
 mod steering;
+mod verification;
 use lifecycle::StepUsage;
 use reminders::LoopReminders;
 use serde_json::json;
@@ -23,9 +24,19 @@ use std::{
 pub use steering::Steering;
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
+use verification::VerificationIssue;
 
 const MODEL_OUTPUT_LIMIT_MESSAGE: &str =
     "Model output limit reached. Resume from the saved checkpoint.";
+const TOOL_DEFINITION_CHANGED: &str =
+    "TOOL_DEFINITION_CHANGED: request a new call using the current definition";
+
+// A nonempty model response can still yield a blank summary or partial answer.
+// Validate the exact prefix without shifting the public/checkpoint boundary.
+fn nonblank_prefix(text: &str, limit: usize) -> Option<String> {
+    let prefix = truncate_chars(text, limit);
+    (!prefix.trim().is_empty()).then_some(prefix)
+}
 
 #[cfg(test)]
 #[path = "engine/history_projection_tests.rs"]
@@ -81,7 +92,11 @@ impl<'a> Engine<'a> {
         self.steering = Some(steering);
         self
     }
-    /// Suggest a change of strategy after repeated reads, read failures or an empty response.
+    /// Flag repeated reads, read failures, empty responses, the last two tool calls,
+    /// a tool error streak one failure from stopping, and the last work turn
+    /// with tools available. Cycle reminders identify
+    /// when the last read came from the engine cache. Include the observed
+    /// reasons for open verification checks in work and partial answer requests.
     /// This never blocks calls, changes permissions or extends any budget.
     #[must_use]
     pub fn with_loop_reminders(mut self) -> Self {
@@ -170,8 +185,10 @@ struct RunState {
     consecutive_errors: u32,
     no_progress: u32,
     repetition_pending: bool,
+    output_recovery: OutputRecovery,
     unchanged_task_turns: u32,
     completion: Option<RunCheck>,
+    verification_issues: BTreeMap<String, VerificationIssue>,
     active: BTreeMap<String, ActiveSkill>,
     prepared: BTreeMap<String, RenderedSkillInstructions>,
     steps: u32,
@@ -179,6 +196,30 @@ struct RunState {
 }
 
 impl RunState {
+    fn reserved_call_ids(&self) -> impl Iterator<Item = &str> {
+        self.cp
+            .messages
+            .iter()
+            .flat_map(|message| match message.as_ref() {
+                MessageData::Assistant { calls, .. } => calls.as_slice(),
+                _ => &[],
+            })
+            .map(|call| call.id.as_str())
+            // A compacted mutation still owns its result binding.
+            .chain(self.cp.verifications.iter().map(|v| v.mutation_id.as_str()))
+    }
+
+    fn refresh_read_scope(&mut self, tools: &dyn Toolbox) -> Result<Option<u64>> {
+        match &mut self.completion {
+            Some(check) => check.refresh_read_scope(tools),
+            None => Ok(None),
+        }
+    }
+
+    fn concluding(&self) -> bool {
+        self.cp.tool_conclusion_pending && self.cp.pending.is_empty()
+    }
+
     fn harness_state(&self) -> Result<Message> {
         let state = json!({
             "task": self.cp.task,
@@ -189,8 +230,20 @@ impl RunState {
         })
     }
 
-    fn operational_read_guard(&self, name: &str) -> bool {
-        self.operational_errors.get(name).copied().unwrap_or(0) >= 2
+    fn remaining_consecutive_errors(&self, budget: &Budget) -> u32 {
+        budget
+            .consecutive_errors
+            .saturating_sub(self.consecutive_errors)
+    }
+
+    fn tool_read_limit(&self, name: &str, budget: &Budget) -> Option<ReadLimit> {
+        if self.reads.get(name).copied().unwrap_or(0) >= budget.read_calls_per_tool {
+            Some(ReadLimit::PerTool)
+        } else if self.operational_errors.get(name).copied().unwrap_or(0) >= 2 {
+            Some(ReadLimit::AdapterErrors)
+        } else {
+            None
+        }
     }
 
     fn call_limits(&self, spec: &ToolSpec, fp: &str, budget: &Budget) -> (bool, Option<ReadLimit>) {
@@ -199,13 +252,11 @@ impl RunState {
         if !spec.policy.read_only() || spec.local {
             return (same_call, None);
         }
-        let name = &spec.name;
         // Tell the host when changing arguments alone would still be blocked.
-        let reason = if self.reads.get(name).copied().unwrap_or(0) >= budget.read_calls_per_tool {
-            Some(ReadLimit::PerTool)
-        } else if self.operational_read_guard(name) {
-            Some(ReadLimit::AdapterErrors)
-        } else if same_call {
+        if let Some(limit) = self.tool_read_limit(&spec.name, budget) {
+            return (same_call, Some(limit));
+        }
+        let reason = if same_call {
             Some(ReadLimit::SameCall)
         } else if self.exact_errors.get(fp).copied().unwrap_or(0) >= 2 {
             Some(ReadLimit::RepeatedError)
@@ -221,16 +272,52 @@ enum ModelAttempt {
     Finalizer,
 }
 
-async fn model_before(
+#[derive(Clone, Copy)]
+enum OutputRecovery {
+    Available,
+    Retry(&'static str),
+    ReadOnly,
+}
+
+impl OutputRecovery {
+    fn restricted(self) -> bool {
+        !matches!(self, Self::Available)
+    }
+
+    // A clarification or a delivered request retires only the draft advice.
+    // Neither can rearm recovery or restore writes.
+    fn retire_advice(&mut self) {
+        if matches!(self, Self::Retry(_)) {
+            *self = Self::ReadOnly;
+        }
+    }
+
+    fn instruction(self) -> Option<String> {
+        const LIMITS: &str = "Only reads and harness controls remain available. Report any unfinished work accurately.";
+        match self {
+            Self::Available => None,
+            Self::Retry(reason) => Some(format!(
+                "{reason} Use existing evidence and respond concisely. {LIMITS}"
+            )),
+            Self::ReadOnly => Some(LIMITS.into()),
+        }
+    }
+}
+
+async fn adapter_before<T>(
     deadline: Instant,
     child: CancellationToken,
-    request: impl Future<Output = Result<ModelResponse>>,
-) -> Result<ModelResponse> {
+    request: impl Future<Output = Result<T>>,
+) -> Result<T> {
     // Drop the guard before the request so adapter-owned work sees cancellation
     // on timeout or interruption. A settled response (including errors) owns
     // its normal cleanup.
     tokio::pin!(request);
     let guard = child.drop_guard();
+    // A ready future can win timeout_at's first poll even after the deadline.
+    if Instant::now() >= deadline {
+        return Err(Error::Transient);
+    }
     let result = timeout_at(deadline, &mut request)
         .await
         .map_err(|_| Error::Transient)?;
@@ -333,7 +420,24 @@ impl Engine<'_> {
         };
         cp = cp.try_bind_session(&input.scope)?;
         self.observe_checkpoint(&cp);
-        if let Some(skills) = self.skills
+        cp.validate()?;
+        let recovery = if cp.repair_interrupted() > 0 {
+            Some(cp.clone())
+        } else {
+            None
+        };
+        // The process can stop after committing a successful submission but
+        // before TurnEnd. Closing that turn needs no tools or skill preparation.
+        let settle_only = cp.tool_conclusion_pending
+            && cp.pending.is_empty()
+            && cp.verifications.is_empty()
+            && input.prompt.is_none()
+            && input.local_result.is_none()
+            && input.skill_command.is_none()
+            && input.skills.is_empty()
+            && input.deactivate_skills.is_empty();
+        if !settle_only
+            && let Some(skills) = self.skills
             && (self.tools.control_visible(HarnessControl::ActivateSkill)
                 || !cp.active_skills.is_empty()
                 || !input.skills.is_empty()
@@ -391,12 +495,6 @@ impl Engine<'_> {
         // Resolution may introduce a selection/deactivation conflict. Validate
         // the complete input again before changing checkpoint state.
         let input = RunInput::try_new(data)?;
-        cp.validate()?;
-        let recovery = if cp.repair_interrupted() > 0 {
-            Some(cp.clone())
-        } else {
-            None
-        };
         let mut cp_data = cp.into_data();
         cp_data.turn = cp_data
             .turn
@@ -424,45 +522,19 @@ impl Engine<'_> {
             no_progress: 0,
             unchanged_task_turns: 0,
             repetition_pending: false,
+            output_recovery: OutputRecovery::Available,
             completion: None,
+            verification_issues: BTreeMap::new(),
             active: BTreeMap::new(),
             prepared: BTreeMap::new(),
             steps: 0,
             step: None,
         };
-        let catalog = self.current_catalog(s.work_deadline).await?;
-        let names: BTreeSet<_> =
-            s.cp.active_skills
-                .keys()
-                .chain(input.skills.iter())
-                .cloned()
-                .collect();
-        for name in &names {
-            let origin = if input.skills.contains(name) {
-                SkillOrigin::User
-            } else {
-                s.cp.skill_origins
-                    .get(name)
-                    .copied()
-                    .unwrap_or(SkillOrigin::Model)
-            };
-            let skill = self
-                .activate(name, origin, &catalog, s.work_deadline, &cancel)
-                .await?;
-            // Changed packages require fresh explicit activation; never silently resume
-            // different instructions under a previously recorded skill digest.
-            if let Some(old) = s.cp.active_skills.get(name)
-                && old != &skill.info.digest
-                && !input.skills.contains(name)
-            {
-                return Err(Error::Invalid(
-                    "active skill changed; reactivate explicitly".into(),
-                ));
-            }
-            s.active.insert(name.clone(), skill);
-            s.cp.skill_origins.insert(name.clone(), origin);
-        }
-        self.sync_skills(&mut s);
+        let catalog = if settle_only {
+            Vec::new()
+        } else {
+            self.load_turn_tools(&mut s, &input, &cancel).await?
+        };
         if let Some(local) = &input.local_result {
             let p =
                 s.cp.pending
@@ -476,16 +548,22 @@ impl Engine<'_> {
                 .find(|t| t.name == p.call.name)
                 .ok_or_else(|| Error::Invalid("local tool removed".into()))?;
             validate_output(spec, &local.result)?;
-            let result = self.bound_result(local.result.clone());
-            if !spec.policy.read_only()
-                && let Some(v) =
-                    s.cp.verifications
-                        .iter_mut()
-                        .find(|v| v.mutation_id == local.call_id)
+            // Local mutations commit their verification before handoff.
+            // The live catalog describes future calls, not the completed one.
+            let verification =
+                s.cp.verifications
+                    .iter_mut()
+                    .find(|v| v.mutation_id == local.call_id);
+            let read_only = verification.is_none();
+            if let Some(v) = verification
+                && let Some(data) = local
+                    .result
+                    .verification_data(self.budget.tool_result_chars)
             {
-                *v = v.try_with_result(result.data())?;
+                *v = v.try_with_result(data)?;
             }
-            self.settle(&mut s, &local.call_id, result, spec.policy.read_only());
+            let result = self.bound_result(local.result.clone());
+            self.settle(&mut s, &local.call_id, result, read_only);
         }
         if input.prompt.is_some() && !s.cp.pending.is_empty() {
             return Err(Error::Invalid(
@@ -547,6 +625,47 @@ impl Engine<'_> {
         }
         result
     }
+    async fn load_turn_tools(
+        &self,
+        s: &mut RunState,
+        input: &RunInput,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ToolSpec>> {
+        let catalog = self.current_catalog(s.work_deadline).await?;
+        let names: BTreeSet<_> =
+            s.cp.active_skills
+                .keys()
+                .chain(input.skills.iter())
+                .cloned()
+                .collect();
+        for name in &names {
+            let origin = if input.skills.contains(name) {
+                SkillOrigin::User
+            } else {
+                s.cp.skill_origins
+                    .get(name)
+                    .copied()
+                    .unwrap_or(SkillOrigin::Model)
+            };
+            let skill = self
+                .activate(name, origin, &catalog, s.work_deadline, cancel)
+                .await?;
+            // Changed packages require fresh explicit activation; never silently resume
+            // different instructions under a previously recorded skill digest.
+            if let Some(old) = s.cp.active_skills.get(name)
+                && old != &skill.info.digest
+                && !input.skills.contains(name)
+            {
+                return Err(Error::Invalid(
+                    "active skill changed; reactivate explicitly".into(),
+                ));
+            }
+            s.active.insert(name.clone(), skill);
+            s.cp.skill_origins.insert(name.clone(), origin);
+        }
+        self.sync_skills(s);
+        Ok(catalog)
+    }
     async fn run_turn(
         &self,
         s: &mut RunState,
@@ -556,18 +675,24 @@ impl Engine<'_> {
     ) -> Result<RunResult> {
         s.completion = self
             .completion_gate
-            .map(|gate| gate.start(&input, self.tools))
+            .map(|gate| gate.start(&input, self.tools, s))
             .transpose()?;
         let mut reminders = self.loop_reminders.then(LoopReminders::default);
-        let mut recovery_hint = None;
         loop {
             self.end_step(s);
-            if s.progress.model_turns > 0
+            // A concluding call can close the connection. Refresh for a
+            // required readback only if it can still run in this invocation.
+            let can_verify =
+                !s.cp.verifications.is_empty() && s.progress.tool_calls < self.budget.tool_calls;
+            if (!s.concluding() || can_verify)
+                && s.progress.model_turns > 0
                 && Instant::now() < s.work_deadline
                 && !cancel.is_cancelled()
+                && let Some(stop) = self
+                    .refresh_catalog(s, &mut catalog, &mut reminders, &cancel)
+                    .await?
             {
-                self.refresh_catalog(s, &mut catalog, &mut reminders)
-                    .await?;
+                return Ok(stop);
             }
             // Read back a resumed local mutation before dispatching later work.
             // Verification is independent of user cancellation.
@@ -575,7 +700,9 @@ impl Engine<'_> {
                 self.verify(s, &catalog).await?;
             }
             if !s.cp.pending.is_empty()
-                && let Some(stop) = self.dispatch_pending(s, &catalog, &input, &cancel).await?
+                && let Some(stop) = self
+                    .dispatch_pending(s, &catalog, &input, &cancel, None)
+                    .await?
             {
                 if s.cp.pending.is_empty() && stop != Termination::NoProgress {
                     self.verify(s, &catalog).await?;
@@ -595,7 +722,7 @@ impl Engine<'_> {
                     .finish(s, Termination::Cancelled, None, false, &cancel)
                     .await;
             }
-            if s.cp.pending.is_empty() && s.cp.tool_conclusion_pending {
+            if s.concluding() {
                 let stop = if s.cp.verifications.is_empty() {
                     Termination::ToolConcluded
                 } else {
@@ -608,7 +735,7 @@ impl Engine<'_> {
                     .finish(s, Termination::BudgetExhausted, Some(reason), true, &cancel)
                     .await;
             }
-            if s.consecutive_errors >= self.budget.consecutive_errors
+            if s.remaining_consecutive_errors(&self.budget) == 0
                 || s.no_progress >= self.budget.no_progress
             {
                 return self
@@ -625,28 +752,24 @@ impl Engine<'_> {
                         .await;
                 }
                 Err(Error::Transient) if Instant::now() >= s.work_deadline => {
-                    return self
-                        .finish(
-                            s,
-                            Termination::BudgetExhausted,
-                            Some("wall_time".into()),
-                            true,
-                            &cancel,
-                        )
-                        .await;
+                    return self.finish_wall_time(s, &cancel).await;
                 }
                 Err(error) => return Err(error),
             };
             // Resumed calls, checkpoint hooks and skill refresh can change tools
             // after the catalog used to settle pending work was obtained.
-            self.refresh_catalog(s, &mut catalog, &mut reminders)
-                .await?;
+            if let Some(stop) = self
+                .refresh_catalog(s, &mut catalog, &mut reminders, &cancel)
+                .await?
+            {
+                return Ok(stop);
+            }
             // One control snapshot supplies both the request and its catalog.
             // Dispatch checks visibility again before admitting each control call.
             let mut tools = self.with_controls(&catalog);
             // Validate against the exact offered snapshot before any pending
             // calls can be checkpointed, even if the provider ignores it.
-            let recovery_tools = recovery_hint.is_some().then(|| {
+            let recovery_tools = s.output_recovery.restricted().then(|| {
                 tools.retain(|tool| tool.policy.read_only() && !tool.local);
                 tools
                     .iter()
@@ -661,15 +784,23 @@ impl Engine<'_> {
             {
                 self.commit(s).await?;
             }
-            if !cancel.is_cancelled() && self.apply_steering(s).await? {
-                reminders = self.loop_reminders.then(LoopReminders::default);
-                s.unchanged_task_turns = 0;
-                s.repetition_pending = false;
-                // Include arrivals during the save before charging a model
-                // turn. Limit this to one more snapshot so a busy producer
-                // cannot keep the run inside an unbounded save loop.
-                if !cancel.is_cancelled() && Instant::now() < s.work_deadline {
-                    self.apply_steering(s).await?;
+            // The budget hint and the answer guard must agree on this turn.
+            let unfinished = s.cp.task_incomplete() || !s.cp.verifications.is_empty();
+            // Delivery, request preparation and the step checkpoint share a
+            // two-batch limit. Continuous input must still spend turn budget.
+            let mut deliveries = 0;
+            let mut started_system = None;
+            let (system, messages, remind_task) = loop {
+                while deliveries < 2
+                    && !cancel.is_cancelled()
+                    && Instant::now() < s.work_deadline
+                    && self.apply_steering(s).await?
+                {
+                    deliveries += 1;
+                    reminders = self.loop_reminders.then(LoopReminders::default);
+                    s.unchanged_task_turns = 0;
+                    s.repetition_pending = false;
+                    s.output_recovery.retire_advice();
                 }
                 if cancel.is_cancelled() {
                     return self
@@ -681,93 +812,28 @@ impl Engine<'_> {
                         .finish(s, Termination::BudgetExhausted, Some(reason), true, &cancel)
                         .await;
                 }
-            }
-            let mut messages = s.cp.messages.clone();
-            if let Some(reason) = recovery_hint {
-                messages.push(Message::try_new(MessageData::User {
-                    text: format!("{reason} Use existing evidence and respond concisely. Only reads and harness controls remain available. Report any unfinished work accurately."),
-                })?);
-            }
-            if s.repetition_pending {
-                messages.push(Message::try_new(MessageData::User {
-                    text: repetition::HINT.into(),
-                })?);
-            }
-            if let Some(hint) = reminders.as_ref().and_then(|r| r.pending) {
-                messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
-            }
-            let mut host_pending = false;
-            if let Some(check) = &mut s.completion {
-                check.refresh_read_scope(self.tools)?;
-            }
-            if let Some(check) = &s.completion {
-                let guidance = check.guidance(&tools, s, &self.budget);
-                host_pending = guidance.is_some() || check.has_pending_correction();
-                if let Some(guidance) = guidance {
-                    messages.push(Message::try_new(MessageData::User {
-                        text: format!("Host guidance: {guidance}"),
-                    })?);
-                }
-                check.append_correction(&mut messages)?;
-            }
-            messages.push(s.harness_state()?);
-            let remind_task = if let Some(interval) = self.task_reminder_interval
-                && s.unchanged_task_turns >= interval.get()
-                && !host_pending
-                && tools
-                    .iter()
-                    .any(|tool| tool.name == HarnessControl::UpdateTaskState.name())
-                && let Some(text) = s.cp.task.as_ref().and_then(reminders::task_hint)
-            {
-                messages.push(Message::try_new(MessageData::User { text })?);
-                true
-            } else {
-                false
-            };
-            if !host_pending
-                && !remind_task
-                && recovery_hint.is_none()
-                && !s.repetition_pending
-                && let Some(hint) = reminders.as_ref().and_then(LoopReminders::blank_hint)
-            {
-                messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
-            }
-            // The budget hint and the answer guard must agree on this turn.
-            let unfinished = s.cp.task_incomplete() || !s.cp.verifications.is_empty();
-            let remaining = self.budget.model_turns - s.progress.model_turns;
-            let pending = unfinished || host_pending;
-            if s.progress.model_turns * 10 >= self.budget.model_turns * 7
-                || (remaining == 1 && pending)
-            {
-                let text = if pending {
-                    let turns = if remaining == 1 { "turn" } else { "turns" };
-                    let mut warning = format!(
-                        "Budget warning: at most {remaining} model {turns} including this one."
-                    );
-                    if unfinished {
-                        warning.push_str(" Address unfinished work before answering. Keep task status accurate and verify changes without repeating them.");
-                    }
-                    if host_pending {
-                        warning
-                            .push_str(" Address outstanding host requirements before concluding.");
-                    }
-                    warning.push_str(" Respect permissions.");
-                    warning
-                } else if s.progress.model_turns * 10 >= self.budget.model_turns * 9 {
-                    "Budget warning: verify pending work and finish now.".into()
+                let (messages, remind_task) =
+                    self.work_messages(s, &tools, reminders.as_mut(), unfinished)?;
+                // The step and its system/tool snapshot are durable. A late
+                // clarification changes only the messages and host guidance.
+                let system = if let Some(system) = started_system {
+                    system
                 } else {
-                    "Budget caution: converge on a verified answer.".into()
+                    let system = self.system_context(s, &tools)?;
+                    s.cp.context_digest = digest(serde_json::to_vec(&(
+                        system.as_str(),
+                        &tools,
+                        &s.cp.active_skills,
+                    ))?);
+                    self.start_step(s).await?;
+                    self.emit(s, "model_started", None);
+                    system
                 };
-                messages.push(Message::try_new(MessageData::User { text })?);
-            }
-            let system = self.system_context(s, &tools)?;
-            s.cp.context_digest = digest(serde_json::to_vec(&(
-                system.as_str(),
-                &tools,
-                &s.cp.active_skills,
-            ))?);
-            self.start_step(s).await?;
-            self.emit(s, "model_started", None);
+                if deliveries == 2 || !self.steering_pending() {
+                    break (system, messages, remind_task);
+                }
+                started_system = Some(system);
+            };
             s.progress.model_turns += 1;
             let response = match self
                 .model_request(
@@ -782,9 +848,19 @@ impl Engine<'_> {
                 )
                 .await
             {
-                // Discarded attempts still count toward the model budget.
-                Ok(None) => continue,
-                Ok(Some(r)) => r,
+                Ok(reply) => {
+                    // A discarded draft has seen the request. Retire delivered
+                    // advice here, but keep it on input overflow.
+                    s.output_recovery.retire_advice();
+                    if remind_task {
+                        s.unchanged_task_turns = 0;
+                    }
+                    if let Some(detector) = &mut reminders {
+                        detector.consume_read_hint();
+                    }
+                    let Some(response) = reply else { continue };
+                    response
+                }
                 Err(Error::ContextLengthExceeded) => {
                     self.end_step(s);
                     self.emit(s, "model_context_overflow", None);
@@ -819,15 +895,7 @@ impl Engine<'_> {
                         .await;
                 }
                 Err(Error::Transient) if Instant::now() >= s.work_deadline => {
-                    return self
-                        .finish(
-                            s,
-                            Termination::BudgetExhausted,
-                            Some("wall_time".into()),
-                            true,
-                            &cancel,
-                        )
-                        .await;
+                    return self.finish_wall_time(s, &cancel).await;
                 }
                 Err(_) => {
                     return self
@@ -836,24 +904,25 @@ impl Engine<'_> {
                 }
             };
             s.repetition_pending = false;
-            // Only accepted ordinary responses advance the interval. Failed
-            // attempts, summarization and superseded requests leave it alone.
-            if self.task_reminder_interval.is_some() {
-                s.unchanged_task_turns = if remind_task || !s.cp.task_incomplete() {
-                    0
-                } else {
-                    s.unchanged_task_turns.saturating_add(1)
-                };
-            }
             let response = response.into_data();
             s.cp.last_input_tokens = response.input_tokens;
             if response.finish == ModelFinish::MaxTokens {
-                if self.output_limit_recovery
-                    && self.try_recover_output(
+                if self.output_limit_recovery {
+                    if self.try_recover_output(
                         s,
-                        &mut recovery_hint,
                         "An earlier draft reached the output limit and was discarded.",
-                    )
+                    ) {
+                        continue;
+                    }
+                    // Even when no automatic retry fits, a clarification
+                    // during partial review can lead to another work turn.
+                    s.output_recovery = OutputRecovery::ReadOnly;
+                }
+                // An unconditional discard needs no fresh evidence.
+                if s.completion
+                    .as_ref()
+                    .is_some_and(RunCheck::reviews_partial_responses)
+                    && !self.prepare_response_review(s, &cancel)?
                 {
                     continue;
                 }
@@ -862,7 +931,7 @@ impl Engine<'_> {
                     Termination::ModelOutputLimit,
                     &response,
                     &response.text,
-                )?;
+                );
                 if cancel.is_cancelled() {
                     return self
                         .finish(s, Termination::Cancelled, None, false, &cancel)
@@ -889,6 +958,11 @@ impl Engine<'_> {
                     .finish(s, Termination::ModelOutputLimit, None, false, &cancel)
                     .await;
             }
+            // Only ordinary responses between reminders advance the interval.
+            // A changed plan resets it when update_task_state settles.
+            if self.task_reminder_interval.is_some() && !remind_task && s.cp.task_incomplete() {
+                s.unchanged_task_turns = s.unchanged_task_turns.saturating_add(1);
+            }
             if response.calls.is_empty() {
                 let has_reasoning = response.reasoning.is_some()
                     || response.replay.as_ref().is_some_and(|replay| {
@@ -908,16 +982,22 @@ impl Engine<'_> {
                     s.no_progress += 1;
                     continue;
                 }
-                if let Some(detector) = &mut reminders {
-                    *detector = LoopReminders::default();
+                if !unfinished && !self.prepare_response_review(s, &cancel)? {
+                    continue;
                 }
                 let review = match &mut s.completion {
-                    Some(check) if !unfinished => {
-                        check.refresh_read_scope(self.tools)?;
-                        check.review(&response.text)
-                    }
+                    Some(check) if !unfinished => check.review(&response.text),
                     _ => CompletionDecision::Accept,
                 };
+                // An answer or corrective feedback breaks a read streak.
+                // Recovering a reasoning-only draft produces neither.
+                if let Some(detector) = &mut reminders
+                    && (!empty_answer
+                        || unfinished
+                        || !matches!(review, CompletionDecision::Accept))
+                {
+                    *detector = LoopReminders::default();
+                }
                 let draft = Message::try_new(MessageData::Assistant {
                     replay: response.replay,
                     reasoning: response.reasoning,
@@ -970,7 +1050,6 @@ impl Engine<'_> {
                 if self.empty_answer_recovery && empty_answer {
                     if self.try_recover_output(
                         s,
-                        &mut recovery_hint,
                         "An earlier draft had no public answer. Answer the user or use the required submission tool. Keep internal reasoning separate.",
                     ) {
                         continue;
@@ -994,21 +1073,12 @@ impl Engine<'_> {
                     .finish(s, Termination::FatalError, None, false, &cancel)
                     .await;
             }
-            let used: BTreeSet<_> =
-                s.cp.messages
-                    .iter()
-                    .flat_map(|m| match m.as_ref() {
-                        MessageData::Assistant { calls, .. } => {
-                            calls.iter().map(|c| c.id.clone()).collect::<Vec<_>>()
-                        }
-                        _ => vec![],
-                    })
-                    .collect();
+            let used: BTreeSet<_> = s.reserved_call_ids().collect();
             let mut ids = BTreeSet::new();
             if response.calls.iter().any(|c| {
                 c.id.is_empty()
                     || c.id.len() > 256
-                    || used.contains(&c.id)
+                    || used.contains(c.id.as_str())
                     || !ids.insert(c.id.clone())
             }) {
                 return self
@@ -1025,11 +1095,6 @@ impl Engine<'_> {
                 return self
                     .finish(s, Termination::NoProgress, None, false, &cancel)
                     .await;
-            }
-            // A tool request retires the draft without host review.
-            // Blank and unfinished answers cannot lift the partial-answer guard.
-            if let Some(check) = &mut s.completion {
-                check.tools_requested();
             }
             let batch_start = s.cp.messages.len();
             for call in &response.calls {
@@ -1048,8 +1113,16 @@ impl Engine<'_> {
                 calls: response.calls,
             })?);
             self.commit(s).await?;
-            let stop = self.dispatch_pending(s, &catalog, &input, &cancel).await?;
-            if matches!(stop, None | Some(Termination::BudgetExhausted))
+            let stop = self
+                .dispatch_pending(s, &catalog, &input, &cancel, reminders.as_mut())
+                .await?;
+            if s.cp.tool_conclusion_pending {
+                // No further answer needs correction progress or reminders.
+                // Preserve stops from later calls in the same batch.
+                if stop.is_none() {
+                    continue;
+                }
+            } else if matches!(stop, None | Some(Termination::BudgetExhausted))
                 && let Some(check) = &mut s.completion
             {
                 check.finish_tool_batch(self.tools)?;
@@ -1076,8 +1149,12 @@ impl Engine<'_> {
                 {
                     *detector = LoopReminders::default();
                 } else {
-                    detector.observe(&s.cp.messages[batch_start..], &catalog, |name| {
-                        s.operational_read_guard(name)
+                    detector.observe(&s.cp.messages[batch_start..], &catalog, |spec, call| {
+                        let Some(call) = call else {
+                            return s.tool_read_limit(&spec.name, &self.budget);
+                        };
+                        let fp = fingerprint(&call.name, &call.arguments);
+                        s.call_limits(spec, &fp, &self.budget).1
                     });
                 }
             }
@@ -1215,8 +1292,36 @@ impl Engine<'_> {
         s: &mut RunState,
         catalog: &mut Vec<ToolSpec>,
         reminders: &mut Option<LoopReminders>,
-    ) -> Result<()> {
-        let current = self.current_catalog(s.work_deadline).await?;
+        cancel: &CancellationToken,
+    ) -> Result<Option<RunResult>> {
+        // A verification may still need an up-to-date read definition even
+        // after cancellation. Never substitute a stale catalog for that check.
+        let current = if !s.cp.verifications.is_empty() || !s.cp.pending.is_empty() {
+            self.current_catalog(s.work_deadline).await?
+        } else {
+            let result = if Instant::now() >= s.work_deadline {
+                Err(Error::Transient)
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => Err(Error::Cancelled),
+                    result = self.current_catalog(s.work_deadline) => result,
+                }
+            };
+            // The adapter may cancel the run in its final poll.
+            if cancel.is_cancelled() {
+                return self
+                    .finish(s, Termination::Cancelled, None, false, cancel)
+                    .await
+                    .map(Some);
+            }
+            match result {
+                Err(Error::Transient) if Instant::now() >= s.work_deadline => {
+                    return self.finish_wall_time(s, cancel).await.map(Some);
+                }
+                result => result?,
+            }
+        };
         // Compare validated definitions directly without allocating two JSON trees.
         if current
             .iter()
@@ -1233,7 +1338,7 @@ impl Engine<'_> {
             }
         }
         *catalog = current;
-        Ok(())
+        Ok(None)
     }
 
     async fn current_catalog(&self, until: Instant) -> Result<Vec<ToolSpec>> {
@@ -1249,6 +1354,112 @@ impl Engine<'_> {
             return Err(Error::Invalid("reserved tool name".into()));
         }
         Ok(catalog)
+    }
+    fn work_messages(
+        &self,
+        s: &mut RunState,
+        tools: &[ToolSpec],
+        mut reminders: Option<&mut LoopReminders>,
+        unfinished: bool,
+    ) -> Result<(Vec<Message>, bool)> {
+        let mut messages = s.cp.messages.clone();
+        if let Some(text) = s.output_recovery.instruction() {
+            messages.push(Message::try_new(MessageData::User { text })?);
+        }
+        if s.repetition_pending {
+            messages.push(Message::try_new(MessageData::User {
+                text: repetition::HINT.into(),
+            })?);
+        }
+        if let Some(epoch) = s.refresh_read_scope(self.tools)?
+            && let Some(detector) = reminders.as_deref_mut()
+        {
+            detector.observe_epoch(epoch, 0);
+        }
+        let reminders = reminders.as_deref();
+        if let Some(hint) = reminders.and_then(LoopReminders::pending_hint) {
+            messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
+        }
+        // Leave room for a final read followed by a concluding submission.
+        // Use charged calls, not proposed calls or the model turn count.
+        let show_tool_limits = reminders.is_some() && !tools.is_empty();
+        if show_tool_limits && let Some(text) = s.tool_budget_hint(&self.budget) {
+            messages.push(Message::try_new(MessageData::User { text })?);
+        }
+        s.append_verification_status(&mut messages)?;
+        let mut host_instruction = false;
+        let mut awaiting_progress = false;
+        if let Some(check) = &s.completion {
+            let guidance = check.guidance(tools, s, &self.budget);
+            let correction = check.correction_status();
+            awaiting_progress = correction == Some(CorrectionStatus::AwaitingProgress);
+            host_instruction = guidance.is_some() || (correction.is_some() && !awaiting_progress);
+            if let Some(guidance) = guidance {
+                messages.push(Message::try_new(MessageData::User {
+                    text: format!("Host guidance: {guidance}"),
+                })?);
+            }
+            check.append_correction(&mut messages)?;
+        }
+        messages.push(s.harness_state()?);
+        let remind_task = if let Some(interval) = self.task_reminder_interval
+            && s.unchanged_task_turns >= interval.get()
+            && !host_instruction
+            && tools
+                .iter()
+                .any(|tool| tool.name == HarnessControl::UpdateTaskState.name())
+            && let Some(text) = s.cp.task.as_ref().and_then(reminders::task_hint)
+        {
+            messages.push(Message::try_new(MessageData::User { text })?);
+            true
+        } else {
+            false
+        };
+        if !host_instruction
+            && !remind_task
+            && !matches!(s.output_recovery, OutputRecovery::Retry(_))
+            && !s.repetition_pending
+            && let Some(text) = reminders.and_then(|r| r.blank_hint(&s.cp, awaiting_progress))
+        {
+            messages.push(Message::try_new(MessageData::User { text })?);
+        }
+        let remaining = self.budget.model_turns - s.progress.model_turns;
+        // Retired feedback leaves room for reminders, but the budget
+        // warning must still account for the outstanding requirement.
+        let host_pending = host_instruction || awaiting_progress;
+        let pending = unfinished || host_pending;
+        let last_work_turn = remaining == 1 && show_tool_limits;
+        if s.progress.model_turns * 10 >= self.budget.model_turns * 7
+            || (remaining == 1 && pending)
+            || last_work_turn
+        {
+            let text = if pending || last_work_turn {
+                let turns = if remaining == 1 { "turn" } else { "turns" };
+                let mut warning = format!(
+                    "Budget warning: at most {remaining} model {turns} including this one."
+                );
+                if last_work_turn {
+                    warning.push_str(" There is no later work turn to act on new tool results.");
+                    if !pending {
+                        warning.push_str(" Answer or submit only if supported by the evidence.");
+                    }
+                }
+                if unfinished {
+                    warning.push_str(" Address unfinished work before answering. Keep task status accurate and verify changes without repeating them.");
+                }
+                if host_pending {
+                    warning.push_str(" Address outstanding host requirements before concluding.");
+                }
+                warning.push_str(" Respect permissions.");
+                warning
+            } else if s.progress.model_turns * 10 >= self.budget.model_turns * 9 {
+                "Budget warning: verify pending work and finish now.".into()
+            } else {
+                "Budget caution: converge on a verified answer.".into()
+            };
+            messages.push(Message::try_new(MessageData::User { text })?);
+        }
+        Ok((messages, remind_task))
     }
     fn system_context(&self, s: &RunState, tools: &[ToolSpec]) -> Result<String> {
         let tool_instructions = self.tools.instructions()?;
@@ -1300,6 +1511,12 @@ impl Engine<'_> {
         data.pending.insert(id.into(), pending);
         Ok(())
     }
+    // Only for a reserved write known never to have reached the adapter's
+    // external operation. An ambiguous outcome must keep its verification.
+    fn release_undispatched_write(s: &mut RunState, id: &str) {
+        s.cp.verifications.retain(|v| v.mutation_id != id);
+        s.progress.mutations -= 1;
+    }
     async fn commit(&self, s: &mut RunState) -> Result<()> {
         s.cp.revision = self
             .store
@@ -1341,19 +1558,14 @@ impl Engine<'_> {
         );
         s.cp.flush_tool_contexts();
     }
-    fn try_recover_output(
-        &self,
-        s: &mut RunState,
-        hint: &mut Option<&'static str>,
-        reason: &'static str,
-    ) -> bool {
-        if hint.is_some()
+    fn try_recover_output(&self, s: &mut RunState, reason: &'static str) -> bool {
+        if s.output_recovery.restricted()
             || self.exhaustion(s).is_some()
             || s.no_progress.saturating_add(1) >= self.budget.no_progress
         {
             return false;
         }
-        *hint = Some(reason);
+        s.output_recovery = OutputRecovery::Retry(reason);
         s.no_progress += 1;
         self.emit(s, "model_output_retry", None);
         true
@@ -1408,7 +1620,7 @@ impl Engine<'_> {
                     interrupted = true;
                     Ok(None)
                 }
-                r = model_before(deadline, child, request) => r.map(Some),
+                r = adapter_before(deadline, child, request) => r.map(Some),
             }
         };
         // An observer may cancel synchronously during the model's final poll.
@@ -1435,24 +1647,32 @@ impl Engine<'_> {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        if matches!(
+        let superseded = matches!(
             result,
             Ok(_) | Err(Error::Transient | Error::ContextLengthExceeded)
-        ) && self.response_superseded(s)
-        {
-            return Ok(None);
-        }
+        ) && self.response_superseded(s);
         // A synchronous final poll may settle before we can interrupt it.
         // In that case use only the authoritative response, never previews.
-        if interrupted
+        if superseded
+            || interrupted
             || (self.repetition_guard
                 && matches!(&result, Ok(Some(r)) if repetition::looping_response(r)))
         {
-            if matches!(phase, ModelAttempt::Work(_)) {
-                s.no_progress += 1;
-                s.repetition_pending = true;
+            // Honor a settled output limit without retrying twice or
+            // bringing back advice about a superseded draft.
+            if matches!(phase, ModelAttempt::Work(_))
+                && self.output_limit_recovery
+                && matches!(&result, Ok(Some(r)) if r.finish == ModelFinish::MaxTokens)
+            {
+                s.output_recovery = OutputRecovery::ReadOnly;
             }
-            self.emit(s, "model_repetition_detected", None);
+            if !superseded {
+                if matches!(phase, ModelAttempt::Work(_)) {
+                    s.no_progress += 1;
+                    s.repetition_pending = true;
+                }
+                self.emit(s, "model_repetition_detected", None);
+            }
             return Ok(None);
         }
         result
@@ -1472,14 +1692,17 @@ impl Engine<'_> {
                 Err(Error::Transient)
                     if attempt < self.budget.model_retries && Instant::now() < s.work_deadline =>
                 {
-                    tokio::select! {
+                    let ready = tokio::select! {
                         biased;
                         _ = cancel.cancelled() => return Err(Error::Cancelled),
                         _ = self.wait_for_steering() => {
                             self.emit(s, "model_response_superseded", None);
                             return Ok(None);
                         }
-                        r = self.retry_pause(attempt, s.work_deadline, cancel) => r?,
+                        ready = Self::retry_ready(attempt, s.work_deadline) => ready,
+                    };
+                    if !ready {
+                        return Err(Error::Transient);
                     }
                     s.progress.retries += 1;
                 }
@@ -1488,16 +1711,31 @@ impl Engine<'_> {
         }
         unreachable!()
     }
-    async fn retry_pause(
-        &self,
-        attempt: u32,
-        deadline: Instant,
-        cancel: &CancellationToken,
-    ) -> Result<()> {
+    async fn retry_ready(attempt: u32, deadline: Instant) -> bool {
         let next = (Instant::now()
             + Duration::from_millis(100u64.saturating_mul(1 << attempt.min(6))))
         .min(deadline);
-        tokio::select! {_=cancel.cancelled()=>Err(Error::Cancelled),_=tokio::time::sleep_until(next)=>Ok(())}
+        tokio::time::sleep_until(next).await;
+        // The timer may be capped by the deadline or polled late under load.
+        Instant::now() < deadline
+    }
+    // Even synchronous host checks can race a stop. Close unstarted calls
+    // before publishing a handoff or committing a control's effects.
+    async fn preflight_stop(
+        &self,
+        s: &mut RunState,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Termination>> {
+        let stop = if cancel.is_cancelled() {
+            Termination::Cancelled
+        } else if Instant::now() >= s.work_deadline {
+            Termination::BudgetExhausted
+        } else {
+            return Ok(None);
+        };
+        Self::repair(&mut s.cp)?;
+        self.commit(s).await?;
+        Ok(Some(stop))
     }
     async fn dispatch_pending(
         &self,
@@ -1505,18 +1743,11 @@ impl Engine<'_> {
         catalog: &[ToolSpec],
         input: &RunInput,
         cancel: &CancellationToken,
+        mut reminders: Option<&mut LoopReminders>,
     ) -> Result<Option<Termination>> {
-        // Message order, not call ID lexical order, determines mutation execution order.
         let order: Vec<_> =
-            s.cp.messages
-                .iter()
-                .filter_map(|m| match m.as_ref() {
-                    MessageData::Assistant { calls, .. } => Some(calls),
-                    _ => None,
-                })
-                .flatten()
-                .filter(|call| s.cp.pending.contains_key(&call.id))
-                .map(|call| call.id.clone())
+            s.cp.pending_in_proposal_order()
+                .map(|p| p.call.id.clone())
                 .collect();
         let batch_size = order.len();
         // Preserve terminal stops in mixed batches: sharing a correction
@@ -1552,16 +1783,44 @@ impl Engine<'_> {
             if self.interrupt_batch(s, remaining).await? {
                 break;
             }
+            // Retire prior feedback on the first settled call. If steering
+            // skips the entire batch, its synthetic results bypass this path
+            // and the host can reassess the feedback after the clarification.
+            let settle = |s: &mut RunState, result, read_only| {
+                if index == 0
+                    && let Some(check) = &mut s.completion
+                {
+                    check.await_correction_progress();
+                }
+                self.settle(s, &id, result, read_only);
+            };
+            // A rejection addresses the proposal the host actually reviewed,
+            // even if the current catalog would yield a different intent.
+            if let PendingState::Approval { intent } = &pending.state
+                && input.rejected.contains(intent)
+            {
+                settle(s, ToolResult::error("APPROVAL_REJECTED"), false);
+                self.commit(s).await?;
+                continue;
+            }
             let all = self.with_controls(catalog);
             let Some(spec) = all.iter().find(|t| t.name == call.name) else {
-                self.settle(s, &id, ToolResult::error("TOOL_NOT_ALLOWED"), false);
+                settle(s, ToolResult::error("TOOL_NOT_ALLOWED"), false);
                 self.commit(s).await?;
                 continue;
             };
+            // Only the mutation approval path below can revalidate this
+            // proposal. Never reinterpret it as an ungated call or handoff.
+            if matches!(pending.state, PendingState::Approval { .. })
+                && !matches!(spec.policy, ToolPolicy::Mutation { approval: true, .. })
+            {
+                settle(s, ToolResult::error(TOOL_DEFINITION_CHANGED), false);
+                self.commit(s).await?;
+                continue;
+            }
             if validate_arguments(spec, &call.arguments).is_err() {
-                self.settle(
+                settle(
                     s,
-                    &id,
                     ToolResult::error("INVALID_TOOL_ARGUMENTS"),
                     spec.policy.read_only(),
                 );
@@ -1574,9 +1833,8 @@ impl Engine<'_> {
             match self.tools.check_call(&call) {
                 Ok(()) => {}
                 Err(Error::ToolDenied(reason)) => {
-                    self.settle(
+                    settle(
                         s,
-                        &id,
                         self.bound_result(ToolResult::error(format!("TOOL_DENIED: {reason}"))),
                         spec.policy.read_only(),
                     );
@@ -1587,6 +1845,9 @@ impl Engine<'_> {
                     continue;
                 }
                 Err(error) => return Err(error),
+            }
+            if let Some(stop) = self.preflight_stop(s, cancel).await? {
+                return Ok(Some(stop));
             }
             if HarnessControl::from_name(&call.name).is_some()
                 && self.interrupt_batch(s, remaining).await?
@@ -1609,7 +1870,7 @@ impl Engine<'_> {
             };
             if let Some(result) = controlled {
                 s.progress.tool_calls += 1;
-                self.settle(s, &id, result, true);
+                settle(s, result, true);
                 self.commit(s).await?;
                 continue;
             }
@@ -1626,19 +1887,13 @@ impl Engine<'_> {
                     r.unwrap_or(Err(Error::Transient)),
             };
             // A remote check can also cancel the run during its final poll.
-            if cancel.is_cancelled() || Instant::now() >= s.work_deadline {
-                Self::repair(&mut s.cp)?;
-                self.commit(s).await?;
-                return Ok(Some(if cancel.is_cancelled() {
-                    Termination::Cancelled
-                } else {
-                    Termination::BudgetExhausted
-                }));
+            if let Some(stop) = self.preflight_stop(s, cancel).await? {
+                return Ok(Some(stop));
             }
             match checked {
                 Ok(()) => {}
                 Err(Error::ToolDefinitionChanged) => {
-                    self.settle(s, &id, ToolResult::error("TOOL_DEFINITION_CHANGED: request a new call using the current definition"), false);
+                    settle(s, ToolResult::error(TOOL_DEFINITION_CHANGED), false);
                     self.commit(s).await?;
                     if let Some(check) = &mut s.completion {
                         check.observe_read_mismatch(spec, ReadMismatch::DefinitionChanged);
@@ -1654,12 +1909,23 @@ impl Engine<'_> {
             }
             // A submission may end the turn without an assistant answer. Check
             // it once, after policy admission and before any cache hit or body.
-            let mut reviewed_epoch = None;
-            if spec.policy.read_only()
-                && !spec.local
-                && let Some(check) = &mut s.completion
-            {
-                reviewed_epoch = check.refresh_read_scope(self.tools)?;
+            let reviewable = spec.policy.read_only() && !spec.local;
+            let reviewed_epoch = if reviewable {
+                s.refresh_read_scope(self.tools)?
+            } else {
+                None
+            };
+            if reviewed_epoch.is_some() {
+                // Scope invalidation is a host callback. An unstarted batch
+                // may have become obsolete before review can charge a retry.
+                if let Some(stop) = self.preflight_stop(s, cancel).await? {
+                    return Ok(Some(stop));
+                }
+                if self.interrupt_batch(s, remaining).await? {
+                    break;
+                }
+            }
+            if reviewable && let Some(check) = &mut s.completion {
                 let review =
                     check.review_submission(&call, batch_size, &s.cp, batch_retries.as_mut());
                 if cancel.is_cancelled() {
@@ -1671,7 +1937,7 @@ impl Engine<'_> {
                     let error = self.bound_result(ToolResult::error(
                         "COMPLETION_DUPLICATE: follow the earlier correction for this submission",
                     ));
-                    self.settle(s, &id, error, true);
+                    settle(s, error, true);
                     self.commit(s).await?;
                     continue;
                 };
@@ -1683,13 +1949,16 @@ impl Engine<'_> {
                         let error = self.bound_result(ToolResult::error(format!(
                             "COMPLETION_RETRY: {feedback}"
                         )));
-                        check.correct_submission(&id, &error);
-                        self.settle(s, &id, error, true);
+                        let feedback = error.text_content();
+                        settle(s, error, true);
+                        if let Some(check) = &mut s.completion {
+                            check.correct_submission(&id, feedback);
+                        }
                         self.commit(s).await?;
                         self.emit(s, "completion_retry", Some(&call.name));
                         continue;
                     }
-                    self.settle(s, &id, ToolResult::error("COMPLETION_REJECTED"), true);
+                    settle(s, ToolResult::error("COMPLETION_REJECTED"), true);
                     Self::repair(&mut s.cp)?;
                     self.commit(s).await?;
                     self.emit(s, "completion_rejected", Some(&call.name));
@@ -1702,6 +1971,12 @@ impl Engine<'_> {
                 Some(epoch) => epoch,
                 None => self.tools.cache_epoch()?,
             };
+            if let Some(detector) = reminders.as_deref_mut() {
+                detector.observe_epoch(cache_epoch, index);
+            }
+            if let Some(stop) = self.preflight_stop(s, cancel).await? {
+                return Ok(Some(stop));
+            }
             if self.interrupt_batch(s, remaining).await? {
                 break;
             }
@@ -1714,7 +1989,7 @@ impl Engine<'_> {
                 } else {
                     "READ_GUARD: use a different tool or explain the blocker"
                 };
-                self.settle(s, &id, ToolResult::error(error), spec.policy.read_only());
+                settle(s, ToolResult::error(error), spec.policy.read_only());
                 s.no_progress += 1;
                 self.commit(s).await?;
                 if let (Some(check), Some(limit)) = (&mut s.completion, read_limit) {
@@ -1745,7 +2020,7 @@ impl Engine<'_> {
                     spec,
                 ))?);
                 if input.rejected.contains(&intent) {
-                    self.settle(s, &id, ToolResult::error("APPROVAL_REJECTED"), false);
+                    settle(s, ToolResult::error("APPROVAL_REJECTED"), false);
                     self.commit(s).await?;
                     continue;
                 }
@@ -1777,39 +2052,104 @@ impl Engine<'_> {
                 self.commit(s).await?;
                 return Ok(Some(Termination::LocalToolPending));
             }
-            if spec.policy.read_only() {
-                if !spec.policy.poll()
-                    && let Some(entry) = s.cache.get_mut(&fp)
-                    && entry.epoch == cache_epoch
+            let mut cache_hit = spec.policy.read_only()
+                && !spec.policy.poll()
+                && s.cache
+                    .get(&fp)
+                    .is_some_and(|entry| entry.epoch == cache_epoch);
+            if cache_hit {
+                if s.completion
+                    .as_ref()
+                    .is_some_and(|check| check.requires_fresh_read(&call))
                 {
-                    if s.completion
-                        .as_ref()
-                        .is_some_and(|check| check.requires_fresh_read(&call))
-                    {
-                        // A failed or non-cacheable refresh must not expose the old entry again.
-                        s.cache.remove(&fp);
-                    } else {
-                        entry.copies.push(entry.latest);
-                        entry.latest = s.cp.messages.len();
-                        let result = entry.result.clone();
-                        s.progress.cache_hits += 1;
-                        s.progress.tool_calls += 1;
-                        *s.same.entry(fp).or_default() += 1;
-                        self.settle(s, &id, result, true);
-                        self.commit(s).await?;
-                        continue;
-                    }
+                    // A failed or non-cacheable refresh must not expose the old entry again.
+                    s.cache.remove(&fp);
+                    cache_hit = false;
                 }
+                if let Some(stop) = self.preflight_stop(s, cancel).await? {
+                    return Ok(Some(stop));
+                }
+                if self.interrupt_batch(s, remaining).await? {
+                    break;
+                }
+            }
+            if !spec.policy.read_only() {
+                s.progress.mutations += 1;
+            }
+            // Capture eligibility before replacing an existing approval with
+            // Started. Steering must never supersede an approved resume.
+            let interruptible = self.can_interrupt_batch(s);
+            if !cache_hit {
+                Self::pending_state(&mut s.cp, &id, PendingState::Started)?;
+                self.commit(s).await?; // No dispatch is allowed if this fails.
+            }
+            // Both the freshness callback and the dispatch save can outlive
+            // the route used to review the call. Cache hits have no reservation.
+            // Sample before the final stop checks since this is a host callback.
+            let dispatch_epoch = if reviewed_epoch.is_some()
+                && !cancel.is_cancelled()
+                && Instant::now() < s.work_deadline
+                && !(interruptible && self.steering_pending())
+            {
+                s.refresh_read_scope(self.tools)
+            } else {
+                Ok(reviewed_epoch)
+            };
+            // Only this live dispatcher knows a reserved call never started.
+            let cancelled = cancel.is_cancelled();
+            let expired = Instant::now() >= s.work_deadline;
+            if cancelled || expired || (interruptible && self.steering_pending()) {
+                if !spec.policy.read_only() {
+                    Self::release_undispatched_write(s, &id);
+                }
+                let (reason, termination) = if cancelled {
+                    ("cancelled before dispatch", Termination::Cancelled)
+                } else if expired {
+                    ("work deadline reached", Termination::BudgetExhausted)
+                } else {
+                    self.skip_unstarted_batch(s, remaining).await?;
+                    break;
+                };
+                let error = ToolResult::error(format!("TOOL_NOT_STARTED: {reason}"));
+                settle(s, error, false);
+                Self::repair(&mut s.cp)?;
+                self.commit(s).await?;
+                return Ok(Some(termination));
+            }
+            if !matches!(dispatch_epoch, Ok(epoch) if epoch == reviewed_epoch) {
+                let error = ToolResult::error(
+                    "TOOL_NOT_STARTED: data source changed or unavailable before dispatch",
+                );
+                settle(s, error, false);
+                Self::repair(&mut s.cp)?;
+                self.commit(s).await?;
+                dispatch_epoch?;
+                break;
+            }
+            *s.same.entry(fp.clone()).or_default() += 1;
+            if cache_hit {
+                let entry = s.cache.get_mut(&fp).ok_or(Error::Integrity)?;
+                entry.copies.push(entry.latest);
+                entry.latest = s.cp.messages.len();
+                let result = entry.result.clone();
+                s.progress.cache_hits += 1;
+                if index + 1 == batch_size
+                    && let Some(detector) = reminders.as_deref_mut()
+                {
+                    detector.record_final_cache_hit();
+                }
+                s.progress.tool_calls += 1;
+                settle(s, result, true);
+                self.commit(s).await?;
+                continue;
+            }
+            if spec.policy.read_only() {
                 *s.reads.entry(call.name.clone()).or_default() += 1;
             } else {
                 s.cache.clear();
                 s.exact_errors.clear();
                 s.operational_errors.clear();
-                s.progress.mutations += 1;
             }
-            *s.same.entry(fp.clone()).or_default() += 1;
-            Self::pending_state(&mut s.cp, &id, PendingState::Started)?;
-            self.commit(s).await?; // No dispatch is allowed if this fails.
             self.emit(s, "tool_started", Some(&call.name));
             let result = self.execute(s, spec, &call, cancel).await;
             let operational_failure = result
@@ -1819,6 +2159,18 @@ impl Engine<'_> {
             // Classify dispatch before presentation or output limits obscure it.
             let may_have_mutated =
                 !spec.policy.read_only() && (result.is_ok() || operational_failure);
+            if !spec.policy.read_only() && !may_have_mutated {
+                Self::release_undispatched_write(s, &id);
+            }
+            // Bind only a checked receipt. A transport error or a replacement
+            // presentation must never supply arguments to a verification read.
+            if !spec.policy.read_only()
+                && let Ok(receipt) = &result
+                && let Some(v) = s.cp.verifications.iter_mut().find(|v| v.mutation_id == id)
+                && let Some(data) = receipt.verification_data(self.budget.tool_result_chars)
+            {
+                *v = v.try_with_result(data)?;
+            }
             let (result, presentation) = match result {
                 Ok(result) => (Ok(result), None),
                 Err(error) => {
@@ -1836,37 +2188,15 @@ impl Engine<'_> {
                     }
                     r
                 }
-                Err(Error::ToolDefinitionChanged) => {
-                    // The adapter guarantees no external request was dispatched.
-                    // A definition change must not leave a phantom mutation to verify.
-                    s.cp.verifications
-                        .retain(|verification| verification.mutation_id != id);
-                    if !spec.policy.read_only() {
-                        s.progress.mutations -= 1;
-                    }
-                    ToolResult::error(
-                        "TOOL_DEFINITION_CHANGED: request a new call using the current definition",
-                    )
-                }
+                Err(Error::ToolDefinitionChanged) => ToolResult::error(TOOL_DEFINITION_CHANGED),
                 Err(Error::ToolDenied(reason)) => {
-                    s.cp.verifications
-                        .retain(|verification| verification.mutation_id != id);
-                    if !spec.policy.read_only() {
-                        s.progress.mutations -= 1;
-                    }
                     let error = ToolResult::error(format!("TOOL_DENIED: {reason}"));
                     denial = Some(reason);
                     error
                 }
-                Err(Error::ToolCancelledBeforeDispatch) => {
-                    s.cp.verifications
-                        .retain(|verification| verification.mutation_id != id);
-                    if !spec.policy.read_only() {
-                        s.progress.mutations -= 1;
-                    }
+                Err(Error::ToolCancelledBeforeDispatch | Error::Cancelled) => {
                     ToolResult::error("CANCELLED")
                 }
-                Err(Error::Cancelled) => ToolResult::error("CANCELLED"),
                 Err(_) if spec.policy.read_only() => {
                     failure = Some(ReadFailure::AdapterError);
                     ToolResult::error("TOOL_TRANSPORT_ERROR")
@@ -1904,13 +2234,8 @@ impl Engine<'_> {
                     );
                 }
             }
-            if !spec.policy.read_only()
-                && let Some(v) = s.cp.verifications.iter_mut().find(|v| v.mutation_id == id)
-            {
-                *v = v.try_with_result(result.data())?;
-            }
             let result_index = s.cp.messages.len();
-            self.settle(s, &id, result, spec.policy.read_only());
+            settle(s, result, spec.policy.read_only());
             self.commit(s).await?;
             if let Some(check) = &mut s.completion {
                 if may_have_mutated {
@@ -2062,34 +2387,55 @@ impl Engine<'_> {
                     s.deadline
                 },
             );
-            let token = if spec.policy.read_only() {
-                cancel.child_token()
-            } else {
-                CancellationToken::new()
-            };
             let result = if spec.policy.read_only() {
-                tokio::select! {_=cancel.cancelled()=>Err(Error::Cancelled),r=timeout_at(until,self.tools.execute_checked(spec,call,token))=>r.unwrap_or(Err(Error::Transient))}
+                let token = cancel.child_token();
+                let read = self.tools.execute_checked(spec, call, token.clone());
+                tokio::select! {
+                    _ = cancel.cancelled() => Err(Error::Cancelled),
+                    result = adapter_before(until, token, read) => result,
+                }
             } else {
-                timeout_at(until, self.tools.execute_checked(spec, call, token))
-                    .await
-                    .unwrap_or(Err(Error::Transient))
+                timeout_at(
+                    until,
+                    self.tools
+                        .execute_checked(spec, call, CancellationToken::new()),
+                )
+                .await
+                .unwrap_or(Err(Error::Transient))
             };
             match result {
                 Err(error)
                     if matches!(error.tool_cause(), Error::Transient)
                         && attempt < attempts
-                        && Instant::now() < s.work_deadline =>
+                        && self.dispatch_exhaustion(s).is_none() =>
                 {
                     // The attempted read still has a real failure to report.
                     // Only a future retry can be superseded by a clarification.
-                    let pause = tokio::select! {
+                    let ready = tokio::select! {
                         biased;
-                        _ = cancel.cancelled() => Err(Error::Cancelled),
+                        _ = cancel.cancelled() => return Err(Error::Cancelled),
                         _ = self.wait_for_steering(), if self.batch_interruption_enabled() => return Err(error),
-                        result = self.retry_pause(attempt, s.work_deadline, cancel) => result,
+                        ready = Self::retry_ready(attempt, s.work_deadline) => ready,
                     };
+                    if !ready {
+                        return Err(error);
+                    }
+                    // A read-only submission was reviewed for one data source.
+                    // A retry cannot reuse that decision on a different route.
+                    let admitted = s
+                        .completion
+                        .as_ref()
+                        .is_none_or(|check| check.can_retry_read(self.tools));
+                    if cancel.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    if !admitted
+                        || Instant::now() >= s.work_deadline
+                        || (self.batch_interruption_enabled() && self.steering_pending())
+                    {
+                        return Err(error);
+                    }
                     s.progress.retries += 1;
-                    pause?;
                 }
                 Ok(result) => {
                     validate_output(spec, &result)?;
@@ -2101,35 +2447,45 @@ impl Engine<'_> {
         unreachable!()
     }
     async fn verify(&self, s: &mut RunState, catalog: &[ToolSpec]) -> Result<()> {
-        for pending in s.cp.verifications.clone() {
+        // Visit each original check once. Skipped checks stay at the front,
+        // followed by unvisited checks and then reads attempted this pass.
+        let mut skipped = 0;
+        for _ in 0..s.cp.verifications.len() {
+            if Instant::now() >= s.deadline || s.progress.tool_calls >= self.budget.tool_calls {
+                break;
+            }
+            let pending = &s.cp.verifications[skipped];
             // A local mutation has not supplied its result yet. Its obligation
             // must survive until it settles, even if the external state matches.
             if s.cp.pending.contains_key(&pending.mutation_id) {
+                skipped += 1;
                 continue;
-            }
-            if Instant::now() >= s.deadline || s.progress.tool_calls >= self.budget.tool_calls {
-                break;
             }
             let spec = catalog
                 .iter()
                 .find(|t| t.name == pending.verification.tool && t.policy.read_only() && !t.local)
                 .ok_or_else(|| Error::Invalid("verification policy removed".into()))?;
-            let arguments = match bind_value(
-                &pending.verification.arguments,
-                &pending.arguments,
-                pending.result.as_ref(),
-            ) {
-                Ok(a) => a,
-                Err(_) => continue,
-            };
-            if validate_arguments(spec, &arguments).is_err() {
-                continue;
-            }
             let id = format!(
                 "verify-{}",
                 digest(serde_json::to_vec(&(&pending.mutation_id, s.cp.revision))?)
             );
-            let call = ToolCall::try_call(&id, &spec.name, arguments)?;
+            let call = match verification::prepare(
+                pending,
+                spec,
+                || s.available_verification_id(id),
+                self.budget.tool_result_chars,
+            ) {
+                Ok(call) => call,
+                Err(issue) => {
+                    if self.loop_reminders {
+                        s.verification_issues
+                            .insert(pending.mutation_id.clone(), issue);
+                    }
+                    skipped += 1;
+                    continue;
+                }
+            };
+            let id = &call.id;
             // Provider transcripts cannot contain a new assistant message inside
             // an unresolved tool batch. Intermediate read-backs use the durable
             // verification obligation and events instead. A crash may repeat this
@@ -2150,49 +2506,53 @@ impl Engine<'_> {
                     })?,
                 );
             }
+            // Save the next turn's order with the read reservation. Even an
+            // interrupted read must yield to other checks on a tight budget.
+            s.cp.verifications[skipped..].rotate_left(1);
             self.commit(s).await?;
             self.emit(s, "verification_started", Some(&spec.name));
             s.progress.tool_calls += 1;
-            // Verification is independent of cancellation and read cache.
+            // An ordinary read can cache pre-write state while verification
+            // is pending. Retire that entry even if this fresh attempt fails.
+            // The readback itself never supplies a cached result or gate evidence.
+            if !s.cache.is_empty() {
+                s.cache.remove(&fingerprint(&call.name, &call.arguments));
+            }
             let until = (Instant::now() + Duration::from_millis(self.budget.tool_timeout_ms))
                 .min(s.deadline);
-            let result = timeout_at(
-                until,
-                self.tools
-                    .execute_checked(spec, &call, CancellationToken::new()),
-            )
-            .await
-            .unwrap_or(Err(Error::Transient));
+            let token = CancellationToken::new();
+            let read = self.tools.execute_checked(spec, &call, token.clone());
+            let result = adapter_before(until, token, read).await;
             let result = match result {
-                Ok(r) if validate_output(spec, &r).is_ok() => self.bound_result(r),
+                Ok(r) if validate_output(spec, &r).is_ok() => r,
                 _ => ToolResult::error("VERIFICATION_TRANSPORT_ERROR"),
             };
+            let pending = s.cp.verifications.last().ok_or(Error::Integrity)?;
+            let check = verification::compare(pending, &result, self.budget.tool_result_chars);
             // Readback is harness work, not an admitted agent batch control.
-            let result = result.try_with_conclusion(false)?;
-            let data = result.data();
-            let matched = !result.is_error
-                && pending
-                    .verification
-                    .expected
-                    .iter()
-                    .all(|(pointer, template)| {
-                        bind_value(template, &pending.arguments, pending.result.as_ref())
-                            .is_ok_and(|v| data.pointer(pointer) == Some(&v))
-                    });
-            if matched {
-                s.cp.verifications
-                    .retain(|v| v.mutation_id != pending.mutation_id);
+            let result = self.bound_result(result).try_with_conclusion(false)?;
+            if let Err(issue) = check {
+                if self.loop_reminders {
+                    s.verification_issues
+                        .insert(pending.mutation_id.clone(), issue);
+                }
+            } else {
+                s.verification_issues.remove(&pending.mutation_id);
+                s.cp.verifications.pop();
             }
             if record_messages {
-                self.settle(s, &id, result, true);
+                self.settle(s, id, result, true);
             } else {
                 s.cp.queued_tool_contexts
                     .extend(result.additional_contexts.iter().cloned());
             }
             self.commit(s).await?;
+            if let Some(gate) = &mut s.completion {
+                gate.invalidate_after_verification(&call);
+            }
             self.emit(
                 s,
-                if matched {
+                if check.is_ok() {
                     "verification_completed"
                 } else {
                     "verification_failed"
@@ -2268,12 +2628,11 @@ impl Engine<'_> {
         let summary = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(false),
-            response = model_before(until, child, response) => match response {
+            response = adapter_before(until, child, response) => match response {
                 Ok(r) if r.finish == ModelFinish::Complete
                     && r.calls.is_empty()
-                    && !r.text.trim().is_empty()
                     && !(self.repetition_guard && repetition::looping_response(&r)) =>
-                    Some(truncate_chars(&r.text, self.budget.summary_chars)),
+                    nonblank_prefix(&r.text, self.budget.summary_chars),
                 _ => None,
             }
         };
@@ -2321,22 +2680,49 @@ impl Engine<'_> {
         self.commit(s).await?;
         Ok(true)
     }
-    fn accept_partial_response(
+    // A scope change can enqueue a clarification before the policy sees the
+    // draft. Discard it at the same boundary as a superseded model attempt.
+    fn prepare_response_review(
         &self,
         s: &mut RunState,
+        cancel: &CancellationToken,
+    ) -> Result<bool> {
+        if s.refresh_read_scope(self.tools)?.is_some() {
+            return Ok(!cancel.is_cancelled() && !self.response_superseded(s));
+        }
+        Ok(true)
+    }
+
+    fn accept_partial_response(
+        &self,
+        s: &RunState,
         termination: Termination,
         response: &ModelResponseData,
         output: &str,
-    ) -> Result<bool> {
-        let Some(check) = &mut s.completion else {
-            return Ok(true);
+    ) -> bool {
+        let Some(check) = &s.completion else {
+            return true;
         };
-        check.refresh_read_scope(self.tools)?;
         let accepted = check.accept_partial_response(&s.cp, termination, response, output);
         if !accepted {
             self.emit(s, "completion_partial_rejected", None);
         }
-        Ok(accepted)
+        accepted
+    }
+
+    async fn finish_wall_time(
+        &self,
+        s: &mut RunState,
+        cancel: &CancellationToken,
+    ) -> Result<RunResult> {
+        self.finish(
+            s,
+            Termination::BudgetExhausted,
+            Some("wall_time".into()),
+            true,
+            cancel,
+        )
+        .await
     }
 
     async fn finish(
@@ -2367,8 +2753,10 @@ impl Engine<'_> {
         let mut final_reasoning = None;
         let mut final_replay = None;
         let mut final_message_text = None;
-        // A tool-free partial answer cannot satisfy a pending correction.
+        // A later call can hit a limit after a successful submission.
+        // Report the stop without generating a second answer.
         if finalize
+            && !s.cp.tool_conclusion_pending
             && !self.steering_pending()
             && s.cp.pending.is_empty()
             && Instant::now() < s.deadline
@@ -2387,6 +2775,7 @@ impl Engine<'_> {
             if refreshed {
                 self.end_step(s);
                 let mut messages = s.cp.messages.clone();
+                s.append_verification_status(&mut messages)?;
                 let guidance = if s.cp.task_incomplete() {
                     // Compaction may have removed the original plan and all updates.
                     messages.push(s.harness_state()?);
@@ -2411,25 +2800,23 @@ impl Engine<'_> {
                     .model_attempt(request, s, cancel, ModelAttempt::Finalizer)
                     .await
                     && r.calls.is_empty()
-                    && !r.text.is_empty()
+                    && let Some(candidate) = nonblank_prefix(&r.text, 16_000)
+                    && self.prepare_response_review(s, cancel)?
+                    && self.accept_partial_response(s, termination, &r, &candidate)
+                    && !cancel.is_cancelled()
+                    && !self.response_superseded(s)
                 {
-                    let candidate = truncate_chars(&r.text, 16_000);
-                    if self.accept_partial_response(s, termination, &r, &candidate)?
-                        && !cancel.is_cancelled()
-                        && !self.response_superseded(s)
-                    {
-                        output = candidate;
-                        let r = r.into_data();
-                        final_reasoning = r.reasoning;
-                        final_replay = r.replay;
-                        final_message_text = Some(r.text);
-                    }
+                    output = candidate;
+                    let r = r.into_data();
+                    final_reasoning = r.reasoning;
+                    final_replay = r.replay;
+                    final_message_text = Some(r.text);
                 }
             }
         }
         // A settled reasoning-only response has no public answer text. Preserve
         // that result instead of fabricating an unfinished-work message.
-        if output.is_empty()
+        if output.trim().is_empty()
             && !matches!(
                 termination,
                 Termination::FinalResponse | Termination::ToolConcluded

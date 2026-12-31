@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 pub struct CompletionGate {
     max_corrections: u8,
     track_cache_epoch: bool,
+    partial_responses: bool,
     start: Box<StartCheck>,
 }
 
@@ -28,25 +29,46 @@ impl CompletionGate {
         Self {
             max_corrections,
             track_cache_epoch: false,
+            partial_responses: true,
             start: Box::new(move |input| Box::new(start(input))),
         }
     }
 
     /// Track changes to the toolbox cache scope within each run. Pair with
     /// `CompletionCheck::invalidate_read_scope` to discard stale evidence.
+    /// Recheck the scope after freshness review before serving a cached read
+    /// and after saving the checkpoint before executing a read.
+    /// Automatic read retries require the same epoch after backoff. If it
+    /// changed or cannot be sampled, the original failure stands.
     #[must_use]
     pub fn with_cache_epoch_tracking(mut self) -> Self {
         self.track_cache_epoch = true;
         self
     }
 
-    pub(super) fn start(&self, input: &RunInput, tools: &dyn Toolbox) -> Result<RunCheck> {
+    /// Skip tool-free finalization and discard responses cut off by the
+    /// model output limit, including their reasoning and replay. Neither
+    /// partial-response hook runs. Configured output recovery still runs
+    /// first, and observers can still receive tentative streaming deltas.
+    #[must_use]
+    pub fn without_partial_responses(mut self) -> Self {
+        self.partial_responses = false;
+        self
+    }
+
+    pub(super) fn start(
+        &self,
+        input: &RunInput,
+        tools: &dyn Toolbox,
+        state: &RunState,
+    ) -> Result<RunCheck> {
+        // Verification of a saved conclusion still goes through execute_checked,
+        // but there can be no submission or draft to review in this run.
+        let track = self.track_cache_epoch && !state.concluding();
         Ok(RunCheck {
-            cache_epoch: self
-                .track_cache_epoch
-                .then(|| tools.cache_epoch())
-                .transpose()?,
+            cache_epoch: track.then(|| tools.cache_epoch()).transpose()?,
             policy: (self.start)(input),
+            partial_responses: self.partial_responses,
             max_corrections: self.max_corrections,
             corrections: 0,
             pending: None,
@@ -95,13 +117,13 @@ pub enum ReadLimit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CorrectionStatus {
-    /// The request includes the rejected answer and its feedback.
+    /// The request includes answer feedback and, until clarified, the draft.
     Answer,
     /// The request includes feedback for a rejected read-only submission.
     Submission,
-    /// The model requested tools after feedback, but no fresh success has
-    /// met the host's progress requirement. This does not imply that a
-    /// previous action is safe to repeat.
+    /// A settled call or a host decision retired the feedback. No fresh
+    /// success has met the host's progress requirement. This does not
+    /// imply that a previous action is safe to repeat.
     AwaitingProgress,
 }
 
@@ -139,6 +161,23 @@ impl GuidanceContext<'_> {
             .saturating_sub(self.state.progress.tool_calls)
     }
 
+    /// No-progress charges left, including the one that stops the run.
+    /// At one, another rejected answer or submission cannot trigger a
+    /// correction even with retries left in [`Self::remaining_corrections`].
+    /// A successful toolbox execution resets the count. Cache hits do not.
+    pub fn remaining_no_progress(&self) -> u32 {
+        self.budget
+            .no_progress
+            .saturating_sub(self.state.no_progress)
+    }
+
+    /// Consecutive tool errors left until the stop threshold checked between
+    /// batches. A failed execution after retries counts once. A successful
+    /// execution resets the count. Cache hits leave it unchanged.
+    pub fn remaining_consecutive_errors(&self) -> u32 {
+        self.state.remaining_consecutive_errors(self.budget)
+    }
+
     /// Whether the visible catalog and current read guards support suggesting
     /// this non-local toolbox read with these arguments. Excludes controls.
     /// Does not contact the toolbox, check permissions, reserve budget or
@@ -169,6 +208,15 @@ impl GuidanceContext<'_> {
         validate_arguments(spec, arguments).ok()?;
         let key = fingerprint(name, arguments);
         self.limit_for(spec, &key).is_none().then_some(key)
+    }
+
+    /// Check whether every argument set for this visible toolbox read is
+    /// blocked by the tool's read budget or repeated adapter failures.
+    /// Returns `None` for ineligible tools and argument-specific limits.
+    /// This does not check permissions or guarantee a call can run.
+    pub fn tool_read_limit(&self, name: &str) -> Option<ReadLimit> {
+        let spec = self.visible_read(name)?;
+        self.state.tool_read_limit(&spec.name, self.budget)
     }
 
     /// Preview the current repetition and read guards for a visible non-local
@@ -234,11 +282,27 @@ pub trait CompletionCheck: Send + Sync {
     /// Reassess evidence as needed. This never resets the correction limit.
     fn observe_steering(&mut self, _text: &str) {}
 
+    /// After observing an entire batch of clarifications, keep replaying the
+    /// current answer or submission feedback by default. This includes feedback
+    /// still pending when steering skipped every proposed call. Return false when
+    /// it no longer applies. This keeps the wait for progress and all limits.
+    /// Committed tool results remain in history. Use `guidance_with_context`
+    /// to suggest the revised next step.
+    fn retain_feedback_after_steering(&self, _correction: CorrectionStatus) -> bool {
+        true
+    }
+
     /// Discard evidence a non-local mutation may have invalidated. Called once
     /// after the outcome is committed, before any successful `observe` callback
     /// or later tool admission. Includes ambiguous failures and excludes
     /// guaranteed non-dispatch. This is not proof that the write succeeded.
     fn invalidate_after_mutation(&mut self, _call: &ToolCall) {}
+
+    /// Reassess earlier evidence after committing an automatic verification
+    /// attempt, including a mismatch or failed read. The resolved read can
+    /// identify affected records. It conveys neither success nor new evidence.
+    /// Skipped checks with no read attempt do not trigger this callback.
+    fn invalidate_after_verification(&mut self, _read: &ToolCall) {}
 
     /// Reassess evidence when a catalog refresh changes or removes a
     /// non-local read. The same-name replacement may be local or a write.
@@ -258,7 +322,8 @@ pub trait CompletionCheck: Send + Sync {
     /// success made enough progress to clear the wait. Inspect evidence
     /// recorded by `observe` and still valid after any later calls in the
     /// batch. False keeps the wait without charging another correction.
-    /// Ordinary answers and submissions still require their usual review.
+    /// Skipped when the batch has already concluded the turn and no
+    /// verification remains. Answers and submissions still require their usual review.
     fn has_correction_progress(&self) -> bool {
         true
     }
@@ -361,6 +426,7 @@ pub(super) enum SubmissionReview {
 
 pub(super) struct RunCheck {
     policy: Box<dyn CompletionCheck>,
+    partial_responses: bool,
     cache_epoch: Option<u64>,
     pending: Option<PendingCorrection>,
     max_corrections: u8,
@@ -378,8 +444,8 @@ enum PendingCorrection {
         call_id: String,
         errors: Vec<String>,
     },
-    // The model requested tools, so stop replaying the draft. Keep the
-    // partial-answer guard until the host reviews the batch's progress.
+    // Feedback is retired. Keep the partial-answer guard until the host
+    // reviews fresh progress.
     AwaitingProgress {
         observed: bool,
     },
@@ -396,13 +462,21 @@ fn valid_instruction(text: &str) -> bool {
 }
 
 impl RunCheck {
-    pub fn observe_steering(&mut self, text: &str) {
+    pub fn observe_steering(&mut self, batch: &[std::sync::Arc<str>]) {
+        for text in batch {
+            self.policy.observe_steering(text);
+        }
+        if let Some(status @ (CorrectionStatus::Answer | CorrectionStatus::Submission)) =
+            self.correction_status()
+            && !self.policy.retain_feedback_after_steering(status)
+        {
+            self.await_correction_progress();
+        }
         // The rejected draft predates this clarification. Replaying it
         // after the new user message would misrepresent what it answered.
         if let Some(PendingCorrection::Answer { draft, .. }) = &mut self.pending {
             *draft = None;
         }
-        self.policy.observe_steering(text);
     }
 
     pub fn correct_answer(&mut self, draft: Message, feedback: String) -> Result<()> {
@@ -416,14 +490,13 @@ impl RunCheck {
         Ok(())
     }
 
-    pub fn correct_submission(&mut self, call_id: &str, error: &ToolResult) {
+    pub fn correct_submission(&mut self, call_id: &str, latest: String) {
         let mut errors = match self.pending.take() {
             Some(PendingCorrection::Submission { errors, .. }) => errors,
             _ => Vec::new(),
         };
         // Restore only bounded, model-visible errors. Keep the latest intact
         // even when its error prefix takes it over the instruction limit.
-        let latest = error.text_content();
         errors.retain(|previous| previous != &latest);
         let mut bytes = latest.len() + errors.iter().map(|s| s.len() + 1).sum::<usize>();
         while bytes > MAX_INSTRUCTION_BYTES && !errors.is_empty() {
@@ -434,10 +507,6 @@ impl RunCheck {
             call_id: call_id.to_owned(),
             errors,
         });
-    }
-
-    pub fn has_pending_correction(&self) -> bool {
-        self.pending.is_some()
     }
 
     pub fn has_submission_correction(&self) -> bool {
@@ -470,7 +539,7 @@ impl RunCheck {
         Ok(())
     }
 
-    pub fn tools_requested(&mut self) {
+    pub fn await_correction_progress(&mut self) {
         if self.pending.is_some() {
             self.pending = Some(PendingCorrection::AwaitingProgress { observed: false });
         }
@@ -478,6 +547,10 @@ impl RunCheck {
 
     pub fn invalidate_after_mutation(&mut self, call: &ToolCall) {
         self.policy.invalidate_after_mutation(call);
+    }
+
+    pub fn invalidate_after_verification(&mut self, read: &ToolCall) {
+        self.policy.invalidate_after_verification(read);
     }
 
     pub fn refresh_read_scope(&mut self, tools: &dyn Toolbox) -> Result<Option<u64>> {
@@ -490,6 +563,13 @@ impl RunCheck {
             self.policy.invalidate_read_scope();
         }
         Ok(Some(current))
+    }
+
+    // The first attempt still belongs to the admitted scope. Settle its
+    // failure there before the next normal refresh invalidates evidence.
+    pub fn can_retry_read(&self, tools: &dyn Toolbox) -> bool {
+        self.cache_epoch
+            .is_none_or(|admitted| tools.cache_epoch().is_ok_and(|current| current == admitted))
     }
 
     pub fn invalidate_changed_reads(&mut self, previous: &[ToolSpec], current: &[ToolSpec]) {
@@ -550,8 +630,12 @@ impl RunCheck {
         self.policy.requires_fresh_read(call)
     }
 
+    pub fn reviews_partial_responses(&self) -> bool {
+        self.partial_responses
+    }
+
     pub fn allow_partial_response(&mut self, tools: &dyn Toolbox) -> Result<bool> {
-        if self.pending.is_some() {
+        if !self.partial_responses || self.pending.is_some() {
             return Ok(false);
         }
         self.refresh_read_scope(tools)?;
@@ -565,6 +649,9 @@ impl RunCheck {
         response: &ModelResponseData,
         output: &str,
     ) -> bool {
+        if !self.partial_responses {
+            return false;
+        }
         self.policy.accept_partial_response(PartialResponse {
             output,
             message_text: &response.text,
@@ -576,7 +663,7 @@ impl RunCheck {
         })
     }
 
-    fn correction_status(&self) -> Option<CorrectionStatus> {
+    pub(super) fn correction_status(&self) -> Option<CorrectionStatus> {
         self.pending.as_ref().map(|pending| match pending {
             PendingCorrection::Answer { .. } => CorrectionStatus::Answer,
             PendingCorrection::Submission { .. } => CorrectionStatus::Submission,

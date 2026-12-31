@@ -57,7 +57,7 @@ struct ToolPresentation<'a> {
     concludes_turn: bool,
     is_error: bool,
 }
-fn present_json<'de, D: serde::Deserializer<'de>>(
+pub(super) fn present_json<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
@@ -195,6 +195,18 @@ impl ToolResult {
             .or(self.structured_content.as_ref())
             .cloned()
             .unwrap_or_else(|| json!({"text":self.text_content()}))
+    }
+
+    /// Keep verification independent of large presentation fields. Check the
+    /// encoded size before cloning structured data or joining text blocks.
+    pub(crate) fn verification_data(&self, bytes: usize) -> Option<Value> {
+        if self.is_error {
+            return None;
+        }
+        if let Some(value) = self.value.as_ref().or(self.structured_content.as_ref()) {
+            return bounded_json_encoded(value, bytes).then(|| value.clone());
+        }
+        self.presentation_within(bytes).then(|| self.data())
     }
 }
 

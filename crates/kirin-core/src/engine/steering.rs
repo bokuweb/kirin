@@ -20,6 +20,7 @@ struct Queue {
 pub struct Steering {
     scope: Scope,
     interrupt_batches: bool,
+    invalidate_read_cache: bool,
     capacity: usize,
     queue: Mutex<Queue>,
     consumer: AsyncMutex<()>,
@@ -32,6 +33,7 @@ impl Steering {
         Self {
             scope,
             interrupt_batches: false,
+            invalidate_read_cache: false,
             capacity: 1,
             queue: Mutex::default(),
             consumer: AsyncMutex::default(),
@@ -46,6 +48,15 @@ impl Steering {
     #[must_use]
     pub fn with_batch_interruption(mut self) -> Self {
         self.interrupt_batches = true;
+        self
+    }
+
+    /// Drop the engine's cached reads after each saved batch of clarifications.
+    /// No calls are scheduled. Future requests still pass the normal checks.
+    /// The host owns evidence in its completion policy and any adapter caches.
+    #[must_use]
+    pub fn with_read_cache_invalidation(mut self) -> Self {
+        self.invalidate_read_cache = true;
         self
     }
 
@@ -209,10 +220,11 @@ impl Engine<'_> {
             queue.messages.drain(..batch.len());
             queue.bytes -= batch.iter().map(|text| text.len()).sum::<usize>();
         }
+        if steering.invalidate_read_cache {
+            s.cache.clear();
+        }
         if let Some(check) = &mut s.completion {
-            for text in batch {
-                check.observe_steering(&text);
-            }
+            check.observe_steering(&batch);
         }
         self.emit(s, "steering_applied", None);
         Ok(true)

@@ -150,13 +150,21 @@ fn engine<'a>(
     tools: &'a dyn Toolbox,
     store: &'a dyn CheckpointStore,
 ) -> Engine<'a> {
+    engine_with_budget(model, tools, store, BudgetData::default())
+}
+fn engine_with_budget<'a>(
+    model: &'a dyn Model,
+    tools: &'a dyn Toolbox,
+    store: &'a dyn CheckpointStore,
+    budget: BudgetData,
+) -> Engine<'a> {
     Engine::try_new(EngineOptions {
         model,
         tools,
         store,
         skills: None,
         events: &NoEvents,
-        budget: Budget::default(),
+        budget: Budget::try_new(budget).unwrap(),
         system: "Be useful".into(),
     })
     .unwrap()
@@ -673,6 +681,214 @@ async fn approvals_are_bound_and_resume_the_original_call_then_verify() {
             .is_empty()
     );
 }
+struct RevisedTools {
+    inner: Tools,
+    write: ToolSpec,
+}
+#[async_trait]
+impl Toolbox for RevisedTools {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        let mut catalog = self.inner.catalog().await?;
+        *catalog.iter_mut().find(|t| t.name == "write").unwrap() = self.write.clone();
+        Ok(catalog)
+    }
+    async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+        self.inner.execute(call, cancel).await
+    }
+}
+
+#[tokio::test]
+async fn pending_approval_cannot_be_bypassed_by_replacing_the_tool() {
+    let original = Tools::default();
+    let mut revised = original
+        .catalog()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name == "write")
+        .unwrap()
+        .into_data();
+    revised.description = "Changed operation".into();
+    let mut relaxed = revised.clone();
+    let ToolPolicy::Mutation { approval, .. } = &mut relaxed.policy else {
+        unreachable!()
+    };
+    *approval = false;
+    let mut read = revised.clone();
+    read.policy = ToolPolicy::ReadOnly { poll: false };
+    let mut local = read.clone();
+    local.local = true;
+    for definition in [relaxed, read, local, revised] {
+        let tools = RevisedTools {
+            inner: Tools::default(),
+            write: ToolSpec::try_new(definition).unwrap(),
+        };
+        for decision in [None, Some(false), Some(true)] {
+            let model = Script::new(vec![call("1", "write", json!({"value":7})), done()]);
+            let store = MemoryStore::default();
+            let pending = engine(&model, &original, &store)
+                .run(
+                    RunInput::try_prompt(scope(), "change").unwrap(),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            let PendingState::Approval { intent } = &pending.pending[0].state else {
+                panic!()
+            };
+            let mut resume = RunInput::try_prompt(scope(), "placeholder")
+                .unwrap()
+                .into_data();
+            resume.prompt = None;
+            match decision {
+                Some(true) => {
+                    resume.approved.insert(intent.clone());
+                }
+                Some(false) => {
+                    resume.rejected.insert(intent.clone());
+                }
+                None => {}
+            }
+            let result = engine(&model, &tools, &store)
+                .run(RunInput::try_new(resume).unwrap(), CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(tools.inner.calls.lock().unwrap().is_empty());
+            assert!(result.verifications.is_empty());
+            if decision != Some(false)
+                && matches!(
+                    tools.write.policy,
+                    ToolPolicy::Mutation { approval: true, .. }
+                )
+            {
+                assert_eq!(result.termination, Termination::ApprovalPending);
+                assert!(
+                    matches!(&result.pending[0].state, PendingState::Approval { intent: new } if new != intent)
+                );
+                continue;
+            }
+            assert_eq!(result.termination, Termination::FinalResponse);
+            let expected = if decision == Some(false) {
+                "APPROVAL_REJECTED"
+            } else {
+                "TOOL_DEFINITION_CHANGED"
+            };
+            let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+            assert!(cp.messages.iter().any(|m| matches!(m.as_ref(),
+                MessageData::Tool { call_id, result, read_only: false }
+                if call_id == "1" && result.is_error && result.text_content().starts_with(expected)
+            )));
+        }
+    }
+}
+fn verify_local_write() -> Verification {
+    Verification::try_new(VerificationData {
+        tool: "read".into(),
+        arguments: json!({"id": {"$result": "/id"}}),
+        expected: BTreeMap::from([("/value".into(), json!({"$args":"/value"}))]),
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn local_mutation_keeps_its_result_binding_after_reclassification() {
+    let model = Script::new(vec![call("1", "write", json!({"value":7})), done()]);
+    let store = MemoryStore::default();
+    let mut write = ToolSpec::try_read("write", json!({"type":"object"}))
+        .unwrap()
+        .into_data();
+    write.local = true;
+    let read = ToolSpec::try_new(write.clone()).unwrap();
+    write.policy = ToolPolicy::Mutation {
+        approval: false,
+        verification: verify_local_write(),
+    };
+    let mut tools = RevisedTools {
+        inner: Tools::default(),
+        write: ToolSpec::try_new(write).unwrap(),
+    };
+    let pending = engine(&model, &tools, &store)
+        .run(
+            RunInput::try_prompt(scope(), "change").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let PendingState::Local { token } = &pending.pending[0].state else {
+        panic!()
+    };
+    tools.inner.value.store(7, Ordering::SeqCst);
+    tools.write = read;
+    let mut resume = RunInput::try_prompt(scope(), "placeholder")
+        .unwrap()
+        .into_data();
+    resume.prompt = None;
+    resume.local_result = Some(
+        LocalResult::try_new(LocalResultData {
+            call_id: "1".into(),
+            token: token.clone(),
+            result: ToolResult::try_new(ToolResultData {
+                structured_content: Some(json!({"id":"created"})),
+                ..ToolResult::text("ok").into_data()
+            })
+            .unwrap(),
+        })
+        .unwrap(),
+    );
+    let result = engine(&model, &tools, &store)
+        .run(RunInput::try_new(resume).unwrap(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(result.verifications.is_empty());
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(*tools.inner.calls.lock().unwrap(), ["read"]);
+    let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert!(cp.messages.iter().any(|m| matches!(m.as_ref(),
+        MessageData::Tool { call_id, read_only: false, .. } if call_id == "1"
+    )));
+    assert!(cp.messages.iter().any(|m| matches!(m.as_ref(),
+        MessageData::Assistant { calls, .. } if calls.iter().any(|c| c.name == "read" && c.arguments == json!({"id":"created"}))
+    )));
+}
+
+#[tokio::test]
+async fn compaction_does_not_free_a_call_id_still_needed_for_verification() {
+    let model = Script::new(vec![call("1", "local", json!({}))]);
+    let store = MemoryStore::default();
+    let tools = Tools::default();
+    let cp = Checkpoint::try_new(CheckpointData {
+        messages: vec![
+            Message::try_new(MessageData::Context {
+                text: "Earlier write pending verification".into(),
+            })
+            .unwrap(),
+        ],
+        verifications: vec![
+            PendingVerification::try_new(PendingVerificationData {
+                mutation_id: "1".into(),
+                verification: verify_local_write(),
+                arguments: json!({"value":7}),
+                result: None,
+            })
+            .unwrap(),
+        ],
+        ..Default::default()
+    })
+    .unwrap();
+    store.save(&scope().key().unwrap(), 0, &cp).await.unwrap();
+    let result = engine(&model, &tools, &store)
+        .run(
+            RunInput::try_prompt(scope(), "continue").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FatalError);
+    assert!(result.pending.is_empty());
+    assert_eq!(result.verifications, cp.verifications);
+    assert!(tools.calls.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn cached_reads_are_invalidated_by_mutations_and_pollers_are_fresh() {
     let model = Script::new(vec![
@@ -881,6 +1097,87 @@ async fn mutation_invalidates_cached_reads_and_local_mutations_are_counted() {
     assert_eq!(r.progress.mutations, 1);
     assert_eq!(r.progress.tool_calls, 1);
 }
+#[tokio::test(start_paused = true)]
+async fn work_deadline_during_dispatch_save_skips_the_batch_without_a_phantom_write() {
+    struct SlowDispatch(MemoryStore);
+    #[async_trait]
+    impl CheckpointStore for SlowDispatch {
+        async fn acquire(&self, key: &str) -> Result<Box<dyn SessionLease>> {
+            self.0.acquire(key).await
+        }
+        async fn load(&self, key: &str) -> Result<Option<Checkpoint>> {
+            self.0.load(key).await
+        }
+        async fn load_revision(&self, key: &str, revision: u64) -> Result<Checkpoint> {
+            self.0.load_revision(key, revision).await
+        }
+        async fn save(&self, key: &str, expected: u64, cp: &Checkpoint) -> Result<u64> {
+            let revision = self.0.save(key, expected, cp).await?;
+            if cp
+                .pending
+                .values()
+                .any(|p| matches!(p.state, PendingState::Started))
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            }
+            Ok(revision)
+        }
+    }
+    for first in ["write", "read"] {
+        let args = if first == "write" {
+            json!({"value":7})
+        } else {
+            json!({})
+        };
+        let mut batch = call("z", first, args).into_data();
+        batch
+            .calls
+            .push(ToolCall::try_call("a", "read", json!({})).unwrap());
+        let model = Script::new(vec![ModelResponse::try_new(batch).unwrap(), done()]);
+        let tools = PolicyTools {
+            inner: Tools::default(),
+            local_write: false,
+        };
+        let store = SlowDispatch(MemoryStore::default());
+        let result = engine_with_budget(
+            &model,
+            &tools,
+            &store,
+            BudgetData {
+                wall_time_ms: 150,
+                finalization_ms: 100,
+                ..Default::default()
+            },
+        )
+        .run(
+            RunInput::try_prompt(scope(), "go").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(tools.inner.calls.into_inner().unwrap().is_empty());
+        assert_eq!(result.budget_exhausted_by.as_deref(), Some("wall_time"));
+        assert_eq!(result.progress.mutations, 0);
+        assert_eq!(result.progress.tool_calls, 0);
+        assert_eq!(result.output, "done");
+        let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert!(cp.pending.is_empty() && cp.verifications.is_empty());
+        let skipped: Vec<_> = cp
+            .messages
+            .iter()
+            .filter_map(|m| match m.as_ref() {
+                MessageData::Tool {
+                    call_id, result, ..
+                } if result.text_content().starts_with("TOOL_NOT_STARTED") => {
+                    Some(call_id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(skipped, ["z", "a"]);
+    }
+}
+#[derive(Default)]
 struct SlowMutation {
     started: tokio::sync::Notify,
     release: tokio::sync::Notify,
@@ -908,14 +1205,42 @@ impl Toolbox for SlowMutation {
         })
     }
 }
+#[tokio::test(start_paused = true)]
+async fn work_deadline_during_a_dispatched_write_still_allows_readback() {
+    let model = Script::new(vec![call("1", "write", json!({"value":7})), done()]);
+    let tools = SlowMutation::default();
+    let store = MemoryStore::default();
+    let e = engine_with_budget(
+        &model,
+        &tools,
+        &store,
+        BudgetData {
+            wall_time_ms: 150,
+            finalization_ms: 100,
+            ..Default::default()
+        },
+    );
+    let running = e.run(
+        RunInput::try_prompt(scope(), "go").unwrap(),
+        CancellationToken::new(),
+    );
+    let finish_write = async {
+        tools.started.notified().await;
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        tools.release.notify_one();
+    };
+    let (result, _) = tokio::join!(running, finish_write);
+    let result = result.unwrap();
+    assert_eq!(result.budget_exhausted_by.as_deref(), Some("wall_time"));
+    assert_eq!(result.progress.mutations, 1);
+    assert_eq!(*tools.calls.lock().unwrap(), ["write", "read"]);
+    let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert!(cp.pending.is_empty() && cp.verifications.is_empty());
+}
 #[tokio::test]
 async fn cancellation_during_mutation_waits_for_readback_and_cannot_run_concurrently() {
     let model = Script::new(vec![call("1", "write", json!({"value":7})), done()]);
-    let tools = SlowMutation {
-        started: Default::default(),
-        release: Default::default(),
-        calls: Default::default(),
-    };
+    let tools = SlowMutation::default();
     let store = MemoryStore::default();
     let cancel = CancellationToken::new();
     let e = engine(&model, &tools, &store);
@@ -1005,16 +1330,297 @@ async fn model_deadlines_signal_each_adapter_before_dropping_its_request() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn timed_out_reads_signal_the_adapter_before_retry_or_verification_exit() {
+    #[derive(Default)]
+    struct SlowReads {
+        calls: Mutex<Vec<(String, CancellationToken)>>,
+        dropped: Mutex<Vec<bool>>,
+    }
+    struct Pending<'a>(&'a SlowReads, CancellationToken);
+    impl Drop for Pending<'_> {
+        fn drop(&mut self) {
+            self.0.dropped.lock().unwrap().push(self.1.is_cancelled());
+        }
+    }
+    #[async_trait]
+    impl Toolbox for SlowReads {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            PolicyTools {
+                inner: Tools::default(),
+                local_write: false,
+            }
+            .catalog()
+            .await
+        }
+        async fn execute(&self, call: &ToolCall, token: CancellationToken) -> Result<ToolResult> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((call.name.clone(), token.clone()));
+            if call.name == "read" && self.dropped.lock().unwrap().is_empty() {
+                let _pending = Pending(self, token);
+                return std::future::pending().await;
+            }
+            Ok(ToolResult::text("ok"))
+        }
+    }
+    for write in [false, true] {
+        let first = if write {
+            call("1", "write", json!({"value":7}))
+        } else {
+            call("1", "read", json!({}))
+        };
+        let model = Script::new(vec![first, done()]);
+        let tools = SlowReads::default();
+        let store = MemoryStore::default();
+        let parent = CancellationToken::new();
+        let result = engine_with_budget(
+            &model,
+            &tools,
+            &store,
+            BudgetData {
+                tool_calls: 2,
+                tool_timeout_ms: 10,
+                ..Default::default()
+            },
+        )
+        .run(RunInput::try_prompt(scope(), "go").unwrap(), parent.clone())
+        .await
+        .unwrap();
+        assert_eq!(tools.dropped.into_inner().unwrap(), [true]);
+        assert!(!parent.is_cancelled());
+        let calls = tools.calls.into_inner().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, if write { "write" } else { "read" });
+        assert_eq!(calls[1].0, "read");
+        assert_eq!(calls[0].1.is_cancelled(), !write);
+        assert_eq!(calls[1].1.is_cancelled(), write);
+        assert_eq!(result.progress.retries, u32::from(!write));
+        let checkpoint = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert_eq!(checkpoint.verifications.len(), usize::from(write));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_catalog_refresh_respects_cancellation_and_reserved_finalization_time() {
+    struct Stalled {
+        tools: Tools,
+        after_read: bool,
+        admitted: AtomicUsize,
+        cancel: Option<CancellationToken>,
+    }
+    #[async_trait]
+    impl Toolbox for Stalled {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            let first = self.admitted.fetch_add(1, Ordering::SeqCst) == 0;
+            if first || (self.after_read && self.tools.calls.lock().unwrap().is_empty()) {
+                return self.tools.catalog().await;
+            }
+            if let Some(token) = &self.cancel {
+                token.cancel();
+            }
+            std::future::pending().await
+        }
+        async fn execute(&self, call: &ToolCall, token: CancellationToken) -> Result<ToolResult> {
+            self.tools.execute(call, token).await
+        }
+    }
+    for after_read in [false, true] {
+        for cancelling in [false, true] {
+            let cancel = CancellationToken::new();
+            let tools = Stalled {
+                tools: Tools::default(),
+                after_read,
+                admitted: AtomicUsize::new(0),
+                cancel: cancelling.then(|| cancel.clone()),
+            };
+            let mut replies = vec![];
+            if after_read {
+                replies.push(call("once", "read", json!({})));
+            }
+            replies.push(done());
+            let model = Script::new(replies);
+            let start = tokio::time::Instant::now();
+            let store = MemoryStore::default();
+            let result = engine_with_budget(
+                &model,
+                &tools,
+                &store,
+                BudgetData {
+                    wall_time_ms: 150,
+                    finalization_ms: 100,
+                    ..Default::default()
+                },
+            )
+            .run(RunInput::try_prompt(scope(), "go").unwrap(), cancel)
+            .await
+            .unwrap();
+            assert_eq!(result.progress.model_turns, u32::from(after_read));
+            assert_eq!(
+                tools.tools.calls.lock().unwrap().len(),
+                usize::from(after_read)
+            );
+            if cancelling {
+                assert_eq!(result.termination, Termination::Cancelled);
+                assert!(start.elapsed() < std::time::Duration::from_millis(50));
+                assert_eq!(model.responses.lock().unwrap().len(), 1);
+            } else {
+                assert_eq!(result.termination, Termination::BudgetExhausted);
+                assert_eq!(result.budget_exhausted_by.as_deref(), Some("wall_time"));
+                assert_eq!(result.output, "done");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_during_catalog_refresh_after_a_write_preserves_verification() {
+    struct CancelAfterWrite(PolicyTools, CancellationToken);
+    #[async_trait]
+    impl Toolbox for CancelAfterWrite {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            if self.0.inner.calls.lock().unwrap().len() == 1 && !self.1.is_cancelled() {
+                self.1.cancel();
+                tokio::task::yield_now().await;
+            }
+            self.0.catalog().await
+        }
+
+        async fn execute(&self, call: &ToolCall, token: CancellationToken) -> Result<ToolResult> {
+            self.0.execute(call, token).await
+        }
+    }
+
+    let cancel = CancellationToken::new();
+    let tools = CancelAfterWrite(
+        PolicyTools {
+            inner: Tools::default(),
+            local_write: false,
+        },
+        cancel.clone(),
+    );
+    let model = Script::new(vec![call("once", "write", json!({"value":7}))]);
+    let store = MemoryStore::default();
+    let result = engine(&model, &tools, &store)
+        .run(RunInput::try_prompt(scope(), "go").unwrap(), cancel)
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::Cancelled);
+    assert_eq!(*tools.0.inner.calls.lock().unwrap(), ["write", "read"]);
+    assert!(
+        store
+            .load(&scope().key().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .verifications
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_settled_conclusion_survives_the_toolbox_going_offline() {
+    struct Disconnect {
+        calls: AtomicUsize,
+        conclude: bool,
+    }
+    #[async_trait]
+    impl Toolbox for Disconnect {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            if self.calls.load(Ordering::SeqCst) > 0 {
+                return Err(Error::Transient);
+            }
+            Ok(vec![ToolSpec::try_read(
+                "submit",
+                json!({"type":"object"}),
+            )?])
+        }
+
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            ToolResult::text("received").try_with_conclusion(self.conclude)
+        }
+    }
+
+    for conclude in [false, true] {
+        let tools = Disconnect {
+            calls: AtomicUsize::new(0),
+            conclude,
+        };
+        let model = Script::new(vec![call("once", "submit", json!({}))]);
+        let store = MemoryStore::default();
+        let result = engine(&model, &tools, &store)
+            .run(
+                RunInput::try_prompt(scope(), "go").unwrap(),
+                CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(tools.calls.load(Ordering::SeqCst), 1);
+        if conclude {
+            let result = result.unwrap();
+            assert_eq!(result.termination, Termination::ToolConcluded);
+            assert_eq!(result.progress.model_turns, 1);
+            assert!(result.output.is_empty());
+            let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+            assert!(!saved.tool_conclusion_pending && saved.pending.is_empty());
+        } else {
+            assert!(matches!(result, Err(Error::Transient)));
+        }
+    }
+}
+
 struct RetryModel {
     attempts: AtomicUsize,
 }
 #[async_trait]
 impl Model for RetryModel {
-    async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+    async fn complete(&self, request: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+        if request.tools.is_empty() {
+            return ModelResponse::try_new(ModelResponseData {
+                text: "partial answer".into(),
+                ..Default::default()
+            });
+        }
         if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
             Err(Error::Transient)
         } else {
             Ok(done())
+        }
+    }
+}
+#[tokio::test(start_paused = true)]
+async fn model_retry_deadline_leaves_the_reserved_time_for_the_finalizer() {
+    for work_ms in [50, 100, 150] {
+        let model = RetryModel {
+            attempts: AtomicUsize::new(0),
+        };
+        let result = engine_with_budget(
+            &model,
+            &Tools::default(),
+            &MemoryStore::default(),
+            BudgetData {
+                wall_time_ms: work_ms + 100,
+                finalization_ms: 100,
+                ..Default::default()
+            },
+        )
+        .run(
+            RunInput::try_prompt(scope(), "go").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let retried = work_ms > 100;
+        assert_eq!(model.attempts.into_inner(), 1 + usize::from(retried));
+        assert_eq!(result.progress.retries, u32::from(retried));
+        if retried {
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert_eq!(result.output, "done");
+        } else {
+            assert_eq!(result.termination, Termination::BudgetExhausted);
+            assert_eq!(result.budget_exhausted_by.as_deref(), Some("wall_time"));
+            assert_eq!(result.output, "partial answer");
         }
     }
 }
@@ -1848,3 +2454,6 @@ mod steering;
 
 #[path = "engine/repetition.rs"]
 mod repetition;
+
+#[path = "engine/verification.rs"]
+mod verification;

@@ -85,6 +85,520 @@ fn read(i: usize) -> ModelResponse {
     call(&format!("read-{i}"), "read", json!({"id":i}))
 }
 
+fn closed_plan() -> serde_json::Value {
+    let mut closed = plan();
+    for step in closed["steps"].as_array_mut().unwrap() {
+        step["status"] = json!("completed");
+    }
+    closed
+}
+
+fn blank_hint(request: &ModelRequest) -> Option<&str> {
+    request.messages.iter().find_map(|m| match m.as_ref() {
+        MessageData::User { text } => text.strip_prefix("The last response was empty."),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn blank_recovery_only_suggests_answering_after_the_plan_closes() {
+    let blank = || ModelResponse::try_new(ModelResponseData::default()).unwrap();
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("start", "update_task_state", plan()),
+            blank(),
+            call("close", "update_task_state", closed_plan()),
+            blank(),
+            done(),
+        ]),
+        requests: Mutex::default(),
+    };
+    let result = engine_with_budget(
+        &model,
+        &Records(vec![]),
+        &MemoryStore::default(),
+        BudgetData {
+            // A plan edit is not independent evidence of progress.
+            no_progress: 3,
+            ..Default::default()
+        },
+    )
+    .with_loop_reminders()
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    let requests = model.requests.lock().unwrap();
+    let pending = blank_hint(&requests[2]).unwrap();
+    assert!(!pending.contains("to answer"));
+    assert!(pending.contains("unfinished") && pending.contains("task"));
+    assert!(blank_hint(&requests[4]).unwrap().contains("to answer"));
+}
+
+#[tokio::test]
+async fn blank_recovery_after_failed_verification_does_not_suggest_an_answer_or_repeat_a_write() {
+    let tools = BatchTools {
+        tools: Tools::default(),
+        approve_second: false,
+        reject_readback: true,
+    };
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("change", "write", json!({"value":7})),
+            ModelResponse::try_new(ModelResponseData::default()).unwrap(),
+            answer("Premature answer"),
+            answer("Verification remains open."),
+        ]),
+        requests: Mutex::default(),
+    };
+    let result = engine(&model, &tools, &MemoryStore::default())
+        .with_loop_reminders()
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert_eq!(result.verifications.len(), 1);
+    assert_eq!(result.progress.mutations, 1);
+    assert_eq!(result.output, "Verification remains open.");
+    let requests = model.requests.lock().unwrap();
+    let hint = blank_hint(&requests[2]).unwrap();
+    assert!(!hint.contains("to answer"));
+    assert!(hint.contains("verification") && hint.contains("without repeating the change"));
+    assert!(blank_hint(&requests[3]).is_none());
+    for request in &requests[1..] {
+        let status = verification_status(request).unwrap();
+        assert!(status.contains("No usable read result"));
+        assert!(!status.contains("did not match"));
+        assert!(!status.contains("temporarily unavailable"));
+    }
+}
+
+fn verification_status(request: &ModelRequest) -> Option<&str> {
+    request.messages.iter().find_map(|m| match m.as_ref() {
+        MessageData::User { text } => text.strip_prefix("Verification status: "),
+        _ => None,
+    })
+}
+
+async fn resume_checks(checks: Vec<PendingVerification>) -> MemoryStore {
+    let store = MemoryStore::default();
+    let cp = Checkpoint::try_new(CheckpointData {
+        messages: vec![
+            Message::try_new(MessageData::Context {
+                text: "Earlier changes pending verification".into(),
+            })
+            .unwrap(),
+        ],
+        verifications: checks,
+        ..Default::default()
+    })
+    .unwrap();
+    store.save(&scope().key().unwrap(), 0, &cp).await.unwrap();
+    store
+}
+
+fn saved_check(
+    id: &str,
+    args: serde_json::Value,
+    expected: serde_json::Value,
+) -> PendingVerification {
+    PendingVerification::try_new(PendingVerificationData {
+        mutation_id: id.into(),
+        verification: Verification::try_new(VerificationData {
+            tool: "read".into(),
+            arguments: args,
+            expected: BTreeMap::from([("/value".into(), expected)]),
+        })
+        .unwrap(),
+        arguments: json!({}),
+        result: None,
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn verification_status_is_opt_in_bounded_and_available_to_partial_answers() {
+    for enabled in [true, false] {
+        let store = resume_checks(vec![
+            saved_check("private-id", json!({"id":{"$result":"/secret"}}), json!(0)),
+            saved_check("missing", json!({}), json!({"$args":"/private"})),
+            saved_check("invalid", json!({"$result":""}), json!(0))
+                .try_with_result(json!(7))
+                .unwrap(),
+            saved_check("large", json!({}), json!({"$result":""}))
+                .try_with_result(json!("v".repeat(256)))
+                .unwrap(),
+            saved_check("mismatch", json!({}), json!("private-expected")),
+        ])
+        .await;
+        let model = RecordingModel {
+            script: Script::new(vec![done(), done(), answer("Unverified.")]),
+            requests: Mutex::default(),
+        };
+        let tools = Tools::default();
+        let mut agent = engine_with_budget(
+            &model,
+            &tools,
+            &store,
+            BudgetData {
+                tool_result_chars: 256,
+                ..Default::default()
+            },
+        );
+        if enabled {
+            agent = agent.with_loop_reminders();
+        }
+        let run = agent.run(input(), CancellationToken::new()).await.unwrap();
+        assert_eq!(run.termination, Termination::NoProgress);
+        assert_eq!(run.verifications.len(), 5);
+        assert_eq!(run.progress.tool_calls, 3);
+        assert_eq!(run.progress.mutations, 0);
+        let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert!(
+            !serde_json::to_string(&cp)
+                .unwrap()
+                .contains("Verification status: ")
+        );
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests.last().unwrap().tools.is_empty());
+        for request in requests.iter() {
+            let hint = verification_status(request);
+            assert_eq!(hint.is_some(), enabled);
+            if let Some(hint) = hint {
+                assert_eq!(hint.matches("Missing saved value").count(), 1);
+                assert!(hint.contains("read could not be constructed"));
+                assert!(hint.contains("expected value could not be resolved"));
+                assert!(hint.contains("did not match"));
+                assert!(hint.contains("Do not repeat"));
+                assert!(!hint.contains("private") && !hint.contains("secret"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn verification_status_follows_the_latest_read_and_clears_on_success() {
+    struct Settling(AtomicUsize);
+    #[async_trait]
+    impl Toolbox for Settling {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Ok(vec![ToolSpec::try_read("read", json!({"type":"object"}))?])
+        }
+
+        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            assert_eq!(call.name, "read");
+            let attempt = self.0.fetch_add(1, Ordering::SeqCst);
+            if attempt == 0 {
+                return Err(Error::Transient);
+            }
+            ToolResult::try_new(ToolResultData {
+                value: Some(json!({"value":attempt})),
+                ..ToolResult::text("ok").into_data()
+            })
+        }
+    }
+    let store = resume_checks(vec![saved_check("saved", json!({}), json!(2))]).await;
+    let model = RecordingModel {
+        script: Script::new(vec![done(), done(), done()]),
+        requests: Mutex::default(),
+    };
+    let tools = Settling(AtomicUsize::new(0));
+    let run = engine_with_budget(
+        &model,
+        &tools,
+        &store,
+        BudgetData {
+            no_progress: 3,
+            ..Default::default()
+        },
+    )
+    .with_loop_reminders()
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(run.termination, Termination::FinalResponse);
+    assert!(run.verifications.is_empty());
+    assert_eq!(run.progress.tool_calls, 3);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        verification_status(&requests[0])
+            .unwrap()
+            .contains("No usable read result")
+    );
+    let mismatch = verification_status(&requests[1]).unwrap();
+    assert!(mismatch.contains("did not match"));
+    assert!(!mismatch.contains("No usable read result"));
+    assert!(verification_status(&requests[2]).is_none());
+}
+
+struct DelayedWrite {
+    reads: AtomicUsize,
+    fail_second_check: bool,
+}
+#[async_trait]
+impl Toolbox for DelayedWrite {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        Ok(vec![
+            ToolSpec::try_read("read", json!({"type":"object"}))?,
+            ToolSpec::try_read("finish", json!({"type":"object"}))?,
+        ])
+    }
+
+    async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+        if call.name == "finish" {
+            assert_eq!(call.id, "fresh");
+            return ToolResult::text("done").try_with_conclusion(true);
+        }
+        if call.arguments["id"] == "other" {
+            return Ok(ToolResult::text("unchanged"));
+        }
+        let n = self.reads.fetch_add(1, Ordering::SeqCst);
+        // First verification and first ordinary read see the old value.
+        if n == 2 && self.fail_second_check {
+            return Err(Error::Transient);
+        }
+        ToolResult::try_new(ToolResultData {
+            value: Some(json!({"value": n >= 2})),
+            ..ToolResult::text("ok").into_data()
+        })
+    }
+}
+
+#[tokio::test]
+async fn verification_retires_only_the_matching_cached_read_without_granting_evidence() {
+    struct Evidence {
+        reads: Vec<(String, bool)>,
+        checks: usize,
+        expected_checks: usize,
+    }
+    impl CompletionCheck for Evidence {
+        fn invalidate_after_verification(&mut self, read: &ToolCall) {
+            assert_eq!(read.name, "read");
+            assert_eq!(read.arguments, json!({"id":"changed"}));
+            assert_eq!(self.checks, self.reads.len());
+            self.checks += 1;
+        }
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            if call.arguments["id"] == "changed" {
+                self.reads
+                    .push((call.id.clone(), result.data()["value"].as_bool().unwrap()));
+            }
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            assert_eq!(self.checks, self.expected_checks);
+            assert_eq!(
+                self.reads,
+                [("before".into(), false), ("after".into(), true)]
+            );
+            CompletionDecision::Accept
+        }
+    }
+    let batch = |id| {
+        ModelResponse::try_new(ModelResponseData {
+            calls: vec![
+                ToolCall::try_call(id, "read", json!({"id":"changed"})).unwrap(),
+                ToolCall::try_call(&format!("{id}-other"), "read", json!({"id":"other"})).unwrap(),
+            ],
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    for fail_second_check in [false, true] {
+        let store = resume_checks(vec![saved_check(
+            "saved",
+            json!({"id":"changed"}),
+            json!(true),
+        )])
+        .await;
+        let tools = DelayedWrite {
+            reads: AtomicUsize::new(0),
+            fail_second_check,
+        };
+        let model = Script::new(vec![batch("before"), batch("after"), done()]);
+        let gate = CompletionGate::new(0, move |_| Evidence {
+            reads: Vec::new(),
+            checks: 0,
+            expected_checks: if fail_second_check { 3 } else { 2 },
+        });
+        let run = engine(&model, &tools, &store)
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(run.termination, Termination::FinalResponse);
+        assert_eq!(run.progress.cache_hits, 1);
+        assert!(run.verifications.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn verification_can_retire_earlier_evidence_before_an_answer_or_submission() {
+    #[derive(Default)]
+    struct RequireCurrentRead(bool);
+    impl CompletionCheck for RequireCurrentRead {
+        fn invalidate_after_verification(&mut self, read: &ToolCall) {
+            if read.name == "read" && read.arguments["id"] == "changed" {
+                self.0 = false;
+            }
+        }
+        fn observe(&mut self, call: &ToolCall, _: &ToolResult) {
+            if call.name == "read" && call.arguments["id"] == "changed" {
+                self.0 = true;
+            }
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            if self.0 {
+                CompletionDecision::Accept
+            } else {
+                CompletionDecision::Retry("Read the current record before answering.".into())
+            }
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            if call.name == "finish" {
+                self.check("", corrections)
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+    }
+    for submission in [false, true] {
+        let store = resume_checks(vec![saved_check(
+            "saved",
+            json!({"id":"changed"}),
+            json!(true),
+        )])
+        .await;
+        let tools = DelayedWrite {
+            reads: AtomicUsize::new(0),
+            fail_second_check: false,
+        };
+        let propose = |id| {
+            if submission {
+                call(id, "finish", json!({}))
+            } else {
+                answer(id)
+            }
+        };
+        let model = Script::new(vec![
+            call("before", "read", json!({"id":"changed"})),
+            propose("stale"),
+            call("after", "read", json!({"id":"changed"})),
+            propose("fresh"),
+        ]);
+        let gate = CompletionGate::new(1, |_| RequireCurrentRead::default());
+        let run = engine(&model, &tools, &store)
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        if submission {
+            assert_eq!(run.termination, Termination::ToolConcluded);
+        } else {
+            assert_eq!(run.termination, Termination::FinalResponse);
+            assert_eq!(run.output, "fresh");
+        }
+        assert_eq!(tools.reads.load(Ordering::SeqCst), 4);
+        assert_eq!(run.progress.mutations, 0);
+    }
+}
+
+#[tokio::test]
+async fn input_overflow_keeps_the_task_reminder_due_after_compaction() {
+    struct Overflow(AtomicUsize);
+    #[async_trait]
+    impl Model for Overflow {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            if request.system.starts_with("Summarize conversation") {
+                return Ok(done());
+            }
+            let turn = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            assert_eq!(
+                reminder(&request).is_some(),
+                matches!(turn, 4 | 5),
+                "turn {turn}"
+            );
+            Ok(match turn {
+                1 => call("start", "update_task_state", plan()),
+                2 | 3 | 5 => read(turn),
+                4 => return Err(Error::ContextLengthExceeded),
+                6 => call("close", "update_task_state", closed_plan()),
+                7 => done(),
+                _ => panic!("unexpected extra request"),
+            })
+        }
+    }
+    let result = engine(
+        &Overflow(AtomicUsize::new(0)),
+        &Records(vec![]),
+        &MemoryStore::default(),
+    )
+    .with_task_reminders(std::num::NonZeroU32::new(2).unwrap())
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.model_turns, 7);
+    assert_eq!(result.progress.tool_calls, 5);
+}
+
+#[tokio::test]
+async fn discarded_drafts_consume_delivered_task_reminders_without_advancing_the_interval() {
+    for (draft, advice) in [
+        (answer(&"確認中。".repeat(600)), "Repetition detected"),
+        (
+            partial_with_replay("cut", ModelFinish::MaxTokens),
+            "output limit",
+        ),
+    ] {
+        for due in [false, true] {
+            let mut replies = vec![call("start", "update_task_state", plan()), read(1)];
+            if due {
+                replies.push(read(2));
+            }
+            let retry = replies.len() + 1;
+            replies.extend([
+                draft.clone(),
+                read(3),
+                read(4),
+                call("close", "update_task_state", closed_plan()),
+                done(),
+            ]);
+            let model = RecordingModel {
+                script: Script::new(replies),
+                requests: Mutex::default(),
+            };
+            let result = engine(&model, &Records(vec![]), &MemoryStore::default())
+                .with_task_reminders(std::num::NonZeroU32::new(2).unwrap())
+                .with_repetition_guard()
+                .with_output_limit_recovery()
+                .run(input(), CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert!(result.task.as_ref().unwrap().complete());
+            let requests = model.requests.lock().unwrap();
+            assert!(
+                serde_json::to_string(&requests[retry].messages)
+                    .unwrap()
+                    .contains(advice)
+            );
+            let reminders: Vec<_> = requests
+                .iter()
+                .enumerate()
+                .filter_map(|(index, request)| reminder(request).map(|_| index))
+                .collect();
+            let expected = if due { vec![3, 6] } else { vec![4] };
+            assert_eq!(reminders, expected, "{advice}, due={due}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn task_reminders_follow_actual_plan_changes_across_compaction() {
     let mut open = plan();
@@ -236,6 +750,105 @@ async fn task_reminders_wait_for_visible_controls_and_host_guidance() {
     assert!(requests[6].tools.is_empty());
     for (i, request) in requests.iter().enumerate() {
         assert_eq!(reminder(request).is_some(), i == 4, "turn {i}");
+    }
+}
+
+#[tokio::test]
+async fn waiting_for_progress_keeps_the_gate_but_only_live_instructions_defer_reminders() {
+    struct Clarify(Steering);
+    impl EventSink for Clarify {
+        fn emit(&self, event: Event) {
+            if event.kind == "completion_retry" {
+                self.0.try_submit("Review the revised totals.").unwrap();
+            }
+        }
+    }
+    #[derive(Clone, Copy)]
+    struct Review {
+        retain: bool,
+        guide: bool,
+    }
+    impl CompletionCheck for Review {
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            assert_eq!(corrections, 0);
+            CompletionDecision::Retry("Check the original totals.".into())
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            assert_eq!(call.name, "submit");
+            self.check("", corrections)
+        }
+        fn retain_feedback_after_steering(&self, _: CorrectionStatus) -> bool {
+            self.retain
+        }
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            if context.task_incomplete {
+                assert_eq!(context.correction, Some(CorrectionStatus::AwaitingProgress));
+                assert_eq!(context.remaining_corrections, 0);
+            }
+            (self.guide && context.correction.is_some()).then(|| "Check the revised totals.".into())
+        }
+    }
+    for submission in [false, true] {
+        for (retain, guide) in [(false, false), (true, false), (false, true)] {
+            let early = if submission {
+                call("early", "submit", json!({}))
+            } else {
+                answer("Done.")
+            };
+            let blank = || ModelResponse::try_new(ModelResponseData::default()).unwrap();
+            let model = RecordingModel {
+                script: Script::new(vec![
+                    early,
+                    blank(),
+                    call("start", "update_task_state", plan()),
+                    blank(),
+                    answer("Unfinished."),
+                ]),
+                requests: Mutex::default(),
+            };
+            let events = Clarify(Steering::new(scope()));
+            let gate = CompletionGate::new(1, move |_| Review { retain, guide });
+            let result = Engine::try_new(EngineOptions {
+                model: &model,
+                tools: &Records(vec![]),
+                store: &MemoryStore::default(),
+                events: &events,
+                skills: None,
+                system: "Help".into(),
+                budget: Budget::try_new(BudgetData {
+                    model_turns: 5,
+                    no_progress: 6,
+                    ..Default::default()
+                })
+                .unwrap(),
+            })
+            .unwrap()
+            .with_steering(&events.0)
+            .with_completion_gate(&gate)
+            .with_loop_reminders()
+            .with_task_reminders(std::num::NonZeroU32::MIN)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+            assert_eq!(result.termination, Termination::BudgetExhausted);
+            let requests = model.requests.lock().unwrap();
+            assert_eq!(requests.len(), 5, "no tool-free partial while waiting");
+            assert_eq!(blank_hint(&requests[2]).is_some(), !retain && !guide);
+            if let Some(hint) = blank_hint(&requests[2]) {
+                assert!(hint.contains("outstanding host requirements"));
+                assert!(hint.contains("Do not repeat completed actions"));
+            }
+            assert!(
+                blank_hint(&requests[4]).is_none(),
+                "task reminder or host guidance takes priority"
+            );
+            assert_eq!(reminder(&requests[4]).is_some(), !guide);
+            assert!(requests[4].messages.iter().any(|m| matches!(m.as_ref(),
+                MessageData::User { text } if text.starts_with("Budget warning")
+                    && text.contains("no later work turn")
+                    && !text.contains("Answer or submit")
+                    && text.contains("outstanding host requirements"))));
+        }
     }
 }
 
