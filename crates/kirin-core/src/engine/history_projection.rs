@@ -1,3 +1,4 @@
+use crate::context::UNFINISHED_REMINDER;
 use crate::{Message, MessageData, Result, ToolResult};
 use serde::ser::{SerializeSeq, Serializer};
 use std::io::{self, Write};
@@ -116,6 +117,76 @@ pub(super) fn summary_history_json(messages: &[Message], limit: usize) -> Result
     write_projected_history(messages, Projection::Summary, &mut prefix)?;
     String::from_utf8(prefix.encoded)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error).into())
+}
+
+// An oversized old result can otherwise hide all later corrections and evidence.
+// Only change the prompt when we can fit complete groups on both sides of a gap.
+pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<String> {
+    const GAP: &str = r#"{"role":"context","text":"[History omitted]"}"#;
+    let mut prefix = summary_history_json(messages, limit.saturating_add(1))?;
+    if prefix.chars().nth(limit).is_none() {
+        return Ok(prefix);
+    }
+    prefix.pop();
+    let mut groups = messages.chunk_by(|_, next| {
+        matches!(
+            next.as_ref(),
+            MessageData::Tool { .. } | MessageData::ToolContext { .. }
+        )
+    });
+    // Each group costs its JSON array without brackets, plus one comma.
+    let mut remaining = limit.saturating_sub(GAP.len() + 2);
+    let mut head = String::from("[");
+    let mut gap = 0..messages.len();
+    let mut allowance = remaining / 2;
+    for group in groups.by_ref() {
+        let Some((json, cost)) = summary_group(group, allowance)? else {
+            break;
+        };
+        head.push_str(&json[1..json.len() - 1]);
+        head.push(',');
+        gap.start += group.len();
+        allowance -= cost;
+        remaining -= cost;
+    }
+    if head.len() == 1 {
+        return Ok(prefix);
+    }
+    let mut tail = Vec::new();
+    for group in groups.rev() {
+        let Some((json, cost)) = summary_group(group, remaining)? else {
+            break;
+        };
+        tail.push(json);
+        gap.end -= group.len();
+        remaining -= cost;
+    }
+    // Do not trade the most recent request for a later result. The prefix
+    // may already include the request, even when its result is oversized.
+    if tail.is_empty()
+        || messages
+            .iter()
+            .rposition(
+                |m| matches!(m.as_ref(), MessageData::User { text } if text != UNFINISHED_REMINDER),
+            )
+            .is_some_and(|index| gap.contains(&index))
+    {
+        return Ok(prefix);
+    }
+    head.push_str(GAP);
+    for group in tail.iter().rev() {
+        head.push(',');
+        head.push_str(&group[1..group.len() - 1]);
+    }
+    head.push(']');
+    Ok(head)
+}
+
+fn summary_group(group: &[Message], allowance: usize) -> Result<Option<(String, usize)>> {
+    // One extra character distinguishes an exact fit from a truncated array.
+    let json = summary_history_json(group, allowance + 2)?;
+    let cost = json.chars().count() - 1;
+    Ok((cost <= allowance).then_some((json, cost)))
 }
 
 #[cfg(test)]

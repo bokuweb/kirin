@@ -404,6 +404,14 @@ a session resumes or the model rejects an oversized request. If only unanswered
 input remains, Kirin stops overflow recovery without asking the summarizer to
 rewrite the request.
 
+If the projected history exceeds `tool_result_chars`, the summarizer can
+receive the beginning and the most recent messages with an explicit gap.
+For example, a long earlier search can be omitted so a corrected request and
+its follow-up read fit together. Tool calls, results and attached contexts stay
+together when selecting these excerpts. If the gap would hide the latest
+user message or complete groups cannot fit on both sides, the summarizer
+receives the original bounded prefix.
+
 When a summary fails or contains only whitespace, the fallback reuses prior
 context without nesting summary headers. After work begins it can also keep
 an excerpt of the latest follow-up from the discarded history as data. The
