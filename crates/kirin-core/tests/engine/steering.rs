@@ -1616,6 +1616,91 @@ async fn cancelled_preflight(name: &str, args: serde_json::Value) {
             && result.is_error && result.text_content().starts_with("TOOL_NOT_STARTED"))));
 }
 
+#[tokio::test(start_paused = true)]
+async fn saved_steering_can_expire_cached_reads_without_resetting_limits() {
+    use std::sync::Arc;
+
+    #[derive(Default)]
+    struct Records(AtomicUsize);
+    #[async_trait]
+    impl Toolbox for Records {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Ok(vec![ToolSpec::try_read("read", json!({"type":"object"}))?])
+        }
+        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            match self.0.fetch_add(1, Ordering::SeqCst) {
+                0 => Ok(ToolResult::text("old")),
+                1 => Err(Error::Transient),
+                2 if call.id == "second" => Ok(ToolResult::text("new")),
+                _ => panic!("unexpected read: {}", call.id),
+            }
+        }
+    }
+
+    struct Review(Arc<Mutex<Vec<bool>>>);
+    impl CompletionCheck for Review {
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(context.is_uncached_read_candidate("read", &json!({})));
+            None
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Accept
+        }
+    }
+
+    for expire in [false, true] {
+        let steering = Steering::new(scope());
+        let steering = if expire {
+            steering.with_read_cache_invalidation()
+        } else {
+            steering
+        };
+        let inject = Inject {
+            steering: &steering,
+            on: "tool_completed",
+            events: Mutex::default(),
+        };
+        let candidates = Arc::new(Mutex::new(Vec::new()));
+        let log = candidates.clone();
+        let gate = CompletionGate::new(0, move |_| Review(log.clone()));
+        let tools = Records::default();
+        let store = MemoryStore::default();
+        let model = Script::new(vec![
+            call("first", "read", json!({})),
+            call("second", "read", json!({})),
+            call("third", "read", json!({})),
+            call("fourth", "read", json!({})),
+            call("blocked", "read", json!({})),
+            done(),
+        ]);
+        let result = configured(&model, &tools, &store, &inject, 6)
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(
+            *candidates.lock().unwrap(),
+            [true, expire, false, false, false, false]
+        );
+        assert_eq!(result.progress.cache_hits, if expire { 2 } else { 3 });
+        assert_eq!(result.progress.retries, u32::from(expire));
+        assert_eq!(tools.0.load(Ordering::SeqCst), if expire { 3 } else { 1 });
+        let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert_eq!(observations(&saved.messages), 1);
+        let expected = if expire { "new" } else { "old" };
+        assert!(saved.messages.iter().any(|m| matches!(m.as_ref(),
+            MessageData::Tool { call_id, result, .. } if call_id == "third"
+                && result.text_content() == expected)));
+        assert!(saved.messages.iter().any(|m| matches!(m.as_ref(),
+            MessageData::Tool { call_id, result, .. } if call_id == "blocked"
+                && result.text_content().starts_with("SAME_CALL_LIMIT"))));
+    }
+}
+
 #[tokio::test]
 async fn steering_during_cache_review_can_skip_the_unstarted_read() {
     use std::sync::Arc;

@@ -1063,6 +1063,11 @@ fn report_inbox(input: &RunInput) -> Result<Steering> {
 fn narrow_report(inbox: &Steering) -> Result<()> {
     inbox.try_submit("Show only the total for each region.")
 }
+
+// Use this for a session where users can update the source records mid-run.
+fn live_report_inbox(input: &RunInput) -> Steering {
+    Steering::new(input.scope.clone()).with_read_cache_invalidation()
+}
 ```
 
 Rust hosts using `kirin_cli::Runtime` can pass the same inbox to a single
@@ -1116,6 +1121,14 @@ Dropping the stream or waiter leaves the admitted run active.
   and emits one `steering_applied` event for the batch. The text cannot
   approve actions or activate skill gestures. Correction and tool limits
   still apply.
+* By default, clarifications preserve cached reads. For a live report,
+  `with_read_cache_invalidation()` drops all engine read cache entries
+  after each saved batch, before the next guidance check. A model request
+  for the same records can then fetch a new result and cache it again.
+  Delivery itself runs no tools. Permissions, call limits, history and
+  adapter caches are unchanged. Use `observe_steering` to retire outdated
+  evidence held by your completion policy. For selective refreshes, use
+  `requires_fresh_read` instead.
 * Kirin checks for new messages after saving the updates and again after
   saving the step and emitting `model_started`. If a clarification arrives
   during preparation, Kirin rebuilds the messages and host guidance in the
@@ -1166,7 +1179,8 @@ observations after writes or track the relevant version.
 For a simpler workflow where the host already knows the required ID, install a
 check on an engine dedicated to that workflow. This host starts with a trusted
 non-local `read` and requires a fresh result if its definition or data source
-changes. If the read disappears or becomes incompatible, it stops accepting
+changes. It treats every clarification as a request to recheck the same ID.
+If the read disappears or becomes incompatible, it stops accepting
 answers for this run.
 
 ```rust
@@ -1180,6 +1194,11 @@ struct RequiredRead {
 }
 
 impl CompletionCheck for RequiredRead {
+    fn observe_steering(&mut self, _text: &str) {
+        // Retire the previous observation without restoring lost access.
+        self.seen = false;
+    }
+
     fn invalidate_after_mutation(&mut self, _call: &ToolCall) {
         // Conservatively require a fresh read after any possible write.
         self.seen = false;
