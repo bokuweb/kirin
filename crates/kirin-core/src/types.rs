@@ -783,10 +783,9 @@ impl Checkpoint {
     /// local-result waits remain pending; no external operation is dispatched.
     pub fn repair_interrupted_tools(&mut self) -> usize {
         let ids: Vec<_> = self
-            .pending
-            .iter()
-            .filter(|(_, p)| matches!(p.state, PendingState::Started | PendingState::Unstarted))
-            .map(|(id, _)| id.clone())
+            .pending_in_proposal_order()
+            .filter(|p| matches!(p.state, PendingState::Started | PendingState::Unstarted))
+            .map(|p| p.call.id.clone())
             .collect();
         let mut data = self.to_data();
         for id in &ids {
@@ -2118,6 +2117,21 @@ impl TaskStateData {
 }
 
 impl CheckpointData {
+    pub(crate) fn pending_in_proposal_order(&self) -> impl Iterator<Item = &PendingCall> {
+        // Validated history can only have unresolved calls in the last
+        // assistant batch. Some of its results may already be durable.
+        self.messages
+            .iter()
+            .rev()
+            .find_map(|message| match message.as_ref() {
+                MessageData::Assistant { calls, .. } => Some(calls),
+                _ => None,
+            })
+            .into_iter()
+            .flatten()
+            .filter_map(|call| self.pending.get(&call.id))
+    }
+
     pub(crate) fn task_incomplete(&self) -> bool {
         self.task.as_ref().is_some_and(|task| !task.complete())
     }

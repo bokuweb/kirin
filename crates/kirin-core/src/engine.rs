@@ -1516,17 +1516,9 @@ impl Engine<'_> {
         input: &RunInput,
         cancel: &CancellationToken,
     ) -> Result<Option<Termination>> {
-        // Message order, not call ID lexical order, determines mutation execution order.
         let order: Vec<_> =
-            s.cp.messages
-                .iter()
-                .filter_map(|m| match m.as_ref() {
-                    MessageData::Assistant { calls, .. } => Some(calls),
-                    _ => None,
-                })
-                .flatten()
-                .filter(|call| s.cp.pending.contains_key(&call.id))
-                .map(|call| call.id.clone())
+            s.cp.pending_in_proposal_order()
+                .map(|p| p.call.id.clone())
                 .collect();
         let batch_size = order.len();
         // Preserve terminal stops in mixed batches: sharing a correction

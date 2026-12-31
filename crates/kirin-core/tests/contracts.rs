@@ -50,40 +50,50 @@ fn invalid_catalog_and_arguments_fail_closed() {
 }
 
 #[test]
-fn repair_distinguishes_started_and_unstarted_without_dispatch() {
+fn repair_distinguishes_started_and_unstarted_in_proposal_order_without_dispatch() {
     let mut cp = CheckpointData::default();
-    let a = ToolCall::try_call("a", "write", json!({})).unwrap();
-    let b = ToolCall::try_call("b", "read", json!({})).unwrap();
+    let write = ToolCall::try_call("z", "write", json!({})).unwrap();
+    let read = ToolCall::try_call("a", "read", json!({})).unwrap();
     cp.messages.push(
         Message::try_new(MessageData::Assistant {
             replay: None,
             reasoning: None,
             text: String::new(),
-            calls: vec![a.clone(), b.clone()],
+            calls: vec![write.clone(), read.clone()],
         })
         .expect("valid message"),
     );
     cp.pending.insert(
-        "a".into(),
+        write.id.clone(),
         PendingCall::try_new(PendingCallData {
-            call: a,
+            call: write,
             state: PendingState::Started,
         })
         .unwrap(),
     );
     cp.pending.insert(
-        "b".into(),
+        read.id.clone(),
         PendingCall::try_new(PendingCallData {
-            call: b,
+            call: read,
             state: PendingState::Unstarted,
         })
         .unwrap(),
     );
     let mut cp = Checkpoint::try_new(cp).unwrap();
     assert_eq!(cp.repair_interrupted(), 2);
-    let encoded = serde_json::to_string(&cp).unwrap();
-    assert!(encoded.contains("TOOL_OUTCOME_UNKNOWN"));
-    assert!(encoded.contains("TOOL_NOT_STARTED"));
+    for (message, (id, code)) in cp.messages[1..]
+        .iter()
+        .zip([("z", "TOOL_OUTCOME_UNKNOWN"), ("a", "TOOL_NOT_STARTED")])
+    {
+        let MessageData::Tool {
+            call_id, result, ..
+        } = message.as_ref()
+        else {
+            panic!("missing recovered tool result");
+        };
+        assert_eq!(call_id, id);
+        assert!(result.text_content().starts_with(code));
+    }
     assert_eq!(cp.repair_interrupted(), 0);
     cp.validate().unwrap();
 }

@@ -3703,7 +3703,8 @@ extension value, have a maximum depth of 64 to leave room for durable checkpoint
 envelopes. Verification bindings also check the depth after inserting referenced
 values. Existing byte limits are separate and unchanged.
 
-Checkpoints are committed before tool dispatch. A recovered `Started` call receives
+Checkpoints are committed before tool dispatch. Recovery appends missing tool
+results in the assistant's proposal order. A recovered `Started` call receives
 `TOOL_OUTCOME_UNKNOWN`; an `Unstarted` call receives `TOOL_NOT_STARTED`. Approval and
 local waits survive recovery. File storage uses immutable committed revisions, SHA-256
 checksums, atomic renames, fsync, optimistic revisions and a live-run file lock.
