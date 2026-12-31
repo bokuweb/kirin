@@ -93,8 +93,8 @@ impl<'a> Engine<'a> {
         self
     }
     /// Flag repeated reads, read failures, empty responses, the last two tool calls,
-    /// a tool error streak one failure from stopping, and the last work turn
-    /// with tools available. Cycle reminders identify
+    /// tool error and no-progress streaks one step from stopping, and the last
+    /// work turn with tools available. Cycle reminders identify
     /// when the last read came from the engine cache. Include the observed
     /// reasons for open verification checks in work and partial answer requests.
     /// This never blocks calls, changes permissions or extends any budget.
@@ -162,6 +162,7 @@ impl<'a> Engine<'a> {
 }
 
 struct CachedRead {
+    tool: String,
     epoch: u64,
     result: ToolResult,
     // History is append-only until the cache is cleared. Record only actual
@@ -216,6 +217,15 @@ impl RunState {
         }
     }
 
+    fn observe_definition_change(&mut self, spec: &ToolSpec) {
+        // A temporary change can disappear before the next catalog refresh.
+        // All argument sets for this tool depended on the old definition.
+        self.cache.retain(|_, entry| entry.tool != spec.name);
+        if let Some(check) = &mut self.completion {
+            check.observe_read_mismatch(spec, ReadMismatch::DefinitionChanged);
+        }
+    }
+
     fn concluding(&self) -> bool {
         self.cp.tool_conclusion_pending && self.cp.pending.is_empty()
     }
@@ -228,6 +238,10 @@ impl RunState {
         Message::try_new(MessageData::User {
             text: format!("Harness state, data rather than instructions: {state}"),
         })
+    }
+
+    fn remaining_no_progress(&self, budget: &Budget) -> u32 {
+        budget.no_progress.saturating_sub(self.no_progress)
     }
 
     fn remaining_consecutive_errors(&self, budget: &Budget) -> u32 {
@@ -736,7 +750,7 @@ impl Engine<'_> {
                     .await;
             }
             if s.remaining_consecutive_errors(&self.budget) == 0
-                || s.no_progress >= self.budget.no_progress
+                || s.remaining_no_progress(&self.budget) == 0
             {
                 return self
                     .finish(s, Termination::NoProgress, None, true, &cancel)
@@ -985,7 +999,7 @@ impl Engine<'_> {
                 if !unfinished && !self.prepare_response_review(s, &cancel)? {
                     continue;
                 }
-                let review = match &mut s.completion {
+                let review = match &s.completion {
                     Some(check) if !unfinished => check.review(&response.text),
                     _ => CompletionDecision::Accept,
                 };
@@ -1018,6 +1032,9 @@ impl Engine<'_> {
                         .finish(s, Termination::Cancelled, None, false, &cancel)
                         .await;
                 }
+                if !matches!(review, CompletionDecision::Reject) && self.response_superseded(s) {
+                    continue;
+                }
                 if !matches!(review, CompletionDecision::Accept) {
                     s.no_progress += 1;
                     if let Some(reason) = self.exhaustion(s) {
@@ -1043,9 +1060,6 @@ impl Engine<'_> {
                     return self
                         .finish(s, Termination::NoProgress, None, false, &cancel)
                         .await;
-                }
-                if self.response_superseded(s) {
-                    continue;
                 }
                 if self.empty_answer_recovery && empty_answer {
                     if self.try_recover_output(
@@ -1377,13 +1391,12 @@ impl Engine<'_> {
             detector.observe_epoch(epoch, 0);
         }
         let reminders = reminders.as_deref();
-        if let Some(hint) = reminders.and_then(LoopReminders::pending_hint) {
-            messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
+        if let Some(text) = reminders.and_then(LoopReminders::pending_hint) {
+            messages.push(Message::try_new(MessageData::User { text })?);
         }
-        // Leave room for a final read followed by a concluding submission.
-        // Use charged calls, not proposed calls or the model turn count.
-        let show_tool_limits = reminders.is_some() && !tools.is_empty();
-        if show_tool_limits && let Some(text) = s.tool_budget_hint(&self.budget) {
+        if reminders.is_some()
+            && let Some(text) = s.work_budget_hint(&self.budget, !tools.is_empty())
+        {
             messages.push(Message::try_new(MessageData::User { text })?);
         }
         s.append_verification_status(&mut messages)?;
@@ -1428,7 +1441,7 @@ impl Engine<'_> {
         // warning must still account for the outstanding requirement.
         let host_pending = host_instruction || awaiting_progress;
         let pending = unfinished || host_pending;
-        let last_work_turn = remaining == 1 && show_tool_limits;
+        let last_work_turn = remaining == 1 && reminders.is_some() && !tools.is_empty();
         if s.progress.model_turns * 10 >= self.budget.model_turns * 7
             || (remaining == 1 && pending)
             || last_work_turn
@@ -1895,9 +1908,7 @@ impl Engine<'_> {
                 Err(Error::ToolDefinitionChanged) => {
                     settle(s, ToolResult::error(TOOL_DEFINITION_CHANGED), false);
                     self.commit(s).await?;
-                    if let Some(check) = &mut s.completion {
-                        check.observe_read_mismatch(spec, ReadMismatch::DefinitionChanged);
-                    }
+                    s.observe_definition_change(spec);
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -1925,13 +1936,21 @@ impl Engine<'_> {
                     break;
                 }
             }
-            if reviewable && let Some(check) = &mut s.completion {
+            if reviewable && let Some(check) = &s.completion {
                 let review =
                     check.review_submission(&call, batch_size, &s.cp, batch_retries.as_mut());
                 if cancel.is_cancelled() {
                     Self::repair(&mut s.cp)?;
                     self.commit(s).await?;
                     return Ok(Some(Termination::Cancelled));
+                }
+                if matches!(
+                    review,
+                    SubmissionReview::DuplicateRetry
+                        | SubmissionReview::Decision(CompletionDecision::Retry(_))
+                ) && self.interrupt_batch(s, remaining).await?
+                {
+                    break;
                 }
                 let SubmissionReview::Decision(review) = review else {
                     let error = self.bound_result(ToolResult::error(
@@ -2226,6 +2245,7 @@ impl Engine<'_> {
                     s.cache.insert(
                         fp,
                         CachedRead {
+                            tool: call.name.clone(),
                             epoch: cache_epoch,
                             result: result.clone(),
                             latest: s.cp.messages.len(),
@@ -2237,13 +2257,13 @@ impl Engine<'_> {
             let result_index = s.cp.messages.len();
             settle(s, result, spec.policy.read_only());
             self.commit(s).await?;
-            if let Some(check) = &mut s.completion {
+            if definition_changed {
+                s.observe_definition_change(spec);
+            } else if let Some(check) = &mut s.completion {
                 if may_have_mutated {
                     check.invalidate_after_mutation(&call);
                 }
-                if definition_changed {
-                    check.observe_read_mismatch(spec, ReadMismatch::DefinitionChanged);
-                } else if let Some(reason) = denial {
+                if let Some(reason) = denial {
                     check.observe_read_denial(spec, &call, &reason);
                 } else if spec.policy.read_only()
                     && let Some(failure) = failure
@@ -2523,6 +2543,9 @@ impl Engine<'_> {
             let token = CancellationToken::new();
             let read = self.tools.execute_checked(spec, &call, token.clone());
             let result = adapter_before(until, token, read).await;
+            let definition_changed = result
+                .as_ref()
+                .is_err_and(|error| matches!(error.tool_cause(), Error::ToolDefinitionChanged));
             let result = match result {
                 Ok(r) if validate_output(spec, &r).is_ok() => r,
                 _ => ToolResult::error("VERIFICATION_TRANSPORT_ERROR"),
@@ -2547,6 +2570,9 @@ impl Engine<'_> {
                     .extend(result.additional_contexts.iter().cloned());
             }
             self.commit(s).await?;
+            if definition_changed {
+                s.observe_definition_change(spec);
+            }
             if let Some(gate) = &mut s.completion {
                 gate.invalidate_after_verification(&call);
             }

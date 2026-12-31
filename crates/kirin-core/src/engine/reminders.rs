@@ -6,7 +6,28 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 
 impl super::RunState {
-    pub(super) fn tool_budget_hint(&self, budget: &crate::Budget) -> Option<String> {
+    pub(super) fn work_budget_hint(
+        &self,
+        budget: &crate::Budget,
+        has_tools: bool,
+    ) -> Option<String> {
+        let hint = if has_tools {
+            self.tool_budget_hint(budget)
+        } else {
+            None
+        };
+        if self.no_progress == 0 || self.remaining_no_progress(budget) != 1 {
+            return hint;
+        }
+        let mut text = hint.unwrap_or_default();
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str("One more step without progress may stop this run. Avoid empty replies and blocked repeats. Check unmet requirements before answering or submitting.");
+        Some(text)
+    }
+
+    fn tool_budget_hint(&self, budget: &crate::Budget) -> Option<String> {
         let calls = budget.tool_calls.saturating_sub(self.progress.tool_calls);
         // A cache hit can break the visible failure streak without resetting
         // the engine's stop counter. Check the settled batch here.
@@ -105,10 +126,20 @@ pub(super) struct LoopReminders {
 
 #[derive(Clone, Copy)]
 enum ReadHint {
-    Cycle { cached: bool },
+    Cycle {
+        cached: bool,
+        limit: Option<ReadLimit>,
+    },
     BlockedTool,
     BlockedCall,
     Failed,
+}
+
+struct ReadBatch<'a> {
+    key: [u8; 32],
+    count: usize,
+    last_tool: &'a ToolSpec,
+    last_call: &'a ToolCall,
 }
 
 // Two failures with the same arguments reach the engine's exact read guard.
@@ -139,8 +170,8 @@ impl LoopReminders {
         self.final_cache_hit = true;
     }
 
-    pub fn pending_hint(&self) -> Option<&'static str> {
-        Some(match self.pending? {
+    pub fn pending_hint(&self) -> Option<String> {
+        let hint = match self.pending? {
             ReadHint::BlockedTool => {
                 "Repeated reads are blocked on the last tool even with different arguments. Use existing evidence, try an authorized alternative or explain the blocker. Do not repeat denied requests."
             }
@@ -150,13 +181,25 @@ impl LoopReminders {
             ReadHint::Failed => {
                 "Repeated reads failed. Review the errors and permissions. Use an authorized alternative or explain the blocker. Do not repeat denied requests."
             }
-            ReadHint::Cycle { cached: true } => {
-                "Repeated reads returned identical results. The last read came from the engine cache and provides no independent confirmation. Use existing evidence, try an authorized alternative or explain the blocker. Verify outstanding work."
+            ReadHint::Cycle { cached, limit } => {
+                let mut text = String::from("Repeated reads returned identical results.");
+                if cached {
+                    text.push_str(" The last read came from the engine cache and provides no independent confirmation.");
+                }
+                match limit {
+                    Some(ReadLimit::PerTool | ReadLimit::AdapterErrors) => {
+                        text.push_str(" The last tool is blocked even with different arguments.")
+                    }
+                    Some(ReadLimit::SameCall | ReadLimit::RepeatedError) => {
+                        text.push_str(" The last tool cannot be retried with the same arguments.")
+                    }
+                    None => {}
+                }
+                text.push_str(" Use existing evidence, try an authorized alternative or explain the blocker. Verify outstanding work.");
+                return Some(text);
             }
-            ReadHint::Cycle { cached: false } => {
-                "Repeated reads returned identical results. Use existing evidence, change approach, or explain the blocker. Respect permissions and verify outstanding work."
-            }
-        })
+        };
+        Some(hint.into())
     }
 
     pub fn consume_read_hint(&mut self) {
@@ -205,18 +248,18 @@ impl LoopReminders {
         // produce the very same observation as a cache hit.
         let cached = std::mem::take(&mut self.final_cache_hit);
         let notified_period = self.reads.period.filter(|_| self.reads.notified);
-        let Some((key, count, limit)) = self.observe_reads(batch, catalog, read_limit) else {
+        let Some(reads) = self.observe_reads(batch, catalog) else {
             *self = Self::default();
             return;
         };
-        let repeated = self.batches.history.back() == Some(&key);
-        self.batches.push(key);
+        let repeated = self.batches.history.back() == Some(&reads.key);
+        self.batches.push(reads.key);
         let batch_hint = self.batches.take_hint();
         // The prefix of a repeated batch can interrupt its own trailing
         // cycle. Preserve the notification if that same cycle returns.
         if repeated
             && let Some(p) = notified_period
-            && p <= count
+            && p <= reads.count
             && self.reads.ends_in_cycle(p)
         {
             self.reads.notified = true;
@@ -226,8 +269,16 @@ impl LoopReminders {
         // is exactly one identical batch.
         let cycle = match self.reads.period {
             None => batch_hint,
-            Some(p) if p == count && repeated && self.batches.period.is_none() => false,
+            Some(p) if p == reads.count && repeated && self.batches.period.is_none() => false,
             Some(_) => self.reads.take_hint(),
+        };
+        // Only look up successful calls when a cycle already merits advice.
+        // A tool-wide limit takes precedence over an exact repeat limit.
+        let limit = match self.failures {
+            None if !cycle => None,
+            Some((_, Failures::ToolBlocked)) => None,
+            Some((_, Failures::Notified)) => read_limit(reads.last_tool, None),
+            _ => read_limit(reads.last_tool, Some(reads.last_call)),
         };
         self.pending = match &mut self.failures {
             Some((_, state))
@@ -245,19 +296,18 @@ impl LoopReminders {
                     ReadHint::Failed
                 })
             }
-            _ if cycle => Some(ReadHint::Cycle { cached }),
+            _ if cycle => Some(ReadHint::Cycle { cached, limit }),
             _ => None,
         };
     }
 
     // Ignore transport IDs and assistant prose. Include the whole result so a
     // changing observation never looks like a loop. Stream into a fixed-size key.
-    fn observe_reads(
+    fn observe_reads<'a>(
         &mut self,
-        batch: &[Message],
-        catalog: &[ToolSpec],
-        read_limit: impl FnOnce(&ToolSpec, Option<&ToolCall>) -> Option<ReadLimit>,
-    ) -> Option<([u8; 32], usize, Option<ReadLimit>)> {
+        batch: &'a [Message],
+        catalog: &'a [ToolSpec],
+    ) -> Option<ReadBatch<'a>> {
         let (first, results) = batch.split_first()?;
         let MessageData::Assistant { calls, .. } = first.as_ref() else {
             return None;
@@ -274,6 +324,7 @@ impl LoopReminders {
             return None;
         }
         let mut hash = Sha256::new();
+        let mut last_tool = None;
         for (position, (call, message)) in calls.iter().zip(results).enumerate() {
             let MessageData::Tool {
                 call_id,
@@ -298,6 +349,7 @@ impl LoopReminders {
                 self.failures = None;
                 self.reads = CycleWindow::default();
                 self.batches = CycleWindow::default();
+                last_tool = None;
                 hash = Sha256::new();
                 cycle_start = cycle_start.max(position + 1);
                 continue;
@@ -319,24 +371,18 @@ impl LoopReminders {
             if position < cycle_start {
                 continue;
             }
+            last_tool = Some(&catalog[index]);
             serde_json::to_writer(&mut read, result).ok()?;
             let key: [u8; 32] = read.finalize().into();
             hash.update(key);
             self.reads.push(key);
         }
-        if cycle_start == calls.len() {
-            return None;
-        }
-        // Dispatch counters can outlive a failure streak. Check only the
-        // final failed read after validating the entire batch.
-        let limit = match self.failures {
-            None | Some((_, Failures::ToolBlocked)) => None,
-            // After the first hint, only a newly blocked tool merits an
-            // update. Skip fingerprinting another set of arguments.
-            Some((index, Failures::Notified)) => read_limit(&catalog[index], None),
-            Some((index, _)) => read_limit(&catalog[index], calls.last()),
-        };
-        Some((hash.finalize().into(), calls.len() - cycle_start, limit))
+        Some(ReadBatch {
+            key: hash.finalize().into(),
+            count: calls.len() - cycle_start,
+            last_tool: last_tool?,
+            last_call: calls.last()?,
+        })
     }
 }
 

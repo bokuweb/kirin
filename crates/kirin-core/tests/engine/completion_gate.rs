@@ -2649,6 +2649,102 @@ async fn read_mismatch_can_guide_a_stalled_correction_without_spending_another_r
 }
 
 #[tokio::test]
+async fn a_transient_definition_change_reopens_reads_for_that_tool_before_submission() {
+    struct Changed {
+        preflight: bool,
+        checks: AtomicUsize,
+    }
+    #[async_trait]
+    impl Toolbox for Changed {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Records(vec![]).catalog().await
+        }
+        async fn check_definition(&self, spec: &ToolSpec) -> Result<()> {
+            if self.preflight
+                && spec.name == "read"
+                && self.checks.fetch_add(1, Ordering::SeqCst) == 1
+            {
+                return Err(Error::ToolDefinitionChanged);
+            }
+            Ok(())
+        }
+        async fn execute_checked(
+            &self,
+            _: &ToolSpec,
+            call: &ToolCall,
+            cancel: CancellationToken,
+        ) -> Result<ToolResult> {
+            if call.id == "spoof" {
+                return Ok(ToolResult::error("TOOL_DEFINITION_CHANGED"));
+            }
+            if call.id == "changed" {
+                assert!(!self.preflight);
+                return Err(Error::ToolPresented(Box::new(
+                    ToolFailurePresentation::try_new(
+                        Error::ToolDefinitionChanged,
+                        ToolResult::error("unavailable"),
+                    )?,
+                )));
+            }
+            self.execute(call, cancel).await
+        }
+        async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+            Records(vec!["one"]).execute(call, cancel).await
+        }
+    }
+    struct Evidence(bool);
+    impl CompletionCheck for Evidence {
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            if call.name == "read" && result.data()["id"] == "one" {
+                self.0 = true;
+            }
+        }
+        fn observe_read_mismatch(&mut self, tool: &str, mismatch: ReadMismatch) {
+            assert_eq!((tool, mismatch), ("read", ReadMismatch::DefinitionChanged));
+            assert!(self.0);
+            self.0 = false;
+        }
+        fn check_submission(&self, call: &ToolCall, _: u8) -> CompletionDecision {
+            if call.name == "submit" && !self.0 {
+                CompletionDecision::Reject
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            unreachable!()
+        }
+    }
+    for (preflight, id, hits) in [
+        (true, "changed", 1),
+        (false, "changed", 1),
+        (false, "spoof", 2),
+    ] {
+        let tools = Changed {
+            preflight,
+            checks: AtomicUsize::new(0),
+        };
+        let model = Script::new(vec![
+            call("search", "search", json!({})),
+            call("original", "read", json!({"id":"one"})),
+            call(id, "read", json!({"id":"two"})),
+            call("cached", "search", json!({})),
+            call("fresh", "read", json!({"id":"one"})),
+            call("ready", "submit", json!({})),
+        ]);
+        let gate = CompletionGate::new(0, |_| Evidence(false));
+        let run = engine(&model, &tools, &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(run.termination, Termination::ToolConcluded);
+        assert_eq!(run.progress.cache_hits, hits);
+        assert_eq!(run.progress.retries, 0);
+    }
+}
+
+#[tokio::test]
 async fn read_mismatch_reports_definition_changes_only_for_known_nonlocal_reads() {
     struct Changed(bool);
     #[async_trait]
@@ -3124,6 +3220,60 @@ async fn a_host_can_request_a_smaller_read_and_gate_submission_on_the_actual_res
 }
 
 #[tokio::test]
+async fn no_progress_warning_works_without_tools_and_requires_an_actual_stall() {
+    struct NoTools;
+    #[async_trait]
+    impl Toolbox for NoTools {
+        fn control_visible(&self, _: HarnessControl) -> bool {
+            false
+        }
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Ok(vec![])
+        }
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            unreachable!()
+        }
+    }
+    for limit in [1, 2, 3] {
+        let mut script = vec![answer("done")];
+        if limit > 1 {
+            script.insert(
+                0,
+                ModelResponse::try_new(ModelResponseData::default()).unwrap(),
+            );
+        }
+        let model = RecordingModel {
+            script: Script::new(script),
+            requests: Mutex::default(),
+        };
+        let result = engine_with_budget(
+            &model,
+            &NoTools,
+            &MemoryStore::default(),
+            BudgetData {
+                no_progress: limit,
+                tool_calls: 1,
+                ..Default::default()
+            },
+        )
+        .with_loop_reminders()
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        for (i, request) in model.requests.into_inner().unwrap().iter().enumerate() {
+            assert!(request.tools.is_empty());
+            let text = serde_json::to_string(&request.messages).unwrap();
+            assert!(!text.contains("Tool budget:"));
+            assert_eq!(
+                text.contains("One more step without progress may stop this run"),
+                limit == 2 && i == 1
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn guidance_can_distinguish_stop_thresholds_from_correction_retries() {
     #[derive(Default)]
     struct Recover(ReadUnique);
@@ -3184,6 +3334,7 @@ async fn guidance_can_distinguish_stop_thresholds_from_correction_retries() {
                 ..Default::default()
             },
         )
+        .with_loop_reminders()
         .with_completion_gate(&gate)
         .run(input(), CancellationToken::new())
         .await
@@ -3194,6 +3345,13 @@ async fn guidance_can_distinguish_stop_thresholds_from_correction_retries() {
             model.guidance_turns("Retry the missing read before submitting."),
             [4, 5]
         );
+        for (i, request) in model.requests.into_inner().unwrap().iter().enumerate() {
+            let text = serde_json::to_string(&request.messages).unwrap();
+            assert_eq!(
+                text.contains("One more step without progress may stop this run"),
+                (3..=5).contains(&(i + 1))
+            );
+        }
     }
 }
 

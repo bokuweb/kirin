@@ -335,7 +335,13 @@ async fn verification_status_follows_the_latest_read_and_clears_on_success() {
 
 struct DelayedWrite {
     reads: AtomicUsize,
-    fail_second_check: bool,
+    second_check: SecondCheck,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SecondCheck {
+    Success,
+    Transient,
+    DefinitionChanged,
 }
 #[async_trait]
 impl Toolbox for DelayedWrite {
@@ -356,8 +362,12 @@ impl Toolbox for DelayedWrite {
         }
         let n = self.reads.fetch_add(1, Ordering::SeqCst);
         // First verification and first ordinary read see the old value.
-        if n == 2 && self.fail_second_check {
-            return Err(Error::Transient);
+        if n == 2 {
+            match self.second_check {
+                SecondCheck::Success => {}
+                SecondCheck::Transient => return Err(Error::Transient),
+                SecondCheck::DefinitionChanged => return Err(Error::ToolDefinitionChanged),
+            }
         }
         ToolResult::try_new(ToolResultData {
             value: Some(json!({"value": n >= 2})),
@@ -367,11 +377,12 @@ impl Toolbox for DelayedWrite {
 }
 
 #[tokio::test]
-async fn verification_retires_only_the_matching_cached_read_without_granting_evidence() {
+async fn verification_retires_the_affected_cache_entries_without_granting_evidence() {
     struct Evidence {
         reads: Vec<(String, bool)>,
         checks: usize,
-        expected_checks: usize,
+        second_check: SecondCheck,
+        mismatches: usize,
     }
     impl CompletionCheck for Evidence {
         fn invalidate_after_verification(&mut self, read: &ToolCall) {
@@ -386,8 +397,23 @@ async fn verification_retires_only_the_matching_cached_read_without_granting_evi
                     .push((call.id.clone(), result.data()["value"].as_bool().unwrap()));
             }
         }
+        fn observe_read_mismatch(&mut self, tool: &str, mismatch: ReadMismatch) {
+            assert_eq!((tool, mismatch), ("read", ReadMismatch::DefinitionChanged));
+            self.mismatches += 1;
+        }
         fn check(&self, _: &str, _: u8) -> CompletionDecision {
-            assert_eq!(self.checks, self.expected_checks);
+            assert_eq!(
+                self.checks,
+                if self.second_check == SecondCheck::Success {
+                    2
+                } else {
+                    3
+                }
+            );
+            assert_eq!(
+                self.mismatches,
+                usize::from(self.second_check == SecondCheck::DefinitionChanged)
+            );
             assert_eq!(
                 self.reads,
                 [("before".into(), false), ("after".into(), true)]
@@ -405,7 +431,11 @@ async fn verification_retires_only_the_matching_cached_read_without_granting_evi
         })
         .unwrap()
     };
-    for fail_second_check in [false, true] {
+    for second_check in [
+        SecondCheck::Success,
+        SecondCheck::Transient,
+        SecondCheck::DefinitionChanged,
+    ] {
         let store = resume_checks(vec![saved_check(
             "saved",
             json!({"id":"changed"}),
@@ -414,13 +444,14 @@ async fn verification_retires_only_the_matching_cached_read_without_granting_evi
         .await;
         let tools = DelayedWrite {
             reads: AtomicUsize::new(0),
-            fail_second_check,
+            second_check,
         };
         let model = Script::new(vec![batch("before"), batch("after"), done()]);
         let gate = CompletionGate::new(0, move |_| Evidence {
             reads: Vec::new(),
             checks: 0,
-            expected_checks: if fail_second_check { 3 } else { 2 },
+            second_check,
+            mismatches: 0,
         });
         let run = engine(&model, &tools, &store)
             .with_completion_gate(&gate)
@@ -428,7 +459,10 @@ async fn verification_retires_only_the_matching_cached_read_without_granting_evi
             .await
             .unwrap();
         assert_eq!(run.termination, Termination::FinalResponse);
-        assert_eq!(run.progress.cache_hits, 1);
+        assert_eq!(
+            run.progress.cache_hits,
+            u32::from(second_check != SecondCheck::DefinitionChanged)
+        );
         assert!(run.verifications.is_empty());
     }
 }
@@ -472,7 +506,7 @@ async fn verification_can_retire_earlier_evidence_before_an_answer_or_submission
         .await;
         let tools = DelayedWrite {
             reads: AtomicUsize::new(0),
-            fail_second_check: false,
+            second_check: SecondCheck::Success,
         };
         let propose = |id| {
             if submission {

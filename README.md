@@ -1126,11 +1126,14 @@ Dropping the stream or waiter leaves the admitted run active.
   and emits `model_attempt_cancelled` for an interrupted attempt. Discard
   streamed previews on `model_response_superseded`. The draft and its
   proposed calls are discarded even if the update arrives as the attempt
-  returns. Kirin checks again after host review before publishing an
-  accepted answer. A superseded acceptance preserves pending correction
-  instructions. If the run has ended, the update stays in the inbox and a
-  stale finalizer draft is discarded. The model turn and usage still count. Provider
-  billing may differ.
+  returns. Kirin checks again after host review. If the user changes the
+  request during review, Kirin discards the obsolete answer and any new
+  retry instruction. Earlier corrections stay pending and the discarded
+  retry consumes neither a correction nor a no-progress step. The model
+  turn and usage still count. An explicit rejection, invalid feedback or
+  exhausted correction limit still stops the run. After a stop the update
+  stays in the inbox and Kirin discards any stale finalizer draft.
+  Provider billing may differ.
 * After settling pending work, Kirin saves the queued messages as separate
   user entries in one checkpoint. It removes only the saved messages,
   calls `CompletionCheck::observe_steering` for each in submission order
@@ -1159,6 +1162,8 @@ Dropping the stream or waiter leaves the admitted run active.
   `TOOL_NOT_STARTED` results for the remaining calls in
   proposal order and emits `tool_batch_superseded`. Skipped calls use no
   tool or read budget and trigger no approval requests.
+  If input arrives during submission review, the same rules for discarding
+  a retry apply to skipped calls. An explicit rejection still stops the run.
   If steering skips every call, pending host feedback remains available
   for `retain_feedback_after_steering`. For example, a request to cite a
   source can still guide the next answer when the user narrows the scope
@@ -1385,8 +1390,16 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   arguments or a changed tool definition. It runs after checkpoint commit.
   The hook receives only the catalog name and a typed reason because schema
   validation precedes permission checks. A definition change can be detected
-  during preflight or by the adapter's final check. Tool error text cannot
-  trigger this hook. Unknown tools, writes, controls and local calls are excluded.
+  during preflight or by the adapter's final check. Kirin evicts cached reads
+  for that tool across all arguments, even if the original definition returns
+  before the next catalog refresh. Other tools keep their cache entries.
+  For example, if a second record lookup detects a definition change, clear
+  evidence from the first lookup in this callback. The agent can request that
+  record again under the usual limits and permissions. No call is replayed.
+  A definition change during an automatic verification read triggers this
+  callback before `invalidate_after_verification`. Invalid arguments and tool
+  error text cannot evict cached reads through this mechanism. Unknown tools,
+  writes, controls and local calls are excluded.
 * `observe_read_failure` reports a failed non-local read once after retries
   and checkpoint commit. `ReadFailure::ToolError` means the tool returned an
   error, `AdapterError` includes transport and output validation failures,
@@ -1929,6 +1942,15 @@ with `consecutive_errors: 2`. The warning reflects the entire batch.
 A later successful execution clears it, even in the same batch. A
 cached result leaves it in place. The warning stays out of saved history.
 
+The same reminder tracks the independent `no_progress` limit. For example,
+with `no_progress: 2`, after a rejected answer or submission the next
+rejection can stop the run even if the host allows more corrections.
+A blank reply or a call blocked by a repeat or read limit also counts.
+The warning appears after a stall when one step remains, including in
+runs without tools. With a limit of one, the first stall can stop the
+run before any warning. A successful tool execution clears the warning.
+A cache hit leaves it in place.
+
 The next normal request receives one advisory message after three identical
 reads, three identical read batches or two laps of a cycle of two to four
 reads or batches. A cycle can span responses. For example, a search followed
@@ -1945,6 +1967,13 @@ that it provides no independent confirmation. For example, three identical
 account lookups can represent one observation and two cache hits. Forcing
 a fresh final lookup with `requires_fresh_read` removes the cache warning
 even when the returned balance is unchanged.
+
+If the cycle ends at a read limit, the same reminder explains whether
+the last call is blocked with those arguments or the entire tool has
+reached its limit. For example, with `same_call: 3`, the third identical
+lookup can use the cache and exhaust the repeat allowance. A fourth
+identical lookup would be blocked. A successful lookup reaching a limit
+outside a cycle adds no reminder.
 
 Reads with attached `ToolContext` notices still count toward cycles and
 failure streaks. A change to a notice counts as a change to the result,

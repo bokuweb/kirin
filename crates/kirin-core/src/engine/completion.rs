@@ -95,7 +95,8 @@ pub enum ReadFailure {
 pub enum ReadMismatch {
     /// Arguments failed schema validation before the permission check.
     InvalidArguments,
-    /// The toolbox reported a changed definition before dispatch.
+    /// The toolbox reported a changed definition before dispatch. Kirin
+    /// evicts all cached reads for this tool before notifying the host.
     DefinitionChanged,
 }
 
@@ -166,9 +167,7 @@ impl GuidanceContext<'_> {
     /// correction even with retries left in [`Self::remaining_corrections`].
     /// A successful toolbox execution resets the count. Cache hits do not.
     pub fn remaining_no_progress(&self) -> u32 {
-        self.budget
-            .no_progress
-            .saturating_sub(self.state.no_progress)
+        self.state.remaining_no_progress(self.budget)
     }
 
     /// Consecutive tool errors left until the stop threshold checked between
@@ -344,6 +343,8 @@ pub trait CompletionCheck: Send + Sync {
     /// A committed schema or definition mismatch on a non-local toolbox read.
     /// Only the catalog name is supplied. Rejected arguments may not have
     /// passed permission checks. This is neither evidence nor authorization.
+    /// A definition mismatch on an automatic verification read also triggers
+    /// this hook before `invalidate_after_verification`.
     fn observe_read_mismatch(&mut self, _tool: &str, _mismatch: ReadMismatch) {}
 
     /// One committed failure per attempted non-local read, after retries.
@@ -483,6 +484,7 @@ impl RunCheck {
         let instruction = Message::try_new(MessageData::User {
             text: format!("Host completion check: {feedback}"),
         })?;
+        self.corrections += 1;
         self.pending = Some(PendingCorrection::Answer {
             draft: Some(Box::new(draft)),
             instruction: Box::new(instruction),
@@ -491,6 +493,7 @@ impl RunCheck {
     }
 
     pub fn correct_submission(&mut self, call_id: &str, latest: String) {
+        self.corrections += 1;
         let mut errors = match self.pending.take() {
             Some(PendingCorrection::Submission { errors, .. }) => errors,
             _ => Vec::new(),
@@ -691,14 +694,12 @@ impl RunCheck {
             .filter(|text| valid_instruction(text))
     }
 
-    pub fn review(&mut self, answer: &str) -> CompletionDecision {
-        // A clarification during review can supersede an accepted draft.
-        // Keep its outstanding instruction until we actually stop or replace it.
+    pub fn review(&self, answer: &str) -> CompletionDecision {
         self.limit(self.policy.check(answer, self.corrections))
     }
 
     pub fn review_submission(
-        &mut self,
+        &self,
         call: &ToolCall,
         batch_size: usize,
         cp: &CheckpointData,
@@ -726,12 +727,13 @@ impl RunCheck {
         SubmissionReview::Decision(self.limit(decision))
     }
 
-    fn limit(&mut self, decision: CompletionDecision) -> CompletionDecision {
-        if let CompletionDecision::Retry(feedback) = &decision {
-            if self.corrections >= self.max_corrections || !valid_instruction(feedback) {
-                return CompletionDecision::Reject;
-            }
-            self.corrections += 1;
+    // A clarification can arrive inside either review callback. Charge only
+    // when installing the correction, after the engine checks for new input.
+    fn limit(&self, decision: CompletionDecision) -> CompletionDecision {
+        if let CompletionDecision::Retry(feedback) = &decision
+            && (self.corrections >= self.max_corrections || !valid_instruction(feedback))
+        {
+            return CompletionDecision::Reject;
         }
         decision
     }
