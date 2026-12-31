@@ -38,26 +38,25 @@ struct CycleWindow {
 
 impl CycleWindow {
     fn push(&mut self, key: [u8; 32]) {
+        // Check before eviction. After XAAAXAAA, either X or A can
+        // continue an already visible loop of four or one, respectively.
+        let continues = |p: usize| self.history[self.history.len() - p] == key;
+        let mut ongoing = self.period.filter(|&p| continues(p));
+        if ongoing.is_none() && self.notified {
+            ongoing = (1..=MAX_PERIOD).find(|&p| self.ends_in_cycle(p) && continues(p));
+        }
         if self.history.len() == 2 * MAX_PERIOD {
             self.history.pop_front();
         }
         self.history.push_back(key);
-        let recent = self.history.make_contiguous();
-        // A shorter repeat can be part of the active cycle. Preserve its
-        // notification state as long as the next observation matches.
-        if let Some(p) = self.period
-            && recent[recent.len() - 1 - p] == key
-        {
-            return;
-        }
-        self.notified = false;
-        self.period = (1..=MAX_PERIOD).find(|&p| {
-            let required = if p == 1 { 3 } else { 2 * p };
-            recent.len() >= required && {
-                let tail = &recent[recent.len() - required..];
-                tail[p..] == tail[..required - p]
-            }
-        });
+        self.notified &= ongoing.is_some();
+        self.period = ongoing.or_else(|| (1..=MAX_PERIOD).find(|&p| self.ends_in_cycle(p)));
+    }
+
+    fn ends_in_cycle(&self, p: usize) -> bool {
+        let required = if p == 1 { 3 } else { 2 * p };
+        let len = self.history.len();
+        len >= required && (len - required + p..len).all(|i| self.history[i] == self.history[i - p])
     }
 
     fn take_hint(&mut self) -> bool {
@@ -147,6 +146,7 @@ impl LoopReminders {
         read_limit: impl FnOnce(&ToolSpec, Option<&ToolCall>) -> Option<ReadLimit>,
     ) {
         self.blank_streak = 0;
+        let notified_period = self.reads.period.filter(|_| self.reads.notified);
         let Some((key, count, limit)) = self.observe_reads(batch, catalog, read_limit) else {
             *self = Self::default();
             return;
@@ -154,6 +154,15 @@ impl LoopReminders {
         let repeated = self.batches.history.back() == Some(&key);
         self.batches.push(key);
         let batch_hint = self.batches.take_hint();
+        // The prefix of a repeated batch can interrupt its own trailing
+        // cycle. Preserve the notification if that same cycle returns.
+        if repeated
+            && let Some(p) = notified_period
+            && p <= count
+            && self.reads.ends_in_cycle(p)
+        {
+            self.reads.notified = true;
+        }
         // Prefer the underlying read cycle so regrouping it never produces
         // a second reminder. Keep the three-batch threshold when each lap
         // is exactly one identical batch.

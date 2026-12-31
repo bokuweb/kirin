@@ -32,6 +32,15 @@ async fn run_script(
     batches: &[&str],
     enabled: bool,
 ) -> (RunResult, Vec<usize>) {
+    run_script_with_budget(tools, batches, enabled, BudgetData::default()).await
+}
+
+async fn run_script_with_budget(
+    tools: &dyn Toolbox,
+    batches: &[&str],
+    enabled: bool,
+    budget: BudgetData,
+) -> (RunResult, Vec<usize>) {
     let model = ListeningModel::default();
     for (step, batch) in batches.iter().enumerate() {
         let calls = batch
@@ -59,7 +68,7 @@ async fn run_script(
         );
     }
     let store = MemoryStore::default();
-    let engine = engine(&model, tools, &store);
+    let engine = engine_with_budget(&model, tools, &store, budget);
     let engine = if enabled {
         engine.with_loop_reminders()
     } else {
@@ -397,6 +406,79 @@ async fn cycles_survive_regrouping_and_remind_once_even_when_batch_detection_cat
             expected,
             "{batches:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn an_identical_batch_ending_in_a_shorter_loop_does_not_repeat_the_hint() {
+    for (batches, expected) in [
+        (vec!["XABAB", "XABAB"], vec![1]),
+        (vec!["XABCABC", "XABCABC"], vec![1]),
+        (vec!["XABAB", "", "XABAB"], vec![1]),
+        (vec!["XABAB", "YABAB"], vec![1, 2]),
+        (vec!["XABAB", "P", "XABAB"], vec![1, 3]),
+        (vec!["XABAB", "PXABAB"], vec![1, 2]),
+    ] {
+        let tools = Tools::default();
+        let (result, hints) = run_script(&tools, &batches, true).await;
+        assert_eq!(hints, expected, "{batches:?}");
+        let reads = batches.concat();
+        let distinct = reads
+            .chars()
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        assert_eq!(result.progress.cache_hits as usize, reads.len() - distinct);
+        assert_eq!(tools.calls.lock().unwrap().len(), distinct);
+    }
+}
+
+#[tokio::test]
+async fn continuing_just_the_trailing_cycle_after_repeated_batches_stays_quiet() {
+    for cycle in ["A", "AB", "ABC", "ABCD"] {
+        let tail = cycle.repeat(if cycle.len() == 1 { 3 } else { 2 });
+        let batch = format!("X{tail}");
+        let tools = Tools::default();
+        let (result, hints) = run_script_with_budget(
+            &tools,
+            &[&batch, &batch, &batch, cycle, cycle],
+            true,
+            BudgetData {
+                same_call: 12,
+                history_messages: 64,
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(hints, [1], "{batch}");
+        let distinct = 1 + cycle.len();
+        assert_eq!(tools.calls.lock().unwrap().len(), distinct);
+        assert_eq!(
+            result.progress.cache_hits as usize,
+            3 * batch.len() + 2 * cycle.len() - distinct
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_repeated_batch_can_continue_one_read_at_a_time_without_an_extra_hint() {
+    for (tail, expected) in [
+        (["X", "A", "A", "A"], vec![1]),
+        (["A", "A", "A", "A"], vec![1]),
+        (["Y", "A", "A", "A"], vec![1, 6]),
+    ] {
+        let mut batches = vec!["XAAA", "XAAA"];
+        batches.extend(tail);
+        let (_, hints) = run_script_with_budget(
+            &Tools::default(),
+            &batches,
+            true,
+            BudgetData {
+                same_call: 12,
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(hints, expected, "{tail:?}");
     }
 }
 

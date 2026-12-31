@@ -1855,6 +1855,9 @@ by a batch of read and search, then another read, can trigger the same hint
 as four separate calls. When each lap is one identical batch, the original
 three-batch threshold applies. Changing course before the response ends
 clears the pending read hint. Continuing the same cycle does not repeat it.
+For example, if a batch starts with a search and ends with two passes over
+the same two records, repeating the entire batch or continuing to read
+just those records in the same order produces no extra reminder.
 
 When `Toolbox::cache_epoch()` changes, identical results from the previous
 data source no longer count toward a cycle. If the source changes mid-batch,
