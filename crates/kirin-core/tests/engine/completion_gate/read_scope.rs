@@ -300,6 +300,116 @@ async fn a_submission_retry_cannot_carry_admission_to_a_new_route() {
 }
 
 #[tokio::test]
+async fn cache_review_cannot_forward_an_old_result_and_request_a_write_on_a_new_route() {
+    use std::sync::Arc;
+
+    #[derive(Clone, Copy)]
+    enum Change {
+        Stable,
+        Rotated,
+        Unavailable,
+    }
+    #[derive(Clone)]
+    struct Source {
+        epoch: Arc<AtomicUsize>,
+        change: Change,
+    }
+    #[async_trait]
+    impl Toolbox for Source {
+        fn cache_epoch(&self) -> Result<u64> {
+            let epoch = self.epoch.load(Ordering::SeqCst);
+            if epoch > 0 && matches!(self.change, Change::Unavailable) {
+                return Err(Error::Adapter("scope unavailable".into()));
+            }
+            Ok(epoch as u64)
+        }
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Tools::default().catalog().await
+        }
+        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            assert_eq!(call.name, "read");
+            Ok(ToolResult::text(format!("source {}", self.cache_epoch()?)))
+        }
+    }
+    impl CompletionCheck for Source {
+        fn requires_fresh_read(&self, call: &ToolCall) -> bool {
+            assert_eq!(call.id, "repeat");
+            if !matches!(self.change, Change::Stable) {
+                self.epoch.store(1, Ordering::SeqCst);
+            }
+            false
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Accept
+        }
+    }
+
+    for (track, change) in [
+        (true, Change::Rotated),
+        (true, Change::Unavailable),
+        (true, Change::Stable),
+        (false, Change::Rotated),
+    ] {
+        let source = Source {
+            change,
+            epoch: Arc::default(),
+        };
+        let review = source.clone();
+        let mut gate = CompletionGate::new(0, move |_| review.clone());
+        if track {
+            gate = gate.with_cache_epoch_tracking();
+        }
+        let batch = ModelResponse::try_new(ModelResponseData {
+            calls: vec![
+                ToolCall::try_call("repeat", "read", json!({})).unwrap(),
+                ToolCall::try_call("change", "write", json!({"value":7})).unwrap(),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        let model = Script::new(vec![
+            call("old", "read", json!({})),
+            batch,
+            call("fresh", "read", json!({})),
+            done(),
+        ]);
+        let store = MemoryStore::default();
+        let result = engine(&model, &source, &store)
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await;
+        let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        if track && !matches!(change, Change::Stable) {
+            assert!(cp.pending.is_empty() && cp.verifications.is_empty());
+            for id in ["repeat", "change"] {
+                assert!(cp.messages.iter().any(|m| matches!(m.as_ref(),
+                    MessageData::Tool { call_id, result, .. } if call_id == id
+                        && result.is_error && result.text_content().starts_with("TOOL_NOT_STARTED"))));
+            }
+            if matches!(change, Change::Unavailable) {
+                assert!(
+                    matches!(result, Err(Error::Adapter(reason)) if reason == "scope unavailable")
+                );
+                continue;
+            }
+            assert!(cp.messages.iter().any(|m| matches!(m.as_ref(),
+                MessageData::Tool { call_id, result, .. }
+                    if call_id == "fresh" && result.text_content() == "source 1")));
+        }
+        let result = result.unwrap();
+        assert_eq!(result.progress.mutations, 0);
+        assert_eq!(result.progress.tool_calls, 2);
+        if track && matches!(change, Change::Rotated) {
+            assert_eq!(result.progress.cache_hits, 0);
+            assert_eq!(result.termination, Termination::FinalResponse);
+        } else {
+            assert_eq!(result.progress.cache_hits, 1);
+            assert_eq!(result.termination, Termination::ApprovalPending);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_scope_change_during_dispatch_save_stops_the_unstarted_batch() {
     struct Switch<'a>(&'a Routes);
     impl CheckpointObserver for Switch<'_> {

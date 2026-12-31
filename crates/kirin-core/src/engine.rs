@@ -1907,48 +1907,39 @@ impl Engine<'_> {
                 self.commit(s).await?;
                 return Ok(Some(Termination::LocalToolPending));
             }
-            if spec.policy.read_only() {
-                if !spec.policy.poll()
-                    && s.cache
-                        .get(&fp)
-                        .is_some_and(|entry| entry.epoch == cache_epoch)
+            let mut cache_hit = spec.policy.read_only()
+                && !spec.policy.poll()
+                && s.cache
+                    .get(&fp)
+                    .is_some_and(|entry| entry.epoch == cache_epoch);
+            if cache_hit {
+                if s.completion
+                    .as_ref()
+                    .is_some_and(|check| check.requires_fresh_read(&call))
                 {
-                    if s.completion
-                        .as_ref()
-                        .is_some_and(|check| check.requires_fresh_read(&call))
-                    {
-                        // A failed or non-cacheable refresh must not expose the old entry again.
-                        s.cache.remove(&fp);
-                    }
-                    // Freshness review is the last host callback before a cache
-                    // hit. A hit has no dispatch checkpoint to catch late input.
-                    if let Some(stop) = self.preflight_stop(s, cancel).await? {
-                        return Ok(Some(stop));
-                    }
-                    if self.interrupt_batch(s, remaining).await? {
-                        break;
-                    }
-                    if let Some(entry) = s.cache.get_mut(&fp) {
-                        entry.copies.push(entry.latest);
-                        entry.latest = s.cp.messages.len();
-                        let result = entry.result.clone();
-                        s.progress.cache_hits += 1;
-                        s.progress.tool_calls += 1;
-                        *s.same.entry(fp).or_default() += 1;
-                        self.settle(s, &id, result, true);
-                        self.commit(s).await?;
-                        continue;
-                    }
+                    // A failed or non-cacheable refresh must not expose the old entry again.
+                    s.cache.remove(&fp);
+                    cache_hit = false;
                 }
-            } else {
+                if let Some(stop) = self.preflight_stop(s, cancel).await? {
+                    return Ok(Some(stop));
+                }
+                if self.interrupt_batch(s, remaining).await? {
+                    break;
+                }
+            }
+            if !spec.policy.read_only() {
                 s.progress.mutations += 1;
             }
             // Capture eligibility before replacing an existing approval with
             // Started. Steering must never supersede an approved resume.
             let interruptible = self.can_interrupt_batch(s);
-            Self::pending_state(&mut s.cp, &id, PendingState::Started)?;
-            self.commit(s).await?; // No dispatch is allowed if this fails.
-            // The save can outlive the route used to review a submission.
+            if !cache_hit {
+                Self::pending_state(&mut s.cp, &id, PendingState::Started)?;
+                self.commit(s).await?; // No dispatch is allowed if this fails.
+            }
+            // Both the freshness callback and the dispatch save can outlive
+            // the route used to review the call. Cache hits have no reservation.
             // Sample before the final stop checks since this is a host callback.
             let dispatch_epoch = if reviewed_epoch.is_some()
                 && !cancel.is_cancelled()
@@ -1959,7 +1950,7 @@ impl Engine<'_> {
             } else {
                 Ok(reviewed_epoch)
             };
-            // Only this live dispatcher knows the reserved call never started.
+            // Only this live dispatcher knows a reserved call never started.
             let cancelled = cancel.is_cancelled();
             let expired = Instant::now() >= s.work_deadline;
             if cancelled || expired || (interruptible && self.steering_pending()) {
@@ -1991,6 +1982,17 @@ impl Engine<'_> {
                 break;
             }
             *s.same.entry(fp.clone()).or_default() += 1;
+            if cache_hit {
+                let entry = s.cache.get_mut(&fp).ok_or(Error::Integrity)?;
+                entry.copies.push(entry.latest);
+                entry.latest = s.cp.messages.len();
+                let result = entry.result.clone();
+                s.progress.cache_hits += 1;
+                s.progress.tool_calls += 1;
+                self.settle(s, &id, result, true);
+                self.commit(s).await?;
+                continue;
+            }
             if spec.policy.read_only() {
                 *s.reads.entry(call.name.clone()).or_default() += 1;
             } else {

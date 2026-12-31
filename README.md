@@ -1303,13 +1303,14 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   Tracking is off by default. When enabled, Kirin samples `Toolbox::cache_epoch`
   at run start and before guidance, correction progress checks, answer and
   partial response reviews, and eligible read-only submissions. For a tracked
-  read, Kirin checks again after saving the dispatch checkpoint. If the scope
-  changed during the save, Kirin marks the read and remaining unstarted calls
+  read, Kirin checks again after the host reviews cache freshness or after
+  saving the dispatch checkpoint. If the scope changed, Kirin discards the
+  proposed cache hit and marks the read and remaining unstarted calls
   `TOOL_NOT_STARTED` in proposal order. The model can request fresh data
   without spending tool calls on the obsolete batch. Already dispatched work
   stays settled. Each observed change triggers the hook once for the whole
-  toolbox. Sampling errors at these points propagate after any reserved but
-  unstarted read has been closed.
+  toolbox. If the final sample before a cache hit or dispatch fails, Kirin
+  closes the unstarted calls before propagating the error.
   Before automatically retrying a failed read, Kirin checks the epoch again
   after the retry delay. If the scope changed or is unavailable, Kirin keeps
   the original failure and spends no retry or additional tool call. The next
@@ -1325,8 +1326,8 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   the user's clarification without reviewing the old account's submission.
   The usual turn limits apply and an existing host rejection remains final.
   The [scope tests](crates/kirin-core/tests/engine/completion_gate/read_scope.rs)
-  cover route changes within a batch, during the dispatch save and before
-  an automatic retry. They also check that a skipped write leaves no
+  cover route changes within a batch, during cache review, during the dispatch
+  save and before an automatic retry. They also check that a skipped write leaves no
   pending approval or verification.
   This check cannot detect updates within an epoch or prevent a change after
   sampling. Keep authorization and route selection in the adapter.

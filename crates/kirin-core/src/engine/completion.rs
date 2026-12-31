@@ -36,6 +36,8 @@ impl CompletionGate {
 
     /// Track changes to the toolbox cache scope within each run. Pair with
     /// `CompletionCheck::invalidate_read_scope` to discard stale evidence.
+    /// Recheck the scope after freshness review before serving a cached read
+    /// and after saving the checkpoint before executing a read.
     /// Automatic read retries require the same epoch after backoff. If it
     /// changed or cannot be sampled, the original failure stands.
     #[must_use]
