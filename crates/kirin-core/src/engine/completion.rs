@@ -36,6 +36,8 @@ impl CompletionGate {
 
     /// Track changes to the toolbox cache scope within each run. Pair with
     /// `CompletionCheck::invalidate_read_scope` to discard stale evidence.
+    /// Automatic read retries require the same epoch after backoff. If it
+    /// changed or cannot be sampled, the original failure stands.
     #[must_use]
     pub fn with_cache_epoch_tracking(mut self) -> Self {
         self.track_cache_epoch = true;
@@ -531,6 +533,13 @@ impl RunCheck {
             self.policy.invalidate_read_scope();
         }
         Ok(Some(current))
+    }
+
+    // The first attempt still belongs to the admitted scope. Settle its
+    // failure there before the next normal refresh invalidates evidence.
+    pub fn can_retry_read(&self, tools: &dyn Toolbox) -> bool {
+        self.cache_epoch
+            .is_none_or(|admitted| tools.cache_epoch().is_ok_and(|current| current == admitted))
     }
 
     pub fn invalidate_changed_reads(&mut self, previous: &[ToolSpec], current: &[ToolSpec]) {

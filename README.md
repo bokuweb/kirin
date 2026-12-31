@@ -1303,7 +1303,15 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   Tracking is off by default. When enabled, Kirin samples `Toolbox::cache_epoch`
   at run start and before guidance, correction progress checks, answer and
   partial response reviews, and eligible read-only submissions. Each observed
-  change triggers the hook once for the whole toolbox. Sampling errors propagate.
+  change triggers the hook once for the whole toolbox. Sampling errors at
+  these points propagate.
+  Before automatically retrying a failed read, Kirin checks the epoch again
+  after the retry delay. If the scope changed or is unavailable, Kirin keeps
+  the original failure and spends no retry or additional tool call. The next
+  normal scope refresh handles invalidation. For example, a failed read-only
+  `finish` cannot reuse a previous account's admission for an automatic retry
+  on a newly detected account. The model can request fresh evidence and
+  submit again under the usual checks and limits.
   If a clarification arrives while Kirin refreshes the scope, Kirin discards
   the outdated answer before host review. This includes partial answers.
   With `with_batch_interruption()`, Kirin also skips unstarted submissions

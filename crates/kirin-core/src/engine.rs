@@ -2245,6 +2245,21 @@ impl Engine<'_> {
                     if !ready {
                         return Err(error);
                     }
+                    // A read-only submission was reviewed for one data source.
+                    // A retry cannot reuse that decision on a different route.
+                    let admitted = s
+                        .completion
+                        .as_ref()
+                        .is_none_or(|check| check.can_retry_read(self.tools));
+                    if cancel.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    if !admitted
+                        || Instant::now() >= s.work_deadline
+                        || (self.batch_interruption_enabled() && self.steering_pending())
+                    {
+                        return Err(error);
+                    }
                     s.progress.retries += 1;
                 }
                 Ok(result) => {
