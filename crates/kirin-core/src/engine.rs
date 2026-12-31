@@ -1948,6 +1948,17 @@ impl Engine<'_> {
             let interruptible = self.can_interrupt_batch(s);
             Self::pending_state(&mut s.cp, &id, PendingState::Started)?;
             self.commit(s).await?; // No dispatch is allowed if this fails.
+            // The save can outlive the route used to review a submission.
+            // Sample before the final stop checks since this is a host callback.
+            let dispatch_epoch = if reviewed_epoch.is_some()
+                && !cancel.is_cancelled()
+                && Instant::now() < s.work_deadline
+                && !(interruptible && self.steering_pending())
+            {
+                s.refresh_read_scope(self.tools)
+            } else {
+                Ok(reviewed_epoch)
+            };
             // Only this live dispatcher knows the reserved call never started.
             let cancelled = cancel.is_cancelled();
             let expired = Instant::now() >= s.work_deadline;
@@ -1968,6 +1979,16 @@ impl Engine<'_> {
                 Self::repair(&mut s.cp)?;
                 self.commit(s).await?;
                 return Ok(Some(termination));
+            }
+            if !matches!(dispatch_epoch, Ok(epoch) if epoch == reviewed_epoch) {
+                let error = ToolResult::error(
+                    "TOOL_NOT_STARTED: data source changed or unavailable before dispatch",
+                );
+                self.settle(s, &id, error, false);
+                Self::repair(&mut s.cp)?;
+                self.commit(s).await?;
+                dispatch_epoch?;
+                break;
             }
             *s.same.entry(fp.clone()).or_default() += 1;
             if spec.policy.read_only() {

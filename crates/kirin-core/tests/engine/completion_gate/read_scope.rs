@@ -5,6 +5,8 @@ use Rotation::*;
 enum Rotation {
     DuringRead,
     DuringGeneration,
+    DuringDispatchSave,
+    UnavailableDuringDispatchSave,
     UnavailableDuringGeneration,
     UnavailableAfter(&'static str),
 }
@@ -57,7 +59,7 @@ impl Toolbox for Routes {
         if epoch > 0
             && matches!(
                 self.rotation,
-                UnavailableDuringGeneration | UnavailableAfter(_)
+                UnavailableDuringGeneration | UnavailableDuringDispatchSave | UnavailableAfter(_)
             )
         {
             return Err(Error::Adapter("scope unavailable".into()));
@@ -66,6 +68,14 @@ impl Toolbox for Routes {
     }
 
     async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        if matches!(
+            self.rotation,
+            DuringDispatchSave | UnavailableDuringDispatchSave
+        ) {
+            let mut catalog = Tools::default().catalog().await?;
+            catalog.push(ToolSpec::try_read("submit", json!({"type":"object"}))?);
+            return Ok(catalog);
+        }
         Records(vec![]).catalog().await
     }
 
@@ -285,6 +295,84 @@ async fn a_submission_retry_cannot_carry_admission_to_a_new_route() {
             assert_eq!(*tools.submissions.lock().unwrap(), ["initial", "initial"]);
             assert_eq!(result.progress.retries, 1);
             assert_eq!(result.progress.tool_calls, 3);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_scope_change_during_dispatch_save_stops_the_unstarted_batch() {
+    struct Switch<'a>(&'a Routes);
+    impl CheckpointObserver for Switch<'_> {
+        fn observe(&self, cp: &Checkpoint) {
+            if cp
+                .pending
+                .get("ready")
+                .is_some_and(|p| matches!(p.state, PendingState::Started))
+            {
+                self.0.epoch.store(1, Ordering::SeqCst);
+            }
+        }
+    }
+    for rotation in [DuringDispatchSave, UnavailableDuringDispatchSave] {
+        let batch = ModelResponse::try_new(ModelResponseData {
+            calls: vec![
+                ToolCall::try_call("ready", "submit", json!({})).unwrap(),
+                ToolCall::try_call("later", "read", json!({"id":"two"})).unwrap(),
+                ToolCall::try_call("change", "write", json!({"value":7})).unwrap(),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        let routes = Routes::new(
+            vec![
+                call("old", "read", json!({"id":"one"})),
+                batch,
+                call("fresh", "read", json!({"id":"one"})),
+                done(),
+            ],
+            rotation,
+        );
+        let store = MemoryStore::default();
+        let result = Engine::try_new_observed(
+            EngineOptions {
+                model: &routes,
+                tools: &routes,
+                store: &store,
+                events: &NoEvents,
+                skills: None,
+                system: "Help".into(),
+                budget: Budget::default(),
+            },
+            &Switch(&routes),
+        )
+        .unwrap()
+        .with_completion_gate(&gate())
+        .run(input(), CancellationToken::new())
+        .await;
+        let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert!(cp.pending.is_empty() && !cp.tool_conclusion_pending);
+        assert!(cp.verifications.is_empty());
+        let skipped = cp
+            .messages
+            .iter()
+            .filter_map(|message| match message.as_ref() {
+                MessageData::Tool {
+                    call_id, result, ..
+                } if result.is_error && result.text_content().starts_with("TOOL_NOT_STARTED") => {
+                    Some(call_id.as_str())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(skipped, ["ready", "later", "change"]);
+        if matches!(routes.rotation, UnavailableDuringDispatchSave) {
+            assert!(matches!(result, Err(Error::Adapter(reason)) if reason == "scope unavailable"));
+        } else {
+            let result = result.unwrap();
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert_eq!(result.progress.tool_calls, 2);
+            assert_eq!(result.progress.mutations, 0);
+            assert_eq!(result.progress.cache_hits, 0);
         }
     }
 }
