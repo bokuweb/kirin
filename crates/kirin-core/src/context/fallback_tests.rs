@@ -280,3 +280,22 @@ fn fallback_retains_the_scope_at_the_end_of_a_long_opening_after_work_starts() {
         }
     }
 }
+
+#[test]
+fn recompression_keeps_the_previous_scope_when_a_new_update_needs_space() {
+    let body = format!("Compare {} 国内のみ", "😀文".repeat(1000));
+    let later = Message::try_new(MessageData::User {
+        text: "Totals only".into(),
+    })
+    .unwrap();
+    for label in ["", PREFIX] {
+        let saved = summary_message(&format!("{label}{body}"));
+        let first = fallback_summary(&[saved], 240);
+        let second = fallback_summary(&[summary_message(&first), later.clone()], 240);
+        assert!(second.starts_with(&format!("{label}Compare ")));
+        assert!(second.contains("国内のみ"));
+        assert!(second.ends_with("Totals only"));
+        assert_eq!(second.chars().count(), 240);
+        assert_eq!(fallback_summary(&[summary_message(&second)], 240), second);
+    }
+}

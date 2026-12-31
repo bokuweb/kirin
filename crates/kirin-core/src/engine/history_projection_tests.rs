@@ -580,3 +580,18 @@ fn large_semantic_history_keeps_only_the_requested_summary_prefix() {
     };
     assert_eq!(text.len(), 14 * 1024 * 1024);
 }
+
+#[test]
+fn recompression_keeps_the_previous_scope_without_a_new_user_message() {
+    let mut messages = history(vec![("read".into(), 0)]);
+    let body = format!("Compare {} 国内のみ", "😀文".repeat(1000));
+    crate::compact_messages(&mut messages, 4, &body);
+    let all: Vec<Value> = serde_json::from_str(&expected_summary(&messages)).unwrap();
+    let prompt = summary_prompt(&messages, 384).unwrap();
+    let rows: Vec<Value> = serde_json::from_str(&prompt).unwrap();
+    assert!(prompt.chars().count() <= 384);
+    assert!(exact_or_excerpt(&rows[0], &all[0], "Opening context"));
+    let text = rows[0]["text"].as_str().unwrap();
+    assert!(text.contains("Compare ") && text.ends_with("国内のみ"));
+    assert_eq!(rows[1]["text"], "[History omitted]");
+}

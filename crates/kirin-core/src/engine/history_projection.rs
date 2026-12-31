@@ -1,4 +1,4 @@
-use crate::context::user_update;
+use crate::context::{summary_body, user_update};
 use crate::{Message, MessageData, Result, ToolResult};
 use serde::ser::{SerializeSeq, Serializer};
 use std::io::{self, Write};
@@ -155,11 +155,13 @@ pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<Strin
         allowance -= cost;
         remaining -= cost;
     }
-    // If the only request is itself too large, reserve at least half for
-    // its two ends. The forward scan already consumed the oversized group.
+    // Reserve half for the only request or an earlier summary when it
+    // alone exceeds the limit. The forward scan already consumed its group.
     let shorten_opening = head.len() == 1;
     if shorten_opening {
-        if latest != Some(0) || summary_group(&messages[..1], limit.saturating_sub(1))?.is_some() {
+        let only_opening = latest == Some(0)
+            || (latest.is_none() && messages.first().and_then(summary_body).is_some());
+        if !only_opening || summary_group(&messages[..1], limit.saturating_sub(1))?.is_some() {
             return fallback();
         }
         gap.start = 1;
