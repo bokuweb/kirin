@@ -538,15 +538,17 @@ impl Engine<'_> {
                 .ok_or_else(|| Error::Invalid("local tool removed".into()))?;
             validate_output(spec, &local.result)?;
             let result = self.bound_result(local.result.clone());
-            if !spec.policy.read_only()
-                && let Some(v) =
-                    s.cp.verifications
-                        .iter_mut()
-                        .find(|v| v.mutation_id == local.call_id)
-            {
+            // Local mutations commit their verification before handoff.
+            // The live catalog describes future calls, not the completed one.
+            let verification =
+                s.cp.verifications
+                    .iter_mut()
+                    .find(|v| v.mutation_id == local.call_id);
+            let read_only = verification.is_none();
+            if let Some(v) = verification {
                 *v = v.try_with_result(result.data())?;
             }
-            self.settle(&mut s, &local.call_id, result, spec.policy.read_only());
+            self.settle(&mut s, &local.call_id, result, read_only);
         }
         if input.prompt.is_some() && !s.cp.pending.is_empty() {
             return Err(Error::Invalid(
@@ -1024,6 +1026,8 @@ impl Engine<'_> {
                         }
                         _ => vec![],
                     })
+                    // A compacted mutation still owns its result binding.
+                    .chain(s.cp.verifications.iter().map(|v| v.mutation_id.clone()))
                     .collect();
             let mut ids = BTreeSet::new();
             if response.calls.iter().any(|c| {

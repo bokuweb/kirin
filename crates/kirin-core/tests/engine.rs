@@ -781,6 +781,114 @@ async fn pending_approval_cannot_be_bypassed_by_replacing_the_tool() {
         }
     }
 }
+fn verify_local_write() -> Verification {
+    Verification::try_new(VerificationData {
+        tool: "read".into(),
+        arguments: json!({"id": {"$result": "/id"}}),
+        expected: BTreeMap::from([("/value".into(), json!({"$args":"/value"}))]),
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn local_mutation_keeps_its_result_binding_after_reclassification() {
+    let model = Script::new(vec![call("1", "write", json!({"value":7})), done()]);
+    let store = MemoryStore::default();
+    let mut write = ToolSpec::try_read("write", json!({"type":"object"}))
+        .unwrap()
+        .into_data();
+    write.local = true;
+    let read = ToolSpec::try_new(write.clone()).unwrap();
+    write.policy = ToolPolicy::Mutation {
+        approval: false,
+        verification: verify_local_write(),
+    };
+    let mut tools = RevisedTools {
+        inner: Tools::default(),
+        write: ToolSpec::try_new(write).unwrap(),
+    };
+    let pending = engine(&model, &tools, &store)
+        .run(
+            RunInput::try_prompt(scope(), "change").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let PendingState::Local { token } = &pending.pending[0].state else {
+        panic!()
+    };
+    tools.inner.value.store(7, Ordering::SeqCst);
+    tools.write = read;
+    let mut resume = RunInput::try_prompt(scope(), "placeholder")
+        .unwrap()
+        .into_data();
+    resume.prompt = None;
+    resume.local_result = Some(
+        LocalResult::try_new(LocalResultData {
+            call_id: "1".into(),
+            token: token.clone(),
+            result: ToolResult::try_new(ToolResultData {
+                structured_content: Some(json!({"id":"created"})),
+                ..ToolResult::text("ok").into_data()
+            })
+            .unwrap(),
+        })
+        .unwrap(),
+    );
+    let result = engine(&model, &tools, &store)
+        .run(RunInput::try_new(resume).unwrap(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(result.verifications.is_empty());
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(*tools.inner.calls.lock().unwrap(), ["read"]);
+    let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert!(cp.messages.iter().any(|m| matches!(m.as_ref(),
+        MessageData::Tool { call_id, read_only: false, .. } if call_id == "1"
+    )));
+    assert!(cp.messages.iter().any(|m| matches!(m.as_ref(),
+        MessageData::Assistant { calls, .. } if calls.iter().any(|c| c.name == "read" && c.arguments == json!({"id":"created"}))
+    )));
+}
+
+#[tokio::test]
+async fn compaction_does_not_free_a_call_id_still_needed_for_verification() {
+    let model = Script::new(vec![call("1", "local", json!({}))]);
+    let store = MemoryStore::default();
+    let tools = Tools::default();
+    let cp = Checkpoint::try_new(CheckpointData {
+        messages: vec![
+            Message::try_new(MessageData::Context {
+                text: "Earlier write pending verification".into(),
+            })
+            .unwrap(),
+        ],
+        verifications: vec![
+            PendingVerification::try_new(PendingVerificationData {
+                mutation_id: "1".into(),
+                verification: verify_local_write(),
+                arguments: json!({"value":7}),
+                result: None,
+            })
+            .unwrap(),
+        ],
+        ..Default::default()
+    })
+    .unwrap();
+    store.save(&scope().key().unwrap(), 0, &cp).await.unwrap();
+    let result = engine(&model, &tools, &store)
+        .run(
+            RunInput::try_prompt(scope(), "continue").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FatalError);
+    assert!(result.pending.is_empty());
+    assert_eq!(result.verifications, cp.verifications);
+    assert!(tools.calls.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn cached_reads_are_invalidated_by_mutations_and_pollers_are_fresh() {
     let model = Script::new(vec![

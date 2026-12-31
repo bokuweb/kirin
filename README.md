@@ -1039,6 +1039,10 @@ custom `Toolbox`. Resume with `local_result` containing the exact `call_id`, ret
 `token`, and a MCP-shaped `result`, for example `{"content":[{"type":"text","text":"ok"}]}`.
 The token is scoped to that pending call and revision; duplicate submissions fail.
 Mutating local tools still require a hosted read tool for verification.
+Kirin saves the verification rule before handing off a local mutation. On
+resume it validates the result against the current output schema and binds
+`$result` to the saved rule, even if the tool is now read-only. The call ID
+stays reserved while verification is pending, including after history compaction.
 
 ## Clarifying a running request
 
