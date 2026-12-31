@@ -1328,10 +1328,13 @@ impl Engine<'_> {
         if let Some(hint) = reminders.and_then(LoopReminders::pending_hint) {
             messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
         }
-        let mut host_pending = false;
+        let mut host_instruction = false;
+        let mut awaiting_progress = false;
         if let Some(check) = &s.completion {
             let guidance = check.guidance(tools, s, &self.budget);
-            host_pending = guidance.is_some() || check.has_pending_correction();
+            let correction = check.correction_status();
+            awaiting_progress = correction == Some(CorrectionStatus::AwaitingProgress);
+            host_instruction = guidance.is_some() || (correction.is_some() && !awaiting_progress);
             if let Some(guidance) = guidance {
                 messages.push(Message::try_new(MessageData::User {
                     text: format!("Host guidance: {guidance}"),
@@ -1342,7 +1345,7 @@ impl Engine<'_> {
         messages.push(s.harness_state()?);
         let remind_task = if let Some(interval) = self.task_reminder_interval
             && s.unchanged_task_turns >= interval.get()
-            && !host_pending
+            && !host_instruction
             && tools
                 .iter()
                 .any(|tool| tool.name == HarnessControl::UpdateTaskState.name())
@@ -1353,15 +1356,18 @@ impl Engine<'_> {
         } else {
             false
         };
-        if !host_pending
+        if !host_instruction
             && !remind_task
             && !matches!(recovery, OutputRecovery::Retry(_))
             && !s.repetition_pending
-            && let Some(hint) = reminders.and_then(LoopReminders::blank_hint)
+            && let Some(hint) = reminders.and_then(|r| r.blank_hint(awaiting_progress))
         {
             messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
         }
         let remaining = self.budget.model_turns - s.progress.model_turns;
+        // Retired feedback leaves room for reminders, but the budget
+        // warning must still account for the outstanding requirement.
+        let host_pending = host_instruction || awaiting_progress;
         let pending = unfinished || host_pending;
         if s.progress.model_turns * 10 >= self.budget.model_turns * 7 || (remaining == 1 && pending)
         {

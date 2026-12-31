@@ -1438,6 +1438,11 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   feedback. It stops repeating that instruction, including after compaction.
   Existing tool errors stay in their original place in history. The correction
   still counts and partial generation stays blocked while awaiting progress.
+  If the host supplies no new guidance, optional task and empty-response
+  reminders can resume during this wait. For example, after the user
+  changes the target and the model returns an empty response, the next
+  request asks for an authorized step or a blocker report. The budget
+  warning still identifies the outstanding host requirements.
   The [replacement record example](crates/kirin-core/tests/engine/completion_gate.rs)
   uses `guidance_with_context` to request the new record and checks the
   result before accepting an answer or dispatching a submission.
@@ -1748,7 +1753,8 @@ to check in after four responses. This is off by default.
 
 The next eligible request points to the in-progress step or the first
 pending step in the attached plan. Kirin defers the reminder while the
-task control is hidden or host guidance or a correction takes priority.
+task control is hidden or host guidance or active correction feedback
+takes priority.
 The hint stays out of saved history and tool-free partial answers.
 
 The interval restarts on each run, a changed plan, new user steering or

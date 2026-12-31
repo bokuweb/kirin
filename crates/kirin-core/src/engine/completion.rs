@@ -481,10 +481,6 @@ impl RunCheck {
         });
     }
 
-    pub fn has_pending_correction(&self) -> bool {
-        self.pending.is_some()
-    }
-
     pub fn has_submission_correction(&self) -> bool {
         matches!(self.pending, Some(PendingCorrection::Submission { .. }))
     }
@@ -635,7 +631,7 @@ impl RunCheck {
         })
     }
 
-    fn correction_status(&self) -> Option<CorrectionStatus> {
+    pub(super) fn correction_status(&self) -> Option<CorrectionStatus> {
         self.pending.as_ref().map(|pending| match pending {
             PendingCorrection::Answer { .. } => CorrectionStatus::Answer,
             PendingCorrection::Submission { .. } => CorrectionStatus::Submission,

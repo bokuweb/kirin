@@ -343,6 +343,109 @@ async fn task_reminders_wait_for_visible_controls_and_host_guidance() {
 }
 
 #[tokio::test]
+async fn waiting_for_progress_keeps_the_gate_but_only_live_instructions_defer_reminders() {
+    struct Clarify(Steering);
+    impl EventSink for Clarify {
+        fn emit(&self, event: Event) {
+            if event.kind == "completion_retry" {
+                self.0.try_submit("Review the revised totals.").unwrap();
+            }
+        }
+    }
+    #[derive(Clone, Copy)]
+    struct Review {
+        retain: bool,
+        guide: bool,
+    }
+    impl CompletionCheck for Review {
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            assert_eq!(corrections, 0);
+            CompletionDecision::Retry("Check the original totals.".into())
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            assert_eq!(call.name, "submit");
+            self.check("", corrections)
+        }
+        fn retain_feedback_after_steering(&self, _: CorrectionStatus) -> bool {
+            self.retain
+        }
+        fn guidance_with_context(&self, context: GuidanceContext<'_>) -> Option<String> {
+            if context.task_incomplete {
+                assert_eq!(context.correction, Some(CorrectionStatus::AwaitingProgress));
+                assert_eq!(context.remaining_corrections, 0);
+            }
+            (self.guide && context.correction.is_some()).then(|| "Check the revised totals.".into())
+        }
+    }
+    for submission in [false, true] {
+        for (retain, guide) in [(false, false), (true, false), (false, true)] {
+            let early = if submission {
+                call("early", "submit", json!({}))
+            } else {
+                answer("Done.")
+            };
+            let blank = || ModelResponse::try_new(ModelResponseData::default()).unwrap();
+            let model = RecordingModel {
+                script: Script::new(vec![
+                    early,
+                    blank(),
+                    call("start", "update_task_state", plan()),
+                    blank(),
+                    answer("Unfinished."),
+                ]),
+                requests: Mutex::default(),
+            };
+            let events = Clarify(Steering::new(scope()));
+            let gate = CompletionGate::new(1, move |_| Review { retain, guide });
+            let result = Engine::try_new(EngineOptions {
+                model: &model,
+                tools: &Records(vec![]),
+                store: &MemoryStore::default(),
+                events: &events,
+                skills: None,
+                system: "Help".into(),
+                budget: Budget::try_new(BudgetData {
+                    model_turns: 5,
+                    no_progress: 6,
+                    ..Default::default()
+                })
+                .unwrap(),
+            })
+            .unwrap()
+            .with_steering(&events.0)
+            .with_completion_gate(&gate)
+            .with_loop_reminders()
+            .with_task_reminders(std::num::NonZeroU32::MIN)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+            assert_eq!(result.termination, Termination::BudgetExhausted);
+            let requests = model.requests.lock().unwrap();
+            assert_eq!(requests.len(), 5, "no tool-free partial while waiting");
+            let blank_hint = |i: usize| {
+                requests[i].messages.iter().find_map(|m| match m.as_ref() {
+                    MessageData::User { text } => text.strip_prefix("The last response was empty."),
+                    _ => None,
+                })
+            };
+            assert_eq!(blank_hint(2).is_some(), !retain && !guide);
+            if let Some(hint) = blank_hint(2) {
+                assert!(hint.contains("outstanding host requirements"));
+                assert!(hint.contains("Do not repeat completed actions"));
+            }
+            assert!(
+                blank_hint(4).is_none(),
+                "task reminder or host guidance takes priority"
+            );
+            assert_eq!(reminder(&requests[4]).is_some(), !guide);
+            assert!(requests[4].messages.iter().any(|m| matches!(m.as_ref(),
+                MessageData::User { text } if text.starts_with("Budget warning")
+                    && text.contains("outstanding host requirements"))));
+        }
+    }
+}
+
+#[tokio::test]
 async fn new_user_input_restarts_the_plan_interval_without_losing_the_plan() {
     struct Clarify(Steering);
     impl EventSink for Clarify {

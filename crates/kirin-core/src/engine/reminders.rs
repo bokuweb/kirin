@@ -133,10 +133,12 @@ impl LoopReminders {
         self.blank_streak = self.blank_streak.saturating_add(1);
     }
 
-    pub fn blank_hint(&self) -> Option<&'static str> {
-        (self.blank_streak == 1).then_some(
-            "The last response was empty. Use the available evidence to answer or take the next authorized step. Do not repeat completed actions.",
-        )
+    pub fn blank_hint(&self, awaiting_progress: bool) -> Option<&'static str> {
+        (self.blank_streak == 1).then_some(if awaiting_progress {
+            "The last response was empty. Address the outstanding host requirements. Take the next authorized step or explain the blocker. Do not repeat completed actions."
+        } else {
+            "The last response was empty. Use the available evidence to answer or take the next authorized step. Do not repeat completed actions."
+        })
     }
 
     pub fn observe(
