@@ -1110,15 +1110,19 @@ Dropping the stream or waiter leaves the admitted run active.
 * By default Kirin finishes a batch of tool calls before applying an update.
   With `with_batch_interruption()` as above, Kirin checks the inbox between
   calls, during preflight and after saving the dispatch checkpoint. For
-  example, if the user narrows a report during the save for the first read,
-  Kirin skips the entire batch. If that read has already started, it can
-  finish. Kirin saves `TOOL_NOT_STARTED` results for the remaining calls in
+  example, if the user narrows a report during the save for the first read
+  or during a host check for reusing cached data, Kirin skips the entire
+  batch. If that read has already started, it can finish. Kirin saves
+  `TOOL_NOT_STARTED` results for the remaining calls in
   proposal order and emits `tool_batch_superseded`. Skipped calls use no
   tool or read budget and trigger no approval requests.
   A queued update also interrupts a slow tool definition check while the
-  remaining batch is still unstarted. Cancellation takes priority. If the
-  work deadline expires during preflight, Kirin settles unstarted calls
-  and reports `budget_exhausted` before requesting approval.
+  remaining batch is still unstarted. Cancellation takes priority. Kirin
+  rechecks cancellation and the work deadline after policy, definition and
+  cache scope checks, before changing task state, requesting approval or
+  handing off a local call. A stop at this point settles unstarted calls
+  without charging the tool budget. Existing approvals and local handoffs
+  remain pending.
   If an update arrives during a read retry delay, Kirin records the failed
   attempt and skips the retry. The failure still counts toward read limits.
 * An update cannot revoke a dispatch, an existing approval request or a local

@@ -1282,6 +1282,112 @@ async fn a_superseded_acceptance_keeps_the_correction_without_its_stale_draft() 
     );
 }
 
+struct CancelPreflight(CancellationToken);
+#[async_trait]
+impl Toolbox for CancelPreflight {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        Tools::default().catalog().await
+    }
+    fn check_call(&self, call: &ToolCall) -> Result<()> {
+        if call.name == "update_task_state" {
+            self.0.cancel();
+        }
+        Ok(())
+    }
+    fn cache_epoch(&self) -> Result<u64> {
+        self.0.cancel();
+        Ok(0)
+    }
+    async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+        panic!("cancelled before dispatch")
+    }
+}
+
+#[tokio::test]
+async fn cancellation_during_admission_prevents_approval_and_local_handoff() {
+    for (name, args) in [("write", json!({"value":7})), ("local", json!({}))] {
+        cancelled_preflight(name, args).await;
+    }
+}
+
+#[tokio::test]
+async fn cancellation_during_admission_prevents_task_changes() {
+    cancelled_preflight(
+        "update_task_state",
+        json!({"goal":"check","steps":[{"description":"work","status":"pending"}]}),
+    )
+    .await;
+}
+
+async fn cancelled_preflight(name: &str, args: serde_json::Value) {
+    let model = Script::new(vec![call("a", name, args)]);
+    let tools = CancelPreflight(CancellationToken::new());
+    let store = MemoryStore::default();
+    let result = engine(&model, &tools, &store)
+        .run(input(), tools.0.clone())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::Cancelled, "{name}");
+    assert_eq!(result.progress.tool_calls, 0, "{name}");
+    assert_eq!(result.progress.mutations, 0);
+    assert!(result.pending.is_empty());
+    let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert!(saved.task.is_none() && saved.pending.is_empty() && saved.verifications.is_empty());
+    assert!(saved.messages.iter().any(|m| matches!(m.as_ref(),
+        MessageData::Tool { call_id, result, .. } if call_id == "a"
+            && result.is_error && result.text_content().starts_with("TOOL_NOT_STARTED"))));
+}
+
+#[tokio::test]
+async fn steering_during_cache_review_can_skip_the_unstarted_read() {
+    use std::sync::Arc;
+    struct Review(Arc<Steering>);
+    impl CompletionCheck for Review {
+        fn requires_fresh_read(&self, call: &ToolCall) -> bool {
+            assert_eq!(call.id, "repeat");
+            self.0.try_submit(UPDATE).unwrap();
+            false
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Accept
+        }
+    }
+
+    for interrupt in [false, true] {
+        let inbox = Steering::new(scope());
+        let inbox = Arc::new(if interrupt {
+            inbox.with_batch_interruption()
+        } else {
+            inbox
+        });
+        let trigger = inbox.clone();
+        let gate = CompletionGate::new(0, move |_| Review(trigger.clone()));
+        let model = Script::new(vec![
+            call("first", "read", json!({})),
+            call("repeat", "read", json!({})),
+            done(),
+        ]);
+        let tools = Tools::default();
+        let store = MemoryStore::default();
+        let result = engine(&model, &tools, &store)
+            .with_steering(&inbox)
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(*tools.calls.lock().unwrap(), ["read"]);
+        assert_eq!(result.progress.cache_hits, if interrupt { 0 } else { 1 });
+        assert_eq!(result.progress.tool_calls, if interrupt { 1 } else { 2 });
+        let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert_eq!(observations(&saved.messages), 1);
+        assert!(saved.messages.iter().any(|m| matches!(m.as_ref(),
+            MessageData::Tool { call_id, result, .. } if call_id == "repeat"
+                && result.is_error == interrupt
+                && result.text_content().starts_with("TOOL_NOT_STARTED") == interrupt)));
+    }
+}
+
 struct SlowDefinition(tokio::sync::Notify, std::time::Duration);
 #[async_trait]
 impl Toolbox for SlowDefinition {

@@ -1509,6 +1509,24 @@ impl Engine<'_> {
         // The timer may be capped by the deadline or polled late under load.
         Instant::now() < deadline
     }
+    // Even synchronous host checks can race a stop. Close unstarted calls
+    // before publishing a handoff or committing a control's effects.
+    async fn preflight_stop(
+        &self,
+        s: &mut RunState,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Termination>> {
+        let stop = if cancel.is_cancelled() {
+            Termination::Cancelled
+        } else if Instant::now() >= s.work_deadline {
+            Termination::BudgetExhausted
+        } else {
+            return Ok(None);
+        };
+        Self::repair(&mut s.cp)?;
+        self.commit(s).await?;
+        Ok(Some(stop))
+    }
     async fn dispatch_pending(
         &self,
         s: &mut RunState,
@@ -1590,6 +1608,9 @@ impl Engine<'_> {
                 }
                 Err(error) => return Err(error),
             }
+            if let Some(stop) = self.preflight_stop(s, cancel).await? {
+                return Ok(Some(stop));
+            }
             if HarnessControl::from_name(&call.name).is_some()
                 && self.interrupt_batch(s, remaining).await?
             {
@@ -1628,14 +1649,8 @@ impl Engine<'_> {
                     r.unwrap_or(Err(Error::Transient)),
             };
             // A remote check can also cancel the run during its final poll.
-            if cancel.is_cancelled() || Instant::now() >= s.work_deadline {
-                Self::repair(&mut s.cp)?;
-                self.commit(s).await?;
-                return Ok(Some(if cancel.is_cancelled() {
-                    Termination::Cancelled
-                } else {
-                    Termination::BudgetExhausted
-                }));
+            if let Some(stop) = self.preflight_stop(s, cancel).await? {
+                return Ok(Some(stop));
             }
             match checked {
                 Ok(()) => {}
@@ -1704,6 +1719,9 @@ impl Engine<'_> {
                 Some(epoch) => epoch,
                 None => self.tools.cache_epoch()?,
             };
+            if let Some(stop) = self.preflight_stop(s, cancel).await? {
+                return Ok(Some(stop));
+            }
             if self.interrupt_batch(s, remaining).await? {
                 break;
             }
@@ -1781,8 +1799,9 @@ impl Engine<'_> {
             }
             if spec.policy.read_only() {
                 if !spec.policy.poll()
-                    && let Some(entry) = s.cache.get_mut(&fp)
-                    && entry.epoch == cache_epoch
+                    && s.cache
+                        .get(&fp)
+                        .is_some_and(|entry| entry.epoch == cache_epoch)
                 {
                     if s.completion
                         .as_ref()
@@ -1790,7 +1809,16 @@ impl Engine<'_> {
                     {
                         // A failed or non-cacheable refresh must not expose the old entry again.
                         s.cache.remove(&fp);
-                    } else {
+                    }
+                    // Freshness review is the last host callback before a cache
+                    // hit. A hit has no dispatch checkpoint to catch late input.
+                    if let Some(stop) = self.preflight_stop(s, cancel).await? {
+                        return Ok(Some(stop));
+                    }
+                    if self.interrupt_batch(s, remaining).await? {
+                        break;
+                    }
+                    if let Some(entry) = s.cache.get_mut(&fp) {
                         entry.copies.push(entry.latest);
                         entry.latest = s.cp.messages.len();
                         let result = entry.result.clone();
