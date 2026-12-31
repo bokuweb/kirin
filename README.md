@@ -474,6 +474,9 @@ Rust hosts receive validated reasoning, text, tool-argument and usage observatio
 Engine events group each attempt by `(revision, model_turns, model_attempt)`:
 `model_attempt_started`, zero or more `model_delta` events, then
 `model_attempt_completed`, `model_attempt_failed` or `model_attempt_cancelled`.
+When a model request times out, Kirin signals its cancellation token before
+dropping the request. This also applies to summaries and tool-free partial
+answers. Adapters should stop any background work on that signal.
 Observers should enqueue events without blocking. Reasoning, text and tool
 deltas are tentative previews; discard a failed/cancelled attempt's previews
 when retrying. Executable tool calls settle only after a validated complete

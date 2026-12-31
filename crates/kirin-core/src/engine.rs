@@ -201,6 +201,23 @@ enum ModelAttempt {
     Finalizer,
 }
 
+async fn model_before(
+    deadline: Instant,
+    child: CancellationToken,
+    request: impl Future<Output = Result<ModelResponse>>,
+) -> Result<ModelResponse> {
+    // Drop the guard before the request so adapter-owned work sees cancellation
+    // on timeout or interruption. A settled response (including errors) owns
+    // its normal cleanup.
+    tokio::pin!(request);
+    let guard = child.drop_guard();
+    let result = timeout_at(deadline, &mut request)
+        .await
+        .map_err(|_| Error::Transient)?;
+    guard.disarm();
+    result
+}
+
 struct AttemptObserver<'a> {
     sink: &'a dyn EventSink,
     revision: u64,
@@ -1279,21 +1296,15 @@ impl Engine<'_> {
             let request = self
                 .model
                 .complete_streaming(request, child.clone(), &observer);
-            tokio::pin!(request);
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Err(Error::Cancelled),
-                _ = self.wait_for_steering() => {
-                    // Signal adapter-owned work before dropping its future.
-                    child.cancel();
-                    Ok(None)
-                }
+                _ = self.wait_for_steering() => Ok(None),
                 _ = repetition::Watch::wait(observer.repetition.as_ref()) => {
-                    child.cancel();
                     interrupted = true;
                     Ok(None)
                 }
-                r = timeout_at(deadline, &mut request) => r.unwrap_or(Err(Error::Transient)).map(Some),
+                r = model_before(deadline, child, request) => r.map(Some),
             }
         };
         // An observer may cancel synchronously during the model's final poll.
@@ -2108,11 +2119,13 @@ impl Engine<'_> {
             max_output_tokens: 2048,
         })?;
         let until = (Instant::now() + Duration::from_secs(20)).min(s.work_deadline);
+        let child = cancel.child_token();
+        let response = self.model.complete(request, child.clone());
         let summary = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(false),
-            response = timeout_at(until, self.model.complete(request, cancel.child_token())) => match response {
-                Ok(Ok(r)) if r.calls.is_empty()
+            response = model_before(until, child, response) => match response {
+                Ok(r) if r.calls.is_empty()
                     && !r.text.trim().is_empty()
                     && !(self.repetition_guard && repetition::looping_response(&r)) =>
                     truncate_chars(&r.text, self.budget.summary_chars),
