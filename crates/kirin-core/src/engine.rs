@@ -1613,10 +1613,29 @@ impl Engine<'_> {
                 self.commit(s).await?;
                 continue;
             }
-            match timeout_at(s.work_deadline, self.tools.check_definition(spec))
-                .await
-                .unwrap_or(Err(Error::Transient))
-            {
+            // Only the preflight check can be abandoned. execute_checked may
+            // perform another check after dispatch has already been committed.
+            let checked = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(Error::Cancelled),
+                _ = self.wait_for_steering(), if self.can_interrupt_batch(s) => {
+                    self.skip_unstarted_batch(s, remaining).await?;
+                    break;
+                }
+                r = timeout_at(s.work_deadline, self.tools.check_definition(spec)) =>
+                    r.unwrap_or(Err(Error::Transient)),
+            };
+            // A remote check can also cancel the run during its final poll.
+            if cancel.is_cancelled() || Instant::now() >= s.work_deadline {
+                Self::repair(&mut s.cp)?;
+                self.commit(s).await?;
+                return Ok(Some(if cancel.is_cancelled() {
+                    Termination::Cancelled
+                } else {
+                    Termination::BudgetExhausted
+                }));
+            }
+            match checked {
                 Ok(()) => {}
                 Err(Error::ToolDefinitionChanged) => {
                     self.settle(s, &id, ToolResult::error("TOOL_DEFINITION_CHANGED: request a new call using the current definition"), false);

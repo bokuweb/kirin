@@ -1085,6 +1085,10 @@ Dropping the stream or waiter leaves the admitted run active.
   first read, the remaining calls get `TOOL_NOT_STARTED` results in proposal
   order. Kirin saves them together and emits `tool_batch_superseded`. Skipped
   calls use no tool budget and trigger no approval requests.
+  A queued update also interrupts a slow tool definition check while the
+  remaining batch is still unstarted. Cancellation takes priority. If the
+  work deadline expires during preflight, Kirin settles unstarted calls
+  and reports `budget_exhausted` before requesting approval.
   If an update arrives during a read retry delay, Kirin records the failed
   attempt and skips the retry. The failure still counts toward read limits.
 * An update cannot revoke a dispatch, an existing approval request or a local

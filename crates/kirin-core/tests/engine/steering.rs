@@ -1083,3 +1083,88 @@ async fn a_superseded_acceptance_keeps_the_correction_without_its_stale_draft() 
             .any(|m| matches!(m.as_ref(), MessageData::Assistant { .. }))
     );
 }
+
+struct SlowDefinition(tokio::sync::Notify, std::time::Duration);
+#[async_trait]
+impl Toolbox for SlowDefinition {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        Tools::default().catalog().await
+    }
+    async fn check_definition(&self, _: &ToolSpec) -> Result<()> {
+        self.0.notify_one();
+        tokio::time::sleep(self.1).await;
+        Ok(())
+    }
+    async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+        panic!("no approval")
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_definition_check_can_be_interrupted_before_requesting_approval() {
+    use tokio::time::{Duration, Instant};
+    for (interrupt, cancel_run) in [(false, false), (true, false), (true, true), (false, true)] {
+        let inbox = Steering::new(scope());
+        let inbox = if interrupt {
+            inbox.with_batch_interruption()
+        } else {
+            inbox
+        };
+        let cancel = CancellationToken::new();
+        let tools = SlowDefinition(tokio::sync::Notify::new(), Duration::from_secs(20));
+        let model = Recording {
+            script: Script::new(vec![call("w", "write", json!({"value":7})), done()]),
+            requests: Mutex::default(),
+        };
+        let store = MemoryStore::default();
+        let engine = engine(&model, &tools, &store).with_steering(&inbox);
+        let start = Instant::now();
+        let (result, ()) = tokio::join!(engine.run(input(), cancel.clone()), async {
+            tools.0.notified().await;
+            inbox.try_submit(UPDATE).unwrap();
+            if cancel_run {
+                cancel.cancel();
+            }
+        });
+        let result = result.unwrap();
+        assert_eq!(result.progress.tool_calls, 0);
+        assert!(result.verifications.is_empty());
+        assert_eq!(start.elapsed().is_zero(), interrupt || cancel_run);
+        if cancel_run {
+            assert_eq!(result.termination, Termination::Cancelled);
+            assert!(result.pending.is_empty());
+            assert_eq!(inbox.pending().as_deref(), Some(UPDATE));
+        } else if interrupt {
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert!(inbox.pending().is_none());
+            let requests = model.requests.lock().unwrap();
+            let history = &requests[1].messages;
+            assert_eq!(observations(history), 1);
+            assert!(history.iter().any(|m| matches!(m.as_ref(), MessageData::Tool { call_id, result, .. }
+                if call_id == "w" && result.is_error && result.text_content().starts_with("TOOL_NOT_STARTED"))));
+        } else {
+            assert_eq!(result.termination, Termination::ApprovalPending);
+            assert_eq!(inbox.pending().as_deref(), Some(UPDATE));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn preflight_deadline_stops_before_approval_and_settles_the_checkpoint() {
+    let model = Script::new(vec![call("w", "write", json!({"value":7})), done()]);
+    let tools = SlowDefinition(
+        tokio::sync::Notify::new(),
+        std::time::Duration::from_secs(1000),
+    );
+    let store = MemoryStore::default();
+    let result = engine(&model, &tools, &store)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::BudgetExhausted);
+    assert_eq!(result.budget_exhausted_by.as_deref(), Some("wall_time"));
+    assert_eq!(result.progress.tool_calls, 0);
+    let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert!(saved.pending.is_empty());
+    assert!(saved.verifications.is_empty());
+}

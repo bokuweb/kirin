@@ -40,8 +40,8 @@ impl Steering {
     }
 
     /// Skip unstarted calls in the current batch when a clarification is queued.
-    /// Also skip retrying a transient read failure. By default the whole
-    /// batch settles first. Started attempts, verification,
+    /// Stop waiting on preflight definition checks or read retry delays.
+    /// By default the whole batch settles first. Started attempts, verification,
     /// outstanding approvals and local handoffs keep their normal lifecycle.
     #[must_use]
     pub fn with_batch_interruption(mut self) -> Self {
@@ -118,21 +118,31 @@ impl Engine<'_> {
         self.steering.is_some_and(|inbox| inbox.interrupt_batches)
     }
 
+    pub(super) fn can_interrupt_batch(&self, s: &RunState) -> bool {
+        self.batch_interruption_enabled()
+            && s.cp
+                .pending
+                .values()
+                .all(|p| matches!(p.state, PendingState::Unstarted))
+    }
+
     pub(super) async fn interrupt_batch(
         &self,
         s: &mut RunState,
         remaining: &[String],
     ) -> Result<bool> {
-        if !self.batch_interruption_enabled()
-            || !self.steering_pending()
-            || !s
-                .cp
-                .pending
-                .values()
-                .all(|p| matches!(p.state, PendingState::Unstarted))
-        {
+        if !self.can_interrupt_batch(s) || !self.steering_pending() {
             return Ok(false);
         }
+        self.skip_unstarted_batch(s, remaining).await?;
+        Ok(true)
+    }
+
+    pub(super) async fn skip_unstarted_batch(
+        &self,
+        s: &mut RunState,
+        remaining: &[String],
+    ) -> Result<()> {
         // Close the assistant's batch in proposal order before appending user
         // text. Synthetic results consume no dispatch or correction budget.
         for id in remaining {
@@ -145,7 +155,7 @@ impl Engine<'_> {
         }
         self.commit(s).await?;
         self.emit(s, "tool_batch_superseded", None);
-        Ok(true)
+        Ok(())
     }
 
     pub(super) fn steering_pending(&self) -> bool {
