@@ -1524,7 +1524,11 @@ for an example that verifies the alternate result before accepting an answer.
 ### When a tool ends the turn
 
 A successful `ToolResult.concludes_turn` can end a turn without an assistant
-answer. Use `CompletionCheck::check_submission` to review a read-only submission
+answer. Once the whole batch has settled and no verification remains,
+Kirin skips the next catalog refresh. A disconnect at that point cannot
+turn an accepted submission into a catalog lookup error.
+
+Use `CompletionCheck::check_submission` to review a read-only submission
 **before dispatch** with the same evidence and correction limit as an ordinary
 answer. The [ReadUnique example](crates/kirin-core/tests/engine/completion_gate.rs)
 uses the following method inside its `CompletionCheck` implementation.

@@ -1311,6 +1311,57 @@ async fn cancellation_during_catalog_refresh_after_a_write_preserves_verificatio
     );
 }
 
+#[tokio::test]
+async fn a_settled_conclusion_survives_the_toolbox_going_offline() {
+    struct Disconnect {
+        calls: AtomicUsize,
+        conclude: bool,
+    }
+    #[async_trait]
+    impl Toolbox for Disconnect {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            if self.calls.load(Ordering::SeqCst) > 0 {
+                return Err(Error::Transient);
+            }
+            Ok(vec![ToolSpec::try_read(
+                "submit",
+                json!({"type":"object"}),
+            )?])
+        }
+
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            ToolResult::text("received").try_with_conclusion(self.conclude)
+        }
+    }
+
+    for conclude in [false, true] {
+        let tools = Disconnect {
+            calls: AtomicUsize::new(0),
+            conclude,
+        };
+        let model = Script::new(vec![call("once", "submit", json!({}))]);
+        let store = MemoryStore::default();
+        let result = engine(&model, &tools, &store)
+            .run(
+                RunInput::try_prompt(scope(), "go").unwrap(),
+                CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(tools.calls.load(Ordering::SeqCst), 1);
+        if conclude {
+            let result = result.unwrap();
+            assert_eq!(result.termination, Termination::ToolConcluded);
+            assert_eq!(result.progress.model_turns, 1);
+            assert!(result.output.is_empty());
+            let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+            assert!(!saved.tool_conclusion_pending && saved.pending.is_empty());
+        } else {
+            assert!(matches!(result, Err(Error::Transient)));
+        }
+    }
+}
+
 struct RetryModel {
     attempts: AtomicUsize,
 }

@@ -573,7 +573,13 @@ impl Engine<'_> {
         let mut recovery_hint = None;
         loop {
             self.end_step(s);
-            if s.progress.model_turns > 0
+            // A submission can close the remote session. Once the whole
+            // batch is settled, no further definition is needed to finish.
+            let settled_conclusion = s.cp.tool_conclusion_pending
+                && s.cp.pending.is_empty()
+                && s.cp.verifications.is_empty();
+            if !settled_conclusion
+                && s.progress.model_turns > 0
                 && Instant::now() < s.work_deadline
                 && !cancel.is_cancelled()
                 && let Some(stop) = self
