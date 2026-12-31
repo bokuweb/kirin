@@ -424,9 +424,13 @@ If the projected history exceeds `tool_result_chars`, the summarizer can
 receive the beginning and the most recent messages with an explicit gap.
 For example, a long earlier search can be omitted so a corrected request and
 its follow-up read fit together. Tool calls, results and attached contexts stay
-together when selecting these excerpts. If the gap would hide the latest
-user message or complete groups cannot fit on both sides, the summarizer
-receives the original bounded prefix.
+together when selecting these excerpts. If two large results hide the latest
+user correction, Kirin can include it between two gap markers, shortening
+the trailing excerpt if necessary. When the complete correction or the opening
+excerpt cannot fit, Kirin falls back to the original bounded prefix.
+
+These choices draw on [Pi's tool call boundaries](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/coding-agent/src/core/compaction/compaction.ts#L469-L481)
+and [Codex's priority for recent user messages](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/core/src/compact.rs#L785-L839).
 
 When a summary fails or contains only whitespace, the fallback reuses prior
 context without nesting summary headers. After work begins it can also keep

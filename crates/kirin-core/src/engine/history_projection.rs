@@ -120,7 +120,7 @@ pub(super) fn summary_history_json(messages: &[Message], limit: usize) -> Result
 }
 
 // An oversized old result can otherwise hide all later corrections and evidence.
-// Only change the prompt when we can fit complete groups on both sides of a gap.
+// Emit complete excerpts with explicit gaps when they fit.
 pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<String> {
     const GAP: &str = r#"{"role":"context","text":"[History omitted]"}"#;
     let mut prefix = summary_history_json(messages, limit.saturating_add(1))?;
@@ -152,29 +152,52 @@ pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<Strin
     if head.len() == 1 {
         return Ok(prefix);
     }
+    let after_head = remaining;
     let mut tail = Vec::new();
     for group in groups.rev() {
         let Some((json, cost)) = summary_group(group, remaining)? else {
             break;
         };
-        tail.push(json);
+        tail.push((json, cost));
         gap.end -= group.len();
         remaining -= cost;
     }
-    // Do not trade the most recent request for a later result. The prefix
-    // may already include the request, even when its result is oversized.
-    if tail.is_empty()
-        || messages
-            .iter()
-            .rposition(
-                |m| matches!(m.as_ref(), MessageData::User { text } if text != UNFINISHED_REMINDER),
-            )
-            .is_some_and(|index| gap.contains(&index))
+    // Two large batches can hide the latest correction from both excerpts.
+    // Give the complete request priority over later results or reminders.
+    if let Some(index) = messages
+        .iter()
+        .rposition(
+            |m| matches!(m.as_ref(), MessageData::User { text } if text != UNFINISHED_REMINDER),
+        )
+        .filter(|index| gap.contains(index))
     {
+        if index == gap.start || index + 1 == messages.len() {
+            return Ok(prefix);
+        }
+        let extra_gap = GAP.len() + 1;
+        let Some((request, cost)) = summary_group(
+            &messages[index..=index],
+            after_head.saturating_sub(extra_gap),
+        )?
+        else {
+            return Ok(prefix);
+        };
+        // Drop the oldest groups first until the request fits.
+        while cost + extra_gap > remaining {
+            let Some((_, reclaimed)) = tail.pop() else {
+                return Ok(prefix);
+            };
+            remaining += reclaimed;
+        }
+        head.push_str(GAP);
+        head.push(',');
+        head.push_str(&request[1..request.len() - 1]);
+        head.push(',');
+    } else if tail.is_empty() {
         return Ok(prefix);
     }
     head.push_str(GAP);
-    for group in tail.iter().rev() {
+    for (group, _) in tail.iter().rev() {
         head.push(',');
         head.push_str(&group[1..group.len() - 1]);
     }

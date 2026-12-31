@@ -199,8 +199,15 @@ proptest! {
             let rows: Vec<Value> = serde_json::from_str(&prompt).unwrap();
             let all: Vec<Value> = serde_json::from_str(&expected).unwrap();
             let gap = rows.iter().position(|row| row["text"] == "[History omitted]").unwrap();
-            let tail = &rows[gap + 1..];
-            prop_assert!(gap > 0 && !tail.is_empty());
+            prop_assert!(gap > 0 && gap + 1 < rows.len());
+            let mut tail = &rows[gap + 1..];
+            if tail.get(1).is_some_and(|row| row["text"] == "[History omitted]") {
+                // The latest user message starts the last generated batch.
+                prop_assert_eq!(&tail[0], &all[all.len() - 6]);
+                prop_assert!(gap < all.len() - 6);
+                tail = &tail[2..];
+                prop_assert!(tail.len() < 5);
+            }
             prop_assert!(all.starts_with(&rows[..gap]));
             prop_assert!(all.ends_with(tail));
             prop_assert!(rows.len() <= all.len());
@@ -300,6 +307,51 @@ fn oversized_summary_keeps_recent_corrections_and_complete_projected_reads() {
         summary_prompt(&messages, projected.chars().count()).unwrap(),
         projected
     );
+}
+
+#[test]
+fn keep_the_latest_request_between_oversized_batches() {
+    let mut messages = history(vec![("old".into(), 0), ("締切を変更😀".into(), 0)]);
+    for i in [4, 10] {
+        messages[i] = Message::try_new(MessageData::Tool {
+            call_id: format!("call-{}", i / 6),
+            result: ToolResult::text("large ".repeat(1024)),
+            read_only: true,
+        })
+        .unwrap();
+    }
+    let correction = "user:締切を変更😀";
+    for with_tail in [false, true] {
+        if with_tail {
+            messages.push(
+                Message::try_new(MessageData::User {
+                    text: UNFINISHED_REMINDER.into(),
+                })
+                .unwrap(),
+            );
+        }
+        let limit = 768;
+        let prompt = summary_prompt(&messages, limit).unwrap();
+        assert!(prompt.chars().count() <= limit);
+        assert!(prompt.contains("user:old"));
+        assert_eq!(prompt.matches(correction).count(), 1);
+        assert_eq!(prompt.matches("[History omitted]").count(), 2);
+        assert_eq!(prompt.contains(UNFINISHED_REMINDER), with_tail);
+        assert!(!prompt.contains("call-"));
+        let rows: Vec<Message> = serde_json::from_str(&prompt).unwrap();
+        crate::validate_messages(&rows, false).unwrap();
+    }
+    // Only the older part of the tail needs to give way to the correction.
+    let expected = summary_prompt(&messages, 768).unwrap();
+    let spare = 768 - expected.chars().count();
+    messages.insert(
+        12,
+        Message::try_new(MessageData::Context {
+            text: "x".repeat(spare),
+        })
+        .unwrap(),
+    );
+    assert_eq!(summary_prompt(&messages, 768).unwrap(), expected);
 }
 
 #[test]
