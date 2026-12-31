@@ -1,4 +1,4 @@
-//! Advisory reminders for open tasks and repeated reads within one run.
+//! Advisory reminders for open tasks, blank responses and repeated reads within one run.
 use crate::{Message, MessageData, StepStatus, TaskState, ToolSpec};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
@@ -67,6 +67,7 @@ impl CycleWindow {
 
 #[derive(Default)]
 pub(super) struct LoopReminders {
+    blank_streak: u8,
     batches: CycleWindow,
     reads: CycleWindow,
     // Catalog changes reset the detector, so the index identifies a tool.
@@ -84,12 +85,25 @@ enum Failures {
 }
 
 impl LoopReminders {
+    pub fn observe_blank(&mut self) {
+        // The previous hint was delivered. Preserve read and error streaks.
+        self.pending = None;
+        self.blank_streak = self.blank_streak.saturating_add(1);
+    }
+
+    pub fn blank_hint(&self) -> Option<&'static str> {
+        (self.blank_streak == 1).then_some(
+            "The last response was empty. Use the available evidence to answer or take the next authorized step. Do not repeat completed actions.",
+        )
+    }
+
     pub fn observe(
         &mut self,
         batch: &[Message],
         catalog: &[ToolSpec],
         operational_read_guard: impl Fn(&str) -> bool,
     ) {
+        self.blank_streak = 0;
         let Some((key, count)) = self.observe_reads(batch, catalog) else {
             *self = Self::default();
             return;

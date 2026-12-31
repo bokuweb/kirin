@@ -4,6 +4,7 @@ use super::*;
 struct ListeningModel {
     script: Mutex<VecDeque<ModelResponse>>,
     hints: Mutex<Vec<bool>>,
+    blank_hints: Mutex<Vec<bool>>,
 }
 
 #[async_trait]
@@ -17,6 +18,11 @@ impl Model for ListeningModel {
             assert!(!text.contains("private"));
         }
         self.hints.lock().unwrap().push(hint.is_some());
+        let blank = request.messages.iter().any(|m| {
+            matches!(m.as_ref(),
+            MessageData::User { text } if text.starts_with("The last response was empty."))
+        });
+        self.blank_hints.lock().unwrap().push(blank);
         Ok(self.script.lock().unwrap().pop_front().unwrap_or_else(done))
     }
 }
@@ -303,5 +309,74 @@ async fn failure_hints_arrive_before_read_guards_and_reset_after_success() {
             assert_eq!(tools.0.load(Ordering::SeqCst), dispatched, "{batches:?}");
             assert_eq!(result.progress.tool_calls as usize, dispatched);
         }
+    }
+}
+
+#[tokio::test]
+async fn blank_advice_is_transient_once_per_streak_and_defers_to_host_guidance() {
+    struct Guide;
+    impl CompletionCheck for Guide {
+        fn guidance(&self, _: &[ToolSpec]) -> Option<String> {
+            Some("Use the checked evidence.".into())
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Accept
+        }
+    }
+    for (enabled, guided) in [(false, false), (true, false), (true, true)] {
+        let model = ListeningModel::default();
+        let blank = || ModelResponse::try_new(ModelResponseData::default()).unwrap();
+        model.script.lock().unwrap().extend([
+            call("r", "read", json!({})),
+            blank(),
+            blank(),
+            call("next", "read", json!({"next":true})),
+            blank(),
+            done(),
+        ]);
+        let tools = Tools::default();
+        let store = MemoryStore::default();
+        let gate = CompletionGate::new(1, |_| Guide);
+        let mut engine = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &tools,
+            store: &store,
+            skills: None,
+            events: &NoEvents,
+            system: "Help".into(),
+            budget: Budget::try_new(BudgetData {
+                no_progress: 4,
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap();
+        if enabled {
+            engine = engine.with_loop_reminders();
+        }
+        if guided {
+            engine = engine.with_completion_gate(&gate);
+        }
+        let result = engine
+            .run(
+                RunInput::try_prompt(scope(), "look up").unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(result.progress.model_turns, 6);
+        assert_eq!(*tools.calls.lock().unwrap(), ["read", "read"]);
+        let shown = enabled && !guided;
+        assert_eq!(
+            *model.blank_hints.lock().unwrap(),
+            [false, false, shown, false, false, shown]
+        );
+        let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert!(
+            !serde_json::to_string(&saved)
+                .unwrap()
+                .contains("The last response was empty.")
+        );
     }
 }

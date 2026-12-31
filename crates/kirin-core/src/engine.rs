@@ -81,7 +81,7 @@ impl<'a> Engine<'a> {
         self.steering = Some(steering);
         self
     }
-    /// Suggest a change of strategy after repeated reads or read failures.
+    /// Suggest a change of strategy after repeated reads, read failures or an empty response.
     /// This never blocks calls, changes permissions or extends any budget.
     #[must_use]
     pub fn with_loop_reminders(mut self) -> Self {
@@ -724,6 +724,14 @@ impl Engine<'_> {
             } else {
                 false
             };
+            if !host_pending
+                && !remind_task
+                && recovery_hint.is_none()
+                && !s.repetition_pending
+                && let Some(hint) = reminders.as_ref().and_then(LoopReminders::blank_hint)
+            {
+                messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
+            }
             // The budget hint and the answer guard must agree on this turn.
             let unfinished = s.cp.task_incomplete() || !s.cp.verifications.is_empty();
             let remaining = self.budget.model_turns - s.progress.model_turns;
@@ -894,9 +902,8 @@ impl Engine<'_> {
                     });
                 let empty_answer = response.text.trim().is_empty();
                 if empty_answer && !has_reasoning {
-                    // The hint was delivered, but no new action broke the streak.
                     if let Some(detector) = &mut reminders {
-                        detector.pending = None;
+                        detector.observe_blank();
                     }
                     s.no_progress += 1;
                     continue;

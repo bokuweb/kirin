@@ -1720,6 +1720,12 @@ streak. Only one hint is sent per streak. An empty model response consumes
 the usual no-progress budget and preserves both read cycles and failure
 streaks without repeating a delivered hint.
 
+When the model returns no text, reasoning or calls, the existing retry
+gets one reminder to use available evidence and avoid repeating completed
+actions. Consecutive blanks do not repeat this reminder. Host guidance,
+corrections, task reminders and output recovery take priority. This adds
+no model calls. See [Hermes Agent's empty response handling](https://github.com/NousResearch/hermes-agent/blob/cae6b4b9f841fe3b7309a45c36e93176ca43a0ab/agent/turn_empty_response.py#L331-L370).
+
 A batch with a host submission correction resets the detector. This keeps
 the specific correction visible without a competing warning about read
 failures or permissions. A tool returning similar error text cannot reset
