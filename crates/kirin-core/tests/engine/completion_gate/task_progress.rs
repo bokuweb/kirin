@@ -334,6 +334,80 @@ async fn verification_status_follows_the_latest_read_and_clears_on_success() {
 }
 
 #[tokio::test]
+async fn verification_retires_only_the_matching_cached_read_without_granting_evidence() {
+    struct DelayedWrite {
+        reads: AtomicUsize,
+        fail_second_check: bool,
+    }
+    #[async_trait]
+    impl Toolbox for DelayedWrite {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Ok(vec![ToolSpec::try_read("read", json!({"type":"object"}))?])
+        }
+
+        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            if call.arguments["id"] == "other" {
+                return Ok(ToolResult::text("unchanged"));
+            }
+            let n = self.reads.fetch_add(1, Ordering::SeqCst);
+            // First verification and first ordinary read see the old value.
+            if n == 2 && self.fail_second_check {
+                return Err(Error::Transient);
+            }
+            ToolResult::try_new(ToolResultData {
+                value: Some(json!({"value": n >= 2})),
+                ..ToolResult::text("ok").into_data()
+            })
+        }
+    }
+    struct Evidence(Vec<(String, bool)>);
+    impl CompletionCheck for Evidence {
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            if call.arguments["id"] == "changed" {
+                self.0
+                    .push((call.id.clone(), result.data()["value"].as_bool().unwrap()));
+            }
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            assert_eq!(self.0, [("before".into(), false), ("after".into(), true)]);
+            CompletionDecision::Accept
+        }
+    }
+    let batch = |id| {
+        ModelResponse::try_new(ModelResponseData {
+            calls: vec![
+                ToolCall::try_call(id, "read", json!({"id":"changed"})).unwrap(),
+                ToolCall::try_call(&format!("{id}-other"), "read", json!({"id":"other"})).unwrap(),
+            ],
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    for fail_second_check in [false, true] {
+        let store = resume_checks(vec![saved_check(
+            "saved",
+            json!({"id":"changed"}),
+            json!(true),
+        )])
+        .await;
+        let tools = DelayedWrite {
+            reads: AtomicUsize::new(0),
+            fail_second_check,
+        };
+        let model = Script::new(vec![batch("before"), batch("after"), done()]);
+        let gate = CompletionGate::new(0, |_| Evidence(Vec::new()));
+        let run = engine(&model, &tools, &store)
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(run.termination, Termination::FinalResponse);
+        assert_eq!(run.progress.cache_hits, 1);
+        assert!(run.verifications.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn input_overflow_keeps_the_task_reminder_due_after_compaction() {
     struct Overflow(AtomicUsize);
     #[async_trait]

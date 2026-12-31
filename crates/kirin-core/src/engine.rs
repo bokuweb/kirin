@@ -2485,7 +2485,12 @@ impl Engine<'_> {
             self.commit(s).await?;
             self.emit(s, "verification_started", Some(&spec.name));
             s.progress.tool_calls += 1;
-            // Verification is independent of cancellation and read cache.
+            // An ordinary read can cache pre-write state while verification
+            // is pending. Retire that entry even if this fresh attempt fails.
+            // The readback itself never supplies a cached result or gate evidence.
+            if !s.cache.is_empty() {
+                s.cache.remove(&fingerprint(&call.name, &call.arguments));
+            }
             let until = (Instant::now() + Duration::from_millis(self.budget.tool_timeout_ms))
                 .min(s.deadline);
             let token = CancellationToken::new();

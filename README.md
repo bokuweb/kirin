@@ -2051,6 +2051,10 @@ before another call pauses for approval or local execution. A failed read-back
 stops the remaining batch and retains its verification obligation for a later run.
 Intermediate read-backs use checkpoint obligations and events while the original
 tool batch is unresolved, preserving valid provider message pairing.
+An automatic read-back bypasses the engine cache and evicts any older entry
+for that tool and arguments, even if the read-back fails. Other entries stay
+available. A later request for the same data goes through normal admission
+and can provide fresh evidence to the completion gate.
 Mark polling reads with `"poll":true` to bypass caching and identical-call limits.
 
 For stdio, use `{"transport":"stdio","name":"notes","command":"/absolute/path/to/server","args":[],"env":{},"tools":{...}}`.
