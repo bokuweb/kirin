@@ -2273,31 +2273,47 @@ impl Engine<'_> {
                     && r.calls.is_empty()
                     && !r.text.trim().is_empty()
                     && !(self.repetition_guard && repetition::looping_response(&r)) =>
-                    truncate_chars(&r.text, self.budget.summary_chars),
-                _ => fallback_summary(plan.earlier, self.budget.summary_chars),
+                    Some(truncate_chars(&r.text, self.budget.summary_chars)),
+                _ => None,
             }
         };
         if cancel.is_cancelled() {
             return Ok(false);
         }
-        let mut candidate = plan.with_summary(&summary);
-        // The next turn would publish this catalog again. Removing it alone is
-        // not input reduction and can otherwise cause repeated overflow recovery.
-        if require_reduction
-            && !candidate
-                .iter()
-                .any(|m| matches!(m.as_ref(), MessageData::SkillCatalog { .. }))
-            && let Some(catalog) =
-                s.cp.messages
+        let project = |text: &str| -> Result<Option<Vec<Message>>> {
+            let mut candidate = plan.with_summary(text);
+            // The next turn would publish this catalog again. Removing it alone is
+            // not input reduction and can otherwise cause repeated overflow recovery.
+            if require_reduction
+                && !candidate
                     .iter()
-                    .rev()
-                    .find(|m| matches!(m.as_ref(), MessageData::SkillCatalog { .. }))
-        {
-            candidate.push(catalog.clone());
-        }
-        if require_reduction && model_history_size(&candidate)? >= before {
+                    .any(|m| matches!(m.as_ref(), MessageData::SkillCatalog { .. }))
+                && let Some(catalog) =
+                    s.cp.messages
+                        .iter()
+                        .rev()
+                        .find(|m| matches!(m.as_ref(), MessageData::SkillCatalog { .. }))
+            {
+                candidate.push(catalog.clone());
+            }
+            if require_reduction && model_history_size(&candidate)? >= before {
+                return Ok(None);
+            }
+            Ok(Some(candidate))
+        };
+        let local = || project(&fallback_summary(plan.earlier, self.budget.summary_chars));
+        let candidate = match summary {
+            Some(text) => match project(&text)? {
+                // Only discard a valid summary for a lossy fallback after an
+                // explicit rejection. Proactive compaction can keep the history.
+                None if force => local()?,
+                result => result,
+            },
+            None => local()?,
+        };
+        let Some(candidate) = candidate else {
             return Ok(false);
-        }
+        };
         s.cp.messages = candidate;
         s.cp.last_input_tokens = 0;
         s.cache.clear();

@@ -450,8 +450,10 @@ responses and SSE error events are supported. Other errors retain their normal
 failure behavior. HTTP error-body inspection is capped at 64 KiB and two seconds
 (or the configured idle timeout, if shorter), and error text is never exposed.
 Recovery retries only after a smaller serialized model-facing history has been
-saved. It preserves complete tool batches and the latest skill catalog, uses a
-bounded fallback if summarization fails, and never replays completed tools.
+saved. If a generated summary would leave a rejected input as large or larger,
+Kirin checks the local fallback against the same size limit before giving up.
+Proactive compaction keeps the history in this case. Recovery preserves
+complete tool batches and the latest skill catalog and never replays completed tools.
 Host-only tool evidence does not count toward these savings. This byte-size
 check establishes progress, not exact provider token usage. Cancellation wins;
 unreducible input stops, and exhausted execution budgets prevent recovery work.
