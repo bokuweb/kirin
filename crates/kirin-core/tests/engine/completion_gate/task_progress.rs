@@ -85,6 +85,109 @@ fn read(i: usize) -> ModelResponse {
     call(&format!("read-{i}"), "read", json!({"id":i}))
 }
 
+fn closed_plan() -> serde_json::Value {
+    let mut closed = plan();
+    for step in closed["steps"].as_array_mut().unwrap() {
+        step["status"] = json!("completed");
+    }
+    closed
+}
+
+#[tokio::test]
+async fn input_overflow_keeps_the_task_reminder_due_after_compaction() {
+    struct Overflow(AtomicUsize);
+    #[async_trait]
+    impl Model for Overflow {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            if request.system.starts_with("Summarize conversation") {
+                return Ok(done());
+            }
+            let turn = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            assert_eq!(
+                reminder(&request).is_some(),
+                matches!(turn, 4 | 5),
+                "turn {turn}"
+            );
+            Ok(match turn {
+                1 => call("start", "update_task_state", plan()),
+                2 | 3 | 5 => read(turn),
+                4 => return Err(Error::ContextLengthExceeded),
+                6 => call("close", "update_task_state", closed_plan()),
+                7 => done(),
+                _ => panic!("unexpected extra request"),
+            })
+        }
+    }
+    let result = engine(
+        &Overflow(AtomicUsize::new(0)),
+        &Records(vec![]),
+        &MemoryStore::default(),
+    )
+    .with_task_reminders(std::num::NonZeroU32::new(2).unwrap())
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.model_turns, 7);
+    assert_eq!(result.progress.tool_calls, 5);
+}
+
+#[tokio::test]
+async fn discarded_drafts_consume_delivered_task_reminders_without_advancing_the_interval() {
+    for (draft, advice) in [
+        (answer(&"確認中。".repeat(600)), "Repetition detected"),
+        (
+            partial_with_replay("cut", ModelFinish::MaxTokens),
+            "output limit",
+        ),
+    ] {
+        for due in [false, true] {
+            let mut replies = vec![call("start", "update_task_state", plan()), read(1)];
+            if due {
+                replies.push(read(2));
+            }
+            let retry = replies.len() + 1;
+            replies.extend([
+                draft.clone(),
+                read(3),
+                read(4),
+                call("close", "update_task_state", closed_plan()),
+                done(),
+            ]);
+            let model = RecordingModel {
+                script: Script::new(replies),
+                requests: Mutex::default(),
+            };
+            let result = engine(&model, &Records(vec![]), &MemoryStore::default())
+                .with_task_reminders(std::num::NonZeroU32::new(2).unwrap())
+                .with_repetition_guard()
+                .with_output_limit_recovery()
+                .run(input(), CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert!(result.task.as_ref().unwrap().complete());
+            let requests = model.requests.lock().unwrap();
+            assert!(
+                serde_json::to_string(&requests[retry].messages)
+                    .unwrap()
+                    .contains(advice)
+            );
+            let reminders: Vec<_> = requests
+                .iter()
+                .enumerate()
+                .filter_map(|(index, request)| reminder(request).map(|_| index))
+                .collect();
+            let expected = if due { vec![3, 6] } else { vec![4] };
+            assert_eq!(reminders, expected, "{advice}, due={due}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn task_reminders_follow_actual_plan_changes_across_compaction() {
     let mut open = plan();

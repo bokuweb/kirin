@@ -789,9 +789,12 @@ impl Engine<'_> {
                 .await
             {
                 Ok(reply) => {
+                    // A discarded draft has seen the request. Retire delivered
+                    // advice here, but keep it on input overflow.
                     recovery.retire_advice();
-                    // A discarded draft has already seen the hint. Preserve the
-                    // underlying observations, and keep the hint on input overflow.
+                    if remind_task {
+                        s.unchanged_task_turns = 0;
+                    }
                     if let Some(detector) = &mut reminders {
                         detector.consume_read_hint();
                     }
@@ -841,15 +844,6 @@ impl Engine<'_> {
                 }
             };
             s.repetition_pending = false;
-            // Only accepted ordinary responses advance the interval. Failed
-            // attempts, summarization and superseded requests leave it alone.
-            if self.task_reminder_interval.is_some() {
-                s.unchanged_task_turns = if remind_task || !s.cp.task_incomplete() {
-                    0
-                } else {
-                    s.unchanged_task_turns.saturating_add(1)
-                };
-            }
             let response = response.into_data();
             s.cp.last_input_tokens = response.input_tokens;
             if response.finish == ModelFinish::MaxTokens {
@@ -901,6 +895,11 @@ impl Engine<'_> {
                 return self
                     .finish(s, Termination::ModelOutputLimit, None, false, &cancel)
                     .await;
+            }
+            // Only ordinary responses between reminders advance the interval.
+            // A changed plan resets it when update_task_state settles.
+            if self.task_reminder_interval.is_some() && !remind_task && s.cp.task_incomplete() {
+                s.unchanged_task_turns = s.unchanged_task_turns.saturating_add(1);
             }
             if response.calls.is_empty() {
                 let has_reasoning = response.reasoning.is_some()

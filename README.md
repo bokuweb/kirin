@@ -1753,7 +1753,10 @@ The hint stays out of saved history and tool-free partial answers.
 
 The interval restarts on each run, a changed plan, new user steering or
 a delivered reminder. Replacing the plan with an identical copy does
-not restart it. Retries and summaries do not advance it. The reminder
+not restart it. Retries, summaries and drafts discarded for repetition
+or truncation do not advance it. If the model saw a reminder before its
+draft was discarded, the retry skips that reminder. If the input was
+too long, the reminder remains due after compaction. The reminder
 never changes task status, grants permissions or extends a budget.
 This draws on [DeepSeek Harness task reminders](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/todo/tool-todo/README.md).
 
