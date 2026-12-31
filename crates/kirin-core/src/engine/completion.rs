@@ -605,7 +605,8 @@ impl RunCheck {
     }
 
     pub fn review(&mut self, answer: &str) -> CompletionDecision {
-        self.pending = None;
+        // A clarification during review can supersede an accepted draft.
+        // Keep its outstanding instruction until we actually stop or replace it.
         self.limit(self.policy.check(answer, self.corrections))
     }
 

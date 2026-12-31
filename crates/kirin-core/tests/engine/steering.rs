@@ -937,3 +937,149 @@ async fn clarification_after_truncation_does_not_restore_writes_or_rearm_recover
         assert!(request.tools.iter().all(|tool| tool.policy.read_only()));
     }
 }
+
+#[tokio::test]
+async fn steering_or_cancellation_during_host_review_prevents_publication() {
+    use std::sync::Arc;
+    struct Review {
+        inbox: Arc<Steering>,
+        cancel: Option<CancellationToken>,
+    }
+    impl Review {
+        fn intervene(&self) {
+            self.inbox.try_submit(UPDATE).unwrap();
+            if let Some(token) = &self.cancel {
+                token.cancel();
+            }
+        }
+    }
+    impl CompletionCheck for Review {
+        fn check(&self, answer: &str, _: u8) -> CompletionDecision {
+            if answer == "obsolete" {
+                self.intervene();
+            }
+            CompletionDecision::Accept
+        }
+        fn accept_partial_response(&self, partial: PartialResponse<'_>) -> bool {
+            assert_eq!(partial.output, "obsolete");
+            self.intervene();
+            true
+        }
+    }
+    for stop in [false, true] {
+        for phase in ["answer", "truncated", "finalizer"] {
+            let steering = Arc::new(Steering::new(scope()));
+            let inbox = steering.clone();
+            let cancel = CancellationToken::new();
+            let signal = stop.then(|| cancel.clone());
+            let gate = CompletionGate::new(0, move |_| Review {
+                inbox: inbox.clone(),
+                cancel: signal.clone(),
+            });
+            let inject = Inject {
+                steering: &steering,
+                on: "unused",
+                events: Mutex::default(),
+            };
+            let mut draft = ModelResponseData {
+                text: "obsolete".into(),
+                ..Default::default()
+            };
+            if phase == "truncated" {
+                draft.finish = ModelFinish::MaxTokens;
+            }
+            native_replay(&mut draft).unwrap();
+            let mut script = vec![ModelResponse::try_new(draft).unwrap(), done()];
+            let turns = if phase == "finalizer" {
+                script.insert(
+                    0,
+                    ModelResponse::try_new(ModelResponseData::default()).unwrap(),
+                );
+                1
+            } else {
+                2
+            };
+            let model = Script::new(script);
+            let store = MemoryStore::default();
+            let result = configured(&model, &Tools::default(), &store, &inject, turns)
+                .with_completion_gate(&gate)
+                .run(input(), cancel)
+                .await
+                .unwrap();
+            assert_ne!(result.output, "obsolete", "{phase}");
+            let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+            let history = serde_json::to_string(&saved.messages).unwrap();
+            assert!(!history.contains("obsolete") && !history.contains("PRIVATE_"));
+            if phase == "finalizer" || stop {
+                assert_eq!(
+                    result.termination,
+                    if phase == "finalizer" {
+                        Termination::BudgetExhausted
+                    } else {
+                        Termination::Cancelled
+                    }
+                );
+                assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+            } else {
+                assert_eq!(result.output, "done");
+                assert_eq!(observations(&saved.messages), 1);
+                assert!(
+                    inject
+                        .events
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|event| event == "model_response_superseded")
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_superseded_acceptance_keeps_the_correction_without_its_stale_draft() {
+    use std::sync::Arc;
+    struct Review(Arc<Steering>, bool);
+    impl CompletionCheck for Review {
+        fn observe_steering(&mut self, _: &str) {
+            self.1 = true;
+        }
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            if corrections == 0 {
+                return CompletionDecision::Retry("Cite the source".into());
+            }
+            if !self.1 {
+                self.0.try_submit(UPDATE).unwrap();
+            }
+            CompletionDecision::Accept
+        }
+    }
+    let steering = Arc::new(Steering::new(scope()));
+    let inbox = steering.clone();
+    let gate = CompletionGate::new(1, move |_| Review(inbox.clone(), false));
+    let model = Recording {
+        script: Script::new(vec![done(), done(), done()]),
+        requests: Mutex::default(),
+    };
+    let result = engine(&model, &Tools::default(), &MemoryStore::default())
+        .with_steering(&steering)
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.model_turns, 3);
+    let requests = model.requests.lock().unwrap();
+    let messages = &requests[2].messages;
+    assert_eq!(observations(messages), 1);
+    assert!(
+        messages.iter().any(
+            |m| matches!(m.as_ref(),MessageData::User{text} if text.contains("Cite the source"))
+        )
+    );
+    assert!(
+        !messages
+            .iter()
+            .any(|m| matches!(m.as_ref(), MessageData::Assistant { .. }))
+    );
+}

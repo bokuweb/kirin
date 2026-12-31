@@ -1065,7 +1065,10 @@ Dropping the stream or waiter leaves the admitted run active.
   and emits `model_attempt_cancelled` for an interrupted attempt. Discard
   streamed previews on `model_response_superseded`. The draft and its
   proposed calls are discarded even if the update arrives as the attempt
-  returns. The model turn and usage reported so far still count. Provider
+  returns. Kirin checks again after host review before publishing an
+  accepted answer. A superseded acceptance preserves pending correction
+  instructions. If the run has ended, the update stays in the inbox and a
+  stale finalizer draft is discarded. The model turn and usage still count. Provider
   billing may differ.
 * After settling pending work, Kirin saves the queued messages as separate
   user entries in one checkpoint. It removes only the saved messages,

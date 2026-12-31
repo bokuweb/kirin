@@ -152,6 +152,16 @@ impl Engine<'_> {
         self.steering.and_then(Steering::pending).is_some()
     }
 
+    // Both an attempt's terminal event and a subsequent host review can
+    // enqueue input before the candidate is committed.
+    pub(super) fn response_superseded(&self, s: &RunState) -> bool {
+        if !self.steering_pending() {
+            return false;
+        }
+        self.emit(s, "model_response_superseded", None);
+        true
+    }
+
     pub(super) async fn wait_for_steering(&self) {
         let Some(steering) = self.steering else {
             return std::future::pending().await;

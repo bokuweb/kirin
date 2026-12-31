@@ -840,12 +840,21 @@ impl Engine<'_> {
                     self.emit(s, "model_output_retry", None);
                     continue;
                 }
-                let response = if self.accept_partial_response(
+                let accepted = self.accept_partial_response(
                     s,
                     Termination::ModelOutputLimit,
                     &response,
                     &response.text,
-                )? {
+                )?;
+                if cancel.is_cancelled() {
+                    return self
+                        .finish(s, Termination::Cancelled, None, false, &cancel)
+                        .await;
+                }
+                if accepted && self.response_superseded(s) {
+                    continue;
+                }
+                let response = if accepted {
                     response
                 } else {
                     ModelResponseData {
@@ -939,6 +948,9 @@ impl Engine<'_> {
                     return self
                         .finish(s, Termination::NoProgress, None, false, &cancel)
                         .await;
+                }
+                if self.response_superseded(s) {
+                    continue;
                 }
                 s.cp.messages.push(draft);
                 return self
@@ -1377,9 +1389,8 @@ impl Engine<'_> {
         if matches!(
             result,
             Ok(_) | Err(Error::Transient | Error::ContextLengthExceeded)
-        ) && self.steering_pending()
+        ) && self.response_superseded(s)
         {
-            self.emit(s, "model_response_superseded", None);
             return Ok(None);
         }
         // A synchronous final poll may settle before we can interrupt it.
@@ -2318,7 +2329,10 @@ impl Engine<'_> {
                     && !r.text.is_empty()
                 {
                     let candidate = truncate_chars(&r.text, 16_000);
-                    if self.accept_partial_response(s, termination, &r, &candidate)? {
+                    if self.accept_partial_response(s, termination, &r, &candidate)?
+                        && !cancel.is_cancelled()
+                        && !self.response_superseded(s)
+                    {
                         output = candidate;
                         let r = r.into_data();
                         final_reasoning = r.reasoning;
