@@ -89,6 +89,48 @@ fn configured_with_budget<'a>(
 }
 
 #[tokio::test]
+async fn steering_starts_a_new_read_cycle_even_when_the_cache_survives() {
+    let steering = Steering::new(scope());
+    let inject = Inject {
+        steering: &steering,
+        on: "tool_completed",
+        events: Mutex::default(),
+    };
+    let model = Recording {
+        script: Script::new(vec![
+            call("before", "read", json!({})),
+            call("first", "read", json!({})),
+            call("second", "read", json!({})),
+            call("third", "read", json!({})),
+            done(),
+        ]),
+        requests: Mutex::default(),
+    };
+    let result = configured(
+        &model,
+        &Tools::default(),
+        &MemoryStore::default(),
+        &inject,
+        5,
+    )
+    .with_loop_reminders()
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.cache_hits, 3);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(observations(&requests[1].messages), 1);
+    for (index, request) in requests.iter().enumerate() {
+        let hinted = request.messages.iter().any(|m| {
+            matches!(m.as_ref(),
+            MessageData::User { text } if text.starts_with("Repeated reads"))
+        });
+        assert_eq!(hinted, index == 4);
+    }
+}
+
+#[tokio::test]
 async fn new_input_supersedes_drafts_and_uncommitted_calls() {
     for stale in [
         call("a", "write", json!({"value": 12})),

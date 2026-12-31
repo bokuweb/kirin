@@ -113,6 +113,49 @@ async fn hints_are_opt_in_one_shot_and_leave_cache_and_dispatch_unchanged() {
 }
 
 #[tokio::test]
+async fn read_reminders_account_for_notices_flushed_after_the_batch() {
+    struct WithNotices;
+    #[async_trait]
+    impl Toolbox for WithNotices {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Tools::default().catalog().await
+        }
+
+        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            let (result, text) = match call.arguments["private"].as_str() {
+                Some("B") => return Ok(ToolResult::text("record")),
+                Some("F") => (ToolResult::error("unavailable"), "notice"),
+                Some("V") => (ToolResult::text("record"), call.id.as_str()),
+                _ => (ToolResult::text("record"), "notice"),
+            };
+            result.try_with_contexts(vec![ToolContext::try_new(ToolContextData {
+                id: "notice".into(),
+                content: vec![json!({"type":"text","text":text})],
+                source: json!({"kind":"example"}),
+            })?])
+        }
+    }
+
+    for (batches, expected, hits) in [
+        (vec!["A", "A", "A", "A"], vec![3], 0),
+        (vec!["A", "B", "AB"], vec![3], 1),
+        (vec!["AAA"], vec![1], 0),
+        (vec!["F", "F"], vec![2], 0),
+        (vec!["V", "V", "V"], vec![], 0),
+    ] {
+        for enabled in [false, true] {
+            let (result, hints) = run_script(&WithNotices, &batches, enabled).await;
+            assert_eq!(
+                hints,
+                if enabled { &expected[..] } else { &[] },
+                "{batches:?}"
+            );
+            assert_eq!(result.progress.cache_hits, hits);
+        }
+    }
+}
+
+#[tokio::test]
 async fn blank_responses_neither_break_read_cycles_nor_repeat_delivered_hints() {
     for (batches, expected, distinct) in [
         (vec!["A", "", "A", "A"], 4, 1),

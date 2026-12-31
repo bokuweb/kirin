@@ -227,8 +227,15 @@ impl LoopReminders {
         let MessageData::Assistant { calls, .. } = first.as_ref() else {
             return None;
         };
+        // Settling the last call flushes notices after all paired results.
+        // Each notice is already part of its producer's result fingerprint.
+        let (results, notices) = results.split_at_checked(calls.len())?;
         let mut cycle_start = std::mem::take(&mut self.cycle_start);
-        if cycle_start >= calls.len() || calls.len() != results.len() {
+        if cycle_start >= calls.len()
+            || !notices
+                .iter()
+                .all(|m| matches!(m.as_ref(), MessageData::ToolContext { .. }))
+        {
             return None;
         }
         let mut hash = Sha256::new();
