@@ -95,7 +95,8 @@ pub enum ReadFailure {
 pub enum ReadMismatch {
     /// Arguments failed schema validation before the permission check.
     InvalidArguments,
-    /// The toolbox reported a changed definition before dispatch.
+    /// The toolbox reported a changed definition before dispatch. Kirin
+    /// evicts all cached reads for this tool before notifying the host.
     DefinitionChanged,
 }
 
@@ -344,6 +345,8 @@ pub trait CompletionCheck: Send + Sync {
     /// A committed schema or definition mismatch on a non-local toolbox read.
     /// Only the catalog name is supplied. Rejected arguments may not have
     /// passed permission checks. This is neither evidence nor authorization.
+    /// A definition mismatch on an automatic verification read also triggers
+    /// this hook before `invalidate_after_verification`.
     fn observe_read_mismatch(&mut self, _tool: &str, _mismatch: ReadMismatch) {}
 
     /// One committed failure per attempted non-local read, after retries.

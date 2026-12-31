@@ -1385,8 +1385,16 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   arguments or a changed tool definition. It runs after checkpoint commit.
   The hook receives only the catalog name and a typed reason because schema
   validation precedes permission checks. A definition change can be detected
-  during preflight or by the adapter's final check. Tool error text cannot
-  trigger this hook. Unknown tools, writes, controls and local calls are excluded.
+  during preflight or by the adapter's final check. Kirin evicts cached reads
+  for that tool across all arguments, even if the original definition returns
+  before the next catalog refresh. Other tools keep their cache entries.
+  For example, if a second record lookup detects a definition change, clear
+  evidence from the first lookup in this callback. The agent can request that
+  record again under the usual limits and permissions. No call is replayed.
+  A definition change during an automatic verification read triggers this
+  callback before `invalidate_after_verification`. Invalid arguments and tool
+  error text cannot evict cached reads through this mechanism. Unknown tools,
+  writes, controls and local calls are excluded.
 * `observe_read_failure` reports a failed non-local read once after retries
   and checkpoint commit. `ReadFailure::ToolError` means the tool returned an
   error, `AdapterError` includes transport and output validation failures,

@@ -2649,6 +2649,102 @@ async fn read_mismatch_can_guide_a_stalled_correction_without_spending_another_r
 }
 
 #[tokio::test]
+async fn a_transient_definition_change_reopens_reads_for_that_tool_before_submission() {
+    struct Changed {
+        preflight: bool,
+        checks: AtomicUsize,
+    }
+    #[async_trait]
+    impl Toolbox for Changed {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Records(vec![]).catalog().await
+        }
+        async fn check_definition(&self, spec: &ToolSpec) -> Result<()> {
+            if self.preflight
+                && spec.name == "read"
+                && self.checks.fetch_add(1, Ordering::SeqCst) == 1
+            {
+                return Err(Error::ToolDefinitionChanged);
+            }
+            Ok(())
+        }
+        async fn execute_checked(
+            &self,
+            _: &ToolSpec,
+            call: &ToolCall,
+            cancel: CancellationToken,
+        ) -> Result<ToolResult> {
+            if call.id == "spoof" {
+                return Ok(ToolResult::error("TOOL_DEFINITION_CHANGED"));
+            }
+            if call.id == "changed" {
+                assert!(!self.preflight);
+                return Err(Error::ToolPresented(Box::new(
+                    ToolFailurePresentation::try_new(
+                        Error::ToolDefinitionChanged,
+                        ToolResult::error("unavailable"),
+                    )?,
+                )));
+            }
+            self.execute(call, cancel).await
+        }
+        async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+            Records(vec!["one"]).execute(call, cancel).await
+        }
+    }
+    struct Evidence(bool);
+    impl CompletionCheck for Evidence {
+        fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
+            if call.name == "read" && result.data()["id"] == "one" {
+                self.0 = true;
+            }
+        }
+        fn observe_read_mismatch(&mut self, tool: &str, mismatch: ReadMismatch) {
+            assert_eq!((tool, mismatch), ("read", ReadMismatch::DefinitionChanged));
+            assert!(self.0);
+            self.0 = false;
+        }
+        fn check_submission(&self, call: &ToolCall, _: u8) -> CompletionDecision {
+            if call.name == "submit" && !self.0 {
+                CompletionDecision::Reject
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            unreachable!()
+        }
+    }
+    for (preflight, id, hits) in [
+        (true, "changed", 1),
+        (false, "changed", 1),
+        (false, "spoof", 2),
+    ] {
+        let tools = Changed {
+            preflight,
+            checks: AtomicUsize::new(0),
+        };
+        let model = Script::new(vec![
+            call("search", "search", json!({})),
+            call("original", "read", json!({"id":"one"})),
+            call(id, "read", json!({"id":"two"})),
+            call("cached", "search", json!({})),
+            call("fresh", "read", json!({"id":"one"})),
+            call("ready", "submit", json!({})),
+        ]);
+        let gate = CompletionGate::new(0, |_| Evidence(false));
+        let run = engine(&model, &tools, &MemoryStore::default())
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(run.termination, Termination::ToolConcluded);
+        assert_eq!(run.progress.cache_hits, hits);
+        assert_eq!(run.progress.retries, 0);
+    }
+}
+
+#[tokio::test]
 async fn read_mismatch_reports_definition_changes_only_for_known_nonlocal_reads() {
     struct Changed(bool);
     #[async_trait]

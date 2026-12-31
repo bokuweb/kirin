@@ -162,6 +162,7 @@ impl<'a> Engine<'a> {
 }
 
 struct CachedRead {
+    tool: String,
     epoch: u64,
     result: ToolResult,
     // History is append-only until the cache is cleared. Record only actual
@@ -213,6 +214,15 @@ impl RunState {
         match &mut self.completion {
             Some(check) => check.refresh_read_scope(tools),
             None => Ok(None),
+        }
+    }
+
+    fn observe_definition_change(&mut self, spec: &ToolSpec) {
+        // A temporary change can disappear before the next catalog refresh.
+        // All argument sets for this tool depended on the old definition.
+        self.cache.retain(|_, entry| entry.tool != spec.name);
+        if let Some(check) = &mut self.completion {
+            check.observe_read_mismatch(spec, ReadMismatch::DefinitionChanged);
         }
     }
 
@@ -1895,9 +1905,7 @@ impl Engine<'_> {
                 Err(Error::ToolDefinitionChanged) => {
                     settle(s, ToolResult::error(TOOL_DEFINITION_CHANGED), false);
                     self.commit(s).await?;
-                    if let Some(check) = &mut s.completion {
-                        check.observe_read_mismatch(spec, ReadMismatch::DefinitionChanged);
-                    }
+                    s.observe_definition_change(spec);
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -2226,6 +2234,7 @@ impl Engine<'_> {
                     s.cache.insert(
                         fp,
                         CachedRead {
+                            tool: call.name.clone(),
                             epoch: cache_epoch,
                             result: result.clone(),
                             latest: s.cp.messages.len(),
@@ -2237,13 +2246,13 @@ impl Engine<'_> {
             let result_index = s.cp.messages.len();
             settle(s, result, spec.policy.read_only());
             self.commit(s).await?;
-            if let Some(check) = &mut s.completion {
+            if definition_changed {
+                s.observe_definition_change(spec);
+            } else if let Some(check) = &mut s.completion {
                 if may_have_mutated {
                     check.invalidate_after_mutation(&call);
                 }
-                if definition_changed {
-                    check.observe_read_mismatch(spec, ReadMismatch::DefinitionChanged);
-                } else if let Some(reason) = denial {
+                if let Some(reason) = denial {
                     check.observe_read_denial(spec, &call, &reason);
                 } else if spec.policy.read_only()
                     && let Some(failure) = failure
@@ -2523,6 +2532,9 @@ impl Engine<'_> {
             let token = CancellationToken::new();
             let read = self.tools.execute_checked(spec, &call, token.clone());
             let result = adapter_before(until, token, read).await;
+            let definition_changed = result
+                .as_ref()
+                .is_err_and(|error| matches!(error.tool_cause(), Error::ToolDefinitionChanged));
             let result = match result {
                 Ok(r) if validate_output(spec, &r).is_ok() => r,
                 _ => ToolResult::error("VERIFICATION_TRANSPORT_ERROR"),
@@ -2547,6 +2559,9 @@ impl Engine<'_> {
                     .extend(result.additional_contexts.iter().cloned());
             }
             self.commit(s).await?;
+            if definition_changed {
+                s.observe_definition_change(spec);
+            }
             if let Some(gate) = &mut s.completion {
                 gate.invalidate_after_verification(&call);
             }
