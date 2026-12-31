@@ -56,12 +56,17 @@ impl CompletionGate {
         self
     }
 
-    pub(super) fn start(&self, input: &RunInput, tools: &dyn Toolbox) -> Result<RunCheck> {
+    pub(super) fn start(
+        &self,
+        input: &RunInput,
+        tools: &dyn Toolbox,
+        state: &RunState,
+    ) -> Result<RunCheck> {
+        // Verification of a saved conclusion still goes through execute_checked,
+        // but there can be no submission or draft to review in this run.
+        let track = self.track_cache_epoch && !state.concluding();
         Ok(RunCheck {
-            cache_epoch: self
-                .track_cache_epoch
-                .then(|| tools.cache_epoch())
-                .transpose()?,
+            cache_epoch: track.then(|| tools.cache_epoch()).transpose()?,
             policy: (self.start)(input),
             partial_responses: self.partial_responses,
             max_corrections: self.max_corrections,

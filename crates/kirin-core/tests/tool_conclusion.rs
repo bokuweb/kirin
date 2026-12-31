@@ -426,6 +426,122 @@ async fn conclusion_waits_for_verification_and_survives_reopen() {
     assert!(next.output.is_empty());
 }
 #[tokio::test]
+async fn interrupted_conclusion_reopens_only_the_connections_needed_for_readback() {
+    use kirin_store::MemoryStore;
+    struct Reopened<'a> {
+        readback: Option<&'a MutationTools>,
+    }
+    #[async_trait]
+    impl Toolbox for Reopened<'_> {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            self.readback.ok_or(Error::Transient)?.catalog().await
+        }
+        fn cache_epoch(&self) -> Result<u64> {
+            Err(Error::Adapter("submission closed".into()))
+        }
+        async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+            assert_eq!(call.name, "read");
+            self.readback.unwrap().execute(call, cancel).await
+        }
+    }
+    struct Check;
+    impl CompletionCheck for Check {
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            panic!("the turn already concluded")
+        }
+    }
+    let starts = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = starts.clone();
+    let gate = CompletionGate::new(1, move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Check
+    })
+    .with_cache_epoch_tracking();
+    let tools = MutationTools {
+        matched: std::sync::atomic::AtomicBool::new(true),
+        conclude: true,
+    };
+    let history = MemoryStore::default();
+    let result = mutation_engine(&tools, &history)
+        .run(
+            RunInput::try_prompt(scope(), "change").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::ToolConcluded);
+    let key = scope().key().unwrap();
+    // Reopen snapshots from either side of the verification, before TurnEnd.
+    let mut checked = [false; 2];
+    for revision in 1..result.revision {
+        let cp = history.load_revision(&key, revision).await.unwrap();
+        if !cp.tool_conclusion_pending || !cp.pending.is_empty() {
+            continue;
+        }
+        let needs_read = !cp.verifications.is_empty();
+        let cp = if needs_read {
+            cp
+        } else {
+            // The package may also be offline. Closing the turn must keep
+            // its saved selection for validation on the next real request.
+            let mut data = cp.into_data();
+            data.active_skills.insert("research".into(), digest("body"));
+            data.skill_origins
+                .insert("research".into(), SkillOrigin::User);
+            Checkpoint::try_new(data).unwrap()
+        };
+        let store = MemoryStore::default();
+        store.save(&key, 0, &cp).await.unwrap();
+        let offline = Reopened { readback: None };
+        let offline_engine = engine(&offline, &store).with_completion_gate(&gate);
+        assert!(matches!(
+            offline_engine
+                .run(
+                    RunInput::try_prompt(scope(), "new request").unwrap(),
+                    CancellationToken::new()
+                )
+                .await,
+            Err(Error::Transient)
+        ));
+        if needs_read {
+            assert!(matches!(
+                offline_engine
+                    .run(
+                        RunInput::try_new(resume()).unwrap(),
+                        CancellationToken::new()
+                    )
+                    .await,
+                Err(Error::Transient)
+            ));
+        }
+        let reopened = Reopened {
+            readback: needs_read.then_some(&tools),
+        };
+        let before = starts.load(Ordering::SeqCst);
+        let next = engine(&reopened, &store)
+            .with_completion_gate(&gate)
+            .run(
+                RunInput::try_new(resume()).unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(next.termination, Termination::ToolConcluded);
+        assert_eq!(starts.load(Ordering::SeqCst), before + 1);
+        assert_eq!(next.progress.model_turns, 0);
+        assert_eq!(next.progress.mutations, 0);
+        assert_eq!(next.progress.tool_calls, u32::from(needs_read));
+        let saved = store.load(&key).await.unwrap().unwrap();
+        assert!(!saved.tool_conclusion_pending && saved.verifications.is_empty());
+        assert_eq!(saved.turn, cp.turn + 1);
+        assert_eq!(saved.active_skills, cp.active_skills);
+        assert_eq!(saved.skill_origins, cp.skill_origins);
+        checked[needs_read as usize] = true;
+    }
+    assert_eq!(checked, [true, true]);
+}
+
+#[tokio::test]
 async fn concluding_write_on_last_call_defers_readback_until_reconnect() {
     struct DisconnectAfterWrite(MutationTools);
     #[async_trait]

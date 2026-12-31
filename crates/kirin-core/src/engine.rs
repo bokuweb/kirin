@@ -394,7 +394,24 @@ impl Engine<'_> {
         };
         cp = cp.try_bind_session(&input.scope)?;
         self.observe_checkpoint(&cp);
-        if let Some(skills) = self.skills
+        cp.validate()?;
+        let recovery = if cp.repair_interrupted() > 0 {
+            Some(cp.clone())
+        } else {
+            None
+        };
+        // The process can stop after committing a successful submission but
+        // before TurnEnd. Closing that turn needs no tools or skill preparation.
+        let settle_only = cp.tool_conclusion_pending
+            && cp.pending.is_empty()
+            && cp.verifications.is_empty()
+            && input.prompt.is_none()
+            && input.local_result.is_none()
+            && input.skill_command.is_none()
+            && input.skills.is_empty()
+            && input.deactivate_skills.is_empty();
+        if !settle_only
+            && let Some(skills) = self.skills
             && (self.tools.control_visible(HarnessControl::ActivateSkill)
                 || !cp.active_skills.is_empty()
                 || !input.skills.is_empty()
@@ -452,12 +469,6 @@ impl Engine<'_> {
         // Resolution may introduce a selection/deactivation conflict. Validate
         // the complete input again before changing checkpoint state.
         let input = RunInput::try_new(data)?;
-        cp.validate()?;
-        let recovery = if cp.repair_interrupted() > 0 {
-            Some(cp.clone())
-        } else {
-            None
-        };
         let mut cp_data = cp.into_data();
         cp_data.turn = cp_data
             .turn
@@ -491,39 +502,11 @@ impl Engine<'_> {
             steps: 0,
             step: None,
         };
-        let catalog = self.current_catalog(s.work_deadline).await?;
-        let names: BTreeSet<_> =
-            s.cp.active_skills
-                .keys()
-                .chain(input.skills.iter())
-                .cloned()
-                .collect();
-        for name in &names {
-            let origin = if input.skills.contains(name) {
-                SkillOrigin::User
-            } else {
-                s.cp.skill_origins
-                    .get(name)
-                    .copied()
-                    .unwrap_or(SkillOrigin::Model)
-            };
-            let skill = self
-                .activate(name, origin, &catalog, s.work_deadline, &cancel)
-                .await?;
-            // Changed packages require fresh explicit activation; never silently resume
-            // different instructions under a previously recorded skill digest.
-            if let Some(old) = s.cp.active_skills.get(name)
-                && old != &skill.info.digest
-                && !input.skills.contains(name)
-            {
-                return Err(Error::Invalid(
-                    "active skill changed; reactivate explicitly".into(),
-                ));
-            }
-            s.active.insert(name.clone(), skill);
-            s.cp.skill_origins.insert(name.clone(), origin);
-        }
-        self.sync_skills(&mut s);
+        let catalog = if settle_only {
+            Vec::new()
+        } else {
+            self.load_turn_tools(&mut s, &input, &cancel).await?
+        };
         if let Some(local) = &input.local_result {
             let p =
                 s.cp.pending
@@ -610,6 +593,47 @@ impl Engine<'_> {
         }
         result
     }
+    async fn load_turn_tools(
+        &self,
+        s: &mut RunState,
+        input: &RunInput,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ToolSpec>> {
+        let catalog = self.current_catalog(s.work_deadline).await?;
+        let names: BTreeSet<_> =
+            s.cp.active_skills
+                .keys()
+                .chain(input.skills.iter())
+                .cloned()
+                .collect();
+        for name in &names {
+            let origin = if input.skills.contains(name) {
+                SkillOrigin::User
+            } else {
+                s.cp.skill_origins
+                    .get(name)
+                    .copied()
+                    .unwrap_or(SkillOrigin::Model)
+            };
+            let skill = self
+                .activate(name, origin, &catalog, s.work_deadline, cancel)
+                .await?;
+            // Changed packages require fresh explicit activation; never silently resume
+            // different instructions under a previously recorded skill digest.
+            if let Some(old) = s.cp.active_skills.get(name)
+                && old != &skill.info.digest
+                && !input.skills.contains(name)
+            {
+                return Err(Error::Invalid(
+                    "active skill changed; reactivate explicitly".into(),
+                ));
+            }
+            s.active.insert(name.clone(), skill);
+            s.cp.skill_origins.insert(name.clone(), origin);
+        }
+        self.sync_skills(s);
+        Ok(catalog)
+    }
     async fn run_turn(
         &self,
         s: &mut RunState,
@@ -619,7 +643,7 @@ impl Engine<'_> {
     ) -> Result<RunResult> {
         s.completion = self
             .completion_gate
-            .map(|gate| gate.start(&input, self.tools))
+            .map(|gate| gate.start(&input, self.tools, s))
             .transpose()?;
         let mut reminders = self.loop_reminders.then(LoopReminders::default);
         let mut recovery = OutputRecovery::Available;

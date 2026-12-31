@@ -1006,8 +1006,10 @@ that deliberately leave the group require an external sandbox.
 
 The engine validates selections and invocation state before preprocessing, and
 prepares each activation once per run. Later model turns and budget finalization
-reuse that result. A new run, including resume, prepares active skills again; model
-`activate_skill` calls also prepare again. Helpers should tolerate repeated runs.
+reuse that result. A new run, including resume, prepares active skills again.
+A resume that only closes an [already settled tool conclusion](#when-a-tool-ends-the-turn)
+keeps the saved selections without running their helpers. Model `activate_skill`
+calls prepare again. Helpers should tolerate repeated runs.
 Expanded instructions are transient: package hashes, source bodies and the original
 user message remain unchanged. `RenderedSkillInstructions::try_new` and validated
 deserialization enforce the 1,000,000-byte instruction bound. Other sources can
@@ -1314,7 +1316,8 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   data source can change behind the same tool name and arguments. The example
   clears the read flag and keeps any previous loss of access in effect.
   Tracking is off by default. When enabled, Kirin samples `Toolbox::cache_epoch`
-  at run start and before guidance, correction progress checks, answer and
+  at run start (unless a saved tool conclusion leaves no answer to review)
+  and before guidance, correction progress checks, answer and
   partial response reviews, and eligible read-only submissions. For a tracked
   read, Kirin checks again after the host reviews cache freshness or after
   saving the dispatch checkpoint. If the scope changed, Kirin discards the
@@ -1623,6 +1626,14 @@ Kirin skips the next catalog refresh and the check for correction progress.
 For example, a corrected submission can close the connection even with
 `with_cache_epoch_tracking()` enabled. If the route is unavailable before
 submission review, Kirin still stops before dispatch.
+
+If the process stops after saving the submission but before recording the
+end of the turn, resume without a new prompt. Once all calls and verifications
+have settled, this resume can return `ToolConcluded` without reconnecting
+to the toolbox or preparing active skills again. An outstanding write
+still needs a current catalog and a checked readback. The completion gate
+factory runs on resume, but neither case needs to sample the submission's
+cache epoch. A new prompt starts ordinary work with the usual checks.
 
 If a submission succeeds but a later call in the same batch exceeds
 the budget, the run still reports `BudgetExhausted`. The checkpoint
