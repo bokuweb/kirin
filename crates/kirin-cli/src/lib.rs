@@ -201,7 +201,7 @@ impl Runtime {
             }),
         }
     }
-    /// Enable reminders for read loops and blank responses before sharing the runtime.
+    /// Enable reminders for read loops, blank responses and the last two tool calls.
     pub fn try_with_loop_reminders(mut self) -> Result<Self> {
         let inner = Arc::get_mut(&mut self.inner)
             .ok_or_else(|| Error::Invalid("configure reminders before sharing runtime".into()))?;

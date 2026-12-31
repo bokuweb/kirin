@@ -1014,6 +1014,12 @@ async fn repeated_finish_denials_obey_the_model_turn_budget() {
 
 #[tokio::test]
 async fn submission_uses_the_same_committed_evidence_as_an_answer() {
+    for reminders in [false, true] {
+        assert_submission_on_last_call(reminders).await;
+    }
+}
+
+async fn assert_submission_on_last_call(reminders: bool) {
     let model = RecordingModel {
         script: Script::new(vec![
             call("search", "search", json!({})),
@@ -1024,15 +1030,47 @@ async fn submission_uses_the_same_committed_evidence_as_an_answer() {
         requests: Mutex::default(),
     };
     let gate = CompletionGate::new(1, |_| ReadUnique::default());
-    let result = engine(&model, &Records(vec!["one"]), &MemoryStore::default())
-        .with_completion_gate(&gate)
-        .run(input(), CancellationToken::new())
-        .await
-        .unwrap();
+    let tools = Records(vec!["one"]);
+    let store = MemoryStore::default();
+    let engine = engine_with_budget(
+        &model,
+        &tools,
+        &store,
+        BudgetData {
+            tool_calls: 3,
+            ..Default::default()
+        },
+    )
+    .with_completion_gate(&gate);
+    let engine = if reminders {
+        engine.with_loop_reminders()
+    } else {
+        engine
+    };
+    let result = engine.run(input(), CancellationToken::new()).await.unwrap();
     assert_eq!(result.termination, Termination::ToolConcluded);
     assert_eq!(result.progress.tool_calls, 3);
+    let checkpoint = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert!(
+        !serde_json::to_string(&checkpoint)
+            .unwrap()
+            .contains("Tool budget:")
+    );
     let requests = model.requests.lock().unwrap();
     assert_eq!(requests.len(), 4);
+    // The rejected submission spends a correction but no tool call.
+    for (request, remaining) in requests.iter().zip([3, 2, 2, 1]) {
+        let mut warnings = request.messages.iter().filter_map(|m| match m.as_ref() {
+            MessageData::User { text } => text.strip_prefix("Tool budget: "),
+            _ => None,
+        });
+        if reminders && remaining <= 2 {
+            let warning = warnings.next().expect("missing tool budget");
+            assert!(warning.starts_with(&format!("at most {remaining} call")));
+            assert!(warning.contains("submission"));
+        }
+        assert!(warnings.next().is_none());
+    }
     let messages = serde_json::to_string(&requests[2].messages).unwrap();
     assert_eq!(
         messages

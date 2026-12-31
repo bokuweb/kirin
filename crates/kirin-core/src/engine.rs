@@ -88,7 +88,7 @@ impl<'a> Engine<'a> {
         self.steering = Some(steering);
         self
     }
-    /// Suggest a change of strategy after repeated reads, read failures or an empty response.
+    /// Flag repeated reads, read failures, empty responses and the last two tool calls.
     /// This never blocks calls, changes permissions or extends any budget.
     #[must_use]
     pub fn with_loop_reminders(mut self) -> Self {
@@ -1327,6 +1327,17 @@ impl Engine<'_> {
         let reminders = reminders.as_deref();
         if let Some(hint) = reminders.and_then(LoopReminders::pending_hint) {
             messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
+        }
+        // Leave room for a final read followed by a concluding submission.
+        // Use charged calls, not proposed calls or the model turn count.
+        let calls_left = self.budget.tool_calls.saturating_sub(s.progress.tool_calls);
+        if reminders.is_some() && !tools.is_empty() && matches!(calls_left, 1 | 2) {
+            let unit = if calls_left == 1 { "call" } else { "calls" };
+            messages.push(Message::try_new(MessageData::User {
+                text: format!(
+                    "Tool budget: at most {calls_left} {unit} left. Using the last call leaves no further work turn. Allow for any required verification or submission. Respect permissions."
+                ),
+            })?);
         }
         let mut host_instruction = false;
         let mut awaiting_progress = false;

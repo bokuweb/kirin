@@ -1854,6 +1854,14 @@ interrupted streams, rejected proposals and verified writes.
 
 Call `engine.with_loop_reminders()` or `runtime.try_with_loop_reminders()?`
 before sharing the runtime. This works independently of completion gates.
+When tools are available and only one or two calls remain, each work
+request shows the remaining allowance. Spending the last call leaves
+no further ordinary model turn, even if the model turn budget is larger.
+For example, a host can still require a read followed by a submission
+with two calls left. A submission rejected by the completion gate before
+dispatch costs no tool call. The reminder does not reserve calls or
+change any checks. See the [submission test](crates/kirin-core/tests/engine/completion_gate.rs).
+
 The next normal request receives one advisory message after three identical
 reads, three identical read batches or two laps of a cycle of two to four
 reads or batches. A cycle can span responses. For example, a search followed
