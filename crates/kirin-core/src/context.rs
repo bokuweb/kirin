@@ -132,19 +132,42 @@ pub fn pending_call_ids(messages: &[Message]) -> BTreeSet<String> {
     ids
 }
 
-// Build a candidate without mutating the checkpoint before the size guard accepts it.
-pub(crate) fn compacted_messages(
-    messages: &[Message],
-    target: usize,
-    summary: &str,
-) -> Vec<Message> {
-    let Some(start) = compaction_start(messages, target) else {
-        return messages.to_vec();
-    };
-    let mut candidate = Vec::with_capacity(1 + messages.len() - start);
-    candidate.push(summary_message(summary));
-    candidate.extend_from_slice(&messages[start..]);
-    candidate
+/// The exact prefix to summarize and the complete messages to keep verbatim.
+pub(crate) struct Compaction<'a> {
+    pub earlier: &'a [Message],
+    pub retained: &'a [Message],
+}
+
+impl<'a> Compaction<'a> {
+    pub fn plan(messages: &'a [Message], target: usize) -> Option<Self> {
+        let start = compaction_start(messages, target)?;
+        let (earlier, retained) = messages.split_at(start);
+        Some(Self { earlier, retained })
+    }
+
+    /// A new request can arrive while the previous turn's token count is
+    /// still over budget. Never treat unanswered input as historical data.
+    pub fn for_request(messages: &'a [Message], target: usize) -> Option<Self> {
+        let answered = messages
+            .iter()
+            .rposition(|m| matches!(m.as_ref(), MessageData::Assistant { .. }))
+            .map_or(0, |index| index + 1);
+        let unanswered = messages[answered..]
+            .iter()
+            .position(|m| matches!(m.as_ref(), MessageData::User { .. }))
+            .map_or(0, |index| messages.len() - answered - index);
+        // The summary occupies one slot. When no earlier history can be
+        // replaced, plan returns None even if the input exceeds the target.
+        Self::plan(messages, target.max(unanswered + 1))
+    }
+
+    // Build a candidate without mutating the checkpoint before the size guard accepts it.
+    pub fn with_summary(&self, summary: &str) -> Vec<Message> {
+        let mut candidate = Vec::with_capacity(1 + self.retained.len());
+        candidate.push(summary_message(summary));
+        candidate.extend_from_slice(self.retained);
+        candidate
+    }
 }
 
 #[cfg(test)]

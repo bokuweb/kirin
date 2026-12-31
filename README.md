@@ -397,6 +397,13 @@ Those adapter-authored presentations remain intact in retained history, includin
 an explicitly empty projection or null metadata. Whole-history compaction can
 still replace older messages with a summary; FileStore retains prior revisions.
 
+Before an ordinary model request, Kirin summarizes only the part of history
+it will replace. User messages after the last assistant response stay verbatim
+and in order, along with any following catalog updates. This also applies when
+a session resumes or the model rejects an oversized request. If only unanswered
+input remains, Kirin stops overflow recovery without asking the summarizer to
+rewrite the request.
+
 An explicit model context-window rejection triggers bounded history recovery.
 Chat Completions recognizes `context_length_exceeded`; Messages recognizes
 `invalid_request_error` with a `prompt is too long` message. Both HTTP 400

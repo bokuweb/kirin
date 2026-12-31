@@ -119,6 +119,12 @@ fn identities(messages: &[Message]) -> Vec<(String, ToolResultIdentity)> {
         .collect()
 }
 
+fn compacted_messages(messages: &[Message], target: usize, summary: &str) -> Vec<Message> {
+    Compaction::plan(messages, target)
+        .map(|plan| plan.with_summary(summary))
+        .unwrap_or_else(|| messages.to_vec())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(96))]
     #[test]
