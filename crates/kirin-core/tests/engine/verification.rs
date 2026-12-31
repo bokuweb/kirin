@@ -396,6 +396,30 @@ async fn a_mismatch_cannot_starve_later_checks_even_after_an_interrupted_read() 
 }
 
 #[tokio::test]
+async fn importing_a_checkpoint_at_a_fresh_revision_keeps_read_ids_unique() {
+    let tools = Tools::default();
+    let key = scope().key().unwrap();
+    let pending = PendingVerification::try_new(PendingVerificationData {
+        mutation_id: "change".into(),
+        verification: verify_local_write(),
+        arguments: json!({"value":1}),
+        result: Some(json!({"id":"a"})),
+    })
+    .unwrap();
+    let mut cp = saved_checks(vec![pending]);
+    for value in [0, 0, 1] {
+        tools.value.store(value, Ordering::SeqCst);
+        let store = MemoryStore::default();
+        store.save(&key, 0, &cp).await.unwrap();
+        let next = resume_checks(&tools, &store).await;
+        assert_eq!(next.progress.tool_calls, 1);
+        cp = store.load(&key).await.unwrap().unwrap();
+        assert_eq!(cp.verifications.is_empty(), value == 1);
+    }
+    assert_eq!(*tools.calls.lock().unwrap(), ["read", "read", "read"]);
+}
+
+#[tokio::test]
 async fn unresolvable_expected_values_leave_the_last_read_for_a_possible_match() {
     let pending = |id: &str, expected| {
         PendingVerification::try_new(PendingVerificationData {

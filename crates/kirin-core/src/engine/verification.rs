@@ -15,6 +15,24 @@ pub(super) enum VerificationIssue {
 }
 
 impl RunState {
+    // Importing a checkpoint can reset the store revision while retaining
+    // earlier reads. Keep the usual ID unless a call already owns it.
+    pub(super) fn available_verification_id(&self, base: String) -> String {
+        let used: BTreeSet<_> = self
+            .reserved_call_ids()
+            .filter_map(|id| id.strip_prefix(&base))
+            .collect();
+        // Try the base and at most one numbered alternative per collision.
+        let mut suffix = String::new();
+        for n in 1..=used.len() {
+            if !used.contains(suffix.as_str()) {
+                break;
+            }
+            suffix = format!("-{n}");
+        }
+        base + &suffix
+    }
+
     // Only report observations from this run. Collapse duplicate causes without
     // exposing call IDs, pointer paths, receipts or tool-generated error text.
     pub(super) fn append_verification_status(
@@ -71,7 +89,7 @@ fn check_references(
 pub(super) fn prepare(
     pending: &PendingVerification,
     spec: &ToolSpec,
-    id: &str,
+    allocate_id: impl FnOnce() -> String,
     bytes: usize,
 ) -> Result<ToolCall, VerificationIssue> {
     // A read cannot recover missing fields in the saved write. Leave the
@@ -100,7 +118,7 @@ pub(super) fn prepare(
         )?;
         return Err(VerificationIssue::InvalidRead);
     };
-    let call = ToolCall::try_call(id, &spec.name, arguments)
+    let call = ToolCall::try_call(&allocate_id(), &spec.name, arguments)
         .map_err(|_| VerificationIssue::InvalidRead)?;
     validate_arguments(spec, &call.arguments).map_err(|_| VerificationIssue::InvalidRead)?;
     Ok(call)

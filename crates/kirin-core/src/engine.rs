@@ -193,6 +193,19 @@ struct RunState {
 }
 
 impl RunState {
+    fn reserved_call_ids(&self) -> impl Iterator<Item = &str> {
+        self.cp
+            .messages
+            .iter()
+            .flat_map(|message| match message.as_ref() {
+                MessageData::Assistant { calls, .. } => calls.as_slice(),
+                _ => &[],
+            })
+            .map(|call| call.id.as_str())
+            // A compacted mutation still owns its result binding.
+            .chain(self.cp.verifications.iter().map(|v| v.mutation_id.as_str()))
+    }
+
     fn refresh_read_scope(&mut self, tools: &dyn Toolbox) -> Result<Option<u64>> {
         match &mut self.completion {
             Some(check) => check.refresh_read_scope(tools),
@@ -1050,23 +1063,12 @@ impl Engine<'_> {
                     .finish(s, Termination::FatalError, None, false, &cancel)
                     .await;
             }
-            let used: BTreeSet<_> =
-                s.cp.messages
-                    .iter()
-                    .flat_map(|m| match m.as_ref() {
-                        MessageData::Assistant { calls, .. } => {
-                            calls.iter().map(|c| c.id.clone()).collect::<Vec<_>>()
-                        }
-                        _ => vec![],
-                    })
-                    // A compacted mutation still owns its result binding.
-                    .chain(s.cp.verifications.iter().map(|v| v.mutation_id.clone()))
-                    .collect();
+            let used: BTreeSet<_> = s.reserved_call_ids().collect();
             let mut ids = BTreeSet::new();
             if response.calls.iter().any(|c| {
                 c.id.is_empty()
                     || c.id.len() > 256
-                    || used.contains(&c.id)
+                    || used.contains(c.id.as_str())
                     || !ids.insert(c.id.clone())
             }) {
                 return self
@@ -2456,18 +2458,23 @@ impl Engine<'_> {
                 "verify-{}",
                 digest(serde_json::to_vec(&(&pending.mutation_id, s.cp.revision))?)
             );
-            let call =
-                match verification::prepare(pending, spec, &id, self.budget.tool_result_chars) {
-                    Ok(call) => call,
-                    Err(issue) => {
-                        if self.loop_reminders {
-                            s.verification_issues
-                                .insert(pending.mutation_id.clone(), issue);
-                        }
-                        skipped += 1;
-                        continue;
+            let call = match verification::prepare(
+                pending,
+                spec,
+                || s.available_verification_id(id),
+                self.budget.tool_result_chars,
+            ) {
+                Ok(call) => call,
+                Err(issue) => {
+                    if self.loop_reminders {
+                        s.verification_issues
+                            .insert(pending.mutation_id.clone(), issue);
                     }
-                };
+                    skipped += 1;
+                    continue;
+                }
+            };
+            let id = &call.id;
             // Provider transcripts cannot contain a new assistant message inside
             // an unresolved tool batch. Intermediate read-backs use the durable
             // verification obligation and events instead. A crash may repeat this
@@ -2523,7 +2530,7 @@ impl Engine<'_> {
                 s.cp.verifications.pop();
             }
             if record_messages {
-                self.settle(s, &id, result, true);
+                self.settle(s, id, result, true);
             } else {
                 s.cp.queued_tool_contexts
                     .extend(result.additional_contexts.iter().cloned());
