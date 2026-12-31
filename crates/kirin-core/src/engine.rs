@@ -164,6 +164,11 @@ impl RunState {
     }
 }
 
+enum ModelAttempt {
+    Work(u32),
+    Finalizer,
+}
+
 struct AttemptObserver<'a> {
     sink: &'a dyn EventSink,
     revision: u64,
@@ -648,15 +653,9 @@ impl Engine<'_> {
                 )
                 .await
             {
-                // Charge the step, but never admit stale text, replay or calls.
-                // Leave the clarification queued until the next ordinary step.
-                Ok(_) | Err(Error::Transient | Error::ContextLengthExceeded)
-                    if self.steering_pending() =>
-                {
-                    self.emit(s, "model_response_superseded", None);
-                    continue;
-                }
-                Ok(r) => r,
+                // A superseded attempt still counts toward the model budget.
+                Ok(None) => continue,
+                Ok(Some(r)) => r,
                 Err(Error::ContextLengthExceeded) => {
                     self.end_step(s);
                     self.emit(s, "model_context_overflow", None);
@@ -1170,61 +1169,101 @@ impl Engine<'_> {
             None
         }
     }
+    // None means a new user clarification superseded this attempt.
+    async fn model_attempt(
+        &self,
+        request: ModelRequest,
+        s: &mut RunState,
+        cancel: &CancellationToken,
+        phase: ModelAttempt,
+    ) -> Result<Option<ModelResponse>> {
+        let (attempt, model_turns, deadline) = match phase {
+            ModelAttempt::Work(n) => (n, s.progress.model_turns, s.work_deadline),
+            ModelAttempt::Finalizer => (0, s.steps, s.deadline),
+        };
+        let observer = AttemptObserver {
+            sink: self.events,
+            revision: s.cp.revision,
+            model_turns,
+            tool_calls: s.progress.tool_calls,
+            attempt,
+            usage: std::sync::Mutex::new(None),
+        };
+        observer.lifecycle("model_attempt_started");
+        let child = cancel.child_token();
+        let result = {
+            let request = self
+                .model
+                .complete_streaming(request, child.clone(), &observer);
+            tokio::pin!(request);
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(Error::Cancelled),
+                _ = self.wait_for_steering() => {
+                    // Signal adapter-owned work before dropping its future.
+                    child.cancel();
+                    Ok(None)
+                }
+                r = timeout_at(deadline, &mut request) => r.unwrap_or(Err(Error::Transient)).map(Some),
+            }
+        };
+        // An observer may cancel synchronously during the model's final poll.
+        let result = if cancel.is_cancelled() {
+            Err(Error::Cancelled)
+        } else {
+            result
+        };
+        let usage = result
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .and_then(|r| r.usage.clone())
+            .or_else(|| observer.usage.lock().expect("usage observer").clone());
+        if let Some(step) = &mut s.step {
+            step.add(usage);
+        }
+        observer.lifecycle(match &result {
+            Ok(Some(_)) => "model_attempt_completed",
+            Ok(None) | Err(Error::Cancelled) => "model_attempt_cancelled",
+            Err(_) => "model_attempt_failed",
+        });
+        // The terminal attempt event is also a host callback.
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if matches!(
+            result,
+            Ok(_) | Err(Error::Transient | Error::ContextLengthExceeded)
+        ) && self.steering_pending()
+        {
+            self.emit(s, "model_response_superseded", None);
+            return Ok(None);
+        }
+        result
+    }
+
     async fn model_request(
         &self,
         request: ModelRequest,
         s: &mut RunState,
         cancel: &CancellationToken,
-    ) -> Result<ModelResponse> {
+    ) -> Result<Option<ModelResponse>> {
         for attempt in 0..=self.budget.model_retries {
-            let observer = AttemptObserver {
-                sink: self.events,
-                revision: s.cp.revision,
-                model_turns: s.progress.model_turns,
-                tool_calls: s.progress.tool_calls,
-                attempt,
-                usage: std::sync::Mutex::new(None),
-            };
-            observer.lifecycle("model_attempt_started");
-            let future = timeout_at(
-                s.work_deadline,
-                self.model
-                    .complete_streaming(request.clone(), cancel.child_token(), &observer),
-            );
-            let result = tokio::select! { biased; _=cancel.cancelled()=>Err(Error::Cancelled), r=future=>r.unwrap_or(Err(Error::Transient)) };
-            // An observer may cancel synchronously during the model's final poll.
-            // A ready response must never outrun that cancellation.
-            let result = if cancel.is_cancelled() {
-                Err(Error::Cancelled)
-            } else {
-                result
-            };
-            let usage = result
-                .as_ref()
-                .ok()
-                .and_then(|r| r.usage.clone())
-                .or_else(|| observer.usage.lock().expect("usage observer").clone());
-            if let Some(step) = &mut s.step {
-                step.add(usage);
-            }
-            observer.lifecycle(match &result {
-                Ok(_) => "model_attempt_completed",
-                Err(Error::Cancelled) => "model_attempt_cancelled",
-                Err(_) => "model_attempt_failed",
-            });
-            // The terminal attempt event is also a host callback.
-            if cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            match result {
+            match self
+                .model_attempt(request.clone(), s, cancel, ModelAttempt::Work(attempt))
+                .await
+            {
                 Err(Error::Transient)
-                    if attempt < self.budget.model_retries
-                        && Instant::now() < s.work_deadline
-                        && !self.steering_pending() =>
+                    if attempt < self.budget.model_retries && Instant::now() < s.work_deadline =>
                 {
-                    self.retry_pause(attempt, s.work_deadline, cancel).await?;
-                    if self.steering_pending() {
-                        return Err(Error::Transient);
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(Error::Cancelled),
+                        _ = self.wait_for_steering() => {
+                            self.emit(s, "model_response_superseded", None);
+                            return Ok(None);
+                        }
+                        r = self.retry_pause(attempt, s.work_deadline, cancel) => r?,
                     }
                     s.progress.retries += 1;
                 }
@@ -2075,39 +2114,9 @@ impl Engine<'_> {
                     max_output_tokens: 2048,
                 })?;
                 self.start_step(s).await?;
-                let observer = AttemptObserver {
-                    sink: self.events,
-                    revision: s.cp.revision,
-                    model_turns: s.steps,
-                    tool_calls: s.progress.tool_calls,
-                    attempt: 0,
-                    usage: std::sync::Mutex::new(None),
-                };
-                observer.lifecycle("model_attempt_started");
-                let response = tokio::select! {_=cancel.cancelled()=>None,r=timeout_at(s.deadline,self.model.complete_streaming(request,cancel.child_token(),&observer))=>r.ok().and_then(std::result::Result::ok)};
-                let response = if cancel.is_cancelled() {
-                    None
-                } else {
-                    response
-                };
-                observer.lifecycle(if cancel.is_cancelled() {
-                    "model_attempt_cancelled"
-                } else if response.is_some() {
-                    "model_attempt_completed"
-                } else {
-                    "model_attempt_failed"
-                });
-                let usage = response
-                    .as_ref()
-                    .and_then(|r| r.usage.clone())
-                    .or_else(|| observer.usage.lock().expect("usage observer").clone());
-                if let Some(step) = &mut s.step {
-                    step.add(usage);
-                }
-                if response.is_some() && self.steering_pending() {
-                    self.emit(s, "model_response_superseded", None);
-                } else if let Some(r) = response
-                    && !cancel.is_cancelled()
+                if let Ok(Some(r)) = self
+                    .model_attempt(request, s, cancel, ModelAttempt::Finalizer)
+                    .await
                     && r.calls.is_empty()
                     && !r.text.is_empty()
                 {

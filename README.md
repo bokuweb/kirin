@@ -1008,10 +1008,13 @@ fn narrow_report(inbox: &Steering) -> Result<()> {
 * The inbox accepts one nonblank message of up to 1,000,000 bytes. A full
   inbox rejects the next message. Scope must match the principal, tenant and
   session, including for `run_admitted`. The host authenticates each sender.
-* Kirin checks for updates before ordinary model requests and when a model
-  attempt returns. An update during generation supersedes the draft and its
-  proposed calls. Discard streamed previews on `model_response_superseded`.
-  The spent model turn and usage still count.
+* An update interrupts an in-flight model request (including a partial
+  answer) or its retry wait. Kirin signals the adapter's cancellation token
+  and emits `model_attempt_cancelled` for an interrupted attempt. Discard
+  streamed previews on `model_response_superseded`. The draft and its
+  proposed calls are discarded even if the update arrives as the attempt
+  returns. The model turn and usage reported so far still count. Provider
+  billing may differ.
 * After settling pending work, Kirin saves the clarification as user text,
   clears the slot and emits `steering_applied`. The text cannot approve
   actions or activate skill gestures. Use `CompletionCheck::observe_steering`

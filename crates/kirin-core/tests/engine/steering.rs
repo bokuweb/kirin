@@ -347,12 +347,112 @@ async fn a_clarification_during_retry_backoff_prevents_a_stale_retry() {
     let tools = Tools::default();
     let store = MemoryStore::default();
     let engine = engine(&model, &tools, &store).with_steering(&steering);
+    let start = tokio::time::Instant::now();
     let (result, ()) = tokio::join!(engine.run(input(), CancellationToken::new()), async {
         model.0.notified().await;
         steering.try_submit(UPDATE).unwrap();
     });
     let result = result.unwrap();
+    assert_eq!(start.elapsed(), std::time::Duration::ZERO);
     assert_eq!(result.termination, Termination::FinalResponse);
     assert_eq!(result.progress.model_turns, 2);
     assert_eq!(result.progress.retries, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn steering_interrupts_a_stalled_attempt_and_preserves_reported_usage() {
+    struct Stalled {
+        finalizer: bool,
+        started: tokio::sync::Notify,
+        child: Mutex<Option<CancellationToken>>,
+    }
+    #[async_trait]
+    impl Model for Stalled {
+        async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+            unreachable!()
+        }
+
+        async fn complete_streaming(
+            &self,
+            request: ModelRequest,
+            cancel: CancellationToken,
+            observer: &dyn ModelObserver,
+        ) -> Result<ModelResponse> {
+            if self.finalizer && !request.tools.is_empty() {
+                return ModelResponse::try_new(ModelResponseData::default());
+            }
+            if observations(&request.messages) == 1 {
+                assert!(!cancel.is_cancelled());
+                return Ok(done());
+            }
+            observer.emit(ModelDelta::try_usage(ModelUsage::try_new(
+                ModelUsageData {
+                    input_tokens: 17,
+                    output_tokens: 3,
+                    ..Default::default()
+                },
+            )?)?);
+            *self.child.lock().unwrap() = Some(cancel);
+            self.started.notify_one();
+            std::future::pending().await
+        }
+    }
+
+    for finalizer in [false, true] {
+        let model = Stalled {
+            finalizer,
+            started: Default::default(),
+            child: Mutex::default(),
+        };
+        let steering = Steering::new(scope());
+        let inject = Inject {
+            steering: &steering,
+            on: "",
+            events: Mutex::default(),
+        };
+        let tools = Tools::default();
+        let store = MemoryStore::default();
+        let engine = configured(
+            &model,
+            &tools,
+            &store,
+            &inject,
+            if finalizer { 1 } else { 2 },
+        );
+        let cancel = CancellationToken::new();
+        let start = tokio::time::Instant::now();
+        let (outcome, ()) = tokio::join!(engine.run(input(), cancel.clone()), async {
+            model.started.notified().await;
+            steering.try_submit(UPDATE).unwrap();
+        });
+        let result = outcome.unwrap();
+        assert_eq!(start.elapsed(), std::time::Duration::ZERO);
+        assert!(!cancel.is_cancelled());
+        assert!(model.child.lock().unwrap().as_ref().unwrap().is_cancelled());
+        assert_eq!(result.progress.retries, 0);
+        if finalizer {
+            assert_eq!(result.termination, Termination::BudgetExhausted);
+            assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+        } else {
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert_eq!(result.progress.model_turns, 2);
+            assert_eq!(result.output, "done");
+            assert!(steering.pending().is_none());
+        }
+        let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        let journal = saved.run_journal.as_ref().unwrap();
+        let step = if finalizer { 2 } else { 1 };
+        assert!(
+            journal
+                .events
+                .iter()
+                .any(|e| matches!(&**e, RunLifecycleData::StepEnd {
+            step: n, usage: Some(usage), ..
+        } if *n == step && usage.input_tokens == 17 && usage.output_tokens == 3))
+        );
+        let events = inject.events.lock().unwrap();
+        for name in ["model_attempt_cancelled", "model_response_superseded"] {
+            assert_eq!(events.iter().filter(|e| **e == name).count(), 1);
+        }
+    }
 }

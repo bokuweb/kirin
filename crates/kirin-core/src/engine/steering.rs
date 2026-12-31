@@ -2,6 +2,7 @@
 use super::{Engine, RunState};
 use crate::{Error, Message, MessageData, Result, Scope, types::valid_prompt};
 use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
 
 /// A single pending user clarification. Bind one instance to one running
 /// session. The host owns authentication and any durable inbox outside a run.
@@ -10,6 +11,7 @@ use std::sync::{Arc, Mutex};
 pub struct Steering {
     pub(super) scope: Scope,
     pending: Mutex<Option<Arc<str>>>,
+    ready: Notify,
 }
 
 impl Steering {
@@ -17,6 +19,7 @@ impl Steering {
         Self {
             scope,
             pending: Mutex::new(None),
+            ready: Notify::new(),
         }
     }
 
@@ -32,6 +35,8 @@ impl Steering {
             return Err(Error::Invalid("steering already pending".into()));
         }
         *slot = Some(Arc::from(text));
+        drop(slot);
+        self.ready.notify_waiters();
         Ok(())
     }
 
@@ -44,6 +49,21 @@ impl Steering {
 impl Engine<'_> {
     pub(super) fn steering_pending(&self) -> bool {
         self.steering.and_then(Steering::pending).is_some()
+    }
+
+    pub(super) async fn wait_for_steering(&self) {
+        let Some(steering) = self.steering else {
+            return std::future::pending().await;
+        };
+        // Subscribe before checking the inbox. A submission between the
+        // check and the first poll of notified() must wake this attempt.
+        loop {
+            let ready = steering.ready.notified();
+            if steering.pending().is_some() {
+                return;
+            }
+            ready.await;
+        }
     }
 
     pub(super) async fn apply_steering(&self, s: &mut RunState) -> Result<bool> {
