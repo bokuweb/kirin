@@ -578,6 +578,39 @@ fn oversized_requests_keep_the_goal_and_latest_qualification_as_data() {
 }
 
 #[test]
+fn keep_a_visible_correction_and_the_newest_read_when_the_opening_exceeds_half() {
+    let mut messages = history(vec![("確定😀".into(), 62)]);
+    messages[0] = Message::try_new(MessageData::User {
+        text: "Compare regions. ".repeat(48),
+    })
+    .unwrap();
+    messages[1] = Message::try_new(MessageData::User {
+        text: "国内のみ".into(),
+    })
+    .unwrap();
+    messages[2] = Message::try_new(MessageData::Context {
+        text: "earlier notes".repeat(1024),
+    })
+    .unwrap();
+
+    let mut projected = messages.clone();
+    projected[2] = Message::try_new(MessageData::Context {
+        text: "[History omitted]".into(),
+    })
+    .unwrap();
+    let expected = expected_summary(&projected);
+    let limit = expected.chars().count();
+    let prefix = summary_history_json(&messages, limit).unwrap();
+    assert!(prefix.contains("国内のみ") && !prefix.contains("確定"));
+    assert_eq!(summary_prompt(&messages, limit).unwrap(), expected);
+    // With no room for the complete read, the original prefix is more useful.
+    assert_eq!(
+        summary_prompt(&messages, limit - 1).unwrap(),
+        summary_history_json(&messages, limit - 1).unwrap()
+    );
+}
+
+#[test]
 fn recent_results_must_not_displace_a_visible_user_correction() {
     let mut messages = history(vec![("first".into(), 0)]);
     messages[1] = Message::try_new(MessageData::Context {

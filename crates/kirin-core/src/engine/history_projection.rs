@@ -251,8 +251,8 @@ fn recent_requests(
     Ok(Some((json, allowance - remaining)))
 }
 
-// Only replace a prefix that cuts off the latest request. Prefer complete
-// messages and let short openings leave more space for later clarifications.
+// Preserve a visible request in full. For a truncated request, share the
+// budget between the opening and the most recent corrections.
 fn request_excerpts(messages: &[Message], index: usize, limit: usize) -> Result<Option<String>> {
     if !matches!(
         messages[0].as_ref(),
@@ -267,16 +267,19 @@ fn request_excerpts(messages: &[Message], index: usize, limit: usize) -> Result<
     };
     let between = if index > 1 { GAP.len() + 1 } else { 0 };
     let half = available.saturating_sub(between) / 2;
-    let (latest, cost, full) = if index == 0 {
-        // No follow-up. Only abbreviate an opening that cannot fit on its own.
-        if summary_group(&messages[..1], limit.saturating_sub(1))?.is_some() {
+    // A prefix that ends at the latest correction need not include the
+    // closing array bracket to display the entire request.
+    let prefix_limit = if index == 0 { limit - 1 } else { limit };
+    let prefix = summary_group(&messages[..=index], prefix_limit)?;
+    let visible = prefix.is_some();
+    let (latest, cost, full) = if let Some((rows, size)) = prefix {
+        if size > available {
             return Ok(None);
         }
+        (String::new(), 0, Some((rows, size)))
+    } else if index == 0 {
         (String::new(), 0, None)
     } else {
-        if summary_group(&messages[..=index], limit)?.is_some() {
-            return Ok(None);
-        }
         let opening = summary_group(&messages[..1], available)?;
         let reserve = opening.as_ref().map_or(half, |(_, size)| half.min(*size));
         let Some((latest, cost)) =
@@ -314,6 +317,10 @@ fn request_excerpts(messages: &[Message], index: usize, limit: usize) -> Result<
             room += size;
         }
         room -= gap_cost;
+    }
+    if visible && tail.is_empty() {
+        // Without newer evidence, keep the original bounded prefix.
+        return Ok(None);
     }
     let opening = |budget| request_excerpt(&messages[0], "Opening context", budget);
     let mut first = match full {

@@ -429,7 +429,10 @@ For example, a long earlier search can be omitted so a corrected request and
 its follow-up read fit together. Tool calls, results and attached contexts stay
 together when selecting these excerpts. If two large results hide the latest
 user correction, Kirin can include it between two gap markers, shortening
-the trailing excerpt if necessary.
+the trailing excerpt if necessary. If the opening brief takes more than
+half the budget but the latest correction is still visible, Kirin can
+keep everything through that correction and skip older material after
+it to fit a recent read.
 
 When those groups cannot fit and a prefix would cut off the latest request,
 Kirin can send the opening request or prior context and the latest
