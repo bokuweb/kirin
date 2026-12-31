@@ -383,6 +383,61 @@ fn keep_the_latest_request_between_oversized_batches() {
 }
 
 #[test]
+fn adjacent_updates_between_large_results_keep_their_order_and_json_budget() {
+    let mut messages = history(vec![("old".into(), 0), ("Totals only".into(), 0)]);
+    for i in [4, 10] {
+        messages[i] = Message::try_new(MessageData::Tool {
+            call_id: format!("call-{}", i / 6),
+            result: ToolResult::text("large ".repeat(1024)),
+            read_only: true,
+        })
+        .unwrap();
+    }
+    let change = Message::try_new(MessageData::User {
+        text: "地域😀\n\"A\"\0".into(),
+    })
+    .unwrap();
+    messages.insert(6, change);
+    for limit in [384, 511, 672, 768] {
+        let prompt = summary_prompt(&messages, limit).unwrap();
+        assert!(prompt.chars().count() <= limit);
+        let rows: Vec<Message> = serde_json::from_str(&prompt).unwrap();
+        crate::validate_messages(&rows, false).unwrap();
+        assert!(
+            rows.windows(2).any(|pair| pair == &messages[6..8]),
+            "{prompt}"
+        );
+        assert_eq!(prompt.matches("[History omitted]").count(), 2);
+        assert!(!prompt.contains("call-"));
+    }
+}
+
+#[test]
+fn only_mark_missing_updates_when_they_do_not_fit() {
+    let user = |text: String| Message::try_new(MessageData::User { text }).unwrap();
+    let mut messages = [
+        user("opening ".repeat(1024)),
+        user("国内のみ".into()),
+        user("Totals only".into()),
+    ];
+    for omitted in [false, true] {
+        let prompt = summary_prompt(&messages, 384).unwrap();
+        assert!(prompt.chars().count() <= 384);
+        let rows: Vec<Message> = serde_json::from_str(&prompt).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2], messages[2]);
+        if omitted {
+            assert!(
+                matches!(rows[1].as_ref(), MessageData::Context { text } if text == "[History omitted]")
+            );
+        } else {
+            assert_eq!(rows[1], messages[1]);
+        }
+        messages[1] = user("long update ".repeat(1024));
+    }
+}
+
+#[test]
 fn oversized_requests_keep_the_goal_and_latest_qualification_as_data() {
     let huge = "項目😀\u{0000}\n\"\\".repeat(2000);
     for long_goal in [false, true] {

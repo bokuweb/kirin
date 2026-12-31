@@ -1,4 +1,4 @@
-use crate::context::UNFINISHED_REMINDER;
+use crate::context::user_update;
 use crate::{Message, MessageData, Result, ToolResult};
 use serde::ser::{SerializeSeq, Serializer};
 use std::io::{self, Write};
@@ -129,11 +129,9 @@ pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<Strin
         return Ok(prefix);
     }
     prefix.pop();
-    let latest = messages.iter().rposition(
-        |m| matches!(m.as_ref(), MessageData::User { text } if text != UNFINISHED_REMINDER),
-    );
+    let latest = messages.iter().rposition(|m| user_update(m).is_some());
     let fallback = || match latest {
-        Some(index) if index > 0 => Ok(request_pair(messages, index, limit)?.unwrap_or(prefix)),
+        Some(index) if index > 0 => Ok(request_excerpts(messages, index, limit)?.unwrap_or(prefix)),
         _ => Ok(prefix),
     };
     let mut groups = messages.chunk_by(|_, next| {
@@ -176,24 +174,19 @@ pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<Strin
         if index == gap.start || index + 1 == messages.len() {
             return fallback();
         }
-        let extra_gap = GAP.len() + 1;
-        let Some((request, cost)) = summary_group(
-            &messages[index..=index],
-            after_head.saturating_sub(extra_gap),
-        )?
+        let Some((request, cost)) =
+            recent_requests(&messages[gap.start..=index], after_head, false)?
         else {
             return fallback();
         };
         // Drop the oldest groups first until the request fits.
-        while cost + extra_gap > remaining {
+        while cost > remaining {
             let Some((_, reclaimed)) = tail.pop() else {
                 return fallback();
             };
             remaining += reclaimed;
         }
-        head.push_str(GAP);
-        head.push(',');
-        head.push_str(&request[1..request.len() - 1]);
+        head.push_str(&request);
         head.push(',');
     } else if tail.is_empty() {
         return fallback();
@@ -207,9 +200,51 @@ pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<Strin
     Ok(head)
 }
 
+// The last row is the latest request. Pack consecutive user messages backwards
+// and charge a leading gap only when something before them was actually omitted.
+// As with summary_group, the cost includes one separator per row.
+fn recent_requests(
+    messages: &[Message],
+    allowance: usize,
+    allow_excerpt: bool,
+) -> Result<Option<(String, usize)>> {
+    let mut remaining = allowance;
+    let mut rows = Vec::new();
+    for (i, message) in messages.iter().enumerate().rev() {
+        if user_update(message).is_none() {
+            break;
+        }
+        let gap = if i == 0 { 0 } else { GAP.len() + 1 };
+        let available = remaining.saturating_sub(gap);
+        let row = if rows.is_empty() && allow_excerpt {
+            request_excerpt(message, "Recent user input", available)?
+        } else {
+            summary_group(std::slice::from_ref(message), available)?
+        };
+        let Some((row, cost)) = row else { break };
+        rows.push(row);
+        remaining -= cost;
+    }
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let mut json = String::new();
+    if rows.len() < messages.len() {
+        json.push_str(GAP);
+        remaining -= GAP.len() + 1;
+    }
+    for row in rows.into_iter().rev() {
+        if !json.is_empty() {
+            json.push(',');
+        }
+        json.push_str(&row[1..row.len() - 1]);
+    }
+    Ok(Some((json, allowance - remaining)))
+}
+
 // Only replace a prefix that cuts off the latest request. Prefer complete
-// messages and let either one use the space left over by a short counterpart.
-fn request_pair(messages: &[Message], index: usize, limit: usize) -> Result<Option<String>> {
+// messages and let short openings leave more space for later clarifications.
+fn request_excerpts(messages: &[Message], index: usize, limit: usize) -> Result<Option<String>> {
     if !matches!(
         messages[0].as_ref(),
         MessageData::User { .. } | MessageData::Context { .. }
@@ -217,21 +252,17 @@ fn request_pair(messages: &[Message], index: usize, limit: usize) -> Result<Opti
     {
         return Ok(None);
     }
-    let between = if index > 1 {
-        format!("{GAP},")
-    } else {
-        String::new()
-    };
+    let between = if index > 1 { GAP.len() + 1 } else { 0 };
     let after = if index + 1 < messages.len() {
         format!(",{GAP}")
     } else {
         String::new()
     };
-    let available = limit.saturating_sub(1 + between.len() + after.len());
-    let opening = summary_group(&messages[..1], available / 2)?;
-    let reserve = opening.as_ref().map_or(available / 2, |(_, cost)| *cost);
-    let Some((latest, cost)) =
-        request_excerpt(&messages[index], "Recent user input", available - reserve)?
+    let available = limit.saturating_sub(1 + after.len());
+    let half = available.saturating_sub(between) / 2;
+    let opening = summary_group(&messages[..1], half)?;
+    let reserve = opening.as_ref().map_or(half, |(_, cost)| *cost);
+    let Some((latest, cost)) = recent_requests(&messages[1..=index], available - reserve, true)?
     else {
         return Ok(None);
     };
@@ -247,9 +278,8 @@ fn request_pair(messages: &[Message], index: usize, limit: usize) -> Result<Opti
         }
     };
     Ok(Some(format!(
-        "[{},{between}{}{after}]",
-        &first[1..first.len() - 1],
-        &latest[1..latest.len() - 1]
+        "[{},{latest}{after}]",
+        &first[1..first.len() - 1]
     )))
 }
 

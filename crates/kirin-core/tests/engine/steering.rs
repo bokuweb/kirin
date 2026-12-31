@@ -131,18 +131,43 @@ async fn new_input_supersedes_drafts_and_uncommitted_calls() {
 
 #[tokio::test]
 async fn a_followup_reaches_the_summarizer_even_when_the_opening_request_is_oversized() {
-    let steering = Steering::new(scope());
-    let inject = Inject {
-        steering: &steering,
-        on: "tool_completed",
-        events: Mutex::default(),
-    };
+    let (rows, context) =
+        compact_after_updates(&[UPDATE], "Report only the total after reading both pages.").await;
+    assert_eq!(observations(&rows), 1);
+    assert!(context.contains("Report only the total"));
+}
+
+#[tokio::test]
+async fn compaction_keeps_adjacent_clarifications_when_the_summarizer_fails() {
+    let region = "対象は国内のみ";
+    let (rows, context) = compact_after_updates(&[region, UPDATE], " ").await;
+    assert!(rows.windows(2).any(
+        |pair| matches!(pair[0].as_ref(), MessageData::User { text } if text == region)
+            && matches!(pair[1].as_ref(), MessageData::User { text } if text == UPDATE)
+    ));
+    assert!(context.contains("Summarize records"));
+    assert!(context.find(region).unwrap() < context.find(UPDATE).unwrap());
+}
+
+async fn compact_after_updates(updates: &[&str], summary: &str) -> (Vec<Message>, String) {
+    struct Clarify<'a>(&'a Steering, &'a [&'a str], AtomicUsize);
+    impl EventSink for Clarify<'_> {
+        fn emit(&self, event: Event) {
+            if event.kind == "tool_completed" && self.2.fetch_add(1, Ordering::SeqCst) == 0 {
+                for text in self.1 {
+                    self.0.try_submit(text).unwrap();
+                }
+            }
+        }
+    }
+    let steering = Steering::try_with_capacity(scope(), updates.len()).unwrap();
+    let inject = Clarify(&steering, updates, AtomicUsize::new(0));
     let model = Recording {
         script: Script::new(vec![
             call("first", "read", json!({"page": 1})),
             call("second", "read", json!({"page": 2})),
             ModelResponse::try_new(ModelResponseData {
-                text: "Report only the total after reading both pages.".into(),
+                text: summary.into(),
                 ..Default::default()
             })
             .unwrap(),
@@ -160,6 +185,7 @@ async fn a_followup_reaches_the_summarizer_even_when_the_opening_request_is_over
         events: &inject,
         budget: Budget::try_new(BudgetData {
             history_messages: 4,
+            summary_chars: 300,
             tool_result_chars: 384,
             ..Default::default()
         })
@@ -189,10 +215,10 @@ async fn a_followup_reaches_the_summarizer_even_when_the_opening_request_is_over
     assert!(text.chars().count() <= 384);
     assert!(text.contains("Summarize records") && text.contains("in this region"));
     let rows: Vec<Message> = serde_json::from_str(text).unwrap();
-    assert_eq!(observations(&rows), 1);
-    assert!(
-        matches!(requests[3].messages[0].as_ref(), MessageData::Context { text } if text.contains("Report only the total"))
-    );
+    let MessageData::Context { text } = requests[3].messages[0].as_ref() else {
+        panic!()
+    };
+    (rows, text.clone())
 }
 
 #[tokio::test]

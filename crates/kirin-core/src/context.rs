@@ -36,15 +36,14 @@ pub(crate) fn fallback_summary(messages: &[Message], limit: usize) -> String {
             .iter()
             .any(|m| matches!(m.as_ref(), MessageData::Assistant { .. }));
     if prior_work
-        && let Some(latest) = rest.iter().rev().find_map(|m| match m.as_ref() {
-            MessageData::User { text } if text != UNFINISHED_REMINDER && !text.is_empty() => {
-                Some(text.as_str())
-            }
-            _ => None,
-        })
-        && latest != original
+        && let Some((index, latest)) = rest
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, m)| user_update(m).map(|text| (i, text)))
+        && (latest != original || rest[..index].last().and_then(user_update).is_some())
     {
-        push_recent_excerpt(&mut recent, latest, limit / 2);
+        push_recent_excerpt(&mut recent, &rest[..index], latest, limit / 2);
     }
     let label = if prior_summary { "" } else { ORIGINAL };
     // Keep the goal at the front across successive failed summaries. Reserve
@@ -60,14 +59,38 @@ pub(crate) fn fallback_summary(messages: &[Message], limit: usize) -> String {
         .collect()
 }
 
-fn push_recent_excerpt(summary: &mut String, latest: &str, limit: usize) {
+pub(crate) fn user_update(message: &Message) -> Option<&str> {
+    match message.as_ref() {
+        MessageData::User { text } if text != UNFINISHED_REMINDER && !text.is_empty() => Some(text),
+        _ => None,
+    }
+}
+
+fn push_recent_excerpt(summary: &mut String, before: &[Message], latest: &str, limit: usize) {
     const RECENT: &str = "\nRecent user input (excerpt): ";
     let available = limit.saturating_sub(RECENT.len());
     if available >= 3 {
-        summary.push_str(RECENT);
-        if latest.chars().nth(available).is_none() {
+        let length = latest.chars().take(available + 1).count();
+        if length <= available {
+            // Keep complete adjacent updates newest first, then replay in order.
+            let mut remaining = available - length;
+            let mut earlier = Vec::new();
+            for text in before.iter().rev().map_while(user_update) {
+                let cost = RECENT.len() + text.chars().take(remaining + 1).count();
+                if cost > remaining {
+                    break;
+                }
+                earlier.push(text);
+                remaining -= cost;
+            }
+            for text in earlier.into_iter().rev() {
+                summary.push_str(RECENT);
+                summary.push_str(text);
+            }
+            summary.push_str(RECENT);
             summary.push_str(latest);
         } else {
+            summary.push_str(RECENT);
             // A qualification or correction often appears at the end.
             let head = available / 2;
             let tail = available - head - 1;

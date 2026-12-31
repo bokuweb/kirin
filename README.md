@@ -432,13 +432,14 @@ user correction, Kirin can include it between two gap markers, shortening
 the trailing excerpt if necessary.
 
 When those groups cannot fit and a prefix would cut off the latest request,
-Kirin can send just the opening request or prior context and the latest
-correction, with gaps for omitted history. For example, if a long list of
-records fills the input and a later message asks for totals only, the
-summarizer can still see that change. Short messages stay intact. Longer
-ones keep both ends as labeled context excerpts, including any final
-qualifications. The limit includes JSON escaping. If even the excerpts
-cannot fit, Kirin uses the bounded prefix.
+Kirin can send the opening request or prior context and the latest
+correction, with gaps for omitted history. If the user sends “Domestic
+records only” followed by “Just the total”, Kirin prioritizes the latest
+message and includes consecutive earlier updates that fit in full, in
+their original order. Long opening and latest messages keep both ends
+as labeled context excerpts, including any final qualifications. The limit
+includes JSON escaping. If even the excerpts cannot fit, Kirin uses the
+bounded prefix.
 
 These choices draw on [Pi's tool call boundaries](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/coding-agent/src/core/compaction/compaction.ts#L469-L481)
 and [Codex's priority for recent user messages](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/core/src/compact.rs#L785-L839).
@@ -446,13 +447,12 @@ and [Codex's priority for recent user messages](https://github.com/openai/codex/
 If the summarizer fails, reaches its output token limit, requests tools or
 returns only whitespace, Kirin discards that response. The local fallback
 reuses prior context without nesting summary headers or making another model
-request. After work begins it can also keep
-an excerpt of the latest follow-up from the discarded history as data. The
-excerpt uses at most half of `summary_chars` and preserves both ends of long
-updates when there is room. The fallback keeps the beginning of the original
-context first so successive corrections cannot consume the entire budget.
-Keep critical authorization and verification
-requirements in host policy. A summary can still omit details.
+request. After work begins it can also keep recent consecutive user
+updates as data. Together they use at most half of `summary_chars`, with
+priority given to preserving both ends of the latest update. The fallback
+keeps the beginning of the original context first so successive corrections
+cannot consume the entire budget. Keep critical authorization and
+verification requirements in host policy. A summary can still omit details.
 
 An explicit model context-window rejection triggers bounded history recovery.
 Chat Completions recognizes `context_length_exceeded`; Messages recognizes

@@ -185,6 +185,35 @@ fn failed_summaries_keep_the_latest_change_after_work_has_started() {
 }
 
 #[test]
+fn fallback_keeps_a_bounded_suffix_of_consecutive_updates() {
+    let user = |text: &str| Message::try_new(MessageData::User { text: text.into() }).unwrap();
+    let history = [
+        summary_message("Original goal"),
+        user("Older request"),
+        user(UNFINISHED_REMINDER),
+        user("対象は国内のみ"),
+        user("Use EUR 😀"),
+        user("Totals only"),
+    ];
+    for limit in 0..=400 {
+        let summary = fallback_summary(&history, limit);
+        assert!(summary.chars().count() <= limit);
+        assert!(!summary.contains("Older request") && !summary.contains(UNFINISHED_REMINDER));
+        if limit >= 100 {
+            assert!(summary.contains("Original goal") && summary.contains("Totals only"));
+        }
+        if limit >= 300 {
+            assert!(summary.find("対象は国内のみ").unwrap() < summary.find("Use EUR 😀").unwrap());
+            assert!(summary.find("Use EUR 😀").unwrap() < summary.find("Totals only").unwrap());
+        }
+        assert_eq!(
+            fallback_summary(&[summary_message(&summary)], limit),
+            summary
+        );
+    }
+}
+
+#[test]
 fn recovery_preserves_both_ends_of_a_long_update_and_ignores_the_engine_reminder() {
     let update = format!("修正😀{}送信禁止", "文".repeat(100_000));
     let history = [
