@@ -1,7 +1,29 @@
-//! Advisory detection of repeated, fully settled read batches within one run.
-use crate::{Message, MessageData, ToolSpec};
+//! Advisory reminders for open tasks and repeated reads within one run.
+use crate::{Message, MessageData, StepStatus, TaskState, ToolSpec};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
+
+pub(super) fn task_hint(task: &TaskState) -> Option<String> {
+    let open = task
+        .steps
+        .iter()
+        .filter(|s| s.status != StepStatus::Completed)
+        .count();
+    let next = task
+        .steps
+        .iter()
+        .position(|s| s.status == StepStatus::InProgress)
+        .or_else(|| {
+            task.steps
+                .iter()
+                .position(|s| s.status == StepStatus::Pending)
+        })?
+        + 1;
+    let total = task.steps.len();
+    Some(format!(
+        "Task reminder: {open} of {total} steps open. Review step {next} against current evidence. If progress changed, use update_task_state with the entire plan, preserving unfinished steps. Do not repeat completed actions."
+    ))
+}
 
 // Two laps of up to four reads or batches. A single repeated item gets
 // an extra step of grace before the default same-call limit.

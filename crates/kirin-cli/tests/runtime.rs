@@ -363,6 +363,85 @@ async fn completion_policy_is_host_only_and_corrections_are_per_invocation() {
 }
 
 #[tokio::test]
+async fn only_the_host_can_enable_task_reminders_before_sharing_the_runtime() {
+    struct FollowPlan;
+    #[async_trait]
+    impl Model for FollowPlan {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            let updates = request
+                .messages
+                .iter()
+                .filter(|m| {
+                    matches!(m.as_ref(),
+                MessageData::Assistant { calls, .. } if !calls.is_empty())
+                })
+                .count();
+            let advised = request.messages.iter().any(|m| {
+                matches!(m.as_ref(),
+                MessageData::User { text } if text.starts_with("Task reminder:"))
+            });
+            assert_eq!(advised, updates == 2);
+            if updates == 3 {
+                return ModelResponse::try_new(ModelResponseData {
+                    text: "Done".into(),
+                    ..Default::default()
+                });
+            }
+            let status = if advised { "completed" } else { "pending" };
+            ModelResponse::try_new(ModelResponseData {
+                calls: vec![ToolCall::try_call(
+                    &format!("p{updates}"),
+                    "update_task_state",
+                    json!({"goal":"Report","steps":[{"description":"Check","status":status}]}),
+                )?],
+                ..Default::default()
+            })
+        }
+    }
+    let interval = std::num::NonZeroU32::MIN;
+    let runtime = Runtime::try_new(
+        HostData {
+            principal: "alice".into(),
+            tenant: "team".into(),
+            system: "Help".into(),
+            budget: Budget::default(),
+        },
+        Arc::new(FollowPlan),
+        Arc::new(McpTools::default()),
+        Arc::new(MemoryStore::default()),
+        None,
+    )
+    .unwrap()
+    .try_with_task_reminders(interval)
+    .unwrap();
+    assert!(runtime.clone().try_with_task_reminders(interval).is_err());
+    assert!(
+        serde_json::from_value::<InvocationData>(json!({
+            "session":"s","prompt":"hello","task_reminder_interval":1
+        }))
+        .is_err()
+    );
+    let result = runtime
+        .invoke(
+            InvocationData {
+                session: "report".into(),
+                prompt: Some("Prepare a report".into()),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.model_turns, 4);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_repeated_denial_can_steer_the_model_without_dispatching_or_granting_access() {
     struct Denied;
     #[async_trait]

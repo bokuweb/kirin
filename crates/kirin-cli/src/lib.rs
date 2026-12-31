@@ -31,6 +31,7 @@ pub use sessions::SessionRegistration;
 use sessions::{Adapters, Composition};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
     sync::{Arc, Mutex},
 };
 pub use task::TaskData;
@@ -93,6 +94,7 @@ struct Inner {
     spill: Option<kirin_spill::SpillConfig>,
     completion_gate: Option<CompletionGate>,
     loop_reminders: bool,
+    task_reminder_interval: Option<NonZeroU32>,
 }
 #[derive(Default)]
 struct Active {
@@ -189,6 +191,7 @@ impl Runtime {
                 spill: None,
                 completion_gate: None,
                 loop_reminders: false,
+                task_reminder_interval: None,
             }),
         }
     }
@@ -197,6 +200,13 @@ impl Runtime {
         let inner = Arc::get_mut(&mut self.inner)
             .ok_or_else(|| Error::Invalid("configure reminders before sharing runtime".into()))?;
         inner.loop_reminders = true;
+        Ok(self)
+    }
+    /// Remind the model of unchanged open plans at a host-selected interval.
+    pub fn try_with_task_reminders(mut self, interval: NonZeroU32) -> Result<Self> {
+        let inner = Arc::get_mut(&mut self.inner)
+            .ok_or_else(|| Error::Invalid("configure reminders before sharing runtime".into()))?;
+        inner.task_reminder_interval = Some(interval);
         Ok(self)
     }
     /// Configure a trusted completion check before sharing the runtime.
@@ -367,6 +377,10 @@ impl Runtime {
                 )?;
                 let engine = match &inner.completion_gate {
                     Some(gate) => engine.with_completion_gate(gate),
+                    None => engine,
+                };
+                let engine = match inner.task_reminder_interval {
+                    Some(interval) => engine.with_task_reminders(interval),
                     None => engine,
                 };
                 let engine = if inner.loop_reminders {

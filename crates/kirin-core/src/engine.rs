@@ -16,6 +16,7 @@ use reminders::LoopReminders;
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
     time::Duration,
 };
 pub use steering::Steering;
@@ -44,6 +45,7 @@ pub struct Engine<'a> {
     completion_gate: Option<&'a CompletionGate>,
     steering: Option<&'a Steering>,
     loop_reminders: bool,
+    task_reminder_interval: Option<NonZeroU32>,
 }
 impl<'a> std::ops::Deref for Engine<'a> {
     type Target = EngineOptions<'a>;
@@ -82,6 +84,13 @@ impl<'a> Engine<'a> {
         self.loop_reminders = true;
         self
     }
+    /// Remind the model after this many ordinary responses with an unchanged
+    /// open plan. The interval is local to one run and never grants tool access.
+    #[must_use]
+    pub fn with_task_reminders(mut self, interval: NonZeroU32) -> Self {
+        self.task_reminder_interval = Some(interval);
+        self
+    }
     fn observe_checkpoint(&self, checkpoint: &Checkpoint) {
         if let Some(observer) = self.observer {
             observer.observe(checkpoint);
@@ -102,6 +111,7 @@ impl<'a> Engine<'a> {
             completion_gate: None,
             steering: None,
             loop_reminders: false,
+            task_reminder_interval: None,
         })
     }
 }
@@ -129,6 +139,7 @@ struct RunState {
     operational_errors: BTreeMap<String, u32>,
     consecutive_errors: u32,
     no_progress: u32,
+    unchanged_task_turns: u32,
     completion: Option<RunCheck>,
     active: BTreeMap<String, ActiveSkill>,
     prepared: BTreeMap<String, RenderedSkillInstructions>,
@@ -362,6 +373,7 @@ impl Engine<'_> {
             operational_errors: BTreeMap::new(),
             consecutive_errors: 0,
             no_progress: 0,
+            unchanged_task_turns: 0,
             completion: None,
             active: BTreeMap::new(),
             prepared: BTreeMap::new(),
@@ -591,6 +603,7 @@ impl Engine<'_> {
             }
             if !cancel.is_cancelled() && self.apply_steering(s).await? {
                 reminders = self.loop_reminders.then(LoopReminders::default);
+                s.unchanged_task_turns = 0;
                 // Include arrivals during the save before charging a model
                 // turn. Limit this to one more snapshot so a busy producer
                 // cannot keep the run inside an unbounded save loop.
@@ -627,6 +640,19 @@ impl Engine<'_> {
                 check.append_correction(&mut messages)?;
             }
             messages.push(s.harness_state()?);
+            let remind_task = if let Some(interval) = self.task_reminder_interval
+                && s.unchanged_task_turns >= interval.get()
+                && !host_pending
+                && tools
+                    .iter()
+                    .any(|tool| tool.name == HarnessControl::UpdateTaskState.name())
+                && let Some(text) = s.cp.task.as_ref().and_then(reminders::task_hint)
+            {
+                messages.push(Message::try_new(MessageData::User { text })?);
+                true
+            } else {
+                false
+            };
             // The budget hint and the answer guard must agree on this turn.
             let unfinished = s.cp.task_incomplete() || !s.cp.verifications.is_empty();
             let remaining = self.budget.model_turns - s.progress.model_turns;
@@ -730,6 +756,15 @@ impl Engine<'_> {
                         .await;
                 }
             };
+            // Only accepted ordinary responses advance the interval. Failed
+            // attempts, summarization and superseded requests leave it alone.
+            if self.task_reminder_interval.is_some() {
+                s.unchanged_task_turns = if remind_task || !s.cp.task_incomplete() {
+                    0
+                } else {
+                    s.unchanged_task_turns.saturating_add(1)
+                };
+            }
             let response = response.into_data();
             s.cp.last_input_tokens = response.input_tokens;
             if response.finish == ModelFinish::MaxTokens {
@@ -1730,7 +1765,10 @@ impl Engine<'_> {
                 .map_err(Error::from)
                 .and_then(|task| {
                     task.validate()?;
-                    s.cp.task = Some(task);
+                    if s.cp.task.as_ref() != Some(&task) {
+                        s.cp.task = Some(task);
+                        s.unchanged_task_turns = 0;
+                    }
                     Ok(ToolResult::text("Task state saved"))
                 }),
             "activate_skill" => {

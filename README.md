@@ -1543,6 +1543,25 @@ Keep evidence isolated per run, and enforce the same guard in any custom
 correct a submission. The example tests a write and a premature submission
 in one batch and verifies that the write executes once.
 
+### Optional task reminders
+
+For a long investigation, the host can ask Kirin to flag an unchanged
+plan after a chosen number of ordinary model responses. For example,
+use `engine.with_task_reminders(std::num::NonZeroU32::new(4).unwrap())`
+or `runtime.try_with_task_reminders(std::num::NonZeroU32::new(4).unwrap())?`
+to check in after four responses. This is off by default.
+
+The next eligible request points to the in-progress step or the first
+pending step in the attached plan. Kirin defers the reminder while the
+task control is hidden or host guidance or a correction takes priority.
+The hint stays out of saved history and tool-free partial answers.
+
+The interval restarts on each run, a changed plan, new user steering or
+a delivered reminder. Replacing the plan with an identical copy does
+not restart it. Retries and summaries do not advance it. The reminder
+never changes task status, grants permissions or extends a budget.
+This draws on [DeepSeek Harness task reminders](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/todo/tool-todo/README.md).
+
 ### Optional read-loop reminders
 
 Call `engine.with_loop_reminders()` or `runtime.try_with_loop_reminders()?`
