@@ -56,17 +56,32 @@ fn configured<'a>(
     inject: &'a Inject<'a>,
     turns: u32,
 ) -> Engine<'a> {
+    configured_with_budget(
+        model,
+        tools,
+        store,
+        inject,
+        BudgetData {
+            model_turns: turns,
+            ..Default::default()
+        },
+    )
+}
+
+fn configured_with_budget<'a>(
+    model: &'a dyn Model,
+    tools: &'a dyn Toolbox,
+    store: &'a dyn CheckpointStore,
+    inject: &'a Inject<'a>,
+    budget: BudgetData,
+) -> Engine<'a> {
     Engine::try_new(EngineOptions {
         model,
         tools,
         store,
         skills: None,
         events: inject,
-        budget: Budget::try_new(BudgetData {
-            model_turns: turns,
-            ..Default::default()
-        })
-        .unwrap(),
+        budget: Budget::try_new(budget).unwrap(),
         system: "Be useful".into(),
     })
     .unwrap()
@@ -1204,10 +1219,16 @@ async fn steering_interrupts_a_stalled_attempt_and_preserves_reported_usage() {
 
 #[tokio::test]
 async fn clarification_after_truncation_does_not_restore_writes_or_rearm_recovery() {
+    for on in ["model_attempt_completed", "model_output_retry"] {
+        clarify_truncated_response(on).await;
+    }
+}
+
+async fn clarify_truncated_response(on: &'static str) {
     let steering = Steering::new(scope());
     let inject = Inject {
         steering: &steering,
-        on: "model_output_retry",
+        on,
         events: Mutex::default(),
     };
     let cut = |text: &str| {
@@ -1446,7 +1467,7 @@ async fn steering_or_cancellation_during_host_review_prevents_publication() {
         }
     }
     for stop in [false, true] {
-        for phase in ["answer", "truncated", "finalizer"] {
+        for phase in ["answer", "truncated", "truncated_no_retry", "finalizer"] {
             let steering = Arc::new(Steering::new(scope()));
             let inbox = steering.clone();
             let cancel = CancellationToken::new();
@@ -1464,7 +1485,7 @@ async fn steering_or_cancellation_during_host_review_prevents_publication() {
                 text: "obsolete".into(),
                 ..Default::default()
             };
-            if phase == "truncated" {
+            if phase.starts_with("truncated") {
                 draft.finish = ModelFinish::MaxTokens;
             }
             native_replay(&mut draft).unwrap();
@@ -1478,9 +1499,31 @@ async fn steering_or_cancellation_during_host_review_prevents_publication() {
             } else {
                 2
             };
-            let model = Script::new(script);
+            let model = Recording {
+                script: Script::new(script),
+                requests: Mutex::default(),
+            };
             let store = MemoryStore::default();
-            let result = configured(&model, &Tools::default(), &store, &inject, turns)
+            let tools = Tools::default();
+            let engine = if phase == "truncated_no_retry" {
+                // The partial reviewer can supersede a draft even when
+                // there is no room for an automatic recovery.
+                configured_with_budget(
+                    &model,
+                    &tools,
+                    &store,
+                    &inject,
+                    BudgetData {
+                        model_turns: turns,
+                        no_progress: 1,
+                        ..Default::default()
+                    },
+                )
+                .with_output_limit_recovery()
+            } else {
+                configured(&model, &tools, &store, &inject, turns)
+            };
+            let result = engine
                 .with_completion_gate(&gate)
                 .run(input(), cancel)
                 .await
@@ -1502,6 +1545,15 @@ async fn steering_or_cancellation_during_host_review_prevents_publication() {
             } else {
                 assert_eq!(result.output, "done");
                 assert_eq!(observations(&saved.messages), 1);
+                if phase == "truncated_no_retry" {
+                    let requests = model.requests.lock().unwrap();
+                    assert!(
+                        requests[1]
+                            .tools
+                            .iter()
+                            .all(|tool| tool.policy.read_only() && !tool.local)
+                    );
+                }
                 assert!(
                     inject
                         .events

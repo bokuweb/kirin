@@ -1849,6 +1849,11 @@ let engine = engine.with_output_limit_recovery().with_empty_answer_recovery();
   still explains this restriction. A proposed batch
   containing any other tool is discarded before saving or dispatch.
   Kirin emits `model_output_retry_rejected` and stops with `no_progress`.
+* If a clarification or repetition guard discards a completed response
+  marked `MaxTokens`, the same read-only restriction applies. Kirin keeps
+  the clarification or repetition guidance and grants no extra recovery.
+  An interrupted stream with no reported finish reason does not trigger
+  this restriction.
 * A read-only submission tool such as `finish` remains available under
   its existing checks. Recovery preserves outstanding host corrections
   and does not increase any budget. A new invocation starts normally.

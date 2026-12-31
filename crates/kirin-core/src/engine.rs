@@ -183,6 +183,7 @@ struct RunState {
     consecutive_errors: u32,
     no_progress: u32,
     repetition_pending: bool,
+    output_recovery: OutputRecovery,
     unchanged_task_turns: u32,
     completion: Option<RunCheck>,
     verification_issues: BTreeMap<String, VerificationIssue>,
@@ -513,6 +514,7 @@ impl Engine<'_> {
             no_progress: 0,
             unchanged_task_turns: 0,
             repetition_pending: false,
+            output_recovery: OutputRecovery::Available,
             completion: None,
             verification_issues: BTreeMap::new(),
             active: BTreeMap::new(),
@@ -668,7 +670,6 @@ impl Engine<'_> {
             .map(|gate| gate.start(&input, self.tools, s))
             .transpose()?;
         let mut reminders = self.loop_reminders.then(LoopReminders::default);
-        let mut recovery = OutputRecovery::Available;
         loop {
             self.end_step(s);
             // A concluding call can close the connection. Refresh for a
@@ -760,7 +761,7 @@ impl Engine<'_> {
             let mut tools = self.with_controls(&catalog);
             // Validate against the exact offered snapshot before any pending
             // calls can be checkpointed, even if the provider ignores it.
-            let recovery_tools = recovery.restricted().then(|| {
+            let recovery_tools = s.output_recovery.restricted().then(|| {
                 tools.retain(|tool| tool.policy.read_only() && !tool.local);
                 tools
                     .iter()
@@ -791,7 +792,7 @@ impl Engine<'_> {
                     reminders = self.loop_reminders.then(LoopReminders::default);
                     s.unchanged_task_turns = 0;
                     s.repetition_pending = false;
-                    recovery.retire_advice();
+                    s.output_recovery.retire_advice();
                 }
                 if cancel.is_cancelled() {
                     return self
@@ -804,7 +805,7 @@ impl Engine<'_> {
                         .await;
                 }
                 let (messages, remind_task) =
-                    self.work_messages(s, &tools, reminders.as_mut(), recovery, unfinished)?;
+                    self.work_messages(s, &tools, reminders.as_mut(), unfinished)?;
                 // The step and its system/tool snapshot are durable. A late
                 // clarification changes only the messages and host guidance.
                 let system = if let Some(system) = started_system {
@@ -842,7 +843,7 @@ impl Engine<'_> {
                 Ok(reply) => {
                     // A discarded draft has seen the request. Retire delivered
                     // advice here, but keep it on input overflow.
-                    recovery.retire_advice();
+                    s.output_recovery.retire_advice();
                     if remind_task {
                         s.unchanged_task_turns = 0;
                     }
@@ -898,14 +899,16 @@ impl Engine<'_> {
             let response = response.into_data();
             s.cp.last_input_tokens = response.input_tokens;
             if response.finish == ModelFinish::MaxTokens {
-                if self.output_limit_recovery
-                    && self.try_recover_output(
+                if self.output_limit_recovery {
+                    if self.try_recover_output(
                         s,
-                        &mut recovery,
                         "An earlier draft reached the output limit and was discarded.",
-                    )
-                {
-                    continue;
+                    ) {
+                        continue;
+                    }
+                    // Even when no automatic retry fits, a clarification
+                    // during partial review can lead to another work turn.
+                    s.output_recovery = OutputRecovery::ReadOnly;
                 }
                 // An unconditional discard needs no fresh evidence.
                 if s.completion
@@ -1039,7 +1042,6 @@ impl Engine<'_> {
                 if self.empty_answer_recovery && empty_answer {
                     if self.try_recover_output(
                         s,
-                        &mut recovery,
                         "An earlier draft had no public answer. Answer the user or use the required submission tool. Keep internal reasoning separate.",
                     ) {
                         continue;
@@ -1350,11 +1352,10 @@ impl Engine<'_> {
         s: &mut RunState,
         tools: &[ToolSpec],
         mut reminders: Option<&mut LoopReminders>,
-        recovery: OutputRecovery,
         unfinished: bool,
     ) -> Result<(Vec<Message>, bool)> {
         let mut messages = s.cp.messages.clone();
-        if let Some(text) = recovery.instruction() {
+        if let Some(text) = s.output_recovery.instruction() {
             messages.push(Message::try_new(MessageData::User { text })?);
         }
         if s.repetition_pending {
@@ -1414,7 +1415,7 @@ impl Engine<'_> {
         };
         if !host_instruction
             && !remind_task
-            && !matches!(recovery, OutputRecovery::Retry(_))
+            && !matches!(s.output_recovery, OutputRecovery::Retry(_))
             && !s.repetition_pending
             && let Some(text) = reminders.and_then(|r| r.blank_hint(&s.cp, awaiting_progress))
         {
@@ -1555,19 +1556,14 @@ impl Engine<'_> {
         );
         s.cp.flush_tool_contexts();
     }
-    fn try_recover_output(
-        &self,
-        s: &mut RunState,
-        recovery: &mut OutputRecovery,
-        reason: &'static str,
-    ) -> bool {
-        if recovery.restricted()
+    fn try_recover_output(&self, s: &mut RunState, reason: &'static str) -> bool {
+        if s.output_recovery.restricted()
             || self.exhaustion(s).is_some()
             || s.no_progress.saturating_add(1) >= self.budget.no_progress
         {
             return false;
         }
-        *recovery = OutputRecovery::Retry(reason);
+        s.output_recovery = OutputRecovery::Retry(reason);
         s.no_progress += 1;
         self.emit(s, "model_output_retry", None);
         true
@@ -1649,24 +1645,32 @@ impl Engine<'_> {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        if matches!(
+        let superseded = matches!(
             result,
             Ok(_) | Err(Error::Transient | Error::ContextLengthExceeded)
-        ) && self.response_superseded(s)
-        {
-            return Ok(None);
-        }
+        ) && self.response_superseded(s);
         // A synchronous final poll may settle before we can interrupt it.
         // In that case use only the authoritative response, never previews.
-        if interrupted
+        if superseded
+            || interrupted
             || (self.repetition_guard
                 && matches!(&result, Ok(Some(r)) if repetition::looping_response(r)))
         {
-            if matches!(phase, ModelAttempt::Work(_)) {
-                s.no_progress += 1;
-                s.repetition_pending = true;
+            // Honor a settled output limit without retrying twice or
+            // bringing back advice about a superseded draft.
+            if matches!(phase, ModelAttempt::Work(_))
+                && self.output_limit_recovery
+                && matches!(&result, Ok(Some(r)) if r.finish == ModelFinish::MaxTokens)
+            {
+                s.output_recovery = OutputRecovery::ReadOnly;
             }
-            self.emit(s, "model_repetition_detected", None);
+            if !superseded {
+                if matches!(phase, ModelAttempt::Work(_)) {
+                    s.no_progress += 1;
+                    s.repetition_pending = true;
+                }
+                self.emit(s, "model_repetition_detected", None);
+            }
             return Ok(None);
         }
         result
