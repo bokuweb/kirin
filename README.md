@@ -496,8 +496,8 @@ when retrying. Executable tool calls settle only after a validated complete
 response, a successful finish reason and `[DONE]` (Chat Completions) or
 `message_stop` (Messages). By default, explicit output limits save partial text/reasoning
 after the terminal marker and return `model_output_limit` without dispatching tools.
-Rust hosts can opt into [one read-only recovery](#recovering-from-output-limits).
-Normal reasoning-only completion saves the assistant once and returns an empty
+Rust hosts can opt into [one read-only recovery](#recovering-from-output-limits-and-missing-answers).
+By default, a reasoning-only completion saves the assistant once and returns an empty
 answer without another model request, subject to pending task/verification guards
 and any [host completion gate](#host-completion-gates).
 Reasoning stays separate from answer text; a completely empty response remains
@@ -1618,7 +1618,7 @@ not restart it. Retries and summaries do not advance it. The reminder
 never changes task status, grants permissions or extends a budget.
 This draws on [DeepSeek Harness task reminders](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/todo/tool-todo/README.md).
 
-### Recovering from output limits
+### Recovering from output limits and missing answers
 
 For tasks such as reporting results after a verified update, enable
 `engine.with_output_limit_recovery()` or
@@ -1627,12 +1627,32 @@ Clients cannot enable this through invocation JSON.
 
 On the first explicit `MaxTokens` during ordinary work, Kirin can discard
 the entire draft and ask for a shorter response using committed history.
-This costs a model turn and a no-progress step. If another turn cannot fit,
+If another turn cannot fit,
 or a second response hits the limit, the usual partial-answer review and
 `model_output_limit` behavior apply. Summaries and tool-free finalizers
 never trigger this recovery. The output token cap stays the same.
 
-* Discard streamed previews on `model_output_retry`. Usage still counts.
+For models that sometimes stop after reasoning alone, enable
+`engine.with_empty_answer_recovery()` or
+`runtime.try_with_empty_answer_recovery()?`. When a reasoning-only draft
+would otherwise end the run successfully, Kirin asks for a public answer or
+the required submission tool. Host corrections, rejections, unfinished tasks
+and pending verification take precedence. A successful `finish` call can
+still conclude a turn without any answer text. A completely blank response
+with no reasoning follows the normal no-progress path.
+
+Both options are off by default and share **one recovery per run**.
+The recovery costs a model turn and a no-progress step. If no recovery
+is available for a missing answer, Kirin emits `model_empty_answer_rejected`
+and stops with `no_progress` or `budget_exhausted` without a finalizer.
+For example, a Rust host can enable both for one engine:
+
+```rust
+let engine = engine.with_output_limit_recovery().with_empty_answer_recovery();
+```
+
+* Discard streamed previews on `model_output_retry` or
+  `model_empty_answer_rejected`. Usage still counts.
   The abandoned text, reasoning and replay are excluded from history
   and from the next request. The recovery hint is temporary.
 * For the rest of this run, even after new steering, the model can only
@@ -1643,7 +1663,8 @@ never trigger this recovery. The output token cap stays the same.
   its existing checks. Recovery preserves outstanding host corrections
   and does not increase any budget. A new invocation starts normally.
 
-Inspired by [Hermes Agent's handling of truncated responses](https://github.com/NousResearch/hermes-agent/blob/cae6b4b9f841fe3b7309a45c36e93176ca43a0ab/agent/turn_truncation.py#L492-L521).
+Inspired by [Hermes Agent's handling of truncated responses](https://github.com/NousResearch/hermes-agent/blob/cae6b4b9f841fe3b7309a45c36e93176ca43a0ab/agent/turn_truncation.py#L492-L521)
+and [empty responses](https://github.com/NousResearch/hermes-agent/blob/cae6b4b9f841fe3b7309a45c36e93176ca43a0ab/agent/turn_empty_response.py#L331-L370).
 
 ### Optional protection against repetitive model output
 

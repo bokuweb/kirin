@@ -141,9 +141,14 @@ async fn retry_only_once_and_keep_pending_corrections_for_partial_review() {
 }
 
 #[tokio::test]
-async fn preserve_the_partial_when_no_retry_fits() {
-    for (model_turns, no_progress) in [(1, 2), (2, 1)] {
-        let model = Script::new(vec![cut("available"), done()]);
+async fn preserve_only_the_available_partial_when_no_retry_fits() {
+    for (model_turns, no_progress, response, expected) in [
+        (1, 2, cut("available"), Termination::ModelOutputLimit),
+        (2, 1, cut("available"), Termination::ModelOutputLimit),
+        (1, 2, reasoning_only(), Termination::BudgetExhausted),
+        (2, 1, reasoning_only(), Termination::NoProgress),
+    ] {
+        let model = Script::new(vec![response, done()]);
         let store = MemoryStore::default();
         let tools = Tools::default();
         let result = Engine::try_new(EngineOptions {
@@ -162,12 +167,108 @@ async fn preserve_the_partial_when_no_retry_fits() {
         })
         .unwrap()
         .with_output_limit_recovery()
+        .with_empty_answer_recovery()
         .run(input(), CancellationToken::new())
         .await
         .unwrap();
-        assert_eq!(result.termination, Termination::ModelOutputLimit);
-        assert_eq!(result.output, "available");
+        assert_eq!(result.termination, expected);
         assert_eq!(result.progress.model_turns, 1);
-        assert_saved_partial(&store, &result.output, true).await;
+        let partial = expected == Termination::ModelOutputLimit;
+        if partial {
+            assert_eq!(result.output, "available");
+        } else {
+            assert_ne!(result.output, "done");
+            assert!(!result.output.contains("private"));
+        }
+        assert_saved_partial(&store, &result.output, partial).await;
     }
+}
+
+fn reasoning_only() -> ModelResponse {
+    partial_with_replay("  ", ModelFinish::Complete)
+}
+
+#[tokio::test]
+async fn missing_answer_can_recover_through_the_checked_submission_tool() {
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("w", "write", json!({"value":7})),
+            call("r", "read", json!({})),
+            reasoning_only(),
+            call("ready", "finish", json!({})),
+        ]),
+        requests: Mutex::default(),
+    };
+    let (tools, gate) = SubmissionTools::for_run();
+    let store = MemoryStore::default();
+    let result = engine(&model, &tools, &store)
+        .with_completion_gate(&gate)
+        .with_empty_answer_recovery()
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::ToolConcluded);
+    assert_eq!(result.progress.model_turns, 4);
+    assert_eq!(*tools.submissions.lock().unwrap(), ["ready"]);
+    assert_eq!(
+        *tools.records.inner.calls.lock().unwrap(),
+        ["write", "read", "read"]
+    );
+    let requests = model.requests.lock().unwrap();
+    assert!(!requests[3].tools.iter().any(|t| t.name == "write"));
+    assert!(
+        serde_json::to_string(&requests[3].messages)
+            .unwrap()
+            .contains("public answer")
+    );
+}
+
+#[tokio::test]
+async fn recovery_allowance_is_shared_even_after_a_successful_read() {
+    for (first, last, expected) in [
+        (cut("draft"), reasoning_only(), Termination::NoProgress),
+        (
+            reasoning_only(),
+            cut("partial"),
+            Termination::ModelOutputLimit,
+        ),
+    ] {
+        let model = Script::new(vec![first, call("r", "read", json!({})), last, done()]);
+        let tools = Tools::default();
+        let store = MemoryStore::default();
+        let result = engine(&model, &tools, &store)
+            .with_empty_answer_recovery()
+            .with_output_limit_recovery()
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.progress.model_turns, 3);
+        assert_eq!(result.termination, expected);
+        if expected == Termination::NoProgress {
+            assert_saved_partial(&store, &result.output, false).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn rejection_of_an_empty_answer_cannot_trigger_a_recovery() {
+    struct Reject;
+    impl CompletionCheck for Reject {
+        fn check(&self, text: &str, _: u8) -> CompletionDecision {
+            assert!(text.trim().is_empty());
+            CompletionDecision::Reject
+        }
+    }
+    let model = Script::new(vec![reasoning_only(), done()]);
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let gate = CompletionGate::new(1, |_| Reject);
+    let result = engine(&model, &tools, &store)
+        .with_completion_gate(&gate)
+        .with_empty_answer_recovery()
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.progress.model_turns, 1);
+    assert_eq!(result.termination, Termination::NoProgress);
 }

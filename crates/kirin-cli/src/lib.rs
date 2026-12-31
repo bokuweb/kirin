@@ -96,6 +96,7 @@ struct Inner {
     loop_reminders: bool,
     repetition_guard: bool,
     output_limit_recovery: bool,
+    empty_answer_recovery: bool,
     task_reminder_interval: Option<NonZeroU32>,
 }
 #[derive(Default)]
@@ -195,6 +196,7 @@ impl Runtime {
                 loop_reminders: false,
                 repetition_guard: false,
                 output_limit_recovery: false,
+                empty_answer_recovery: false,
                 task_reminder_interval: None,
             }),
         }
@@ -220,6 +222,15 @@ impl Runtime {
             Error::Invalid("configure output recovery before sharing runtime".into())
         })?;
         inner.output_limit_recovery = true;
+        Ok(self)
+    }
+    /// Request a public answer after a reasoning-only response. Shares the
+    /// read-only recovery allowance with output limit recovery.
+    pub fn try_with_empty_answer_recovery(mut self) -> Result<Self> {
+        let inner = Arc::get_mut(&mut self.inner).ok_or_else(|| {
+            Error::Invalid("configure output recovery before sharing runtime".into())
+        })?;
+        inner.empty_answer_recovery = true;
         Ok(self)
     }
     /// Remind the model of unchanged open plans at a host-selected interval.
@@ -428,6 +439,11 @@ impl Runtime {
                 };
                 let engine = if inner.output_limit_recovery {
                     engine.with_output_limit_recovery()
+                } else {
+                    engine
+                };
+                let engine = if inner.empty_answer_recovery {
+                    engine.with_empty_answer_recovery()
                 } else {
                     engine
                 };

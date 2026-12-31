@@ -561,11 +561,21 @@ async fn repetition_detection_is_a_host_option_for_generated_output() {
 }
 
 #[tokio::test]
-async fn output_limit_recovery_is_host_only_and_resets_per_invocation() {
-    struct Truncated;
+async fn output_recovery_is_host_only_and_resets_per_invocation() {
+    struct Incomplete {
+        reasoning_only: bool,
+    }
     #[async_trait]
-    impl Model for Truncated {
+    impl Model for Incomplete {
         async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+            if self.reasoning_only {
+                return ModelResponse::try_new(ModelResponseData {
+                    reasoning: Some(ModelReasoning::try_new(ModelReasoningData {
+                        text: "private".into(),
+                    })?),
+                    ..Default::default()
+                });
+            }
             ModelResponse::try_new(ModelResponseData {
                 text: "partial".into(),
                 finish: ModelFinish::MaxTokens,
@@ -573,43 +583,58 @@ async fn output_limit_recovery_is_host_only_and_resets_per_invocation() {
             })
         }
     }
-    assert!(
-        serde_json::from_value::<InvocationData>(json!({
-            "session": "s", "prompt": "hello", "output_limit_recovery": true
-        }))
-        .is_err()
-    );
-    let host = Runtime::try_new(
-        HostData {
-            principal: "alice".into(),
-            tenant: "team".into(),
-            system: "Help".into(),
-            budget: Budget::default(),
-        },
-        Arc::new(Truncated),
-        Arc::new(McpTools::default()),
-        Arc::new(MemoryStore::default()),
-        None,
-    )
-    .unwrap()
-    .try_with_output_limit_recovery()
-    .unwrap();
-    assert!(host.clone().try_with_output_limit_recovery().is_err());
-    for _ in 0..2 {
-        let result = host
-            .invoke(
-                InvocationData {
-                    session: "s".into(),
-                    prompt: Some("hello".into()),
-                    ..Default::default()
-                },
-                CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(result.progress.model_turns, 2);
-        assert_eq!(result.output, "partial");
-        assert_eq!(result.termination, Termination::ModelOutputLimit);
+    for (option, reasoning_only) in [
+        ("output_limit_recovery", false),
+        ("empty_answer_recovery", true),
+    ] {
+        assert!(
+            serde_json::from_value::<InvocationData>(json!({
+                "session": "s", "prompt": "hello", (option): true
+            }))
+            .is_err()
+        );
+        let host = Runtime::try_new(
+            HostData {
+                principal: "alice".into(),
+                tenant: "team".into(),
+                system: "Help".into(),
+                budget: Budget::default(),
+            },
+            Arc::new(Incomplete { reasoning_only }),
+            Arc::new(McpTools::default()),
+            Arc::new(MemoryStore::default()),
+            None,
+        )
+        .unwrap();
+        let host = if reasoning_only {
+            host.try_with_empty_answer_recovery()
+        } else {
+            host.try_with_output_limit_recovery()
+        }
+        .unwrap();
+        assert!(host.clone().try_with_empty_answer_recovery().is_err());
+        assert!(host.clone().try_with_output_limit_recovery().is_err());
+        for _ in 0..2 {
+            let result = host
+                .invoke(
+                    InvocationData {
+                        session: "s".into(),
+                        prompt: Some("hello".into()),
+                        ..Default::default()
+                    },
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.progress.model_turns, 2);
+            if reasoning_only {
+                assert_eq!(result.termination, Termination::NoProgress);
+                assert!(!result.output.contains("private"));
+            } else {
+                assert_eq!(result.output, "partial");
+                assert_eq!(result.termination, Termination::ModelOutputLimit);
+            }
+        }
+        host.shutdown().await.unwrap();
     }
-    host.shutdown().await.unwrap();
 }

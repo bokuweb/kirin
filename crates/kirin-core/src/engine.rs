@@ -48,6 +48,7 @@ pub struct Engine<'a> {
     loop_reminders: bool,
     repetition_guard: bool,
     output_limit_recovery: bool,
+    empty_answer_recovery: bool,
     task_reminder_interval: Option<NonZeroU32>,
 }
 impl<'a> std::ops::Deref for Engine<'a> {
@@ -102,6 +103,14 @@ impl<'a> Engine<'a> {
         self.output_limit_recovery = true;
         self
     }
+    /// Request a public answer when only reasoning would end the run.
+    /// Shares one read-only retry per run with [Self::with_output_limit_recovery].
+    /// Host rejection and correction decisions take precedence.
+    #[must_use]
+    pub fn with_empty_answer_recovery(mut self) -> Self {
+        self.empty_answer_recovery = true;
+        self
+    }
     /// Remind the model after this many ordinary responses with an unchanged
     /// open plan. The interval is local to one run and never grants tool access.
     #[must_use]
@@ -131,6 +140,7 @@ impl<'a> Engine<'a> {
             loop_reminders: false,
             repetition_guard: false,
             output_limit_recovery: false,
+            empty_answer_recovery: false,
             task_reminder_interval: None,
         })
     }
@@ -549,7 +559,7 @@ impl Engine<'_> {
             .map(|gate| gate.start(&input, self.tools))
             .transpose()?;
         let mut reminders = self.loop_reminders.then(LoopReminders::default);
-        let mut recovering_output = false;
+        let mut recovery_hint = None;
         loop {
             self.end_step(s);
             if s.progress.model_turns > 0
@@ -636,7 +646,7 @@ impl Engine<'_> {
             let mut tools = self.with_controls(&catalog);
             // Validate against the exact offered snapshot before any pending
             // calls can be checkpointed, even if the provider ignores it.
-            let recovery_tools = recovering_output.then(|| {
+            let recovery_tools = recovery_hint.is_some().then(|| {
                 tools.retain(|tool| tool.policy.read_only() && !tool.local);
                 tools
                     .iter()
@@ -673,9 +683,9 @@ impl Engine<'_> {
                 }
             }
             let mut messages = s.cp.messages.clone();
-            if recovering_output {
+            if let Some(reason) = recovery_hint {
                 messages.push(Message::try_new(MessageData::User {
-                    text: "An earlier draft reached the output limit and was discarded. Use existing evidence and respond concisely. Only reads and harness controls remain available. Report any unfinished work accurately.".into(),
+                    text: format!("{reason} Use existing evidence and respond concisely. Only reads and harness controls remain available. Report any unfinished work accurately."),
                 })?);
             }
             if s.repetition_pending {
@@ -831,13 +841,12 @@ impl Engine<'_> {
             s.cp.last_input_tokens = response.input_tokens;
             if response.finish == ModelFinish::MaxTokens {
                 if self.output_limit_recovery
-                    && !recovering_output
-                    && self.exhaustion(s).is_none()
-                    && s.no_progress.saturating_add(1) < self.budget.no_progress
+                    && self.try_recover_output(
+                        s,
+                        &mut recovery_hint,
+                        "An earlier draft reached the output limit and was discarded.",
+                    )
                 {
-                    recovering_output = true;
-                    s.no_progress += 1;
-                    self.emit(s, "model_output_retry", None);
                     continue;
                 }
                 let accepted = self.accept_partial_response(
@@ -883,7 +892,8 @@ impl Engine<'_> {
                             )
                         })
                     });
-                if response.text.trim().is_empty() && !has_reasoning {
+                let empty_answer = response.text.trim().is_empty();
+                if empty_answer && !has_reasoning {
                     // The hint was delivered, but no new action broke the streak.
                     if let Some(detector) = &mut reminders {
                         detector.pending = None;
@@ -894,8 +904,6 @@ impl Engine<'_> {
                 if let Some(detector) = &mut reminders {
                     *detector = LoopReminders::default();
                 }
-            }
-            if response.calls.is_empty() {
                 let review = match &mut s.completion {
                     Some(check) if !unfinished => {
                         check.refresh_read_scope(self.tools)?;
@@ -951,6 +959,23 @@ impl Engine<'_> {
                 }
                 if self.response_superseded(s) {
                     continue;
+                }
+                if self.empty_answer_recovery && empty_answer {
+                    if self.try_recover_output(
+                        s,
+                        &mut recovery_hint,
+                        "An earlier draft had no public answer. Answer the user or use the required submission tool. Keep internal reasoning separate.",
+                    ) {
+                        continue;
+                    }
+                    let by = self.exhaustion(s);
+                    let stop = if by.is_some() {
+                        Termination::BudgetExhausted
+                    } else {
+                        Termination::NoProgress
+                    };
+                    self.emit(s, "model_empty_answer_rejected", None);
+                    return self.finish(s, stop, by, false, &cancel).await;
                 }
                 s.cp.messages.push(draft);
                 return self
@@ -1308,6 +1333,23 @@ impl Engine<'_> {
             .expect("settled call identity was validated on admission"),
         );
         s.cp.flush_tool_contexts();
+    }
+    fn try_recover_output(
+        &self,
+        s: &mut RunState,
+        hint: &mut Option<&'static str>,
+        reason: &'static str,
+    ) -> bool {
+        if hint.is_some()
+            || self.exhaustion(s).is_some()
+            || s.no_progress.saturating_add(1) >= self.budget.no_progress
+        {
+            return false;
+        }
+        *hint = Some(reason);
+        s.no_progress += 1;
+        self.emit(s, "model_output_retry", None);
+        true
     }
     fn exhaustion(&self, s: &RunState) -> Option<String> {
         self.dispatch_exhaustion(s).or_else(|| {
