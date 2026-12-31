@@ -150,6 +150,21 @@ pub(crate) fn bind_with_reference_budget(
     bind_at_depth(value, args, result, 0, &mut Some(bytes))
 }
 
+pub(crate) fn check_bound_value(
+    bound: &Value,
+    depth: usize,
+    remaining: &mut Option<usize>,
+) -> Result<()> {
+    if !bounded_json_depth_at(bound, depth) {
+        return Err(Error::Invalid("verification binding depth".into()));
+    }
+    if let Some(bytes) = remaining {
+        *bytes = remaining_json_bytes(bound, *bytes)
+            .ok_or_else(|| Error::Invalid("verification binding size".into()))?;
+    }
+    Ok(())
+}
+
 fn bind_at_depth(
     value: &Value,
     args: &Value,
@@ -170,13 +185,7 @@ fn bind_at_depth(
                     let bound = source
                         .and_then(|s| s.pointer(pointer))
                         .ok_or_else(|| Error::Invalid("unresolved verification binding".into()))?;
-                    if !bounded_json_depth_at(bound, depth) {
-                        return Err(Error::Invalid("verification binding depth".into()));
-                    }
-                    if let Some(bytes) = remaining {
-                        *bytes = remaining_json_bytes(bound, *bytes)
-                            .ok_or_else(|| Error::Invalid("verification binding size".into()))?;
-                    }
+                    check_bound_value(bound, depth, remaining)?;
                     return Ok(bound.clone());
                 }
             }

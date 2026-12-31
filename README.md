@@ -2028,6 +2028,10 @@ unresolved.
 Kirin checks references in both the read arguments and expected values
 before spending a tool call. If a saved input or receipt lacks a referenced
 field, that verification stays pending and other checks can still run.
+Each expected value has its own `tool_result_chars` byte budget for the
+encoded JSON copied by references. Repeated references in a single assertion
+share that budget. Kirin also skips the read if a substitution would exceed
+this budget or the JSON nesting limit.
 
 For example, a large receipt can exceed `tool_result_chars` while its structured
 value `{"id":"created"}` fits. Kirin can save that value for a read with

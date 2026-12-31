@@ -2451,16 +2451,17 @@ impl Engine<'_> {
                 "verify-{}",
                 digest(serde_json::to_vec(&(&pending.mutation_id, s.cp.revision))?)
             );
-            let call = match verification::prepare(&pending, spec, &id) {
-                Ok(call) => call,
-                Err(issue) => {
-                    if self.loop_reminders {
-                        s.verification_issues
-                            .insert(pending.into_data().mutation_id, issue);
+            let call =
+                match verification::prepare(&pending, spec, &id, self.budget.tool_result_chars) {
+                    Ok(call) => call,
+                    Err(issue) => {
+                        if self.loop_reminders {
+                            s.verification_issues
+                                .insert(pending.into_data().mutation_id, issue);
+                        }
+                        continue;
                     }
-                    continue;
-                }
-            };
+                };
             // Provider transcripts cannot contain a new assistant message inside
             // an unresolved tool batch. Intermediate read-backs use the durable
             // verification obligation and events instead. A crash may repeat this

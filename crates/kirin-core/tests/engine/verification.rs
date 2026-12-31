@@ -322,7 +322,7 @@ async fn resume_with_one_call(
         &store,
         BudgetData {
             tool_calls: 1,
-            ..Default::default()
+            ..budget()
         },
     )
     .run(
@@ -337,7 +337,7 @@ async fn resume_with_one_call(
 }
 
 #[tokio::test]
-async fn missing_expected_values_leave_the_last_read_for_a_resolvable_verification() {
+async fn unresolvable_expected_values_leave_the_last_read_for_a_possible_match() {
     let pending = |id: &str, expected| {
         PendingVerification::try_new(PendingVerificationData {
             mutation_id: id.into(),
@@ -358,6 +358,12 @@ async fn missing_expected_values_leave_the_last_read_for_a_resolvable_verificati
         pending("incomplete", json!({"$result":"/missing"}))
             .try_with_result(json!({}))
             .unwrap(),
+        pending("large", json!([{"$result":""}, {"$result":""}]))
+            .try_with_result(json!("x".repeat(127)))
+            .unwrap(),
+        pending("deep", json!([{"$result":""}]))
+            .try_with_result((0..64).fold(json!(0), |value, _| json!([value])))
+            .unwrap(),
     ];
     let mut checks = blocked.clone();
     checks.push(pending("ready", json!({"$args":"/value"})));
@@ -366,6 +372,31 @@ async fn missing_expected_values_leave_the_last_read_for_a_resolvable_verificati
     assert_eq!(tools.calls.into_inner().unwrap(), ["read"]);
     assert_eq!(run.progress.tool_calls, 1);
     assert_eq!(run.verifications, blocked);
+}
+
+#[tokio::test]
+async fn expected_reference_budgets_are_inclusive_and_per_assertion() {
+    let tools = Tools::default();
+    // Each copy costs 128 encoded bytes, including the two quotes.
+    let pending = PendingVerification::try_new(PendingVerificationData {
+        mutation_id: "saved".into(),
+        verification: Verification::try_new(VerificationData {
+            tool: "read".into(),
+            arguments: json!({}),
+            expected: BTreeMap::from([
+                ("/one".into(), json!([{"$result":""}, {"$result":""}])),
+                ("/two".into(), json!({"$result":""})),
+            ]),
+        })
+        .unwrap(),
+        arguments: json!({}),
+        result: Some(json!("x".repeat(126))),
+    })
+    .unwrap();
+    let (run, _) = resume_with_one_call(&tools, vec![pending.clone()]).await;
+    assert_eq!(tools.calls.into_inner().unwrap(), ["read"]);
+    // The read ran, but its output does not match the two assertions.
+    assert_eq!(run.verifications, [pending]);
 }
 
 #[tokio::test]

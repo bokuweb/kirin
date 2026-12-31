@@ -1,7 +1,7 @@
 use super::RunState;
 use crate::{
     MAX_TOOL_ARGUMENT_BYTES, Message, MessageData, PendingVerification, ToolCall, ToolResult,
-    ToolSpec, bind_with_reference_budget, validate_arguments,
+    ToolSpec, bind_with_reference_budget, check_bound_value, validate_arguments, visit_bindings,
 };
 use std::collections::BTreeSet;
 
@@ -46,34 +46,60 @@ impl RunState {
     }
 }
 
+// Check borrowed targets without constructing all expected values at once.
+// Each assertion has the same independent reference budget as in compare().
+fn check_references(
+    pending: &PendingVerification,
+    template: &serde_json::Value,
+    bytes: usize,
+    limit_issue: VerificationIssue,
+) -> Result<(), VerificationIssue> {
+    let mut remaining = Some(bytes);
+    visit_bindings(template, 0, &mut |key, pointer, depth| {
+        let source = match key {
+            "$args" => Some(&pending.arguments),
+            "$result" => pending.result.as_ref(),
+            _ => None,
+        };
+        let bound = source
+            .and_then(|v| v.pointer(pointer.as_str()?))
+            .ok_or(VerificationIssue::MissingValue)?;
+        check_bound_value(bound, depth, &mut remaining).map_err(|_| limit_issue)
+    })
+}
+
 pub(super) fn prepare(
     pending: &PendingVerification,
     spec: &ToolSpec,
     id: &str,
+    bytes: usize,
 ) -> Result<ToolCall, VerificationIssue> {
     // A read cannot recover missing fields in the saved write. Leave the
     // obligation pending and let other checks use the budget.
     let rule = &pending.verification;
-    if !rule
-        .expected
-        .values()
-        .all(|v| pending.bindings_available(v))
-    {
-        return Err(VerificationIssue::MissingValue);
+    for template in rule.expected.values() {
+        check_references(
+            pending,
+            template,
+            bytes,
+            VerificationIssue::InvalidExpectation,
+        )?;
     }
-    let arguments = bind_with_reference_budget(
+    let Ok(arguments) = bind_with_reference_budget(
         &rule.arguments,
         &pending.arguments,
         pending.result.as_ref(),
         MAX_TOOL_ARGUMENT_BYTES,
-    )
-    .map_err(|_| {
-        if pending.bindings_available(&rule.arguments) {
-            VerificationIssue::InvalidRead
-        } else {
-            VerificationIssue::MissingValue
-        }
-    })?;
+    ) else {
+        // Distinguish missing input from an invalid read only on failure.
+        check_references(
+            pending,
+            &rule.arguments,
+            MAX_TOOL_ARGUMENT_BYTES,
+            VerificationIssue::InvalidRead,
+        )?;
+        return Err(VerificationIssue::InvalidRead);
+    };
     let call = ToolCall::try_call(id, &spec.name, arguments)
         .map_err(|_| VerificationIssue::InvalidRead)?;
     validate_arguments(spec, &call.arguments).map_err(|_| VerificationIssue::InvalidRead)?;

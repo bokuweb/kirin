@@ -1762,23 +1762,40 @@ fn valid_pointer(pointer: &str) -> bool {
     true
 }
 fn valid_bindings(value: &Value) -> bool {
-    bindings_satisfy(value, &|_, pointer| valid_pointer(pointer))
+    visit_bindings(value, 0, &mut |_, pointer, _| {
+        pointer
+            .as_str()
+            .is_some_and(valid_pointer)
+            .then_some(())
+            .ok_or(())
+    })
+    .is_ok()
 }
 
-fn bindings_satisfy(value: &Value, check: &impl Fn(&str, &str) -> bool) -> bool {
+// Only a single-key object is a reference. Keep preflight and domain validation
+// in agreement about nested literals and the depth at each insertion point.
+pub(crate) fn visit_bindings<E>(
+    value: &Value,
+    depth: usize,
+    check: &mut impl FnMut(&str, &Value, usize) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
     match value {
         Value::Object(fields) => {
             if fields.len() == 1 {
                 for key in ["$args", "$result"] {
                     if let Some(pointer) = fields.get(key) {
-                        return pointer.as_str().is_some_and(|p| check(key, p));
+                        return check(key, pointer, depth);
                     }
                 }
             }
-            fields.values().all(|v| bindings_satisfy(v, check))
+            fields
+                .values()
+                .try_for_each(|v| visit_bindings(v, depth + 1, check))
         }
-        Value::Array(values) => values.iter().all(|v| bindings_satisfy(v, check)),
-        _ => true,
+        Value::Array(values) => values
+            .iter()
+            .try_for_each(|v| visit_bindings(v, depth + 1, check)),
+        _ => Ok(()),
     }
 }
 impl Validate for ToolSpecData {

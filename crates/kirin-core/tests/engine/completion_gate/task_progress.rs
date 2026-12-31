@@ -251,6 +251,7 @@ async fn verification_status_is_opt_in_bounded_and_available_to_partial_answers(
         let run = agent.run(input(), CancellationToken::new()).await.unwrap();
         assert_eq!(run.termination, Termination::NoProgress);
         assert_eq!(run.verifications.len(), 5);
+        assert_eq!(run.progress.tool_calls, 3);
         assert_eq!(run.progress.mutations, 0);
         let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
         assert!(
