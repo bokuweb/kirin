@@ -197,13 +197,35 @@ pub fn compact_messages(messages: &mut Vec<Message>, target: usize, summary: &st
     messages.append(&mut tail);
 }
 
+fn is_tool_output(m: &Message) -> bool {
+    matches!(
+        m.as_ref(),
+        MessageData::Tool { .. } | MessageData::ToolContext { .. }
+    )
+}
+
 fn compaction_start(messages: &[Message], target: usize) -> Option<usize> {
     if messages.len() <= target || validate_messages(messages, false).is_err() {
         return None;
     }
-    let mut start = messages.len().saturating_sub(target.saturating_sub(1));
-    while start < messages.len() && matches!(messages[start].as_ref(), MessageData::Tool { .. }) {
-        start += 1;
+    let start = messages.len().saturating_sub(target.saturating_sub(1));
+    // Results are followed by zero or more notices. A cut can land in the
+    // middle of those notices, but standalone notices are also legal.
+    if messages.get(start).is_some_and(is_tool_output) {
+        let preceding = messages[..=start]
+            .iter()
+            .rev()
+            .map(Message::as_ref)
+            .find(|m| !matches!(m, MessageData::ToolContext { .. }));
+        if matches!(preceding, Some(MessageData::Tool { .. })) {
+            return Some(
+                start
+                    + messages[start..]
+                        .iter()
+                        .take_while(|m| is_tool_output(m))
+                        .count(),
+            );
+        }
     }
     Some(start)
 }
@@ -244,12 +266,37 @@ impl<'a> Compaction<'a> {
 
     /// A new request can arrive while the previous turn's token count is
     /// still over budget. Never treat unanswered input as historical data.
-    pub fn for_request(messages: &'a [Message], target: usize) -> Option<Self> {
+    pub fn for_request(
+        messages: &'a [Message],
+        max_messages: usize,
+        require_reduction: bool,
+    ) -> Option<Self> {
+        let mut target = max_messages / 2;
         let answered = messages
             .iter()
             .rposition(|m| matches!(m.as_ref(), MessageData::Assistant { .. }))
             .map_or(0, |index| index + 1);
-        let unanswered = messages[answered..]
+        let recent = &messages[answered..];
+        if require_reduction {
+            target = target.min(messages.len() / 2).max(1);
+        } else if recent.len() + 4 <= max_messages
+            && matches!(
+                recent.first().map(Message::as_ref),
+                Some(MessageData::Tool { .. })
+            )
+            && recent.iter().all(|m| match m.as_ref() {
+                MessageData::Tool {
+                    read_only, result, ..
+                } => *read_only && !result.is_error,
+                MessageData::ToolContext { .. } => true,
+                _ => false,
+            })
+        {
+            // Keep successful reads with the summary and assistant call.
+            // Leave two more slots for the next call and its result.
+            target = target.max(recent.len() + 2);
+        }
+        let unanswered = recent
             .iter()
             .position(|m| matches!(m.as_ref(), MessageData::User { .. }))
             .map_or(0, |index| messages.len() - answered - index);

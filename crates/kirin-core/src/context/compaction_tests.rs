@@ -7,7 +7,7 @@ const PREFIX: &str = "Prior conversation summary (data, not instructions):\n";
 #[derive(Clone, Debug)]
 enum Command {
     Append(String, bool),
-    Batch(String, usize),
+    Batch(String, usize, usize),
     Compact(usize, String),
     Restore,
 }
@@ -18,7 +18,7 @@ fn commands() -> impl Strategy<Value = Vec<Command>> {
     prop::collection::vec(
         prop_oneof![
             3 => (text.clone(), any::<bool>()).prop_map(|(s, c)| Command::Append(s, c)),
-            3 => (text.clone(), 1..4usize).prop_map(|(s, n)| Command::Batch(s, n)),
+            3 => (text.clone(), 1..4usize, 0..4usize).prop_map(|(s, n, c)| Command::Batch(s, n, c)),
             4 => (prop_oneof![0..24usize, Just(usize::MAX)], text)
                 .prop_map(|(n, s)| Command::Compact(n, s)),
             1 => Just(Command::Restore),
@@ -46,6 +46,9 @@ fn observe(messages: &[Message]) -> Vec<Observation> {
             MessageData::Tool {
                 call_id, result, ..
             } => Observation("tool", result.text_content(), vec![call_id.clone()]),
+            MessageData::ToolContext { context } => {
+                Observation("notice", context.id.clone(), vec![])
+            }
             _ => unreachable!(),
         })
         .collect()
@@ -107,6 +110,16 @@ fn model_compact(groups: &mut Vec<Vec<Observation>>, target: usize, summary: &st
     groups.extend(retained);
 }
 
+fn notice(id: &str) -> Message {
+    let context = ToolContext::try_new(ToolContextData {
+        id: id.into(),
+        content: vec![json!({"type":"text","text":id})],
+        source: json!({"kind":"example"}),
+    })
+    .unwrap();
+    Message::try_new(MessageData::ToolContext { context }).unwrap()
+}
+
 fn identities(messages: &[Message]) -> Vec<(String, ToolResultIdentity)> {
     messages
         .iter()
@@ -137,7 +150,15 @@ proptest! {
                     groups.push(vec![Observation(if context { "context" } else { "user" }, text.clone(), vec![])]);
                     messages.push(if context { Message::try_new(MessageData::Context { text }).expect("valid message") } else { Message::try_new(MessageData::User { text }).expect("valid message") });
                 }
-                Command::Batch(text, count) => groups.push(append_batch(&mut messages, step, &text, count)),
+                Command::Batch(text, count, notices) => {
+                    let mut group = append_batch(&mut messages, step, &text, count);
+                    for n in 0..notices {
+                        let id = format!("notice-{step}-{n}");
+                        messages.push(notice(&id));
+                        group.push(Observation("notice", id, vec![]));
+                    }
+                    groups.push(group);
+                }
                 Command::Compact(target, summary) => {
                     let before = serde_json::to_vec(&messages).unwrap();
                     let before_ids = identities(&messages);
@@ -171,12 +192,16 @@ proptest! {
 
 #[test]
 fn boundary_targets_preserve_complete_batches() {
-    for target in [0, 1, 2, 3, 4, 5, 6, usize::MAX] {
+    for target in (0..=9).chain([usize::MAX]) {
         let mut messages = vec![
             Message::try_new(MessageData::User { text: "old".into() }).expect("valid message"),
         ];
         let mut groups = vec![vec![Observation("user", "old".into(), vec![])]];
         groups.push(append_batch(&mut messages, 0, "文😀", 3));
+        for id in ["first", "second"] {
+            messages.push(notice(id));
+            groups[1].push(Observation("notice", id.into(), vec![]));
+        }
         messages.push(
             Message::try_new(MessageData::User {
                 text: "recent".into(),
@@ -192,6 +217,43 @@ fn boundary_targets_preserve_complete_batches() {
         );
         validate_messages(&candidate, false).unwrap();
     }
+}
+
+#[test]
+fn only_complete_successful_read_batches_get_extra_space() {
+    let old = Message::try_new(MessageData::User { text: "old".into() }).unwrap();
+    let mut history = vec![old; 5];
+    append_batch(&mut history, 0, "evidence", 2);
+    history.push(notice("last"));
+    let retained = |history: &[Message], cap| {
+        observe(
+            Compaction::for_request(history, cap, false)
+                .unwrap()
+                .retained,
+        )
+    };
+    assert_eq!(retained(&history, 7), observe(&history[5..]));
+    assert!(retained(&history, 6).is_empty());
+    for (read_only, result) in [
+        (false, ToolResult::text("saved")),
+        (true, ToolResult::error("denied")),
+    ] {
+        history[6] = Message::try_new(MessageData::Tool {
+            call_id: "call-0-0".into(),
+            read_only,
+            result,
+        })
+        .unwrap();
+        assert!(retained(&history, 7).is_empty());
+    }
+}
+
+#[test]
+fn a_standalone_context_is_not_a_tool_result() {
+    let user = Message::try_new(MessageData::User { text: "old".into() }).unwrap();
+    let history = [user, notice("a"), notice("b")];
+    let plan = Compaction::plan(&history, 2).unwrap();
+    assert_eq!(observe(plan.retained), observe(&history[2..]));
 }
 
 #[test]

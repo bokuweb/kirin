@@ -205,6 +205,122 @@ fn delivered(cp: &Checkpoint) -> Vec<String> {
         .collect()
 }
 
+#[tokio::test]
+async fn compaction_keeps_the_latest_read_with_its_notice_or_summarizes_both() {
+    struct Review {
+        pressure: bool,
+        turn: AtomicUsize,
+        summaries: AtomicUsize,
+    }
+    #[async_trait]
+    impl Model for Review {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            if request.system.starts_with("Summarize conversation") {
+                self.summaries.fetch_add(1, Ordering::SeqCst);
+                let MessageData::User { text } = request.messages[0].as_ref() else {
+                    panic!("missing summary input");
+                };
+                let rows: Vec<Message> = serde_json::from_str(text)?;
+                validate_messages(&rows, false)?;
+                assert_eq!(rows.len(), if self.pressure { 7 } else { 4 });
+                assert!(
+                    matches!(rows.last().unwrap().as_ref(), MessageData::ToolContext { context }
+                    if context.id == if self.pressure { "r2" } else { "r1" })
+                );
+                return ModelResponse::try_new(ModelResponseData {
+                    text: "Earlier reads complete".into(),
+                    ..Default::default()
+                });
+            }
+            let turn = self.turn.fetch_add(1, Ordering::SeqCst);
+            if turn < 2 {
+                return ModelResponse::try_new(ModelResponseData {
+                    calls: vec![ToolCall::try_call(
+                        &format!("r{}", turn + 1),
+                        "read",
+                        json!({"page":turn}),
+                    )?],
+                    input_tokens: if self.pressure && turn == 1 {
+                        Budget::default().context_tokens
+                    } else {
+                        0
+                    },
+                    ..Default::default()
+                });
+            }
+            assert!(matches!(
+                request.messages[0].as_ref(),
+                MessageData::Context { .. }
+            ));
+            if self.pressure {
+                assert_eq!(request.messages.len(), 2); // summary and harness state
+            } else {
+                assert!(
+                    matches!(request.messages[1].as_ref(), MessageData::Assistant { calls, .. } if calls[0].id == "r2")
+                );
+                assert!(
+                    matches!(request.messages[2].as_ref(), MessageData::Tool { call_id, .. } if call_id == "r2")
+                );
+                assert!(
+                    matches!(request.messages[3].as_ref(), MessageData::ToolContext { context } if context.id == "r2")
+                );
+            }
+            ModelResponse::try_new(ModelResponseData {
+                text: "done".into(),
+                ..Default::default()
+            })
+        }
+    }
+    for pressure in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let store = FileStore::try_new(root.path()).unwrap();
+        let tools = ContextTools::default();
+        let model = Review {
+            pressure,
+            turn: AtomicUsize::new(0),
+            summaries: AtomicUsize::new(0),
+        };
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &tools,
+            store: &store,
+            skills: None,
+            events: &NoEvents,
+            budget: Budget::try_new(BudgetData {
+                history_messages: 6,
+                ..Default::default()
+            })
+            .unwrap(),
+            system: "help".into(),
+        })
+        .unwrap()
+        .run(
+            RunInput::try_prompt(scope(), "Compare pages").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(model.summaries.load(Ordering::SeqCst), 1);
+        assert_eq!(tools.0.load(Ordering::SeqCst), 2);
+        let reopened = FileStore::try_new(root.path()).unwrap();
+        let saved = reopened
+            .load(&scope().key().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        saved.validate().unwrap();
+        assert_eq!(
+            delivered(&saved),
+            if pressure { vec![] } else { vec!["r2"] }
+        );
+    }
+}
+
 // Independent operation model: only round, waiting state, delivered FIFO and
 // body count. The SUT is the public Engine and reopened on-disk FileStore.
 #[derive(Clone, Copy, Debug)]

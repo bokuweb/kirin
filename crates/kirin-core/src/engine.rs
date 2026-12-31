@@ -2100,14 +2100,11 @@ impl Engine<'_> {
         {
             return Ok(false);
         }
-        let target = if require_reduction {
-            (s.cp.messages.len() / 2)
-                .min(self.budget.history_messages / 2)
-                .max(1)
-        } else {
-            self.budget.history_messages / 2
-        };
-        let Some(plan) = Compaction::for_request(&s.cp.messages, target) else {
+        let Some(plan) = Compaction::for_request(
+            &s.cp.messages,
+            self.budget.history_messages,
+            require_reduction,
+        ) else {
             return Ok(false);
         };
         self.emit(s, "compacting", None);

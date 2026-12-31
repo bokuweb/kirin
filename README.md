@@ -413,6 +413,13 @@ a session resumes or the model rejects an oversized request. If only unanswered
 input remains, Kirin stops overflow recovery without asking the summarizer to
 rewrite the request.
 
+History compaction keeps tool calls, their results and any attached notices
+together. When only the message count triggers compaction, Kirin normally
+targets half of `history_messages`. It can keep the latest successful read
+batch verbatim beyond that target if the summary and batch still leave room
+for another call and result. Token pressure or an oversized request can
+instead move the whole batch into the summary.
+
 If the projected history exceeds `tool_result_chars`, the summarizer can
 receive the beginning and the most recent messages with an explicit gap.
 For example, a long earlier search can be omitted so a corrected request and
