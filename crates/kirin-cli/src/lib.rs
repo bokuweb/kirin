@@ -95,6 +95,7 @@ struct Inner {
     completion_gate: Option<CompletionGate>,
     loop_reminders: bool,
     repetition_guard: bool,
+    output_limit_recovery: bool,
     task_reminder_interval: Option<NonZeroU32>,
 }
 #[derive(Default)]
@@ -193,6 +194,7 @@ impl Runtime {
                 completion_gate: None,
                 loop_reminders: false,
                 repetition_guard: false,
+                output_limit_recovery: false,
                 task_reminder_interval: None,
             }),
         }
@@ -210,6 +212,14 @@ impl Runtime {
             Error::Invalid("configure repetition guard before sharing runtime".into())
         })?;
         inner.repetition_guard = true;
+        Ok(self)
+    }
+    /// Retry one output-limited work response per run in read-only mode.
+    pub fn try_with_output_limit_recovery(mut self) -> Result<Self> {
+        let inner = Arc::get_mut(&mut self.inner).ok_or_else(|| {
+            Error::Invalid("configure output recovery before sharing runtime".into())
+        })?;
+        inner.output_limit_recovery = true;
         Ok(self)
     }
     /// Remind the model of unchanged open plans at a host-selected interval.
@@ -413,6 +423,11 @@ impl Runtime {
                 };
                 let engine = if inner.repetition_guard {
                     engine.with_repetition_guard()
+                } else {
+                    engine
+                };
+                let engine = if inner.output_limit_recovery {
+                    engine.with_output_limit_recovery()
                 } else {
                     engine
                 };

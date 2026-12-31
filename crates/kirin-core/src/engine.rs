@@ -47,6 +47,7 @@ pub struct Engine<'a> {
     steering: Option<&'a Steering>,
     loop_reminders: bool,
     repetition_guard: bool,
+    output_limit_recovery: bool,
     task_reminder_interval: Option<NonZeroU32>,
 }
 impl<'a> std::ops::Deref for Engine<'a> {
@@ -93,6 +94,14 @@ impl<'a> Engine<'a> {
         self.repetition_guard = true;
         self
     }
+    /// Discard one truncated work response per run if another turn fits.
+    /// Only non-local reads and visible harness controls remain available
+    /// for the rest of that run, including after a clarification.
+    #[must_use]
+    pub fn with_output_limit_recovery(mut self) -> Self {
+        self.output_limit_recovery = true;
+        self
+    }
     /// Remind the model after this many ordinary responses with an unchanged
     /// open plan. The interval is local to one run and never grants tool access.
     #[must_use]
@@ -121,6 +130,7 @@ impl<'a> Engine<'a> {
             steering: None,
             loop_reminders: false,
             repetition_guard: false,
+            output_limit_recovery: false,
             task_reminder_interval: None,
         })
     }
@@ -539,6 +549,7 @@ impl Engine<'_> {
             .map(|gate| gate.start(&input, self.tools))
             .transpose()?;
         let mut reminders = self.loop_reminders.then(LoopReminders::default);
+        let mut recovering_output = false;
         loop {
             self.end_step(s);
             if s.progress.model_turns > 0
@@ -622,7 +633,16 @@ impl Engine<'_> {
                 .await?;
             // One control snapshot supplies both the request and its catalog.
             // Dispatch checks visibility again before admitting each control call.
-            let tools = self.with_controls(&catalog);
+            let mut tools = self.with_controls(&catalog);
+            // Validate against the exact offered snapshot before any pending
+            // calls can be checkpointed, even if the provider ignores it.
+            let recovery_tools = recovering_output.then(|| {
+                tools.retain(|tool| tool.policy.read_only() && !tool.local);
+                tools
+                    .iter()
+                    .map(|tool| tool.name.clone())
+                    .collect::<BTreeSet<_>>()
+            });
             let skill_loader_visible = tools
                 .iter()
                 .any(|tool| tool.name == HarnessControl::ActivateSkill.name());
@@ -653,6 +673,11 @@ impl Engine<'_> {
                 }
             }
             let mut messages = s.cp.messages.clone();
+            if recovering_output {
+                messages.push(Message::try_new(MessageData::User {
+                    text: "An earlier draft reached the output limit and was discarded. Use existing evidence and respond concisely. Only reads and harness controls remain available. Report any unfinished work accurately.".into(),
+                })?);
+            }
             if s.repetition_pending {
                 messages.push(Message::try_new(MessageData::User {
                     text: repetition::HINT.into(),
@@ -805,6 +830,16 @@ impl Engine<'_> {
             let response = response.into_data();
             s.cp.last_input_tokens = response.input_tokens;
             if response.finish == ModelFinish::MaxTokens {
+                if self.output_limit_recovery
+                    && !recovering_output
+                    && self.exhaustion(s).is_none()
+                    && s.no_progress.saturating_add(1) < self.budget.no_progress
+                {
+                    recovering_output = true;
+                    s.no_progress += 1;
+                    self.emit(s, "model_output_retry", None);
+                    continue;
+                }
                 let response = if self.accept_partial_response(
                     s,
                     Termination::ModelOutputLimit,
@@ -934,6 +969,17 @@ impl Engine<'_> {
             }) {
                 return self
                     .finish(s, Termination::FatalError, None, false, &cancel)
+                    .await;
+            }
+            if let Some(allowed) = recovery_tools
+                && response
+                    .calls
+                    .iter()
+                    .any(|call| !allowed.contains(&call.name))
+            {
+                self.emit(s, "model_output_retry_rejected", None);
+                return self
+                    .finish(s, Termination::NoProgress, None, false, &cancel)
                     .await;
             }
             // A tool request retires the draft without host review.

@@ -891,3 +891,49 @@ async fn steering_interrupts_a_stalled_attempt_and_preserves_reported_usage() {
         }
     }
 }
+
+#[tokio::test]
+async fn clarification_after_truncation_does_not_restore_writes_or_rearm_recovery() {
+    let steering = Steering::new(scope());
+    let inject = Inject {
+        steering: &steering,
+        on: "model_output_retry",
+        events: Mutex::default(),
+    };
+    let cut = |text: &str| {
+        ModelResponse::try_new(ModelResponseData {
+            text: text.into(),
+            finish: ModelFinish::MaxTokens,
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let model = Recording {
+        script: Script::new(vec![
+            cut("stale"),
+            call("r", "read", json!({})),
+            cut("updated"),
+            done(),
+        ]),
+        requests: Mutex::default(),
+    };
+    let result = configured(
+        &model,
+        &Tools::default(),
+        &MemoryStore::default(),
+        &inject,
+        4,
+    )
+    .with_output_limit_recovery()
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::ModelOutputLimit);
+    assert_eq!(result.output, "updated");
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for request in &requests[1..] {
+        assert_eq!(observations(&request.messages), 1);
+        assert!(request.tools.iter().all(|tool| tool.policy.read_only()));
+    }
+}

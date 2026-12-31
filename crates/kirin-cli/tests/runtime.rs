@@ -559,3 +559,57 @@ async fn repetition_detection_is_a_host_option_for_generated_output() {
     assert!(!stopped.output.contains("same answer"));
     guarded.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn output_limit_recovery_is_host_only_and_resets_per_invocation() {
+    struct Truncated;
+    #[async_trait]
+    impl Model for Truncated {
+        async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+            ModelResponse::try_new(ModelResponseData {
+                text: "partial".into(),
+                finish: ModelFinish::MaxTokens,
+                ..Default::default()
+            })
+        }
+    }
+    assert!(
+        serde_json::from_value::<InvocationData>(json!({
+            "session": "s", "prompt": "hello", "output_limit_recovery": true
+        }))
+        .is_err()
+    );
+    let host = Runtime::try_new(
+        HostData {
+            principal: "alice".into(),
+            tenant: "team".into(),
+            system: "Help".into(),
+            budget: Budget::default(),
+        },
+        Arc::new(Truncated),
+        Arc::new(McpTools::default()),
+        Arc::new(MemoryStore::default()),
+        None,
+    )
+    .unwrap()
+    .try_with_output_limit_recovery()
+    .unwrap();
+    assert!(host.clone().try_with_output_limit_recovery().is_err());
+    for _ in 0..2 {
+        let result = host
+            .invoke(
+                InvocationData {
+                    session: "s".into(),
+                    prompt: Some("hello".into()),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.progress.model_turns, 2);
+        assert_eq!(result.output, "partial");
+        assert_eq!(result.termination, Termination::ModelOutputLimit);
+    }
+    host.shutdown().await.unwrap();
+}
