@@ -1428,7 +1428,7 @@ impl Engine<'_> {
                         .any(|spec| spec.name == *name && spec.policy.read_only() && !spec.local)
             }))
         .then(BTreeSet::new);
-        for id in order {
+        for (index, id) in order.iter().cloned().enumerate() {
             let pending = s.cp.pending.get(&id).cloned().ok_or(Error::Integrity)?;
             let pending = pending.into_data();
             let call = pending.call;
@@ -1444,6 +1444,10 @@ impl Engine<'_> {
                 Self::repair(&mut s.cp)?;
                 self.commit(s).await?;
                 return Ok(Some(Termination::BudgetExhausted));
+            }
+            let remaining = &order[index..];
+            if self.interrupt_batch(s, remaining).await? {
+                break;
             }
             let all = self.with_controls(catalog);
             let Some(spec) = all.iter().find(|t| t.name == call.name) else {
@@ -1481,6 +1485,11 @@ impl Engine<'_> {
                 }
                 Err(error) => return Err(error),
             }
+            if HarnessControl::from_name(&call.name).is_some()
+                && self.interrupt_batch(s, remaining).await?
+            {
+                break;
+            }
             let controlled = match self.control(s, &call, catalog, cancel).await {
                 Ok(result) => result,
                 Err(Error::Cancelled) => {
@@ -1515,6 +1524,11 @@ impl Engine<'_> {
                     continue;
                 }
                 Err(error) => return Err(error),
+            }
+            // Definition checks can await a remote catalog. Recheck before
+            // presenting a potentially stale submission to the host.
+            if self.interrupt_batch(s, remaining).await? {
+                break;
             }
             // A submission may end the turn without an assistant answer. Check
             // it once, after policy admission and before any cache hit or body.
@@ -1566,6 +1580,9 @@ impl Engine<'_> {
                 Some(epoch) => epoch,
                 None => self.tools.cache_epoch()?,
             };
+            if self.interrupt_batch(s, remaining).await? {
+                break;
+            }
             let fp = fingerprint(&call.name, &call.arguments);
             let (same_call, read_limit) = s.call_limits(spec, &fp, &self.budget);
             if same_call || read_limit.is_some() {

@@ -51,7 +51,7 @@ fn observations(messages: &[Message]) -> usize {
 
 fn configured<'a>(
     model: &'a dyn Model,
-    tools: &'a Tools,
+    tools: &'a dyn Toolbox,
     store: &'a dyn CheckpointStore,
     inject: &'a Inject<'a>,
     turns: u32,
@@ -406,6 +406,162 @@ async fn a_submission_during_commit_remains_queued_after_acknowledgement() {
 }
 
 #[tokio::test]
+async fn steering_can_skip_the_rest_of_a_batch_after_verifying_the_started_write() {
+    for interrupt in [false, true] {
+        let steering = Steering::new(scope());
+        let steering = if interrupt {
+            steering.with_batch_interruption()
+        } else {
+            steering
+        };
+        let inject = Inject {
+            steering: &steering,
+            on: "tool_started",
+            events: Mutex::default(),
+        };
+        let mut batch = write_batch().into_data();
+        batch
+            .calls
+            .push(ToolCall::try_call("local", "local", json!({})).unwrap());
+        let model = Recording {
+            script: Script::new(vec![ModelResponse::try_new(batch).unwrap(), done()]),
+            requests: Mutex::default(),
+        };
+        let tools = BatchTools {
+            tools: Tools::default(),
+            approve_second: true,
+            reject_readback: false,
+        };
+        let store = MemoryStore::default();
+        let result = configured(&model, &tools, &store, &inject, 2)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(*tools.tools.calls.lock().unwrap(), ["write", "read"]);
+        assert!(result.verifications.is_empty());
+        assert_eq!(result.progress.tool_calls, 2);
+        assert_eq!(result.progress.mutations, 1);
+        if !interrupt {
+            assert_eq!(result.termination, Termination::ApprovalPending);
+            assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+            continue;
+        }
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert!(result.pending.is_empty());
+        assert!(steering.pending().is_none());
+        let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        validate_messages(&saved.messages, false).unwrap();
+        assert_eq!(observations(&saved.messages), 1);
+        let requests = model.requests.lock().unwrap();
+        let history = &requests[1].messages;
+        validate_messages(history, false).unwrap();
+        assert_eq!(observations(history), 1);
+        let skipped: Vec<_> = history
+            .iter()
+            .take_while(|m| !matches!(m.as_ref(), MessageData::User { text } if text == UPDATE))
+            .filter_map(|message| match message.as_ref() {
+                MessageData::Tool {
+                    call_id, result, ..
+                } if result.is_error => {
+                    assert!(result.text_content().starts_with("TOOL_NOT_STARTED"));
+                    Some(call_id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(skipped, ["second", "local"]);
+        assert_eq!(
+            inject
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "tool_batch_superseded")
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn concluding_tools_can_be_superseded_in_preflight_but_not_after_dispatch() {
+    use std::sync::Arc;
+    struct Review {
+        inbox: Arc<Steering>,
+        update: bool,
+    }
+    impl CompletionCheck for Review {
+        fn check_submission(&self, _: &ToolCall, _: u8) -> CompletionDecision {
+            assert!(self.inbox.pending().is_none());
+            if self.update {
+                self.inbox.try_submit(UPDATE).unwrap();
+            }
+            CompletionDecision::Accept
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Accept
+        }
+    }
+    struct Submit<'a> {
+        preflight: Option<&'a Steering>,
+        calls: AtomicUsize,
+    }
+    #[async_trait]
+    impl Toolbox for Submit<'_> {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Ok(vec![ToolSpec::try_read(
+                "finish",
+                json!({"type":"object"}),
+            )?])
+        }
+        async fn check_definition(&self, _: &ToolSpec) -> Result<()> {
+            if let Some(inbox) = self.preflight {
+                inbox.try_submit(UPDATE)?;
+            }
+            Ok(())
+        }
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            ToolResult::text("submitted").try_with_conclusion(true)
+        }
+    }
+    for at in ["definition", "review", "dispatch"] {
+        let steering = Arc::new(Steering::new(scope()).with_batch_interruption());
+        let inbox = steering.clone();
+        let gate = CompletionGate::new(0, move |_| Review {
+            inbox: inbox.clone(),
+            update: at == "review",
+        });
+        let inject = Inject {
+            steering: &steering,
+            on: "tool_started",
+            events: Mutex::default(),
+        };
+        let tools = Submit {
+            preflight: (at == "definition").then_some(&steering),
+            calls: AtomicUsize::new(0),
+        };
+        let model = Script::new(vec![call("f", "finish", json!({})), done()]);
+        let store = MemoryStore::default();
+        let result = configured(&model, &tools, &store, &inject, 2)
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        if at != "dispatch" {
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert_eq!(result.progress.tool_calls, 0);
+            assert_eq!(tools.calls.load(Ordering::SeqCst), 0);
+            assert!(steering.pending().is_none());
+        } else {
+            assert_eq!(result.termination, Termination::ToolConcluded);
+            assert_eq!(tools.calls.load(Ordering::SeqCst), 1);
+            assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+        }
+    }
+}
+
+#[tokio::test]
 async fn approved_work_settles_once_before_steering_and_the_next_request() {
     let model = Recording {
         script: Script::new(vec![call("w", "write", json!({"value": 7})), done()]),
@@ -413,7 +569,7 @@ async fn approved_work_settles_once_before_steering_and_the_next_request() {
     };
     let tools = Tools::default();
     let store = MemoryStore::default();
-    let steering = Steering::new(scope());
+    let steering = Steering::new(scope()).with_batch_interruption();
     let engine = engine(&model, &tools, &store).with_steering(&steering);
     let pending = engine.run(input(), CancellationToken::new()).await.unwrap();
     let PendingState::Approval { intent } = &pending.pending[0].state else {

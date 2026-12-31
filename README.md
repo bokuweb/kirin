@@ -1016,7 +1016,7 @@ async fn run_report(
 
 // Share the inbox with an authenticated input handler through Arc<Steering>.
 fn report_inbox(input: &RunInput) -> Result<Steering> {
-    Steering::try_with_capacity(input.scope.clone(), 4)
+    Ok(Steering::try_with_capacity(input.scope.clone(), 4)?.with_batch_interruption())
 }
 
 fn narrow_report(inbox: &Steering) -> Result<()> {
@@ -1048,9 +1048,16 @@ fn narrow_report(inbox: &Steering) -> Result<()> {
 * Kirin checks once more for messages that arrived during that save before
   spending a model turn. This limits delivery to two batches per turn.
   Continuous input can still exhaust the turn budget.
-* Already admitted batches follow normal approval and verification rules.
-  Use cancellation and tool policy to stop work. A concluding tool can
-  finish the run before another ordinary request.
+* By default Kirin finishes a batch of tool calls before applying an update.
+  With `with_batch_interruption()` as above, Kirin checks the inbox between
+  calls and again during preflight. If the user narrows a report during the
+  first read, the remaining calls get `TOOL_NOT_STARTED` results in proposal
+  order. Kirin saves them together and emits `tool_batch_superseded`. Skipped
+  calls use no tool budget and trigger no approval requests.
+* An update cannot revoke a dispatch, an existing approval request or a local
+  handoff. Started writes still require verification. A concluding tool that
+  has already started can finish the run before the update is delivered.
+  Use cancellation and tool policy to stop work.
 * Check `inbox.pending_messages()` when the run ends, including on errors.
   `inbox.pending()` returns just the oldest message. Late input, budget
   exhaustion or a failed save can leave messages queued. The inbox lives
