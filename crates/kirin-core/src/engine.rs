@@ -581,6 +581,22 @@ impl Engine<'_> {
             }
             if !cancel.is_cancelled() && self.apply_steering(s).await? {
                 reminders = self.loop_reminders.then(LoopReminders::default);
+                // Include arrivals during the save before charging a model
+                // turn. Limit this to one more snapshot so a busy producer
+                // cannot keep the run inside an unbounded save loop.
+                if !cancel.is_cancelled() && Instant::now() < s.work_deadline {
+                    self.apply_steering(s).await?;
+                }
+                if cancel.is_cancelled() {
+                    return self
+                        .finish(s, Termination::Cancelled, None, false, &cancel)
+                        .await;
+                }
+                if let Some(reason) = self.exhaustion(s) {
+                    return self
+                        .finish(s, Termination::BudgetExhausted, Some(reason), true, &cancel)
+                        .await;
+                }
             }
             let mut messages = s.cp.messages.clone();
             if let Some(hint) = reminders.as_ref().and_then(|r| r.pending) {

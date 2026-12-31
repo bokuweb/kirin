@@ -245,6 +245,78 @@ async fn a_batch_reaches_the_gate_and_model_in_order_in_one_turn() {
 }
 
 #[tokio::test]
+async fn a_followup_at_delivery_does_not_spend_the_last_turn_on_an_unsent_request() {
+    let steering = Steering::new(scope());
+    steering.try_submit("Use euros").unwrap();
+    let inject = Inject {
+        steering: &steering,
+        on: "steering_applied",
+        events: Mutex::default(),
+    };
+    let store = MemoryStore::default();
+    let tools = Tools::default();
+    let model = Recording {
+        script: Script::new(vec![done()]),
+        requests: Mutex::default(),
+    };
+    let result = configured(&model, &tools, &store, &inject, 1)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.model_turns, 1);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(observations(&requests[0].messages), 1);
+    assert!(
+        requests[0]
+            .messages
+            .iter()
+            .any(|m| matches!(m.as_ref(), MessageData::User { text } if text == "Use euros"))
+    );
+    assert!(steering.pending().is_none());
+}
+
+#[tokio::test]
+async fn continuous_submissions_cannot_force_unbounded_saves_or_stale_calls() {
+    struct Refill<'a>(&'a Steering, AtomicUsize);
+    impl EventSink for Refill<'_> {
+        fn emit(&self, event: Event) {
+            if event.kind == "steering_applied" {
+                assert!(self.1.fetch_add(1, Ordering::SeqCst) < 2);
+                self.0.try_submit(UPDATE).unwrap();
+            }
+        }
+    }
+    let steering = Steering::new(scope());
+    steering.try_submit(UPDATE).unwrap();
+    let refill = Refill(&steering, AtomicUsize::new(0));
+    let store = MemoryStore::default();
+    let result = Engine::try_new(EngineOptions {
+        model: &Script::new(vec![]),
+        tools: &Tools::default(),
+        store: &store,
+        skills: None,
+        events: &refill,
+        budget: Budget::try_new(BudgetData {
+            model_turns: 1,
+            ..Default::default()
+        })
+        .unwrap(),
+        system: "Be useful".into(),
+    })
+    .unwrap()
+    .with_steering(&steering)
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::BudgetExhausted);
+    assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+    let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert_eq!(observations(&saved.messages), 2);
+}
+
+#[tokio::test]
 async fn another_store_cannot_consume_an_active_runs_inbox() {
     struct Waiting(tokio::sync::Notify);
     #[async_trait]
@@ -318,6 +390,7 @@ async fn a_submission_during_commit_remains_queued_after_acknowledgement() {
     .await
     .unwrap();
     assert_eq!(result.termination, Termination::Cancelled);
+    assert_eq!(result.progress.model_turns, 0);
     let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
     assert_eq!(observations(&saved.messages), 1);
     assert!(

@@ -1029,6 +1029,9 @@ fn narrow_report(inbox: &Steering) -> Result<()> {
   and emits one `steering_applied` event for the batch. The text cannot
   approve actions or activate skill gestures. Correction and tool limits
   still apply.
+* Kirin checks once more for messages that arrived during that save before
+  spending a model turn. This limits delivery to two batches per turn.
+  Continuous input can still exhaust the turn budget.
 * Already admitted batches follow normal approval and verification rules.
   Use cancellation and tool policy to stop work. A concluding tool can
   finish the run before another ordinary request.
