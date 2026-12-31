@@ -5,6 +5,30 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 
+impl super::RunState {
+    pub(super) fn tool_budget_hint(&self, budget: &crate::Budget) -> Option<String> {
+        let calls = budget.tool_calls.saturating_sub(self.progress.tool_calls);
+        // A cache hit can break the visible failure streak without resetting
+        // the engine's stop counter. Check the settled batch here.
+        let risk = self.consecutive_errors > 0 && self.remaining_consecutive_errors(budget) == 1;
+        let mut text = if matches!(calls, 1 | 2) {
+            let unit = if calls == 1 { "call" } else { "calls" };
+            format!(
+                "Tool budget: at most {calls} {unit} left. Using the last call leaves no further work turn. Allow for any required verification or submission."
+            )
+        } else if risk {
+            String::from("Tool budget:")
+        } else {
+            return None;
+        };
+        if risk {
+            text.push_str(" Another tool error may stop this run. Review the failure before retrying. Avoid repeating actions with side effects.");
+        }
+        text.push_str(" Respect permissions.");
+        Some(text)
+    }
+}
+
 pub(super) fn task_hint(task: &TaskState) -> Option<String> {
     let open = task
         .steps

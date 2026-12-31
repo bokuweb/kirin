@@ -175,9 +175,7 @@ impl GuidanceContext<'_> {
     /// batches. A failed execution after retries counts once. A successful
     /// execution resets the count. Cache hits leave it unchanged.
     pub fn remaining_consecutive_errors(&self) -> u32 {
-        self.budget
-            .consecutive_errors
-            .saturating_sub(self.state.consecutive_errors)
+        self.state.remaining_consecutive_errors(self.budget)
     }
 
     /// Whether the visible catalog and current read guards support suggesting

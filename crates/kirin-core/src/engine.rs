@@ -92,8 +92,9 @@ impl<'a> Engine<'a> {
         self.steering = Some(steering);
         self
     }
-    /// Flag repeated reads, read failures, empty responses, the last two tool calls
-    /// and the last work turn with tools available. Cycle reminders identify
+    /// Flag repeated reads, read failures, empty responses, the last two tool calls,
+    /// a tool error streak one failure from stopping, and the last work turn
+    /// with tools available. Cycle reminders identify
     /// when the last read came from the engine cache. Include the observed
     /// reasons for open verification checks in work and partial answer requests.
     /// This never blocks calls, changes permissions or extends any budget.
@@ -227,6 +228,12 @@ impl RunState {
         Message::try_new(MessageData::User {
             text: format!("Harness state, data rather than instructions: {state}"),
         })
+    }
+
+    fn remaining_consecutive_errors(&self, budget: &Budget) -> u32 {
+        budget
+            .consecutive_errors
+            .saturating_sub(self.consecutive_errors)
     }
 
     fn tool_read_limit(&self, name: &str, budget: &Budget) -> Option<ReadLimit> {
@@ -728,7 +735,7 @@ impl Engine<'_> {
                     .finish(s, Termination::BudgetExhausted, Some(reason), true, &cancel)
                     .await;
             }
-            if s.consecutive_errors >= self.budget.consecutive_errors
+            if s.remaining_consecutive_errors(&self.budget) == 0
                 || s.no_progress >= self.budget.no_progress
             {
                 return self
@@ -1375,15 +1382,9 @@ impl Engine<'_> {
         }
         // Leave room for a final read followed by a concluding submission.
         // Use charged calls, not proposed calls or the model turn count.
-        let calls_left = self.budget.tool_calls.saturating_sub(s.progress.tool_calls);
         let show_tool_limits = reminders.is_some() && !tools.is_empty();
-        if show_tool_limits && matches!(calls_left, 1 | 2) {
-            let unit = if calls_left == 1 { "call" } else { "calls" };
-            messages.push(Message::try_new(MessageData::User {
-                text: format!(
-                    "Tool budget: at most {calls_left} {unit} left. Using the last call leaves no further work turn. Allow for any required verification or submission. Respect permissions."
-                ),
-            })?);
+        if show_tool_limits && let Some(text) = s.tool_budget_hint(&self.budget) {
+            messages.push(Message::try_new(MessageData::User { text })?);
         }
         s.append_verification_status(&mut messages)?;
         let mut host_instruction = false;

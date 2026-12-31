@@ -773,6 +773,107 @@ async fn host_correction_of_a_reasoning_only_draft_breaks_the_read_streak() {
 }
 
 #[tokio::test]
+async fn one_more_tool_error_warns_before_a_retry_even_across_a_cache_hit() {
+    struct FollowBudget {
+        failure_last: bool,
+        warnings: Mutex<Vec<bool>>,
+    }
+    #[async_trait]
+    impl Model for FollowBudget {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            let mut warnings = request.messages.iter().filter_map(|m| match m.as_ref() {
+                MessageData::User { text } if text.starts_with("Tool budget:") => Some(text),
+                _ => None,
+            });
+            let warning = warnings.next();
+            assert!(warnings.next().is_none());
+            let risk = warning.is_some_and(|w| w.contains("Another tool error"));
+            let mut turns = self.warnings.lock().unwrap();
+            turns.push(risk);
+            Ok(match turns.len() {
+                1 => {
+                    let mut calls = vec![
+                        ToolCall::try_call("warm", "read", json!({"private":"S"}))?,
+                        ToolCall::try_call("failed", "read", json!({"private":"A"}))?,
+                    ];
+                    if !self.failure_last {
+                        calls.reverse();
+                    }
+                    ModelResponse::try_new(ModelResponseData {
+                        calls,
+                        ..Default::default()
+                    })?
+                }
+                2 => call("cached", "read", json!({"private":"S"})),
+                3 if !self.failure_last => done(),
+                3 if risk => {
+                    assert!(warning.unwrap().contains("at most 2 calls"));
+                    call("alternate", "read", json!({"private":"S","other":true}))
+                }
+                3 => call("retry", "read", json!({"private":"A"})),
+                _ => done(),
+            })
+        }
+    }
+    for (enabled, failure_last) in [(false, true), (true, true), (true, false)] {
+        let model = FollowBudget {
+            failure_last,
+            warnings: Mutex::default(),
+        };
+        let tools = FailingReads::default();
+        let store = MemoryStore::default();
+        let engine = engine_with_budget(
+            &model,
+            &tools,
+            &store,
+            BudgetData {
+                tool_calls: 5,
+                consecutive_errors: 2,
+                ..Default::default()
+            },
+        );
+        let engine = if enabled {
+            engine.with_loop_reminders()
+        } else {
+            engine
+        };
+        let result = engine
+            .run(
+                RunInput::try_prompt(scope(), "look up").unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.progress.cache_hits, 1);
+        assert_eq!(
+            tools.0.load(Ordering::SeqCst),
+            2 + usize::from(failure_last)
+        );
+        let warnings = model.warnings.into_inner().unwrap();
+        if !failure_last {
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert_eq!(warnings, [false, false, false]);
+        } else if enabled {
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert_eq!(warnings, [false, true, true, false]);
+        } else {
+            assert_eq!(result.termination, Termination::NoProgress);
+            assert!(!warnings.contains(&true));
+        }
+        let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert!(
+            !serde_json::to_string(&cp)
+                .unwrap()
+                .contains("Another tool error")
+        );
+    }
+}
+
+#[tokio::test]
 async fn failure_hints_arrive_before_read_guards_and_reset_after_success() {
     for (batches, expected) in [
         (vec!["A", "A", "A"], vec![2]),

@@ -1916,6 +1916,13 @@ with two calls and two work turns left. A submission rejected by the
 completion gate before dispatch costs no tool call. The reminder does not reserve calls or
 change any checks. See the [submission test](crates/kirin-core/tests/engine/completion_gate.rs).
 
+If a tool execution has failed and one more error could stop the run,
+the tool budget warning also asks the model to review the failure and
+avoid repeating side effects. This can happen after the first failure
+with `consecutive_errors: 2`. The warning reflects the entire batch.
+A later successful execution clears it, even in the same batch. A
+cached result leaves it in place. The warning stays out of saved history.
+
 The next normal request receives one advisory message after three identical
 reads, three identical read batches or two laps of a cycle of two to four
 reads or batches. A cycle can span responses. For example, a search followed
@@ -1992,10 +1999,10 @@ have separate explanations. Kirin shows each cause once per request,
 updates it on the next check and drops it on success. The status contains
 no tool payloads or call IDs and stays out of checkpoint history.
 
-A host correction to an answer or a tool submission resets the detector. This keeps
-the specific correction visible without a competing warning about read
-failures or permissions. A tool returning similar error text cannot reset
-the detector this way.
+A host correction to an answer or a tool submission clears the read cycle
+and failure hints. A tool returning similar error text cannot reset the
+detector this way. The correction leaves the execution counters unchanged,
+so the tool budget warning can still appear alongside the correction.
 
 The per-run windows hold at most eight read digests and eight batch digests.
 They cover ordered tool names, arguments and complete results, including
