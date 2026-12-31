@@ -247,3 +247,36 @@ fn recovery_preserves_both_ends_of_a_long_update_and_ignores_the_engine_reminder
         );
     }
 }
+
+#[test]
+fn fallback_retains_the_scope_at_the_end_of_a_long_opening_after_work_starts() {
+    let user = |text| Message::try_new(MessageData::User { text }).unwrap();
+    let mut history = vec![
+        user(format!("Compare {} 日本国内のみ", "😀文".repeat(1000))),
+        Message::try_new(MessageData::Assistant {
+            text: "Checking records".into(),
+            reasoning: None,
+            replay: None,
+            calls: vec![],
+        })
+        .unwrap(),
+    ];
+    for updated in [false, true] {
+        if updated {
+            history.push(user("Totals only".into()));
+        }
+        for limit in 0..=400 {
+            let summary = fallback_summary(&history, limit);
+            assert!(summary.chars().count() <= limit);
+            assert_eq!(
+                fallback_summary(&[summary_message(&summary)], limit),
+                summary
+            );
+            if limit >= 180 {
+                assert!(summary.starts_with(&format!("{PREFIX}Compare ")));
+                assert!(summary.contains('…') && summary.contains("日本国内のみ"));
+                assert_eq!(summary.ends_with("Totals only"), updated);
+            }
+        }
+    }
+}

@@ -152,6 +152,15 @@ async fn compaction_keeps_adjacent_clarifications_when_the_summarizer_fails() {
     }
 }
 
+#[tokio::test]
+async fn a_long_opening_keeps_its_final_constraint_without_a_followup() {
+    let (rows, context) = compact_after_updates(&[], " ").await;
+    assert!(
+        matches!(rows[0].as_ref(), MessageData::Context { text } if text.starts_with("Opening context (excerpt): "))
+    );
+    assert!(context.contains("Summarize records") && context.ends_with("in this region"));
+}
+
 async fn compact_after_updates(updates: &[&str], summary: &str) -> (Vec<Message>, String) {
     struct Clarify<'a>(&'a Steering, &'a [&'a str], AtomicUsize);
     impl EventSink for Clarify<'_> {
@@ -163,7 +172,7 @@ async fn compact_after_updates(updates: &[&str], summary: &str) -> (Vec<Message>
             }
         }
     }
-    let steering = Steering::try_with_capacity(scope(), updates.len()).unwrap();
+    let steering = Steering::try_with_capacity(scope(), updates.len().max(1)).unwrap();
     let inject = Clarify(&steering, updates, AtomicUsize::new(0));
     let model = Recording {
         script: Script::new(vec![
@@ -210,7 +219,10 @@ async fn compact_after_updates(updates: &[&str], summary: &str) -> (Vec<Message>
     assert_eq!(*tools.calls.lock().unwrap(), ["read", "read"]);
     let requests = model.requests.lock().unwrap();
     assert_eq!(requests.len(), 4);
-    assert_eq!(observations(&requests[1].messages), 1);
+    assert_eq!(
+        observations(&requests[1].messages),
+        usize::from(updates.contains(&UPDATE))
+    );
     assert!(requests[2].tools.is_empty());
     let MessageData::User { text } = requests[2].messages[0].as_ref() else {
         panic!()

@@ -438,6 +438,57 @@ fn only_mark_missing_updates_when_they_do_not_fit() {
 }
 
 #[test]
+fn oversized_opening_keeps_both_ends_and_complete_recent_evidence_when_possible() {
+    let mut messages = history(vec![("verified".into(), 0)]);
+    let opening = format!("Compare {} only in Japan", "😀日\0\n\"".repeat(1000));
+    messages[0] = Message::try_new(MessageData::User {
+        text: opening.clone(),
+    })
+    .unwrap();
+    let all: Vec<Value> = serde_json::from_str(&expected_summary(&messages)).unwrap();
+    let batch_budget = 2 * expected_summary(&messages[3..]).chars().count() + 64;
+    let full_tail_budget = 2 * expected_summary(&messages[1..]).chars().count() + 64;
+    for limit in [160, 256, batch_budget, full_tail_budget] {
+        let prompt = summary_prompt(&messages, limit).unwrap();
+        assert!(prompt.chars().count() <= limit);
+        let rows: Vec<Value> = serde_json::from_str(&prompt).unwrap();
+        assert!(exact_or_excerpt(&rows[0], &all[0], "Opening context"));
+        assert!(rows[0]["text"].as_str().unwrap().ends_with("only in Japan"));
+        if limit <= 256 {
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[1]["text"], "[History omitted]");
+        } else {
+            assert!(rows.ends_with(&all[3..]));
+            let projected: Vec<Message> = serde_json::from_str(&prompt).unwrap();
+            crate::validate_messages(&projected, false).unwrap();
+        }
+        if limit == batch_budget {
+            assert_eq!(rows[1]["text"], "[History omitted]");
+        } else if limit == full_tail_budget {
+            assert_eq!(rows[1..], all[1..]);
+        }
+    }
+    // A short final row may fit in half the budget even when the opening
+    // excerpt cannot. Keep the request ahead of that row.
+    messages.push(
+        Message::try_new(MessageData::Context {
+            text: "Info".into(),
+        })
+        .unwrap(),
+    );
+    let tiny = summary_prompt(&messages, 128).unwrap();
+    let rows: Vec<Value> = serde_json::from_str(&tiny).unwrap();
+    assert!(tiny.chars().count() <= 128);
+    assert!(exact_or_excerpt(&rows[0], &all[0], "Opening context"));
+    assert_eq!(rows[1]["text"], "[History omitted]");
+
+    let single = summary_prompt(&messages[..1], 128).unwrap();
+    let rows: Vec<Value> = serde_json::from_str(&single).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(exact_or_excerpt(&rows[0], &all[0], "Opening context"));
+}
+
+#[test]
 fn oversized_requests_keep_the_goal_and_latest_qualification_as_data() {
     let huge = "項目😀\u{0000}\n\"\\".repeat(2000);
     for long_goal in [false, true] {

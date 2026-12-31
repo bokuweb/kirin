@@ -49,6 +49,13 @@ pub(crate) fn fallback_summary(messages: &[Message], limit: usize) -> String {
     // Keep the goal at the front across successive failed summaries. Reserve
     // space for the latest change before truncating earlier context.
     let remaining = limit - recent.chars().count();
+    let room = remaining.saturating_sub(label.len());
+    if prior_work && !prior_summary && room >= 3 && original.chars().nth(room).is_some() {
+        let mut summary = label.to_owned();
+        push_ends(&mut summary, original, room);
+        summary.push_str(&recent);
+        return summary;
+    }
     label
         .chars()
         .chain(original.chars())
@@ -91,19 +98,23 @@ fn push_recent_excerpt(summary: &mut String, before: &[Message], latest: &str, l
             summary.push_str(latest);
         } else {
             summary.push_str(RECENT);
-            // A qualification or correction often appears at the end.
-            let head = available / 2;
-            let tail = available - head - 1;
-            summary.extend(latest.chars().take(head));
-            summary.push('…');
-            let (start, _) = latest
-                .char_indices()
-                .rev()
-                .nth(tail - 1)
-                .expect("bounded suffix");
-            summary.push_str(&latest[start..]);
+            push_ends(summary, latest, available);
         }
     }
+}
+
+fn push_ends(summary: &mut String, text: &str, available: usize) {
+    // A qualification or correction often appears at the end.
+    let head = available / 2;
+    let tail = available - head - 1;
+    summary.extend(text.chars().take(head));
+    summary.push('…');
+    let (start, _) = text
+        .char_indices()
+        .rev()
+        .nth(tail - 1)
+        .expect("bounded suffix");
+    summary.push_str(&text[start..]);
 }
 
 /// Only prune successful, older, plain-text read results without adapter presentation.

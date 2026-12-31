@@ -437,8 +437,10 @@ correction, with gaps for omitted history. If the user sends “Domestic
 records only” followed by “Just the total”, Kirin prioritizes the latest
 message and includes consecutive earlier updates that fit in full, in
 their original order. Long opening and latest messages keep both ends
-as labeled context excerpts, including any final qualifications. The limit
-includes JSON escaping. If even the excerpts cannot fit, Kirin uses the
+as labeled context excerpts, including any final qualifications. Even
+without a follow-up, if the opening request alone exceeds the budget,
+Kirin keeps both ends and includes recent complete tool batches that fit.
+The limit includes JSON escaping. If even the excerpts cannot fit, Kirin uses the
 bounded prefix.
 
 These choices draw on [Pi's tool call boundaries](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/coding-agent/src/core/compaction/compaction.ts#L469-L481)
@@ -447,8 +449,9 @@ and [Codex's priority for recent user messages](https://github.com/openai/codex/
 If the summarizer fails, reaches its output token limit, requests tools or
 leaves only whitespace within `summary_chars`, Kirin discards that response.
 The local fallback reuses prior context without nesting summary headers or
-making another model request. After work begins it can also keep recent user
-updates as data. Together they use at most half of `summary_chars`, with
+making another model request. After work begins, it preserves both ends of
+an oversized original request when space permits. It can also keep recent
+user updates as data. Together the updates use at most half of `summary_chars`, with
 priority given to preserving both ends of the latest update. The fallback
 keeps the beginning of the original context first so successive corrections
 cannot consume the entire budget. Keep critical authorization and

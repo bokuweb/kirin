@@ -155,22 +155,49 @@ pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<Strin
         allowance -= cost;
         remaining -= cost;
     }
-    if head.len() == 1 {
-        return fallback();
+    // If the only request is itself too large, reserve at least half for
+    // its two ends. The forward scan already consumed the oversized group.
+    let shorten_opening = head.len() == 1;
+    if shorten_opening {
+        if latest != Some(0) || summary_group(&messages[..1], limit.saturating_sub(1))?.is_some() {
+            return fallback();
+        }
+        gap.start = 1;
     }
     let after_head = remaining;
+    let reserve = if shorten_opening { remaining / 2 } else { 0 };
     let mut tail = Vec::new();
     for group in groups.rev() {
-        let Some((json, cost)) = summary_group(group, remaining)? else {
+        let Some((json, cost)) = summary_group(group, remaining - reserve)? else {
             break;
         };
         tail.push((json, cost));
         gap.end -= group.len();
         remaining -= cost;
     }
-    // Two large batches can hide the latest correction from both excerpts.
-    // Give the complete request priority over later results or reminders.
-    if let Some(index) = latest.filter(|index| gap.contains(index)) {
+    if shorten_opening {
+        // When the entire tail fits there is no missing row to mark.
+        if gap.is_empty() {
+            remaining = limit.saturating_sub(1 + after_head - remaining);
+        }
+        let opening = |budget| request_excerpt(&messages[0], "Opening context", budget);
+        let mut row = opening(remaining)?;
+        if row.is_none() && !tail.is_empty() {
+            // Even the excerpt label can exceed half a small budget.
+            tail.clear();
+            gap.end = messages.len();
+            row = opening(after_head)?;
+        }
+        let Some((row, _)) = row else {
+            return fallback();
+        };
+        head.push_str(&row[1..row.len() - 1]);
+        if !gap.is_empty() {
+            head.push(',');
+        }
+    } else if let Some(index) = latest.filter(|index| gap.contains(index)) {
+        // Two large batches can hide the latest correction from both excerpts.
+        // Give the complete request priority over later results or reminders.
         if index == gap.start || index + 1 == messages.len() {
             return fallback();
         }
@@ -191,7 +218,9 @@ pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<Strin
     } else if tail.is_empty() {
         return fallback();
     }
-    head.push_str(GAP);
+    if !gap.is_empty() {
+        head.push_str(GAP);
+    }
     for (group, _) in tail.iter().rev() {
         head.push(',');
         head.push_str(&group[1..group.len() - 1]);
