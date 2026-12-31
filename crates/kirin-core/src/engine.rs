@@ -27,6 +27,13 @@ use tokio_util::sync::CancellationToken;
 const MODEL_OUTPUT_LIMIT_MESSAGE: &str =
     "Model output limit reached. Resume from the saved checkpoint.";
 
+// A nonempty model response can still yield a blank summary or partial answer.
+// Validate the exact prefix without shifting the public/checkpoint boundary.
+fn nonblank_prefix(text: &str, limit: usize) -> Option<String> {
+    let prefix = truncate_chars(text, limit);
+    (!prefix.trim().is_empty()).then_some(prefix)
+}
+
 #[cfg(test)]
 #[path = "engine/history_projection_tests.rs"]
 mod history_projection_tests;
@@ -2339,9 +2346,8 @@ impl Engine<'_> {
             response = adapter_before(until, child, response) => match response {
                 Ok(r) if r.finish == ModelFinish::Complete
                     && r.calls.is_empty()
-                    && !r.text.trim().is_empty()
                     && !(self.repetition_guard && repetition::looping_response(&r)) =>
-                    Some(truncate_chars(&r.text, self.budget.summary_chars)),
+                    nonblank_prefix(&r.text, self.budget.summary_chars),
                 _ => None,
             }
         };
@@ -2479,19 +2485,16 @@ impl Engine<'_> {
                     .model_attempt(request, s, cancel, ModelAttempt::Finalizer)
                     .await
                     && r.calls.is_empty()
-                    && !r.text.is_empty()
+                    && let Some(candidate) = nonblank_prefix(&r.text, 16_000)
+                    && self.accept_partial_response(s, termination, &r, &candidate)?
+                    && !cancel.is_cancelled()
+                    && !self.response_superseded(s)
                 {
-                    let candidate = truncate_chars(&r.text, 16_000);
-                    if self.accept_partial_response(s, termination, &r, &candidate)?
-                        && !cancel.is_cancelled()
-                        && !self.response_superseded(s)
-                    {
-                        output = candidate;
-                        let r = r.into_data();
-                        final_reasoning = r.reasoning;
-                        final_replay = r.replay;
-                        final_message_text = Some(r.text);
-                    }
+                    output = candidate;
+                    let r = r.into_data();
+                    final_reasoning = r.reasoning;
+                    final_replay = r.replay;
+                    final_message_text = Some(r.text);
                 }
             }
         }

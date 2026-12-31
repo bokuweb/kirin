@@ -140,13 +140,16 @@ async fn a_followup_reaches_the_summarizer_even_when_the_opening_request_is_over
 #[tokio::test]
 async fn compaction_keeps_adjacent_clarifications_when_the_summarizer_fails() {
     let region = "対象は国内のみ";
-    let (rows, context) = compact_after_updates(&[region, UPDATE], " ").await;
-    assert!(rows.windows(2).any(
-        |pair| matches!(pair[0].as_ref(), MessageData::User { text } if text == region)
-            && matches!(pair[1].as_ref(), MessageData::User { text } if text == UPDATE)
-    ));
-    assert!(context.contains("Summarize records"));
-    assert!(context.find(region).unwrap() < context.find(UPDATE).unwrap());
+    let padded = format!("{}Hidden", "　".repeat(300));
+    for summary in [" ", padded.as_str()] {
+        let (rows, context) = compact_after_updates(&[region, UPDATE], summary).await;
+        assert!(rows.windows(2).any(
+            |pair| matches!(pair[0].as_ref(), MessageData::User { text } if text == region)
+                && matches!(pair[1].as_ref(), MessageData::User { text } if text == UPDATE)
+        ));
+        assert!(context.contains("Summarize records"));
+        assert!(context.find(region).unwrap() < context.find(UPDATE).unwrap());
+    }
 }
 
 async fn compact_after_updates(updates: &[&str], summary: &str) -> (Vec<Message>, String) {

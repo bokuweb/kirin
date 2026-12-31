@@ -1432,6 +1432,39 @@ async fn assert_saved_partial(store: &MemoryStore, output: &str, accepted: bool)
 }
 
 #[tokio::test]
+async fn blank_public_finalizer_keeps_the_stop_reason_and_discards_replay() {
+    let padded = format!("{}Hidden", "　".repeat(16_000));
+    for text in [" \n\t", padded.as_str()] {
+        let model = Script::new(vec![
+            call("find", "search", json!({})),
+            partial_with_replay(text, ModelFinish::Complete),
+            done(),
+        ]);
+        let store = MemoryStore::default();
+        let result = engine_with_budget(
+            &model,
+            &Records(vec!["one"]),
+            &store,
+            BudgetData {
+                model_turns: 1,
+                ..Default::default()
+            },
+        )
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::BudgetExhausted);
+        assert_eq!(result.progress.tool_calls, 1);
+        assert_eq!(model.responses.lock().unwrap().len(), 1);
+        assert_eq!(
+            result.output,
+            "Execution paused with unfinished work. Resume from the saved checkpoint."
+        );
+        assert_saved_partial(&store, &result.output, false).await;
+    }
+}
+
+#[tokio::test]
 async fn partial_review_covers_both_public_output_and_full_checkpoint_text() {
     struct Report(ReadUnique);
     impl CompletionCheck for Report {

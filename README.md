@@ -445,9 +445,9 @@ These choices draw on [Pi's tool call boundaries](https://github.com/earendil-wo
 and [Codex's priority for recent user messages](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/core/src/compact.rs#L785-L839).
 
 If the summarizer fails, reaches its output token limit, requests tools or
-returns only whitespace, Kirin discards that response. The local fallback
-reuses prior context without nesting summary headers or making another model
-request. After work begins it can also keep recent consecutive user
+leaves only whitespace within `summary_chars`, Kirin discards that response.
+The local fallback reuses prior context without nesting summary headers or
+making another model request. After work begins it can also keep recent user
 updates as data. Together they use at most half of `summary_chars`, with
 priority given to preserving both ends of the latest update. The fallback
 keeps the beginning of the original context first so successive corrections
@@ -1671,6 +1671,9 @@ If another turn cannot fit,
 or a second response hits the limit, the usual partial-answer review and
 `model_output_limit` behavior apply. Summaries and tool-free finalizers
 never trigger this recovery. The output token cap stays the same.
+If the first 16,000 characters of a finalizer response contain only
+whitespace, Kirin keeps the built-in stop message and discards the draft
+and its replay data.
 
 For models that sometimes stop after reasoning alone, enable
 `engine.with_empty_answer_recovery()` or
