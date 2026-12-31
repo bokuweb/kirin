@@ -258,7 +258,8 @@ pub trait CompletionCheck: Send + Sync {
     /// success made enough progress to clear the wait. Inspect evidence
     /// recorded by `observe` and still valid after any later calls in the
     /// batch. False keeps the wait without charging another correction.
-    /// Ordinary answers and submissions still require their usual review.
+    /// Skipped when the batch has already concluded the turn and no
+    /// verification remains. Answers and submissions still require their usual review.
     fn has_correction_progress(&self) -> bool {
         true
     }

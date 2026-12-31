@@ -6,6 +6,7 @@ enum Rotation {
     DuringRead,
     DuringGeneration,
     UnavailableDuringGeneration,
+    UnavailableAfter(&'static str),
 }
 
 // The route changes but the catalog and record ID stay identical.
@@ -34,11 +35,13 @@ impl Model for Routes {
         request: ModelRequest,
         cancel: CancellationToken,
     ) -> Result<ModelResponse> {
-        if !matches!(self.rotation, DuringRead)
-            && request
-                .messages
-                .iter()
-                .any(|m| matches!(m.as_ref(), MessageData::Tool { .. }))
+        if matches!(
+            self.rotation,
+            DuringGeneration | UnavailableDuringGeneration
+        ) && request
+            .messages
+            .iter()
+            .any(|m| matches!(m.as_ref(), MessageData::Tool { .. }))
         {
             self.epoch.store(1, Ordering::SeqCst);
         }
@@ -51,7 +54,12 @@ impl Toolbox for Routes {
     fn cache_epoch(&self) -> Result<u64> {
         self.samples.fetch_add(1, Ordering::SeqCst);
         let epoch = self.epoch.load(Ordering::SeqCst);
-        if epoch > 0 && matches!(self.rotation, UnavailableDuringGeneration) {
+        if epoch > 0
+            && matches!(
+                self.rotation,
+                UnavailableDuringGeneration | UnavailableAfter(_)
+            )
+        {
             return Err(Error::Adapter("scope unavailable".into()));
         }
         Ok(epoch as u64)
@@ -62,7 +70,9 @@ impl Toolbox for Routes {
     }
 
     async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
-        if matches!(self.rotation, DuringRead) && call.name == "read" {
+        if (matches!(self.rotation, DuringRead) && call.name == "read")
+            || matches!(self.rotation, UnavailableAfter(name) if call.name == name)
+        {
             self.epoch.store(1, Ordering::SeqCst);
         }
         Records(vec![]).execute(call, cancel).await
@@ -154,6 +164,43 @@ async fn changing_routes_during_generation_requires_a_fresh_read_before_an_answe
     assert_eq!(result.output, "done");
     assert_eq!(result.progress.tool_calls, 2);
     assert_eq!(result.progress.cache_hits, 0);
+}
+
+#[tokio::test]
+async fn corrected_submission_needs_the_route_until_acceptance_only() {
+    for disconnect_after in ["read", "submit"] {
+        let batch = ModelResponse::try_new(ModelResponseData {
+            calls: vec![
+                ToolCall::try_call("fresh", "read", json!({"id":"one"})).unwrap(),
+                ToolCall::try_call("ready", "submit", json!({})).unwrap(),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        let routes = Routes::new(
+            vec![call("early", "submit", json!({})), batch],
+            UnavailableAfter(disconnect_after),
+        );
+        let store = MemoryStore::default();
+        let result = engine(&routes, &routes, &store)
+            .with_completion_gate(&gate())
+            .run(input(), CancellationToken::new())
+            .await;
+        let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        let submissions = saved.messages.iter().filter(|message| {
+            matches!(message.as_ref(), MessageData::Tool { result, .. } if result.concludes_turn)
+        }).count();
+        if disconnect_after == "read" {
+            assert!(matches!(result, Err(Error::Adapter(_))));
+            assert_eq!(submissions, 0);
+        } else {
+            let result = result.unwrap();
+            assert_eq!(result.termination, Termination::ToolConcluded);
+            assert_eq!(result.progress.tool_calls, 2);
+            assert_eq!(submissions, 1);
+            assert!(!saved.tool_conclusion_pending && saved.pending.is_empty());
+        }
+    }
 }
 
 #[tokio::test]

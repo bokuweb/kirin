@@ -1391,6 +1391,7 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   once after dispatch if the batch supplied a fresh success and no new
   submission correction superseded the wait. A later write in the same
   batch can therefore invalidate an earlier read before this decision.
+  Kirin skips this check when the batch has already ended the turn.
   A false result keeps partial generation blocked without repeating any
   calls or spending another correction. Denied, failed, unknown and cached
   calls alone never unlock partial generation. Ordinary responses still
@@ -1525,8 +1526,10 @@ for an example that verifies the alternate result before accepting an answer.
 
 A successful `ToolResult.concludes_turn` can end a turn without an assistant
 answer. Once the whole batch has settled and no verification remains,
-Kirin skips the next catalog refresh. A disconnect at that point cannot
-turn an accepted submission into a catalog lookup error.
+Kirin skips the next catalog refresh and the check for correction progress.
+For example, a corrected submission can close the connection even with
+`with_cache_epoch_tracking()` enabled. If the route is unavailable before
+submission review, Kirin still stops before dispatch.
 
 Use `CompletionCheck::check_submission` to review a read-only submission
 **before dispatch** with the same evidence and correction limit as an ordinary

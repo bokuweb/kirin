@@ -186,6 +186,14 @@ struct RunState {
 }
 
 impl RunState {
+    // A submission can close the remote session. Only skip further lookups
+    // once every call and verification in the batch has settled.
+    fn settled_conclusion(&self) -> bool {
+        self.cp.tool_conclusion_pending
+            && self.cp.pending.is_empty()
+            && self.cp.verifications.is_empty()
+    }
+
     fn harness_state(&self) -> Result<Message> {
         let state = json!({
             "task": self.cp.task,
@@ -573,12 +581,7 @@ impl Engine<'_> {
         let mut recovery_hint = None;
         loop {
             self.end_step(s);
-            // A submission can close the remote session. Once the whole
-            // batch is settled, no further definition is needed to finish.
-            let settled_conclusion = s.cp.tool_conclusion_pending
-                && s.cp.pending.is_empty()
-                && s.cp.verifications.is_empty();
-            if !settled_conclusion
+            if !s.settled_conclusion()
                 && s.progress.model_turns > 0
                 && Instant::now() < s.work_deadline
                 && !cancel.is_cancelled()
@@ -998,6 +1001,11 @@ impl Engine<'_> {
             })?);
             self.commit(s).await?;
             let stop = self.dispatch_pending(s, &catalog, &input, &cancel).await?;
+            if stop.is_none() && s.settled_conclusion() {
+                // No further answer needs correction progress or reminders.
+                // Let the loop close the step and give cancellation priority.
+                continue;
+            }
             if matches!(stop, None | Some(Termination::BudgetExhausted))
                 && let Some(check) = &mut s.completion
             {
