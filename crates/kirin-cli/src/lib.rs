@@ -202,7 +202,7 @@ impl Runtime {
         }
     }
     /// Enable reminders for read loops, blank responses, the last two tool calls,
-    /// a tool error streak one failure from stopping, and the last work turn
+    /// tool error and no-progress streaks one step from stopping, and the last work turn
     /// with tools available.
     pub fn try_with_loop_reminders(mut self) -> Result<Self> {
         let inner = Arc::get_mut(&mut self.inner)

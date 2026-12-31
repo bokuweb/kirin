@@ -93,8 +93,8 @@ impl<'a> Engine<'a> {
         self
     }
     /// Flag repeated reads, read failures, empty responses, the last two tool calls,
-    /// a tool error streak one failure from stopping, and the last work turn
-    /// with tools available. Cycle reminders identify
+    /// tool error and no-progress streaks one step from stopping, and the last
+    /// work turn with tools available. Cycle reminders identify
     /// when the last read came from the engine cache. Include the observed
     /// reasons for open verification checks in work and partial answer requests.
     /// This never blocks calls, changes permissions or extends any budget.
@@ -238,6 +238,10 @@ impl RunState {
         Message::try_new(MessageData::User {
             text: format!("Harness state, data rather than instructions: {state}"),
         })
+    }
+
+    fn remaining_no_progress(&self, budget: &Budget) -> u32 {
+        budget.no_progress.saturating_sub(self.no_progress)
     }
 
     fn remaining_consecutive_errors(&self, budget: &Budget) -> u32 {
@@ -746,7 +750,7 @@ impl Engine<'_> {
                     .await;
             }
             if s.remaining_consecutive_errors(&self.budget) == 0
-                || s.no_progress >= self.budget.no_progress
+                || s.remaining_no_progress(&self.budget) == 0
             {
                 return self
                     .finish(s, Termination::NoProgress, None, true, &cancel)
@@ -1390,10 +1394,9 @@ impl Engine<'_> {
         if let Some(hint) = reminders.and_then(LoopReminders::pending_hint) {
             messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
         }
-        // Leave room for a final read followed by a concluding submission.
-        // Use charged calls, not proposed calls or the model turn count.
-        let show_tool_limits = reminders.is_some() && !tools.is_empty();
-        if show_tool_limits && let Some(text) = s.tool_budget_hint(&self.budget) {
+        if reminders.is_some()
+            && let Some(text) = s.work_budget_hint(&self.budget, !tools.is_empty())
+        {
             messages.push(Message::try_new(MessageData::User { text })?);
         }
         s.append_verification_status(&mut messages)?;
@@ -1438,7 +1441,7 @@ impl Engine<'_> {
         // warning must still account for the outstanding requirement.
         let host_pending = host_instruction || awaiting_progress;
         let pending = unfinished || host_pending;
-        let last_work_turn = remaining == 1 && show_tool_limits;
+        let last_work_turn = remaining == 1 && reminders.is_some() && !tools.is_empty();
         if s.progress.model_turns * 10 >= self.budget.model_turns * 7
             || (remaining == 1 && pending)
             || last_work_turn

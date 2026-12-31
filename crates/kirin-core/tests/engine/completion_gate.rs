@@ -3220,6 +3220,60 @@ async fn a_host_can_request_a_smaller_read_and_gate_submission_on_the_actual_res
 }
 
 #[tokio::test]
+async fn no_progress_warning_works_without_tools_and_requires_an_actual_stall() {
+    struct NoTools;
+    #[async_trait]
+    impl Toolbox for NoTools {
+        fn control_visible(&self, _: HarnessControl) -> bool {
+            false
+        }
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Ok(vec![])
+        }
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            unreachable!()
+        }
+    }
+    for limit in [1, 2, 3] {
+        let mut script = vec![answer("done")];
+        if limit > 1 {
+            script.insert(
+                0,
+                ModelResponse::try_new(ModelResponseData::default()).unwrap(),
+            );
+        }
+        let model = RecordingModel {
+            script: Script::new(script),
+            requests: Mutex::default(),
+        };
+        let result = engine_with_budget(
+            &model,
+            &NoTools,
+            &MemoryStore::default(),
+            BudgetData {
+                no_progress: limit,
+                tool_calls: 1,
+                ..Default::default()
+            },
+        )
+        .with_loop_reminders()
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        for (i, request) in model.requests.into_inner().unwrap().iter().enumerate() {
+            assert!(request.tools.is_empty());
+            let text = serde_json::to_string(&request.messages).unwrap();
+            assert!(!text.contains("Tool budget:"));
+            assert_eq!(
+                text.contains("One more step without progress may stop this run"),
+                limit == 2 && i == 1
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn guidance_can_distinguish_stop_thresholds_from_correction_retries() {
     #[derive(Default)]
     struct Recover(ReadUnique);
@@ -3280,6 +3334,7 @@ async fn guidance_can_distinguish_stop_thresholds_from_correction_retries() {
                 ..Default::default()
             },
         )
+        .with_loop_reminders()
         .with_completion_gate(&gate)
         .run(input(), CancellationToken::new())
         .await
@@ -3290,6 +3345,13 @@ async fn guidance_can_distinguish_stop_thresholds_from_correction_retries() {
             model.guidance_turns("Retry the missing read before submitting."),
             [4, 5]
         );
+        for (i, request) in model.requests.into_inner().unwrap().iter().enumerate() {
+            let text = serde_json::to_string(&request.messages).unwrap();
+            assert_eq!(
+                text.contains("One more step without progress may stop this run"),
+                (3..=5).contains(&(i + 1))
+            );
+        }
     }
 }
 

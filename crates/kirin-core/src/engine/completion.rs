@@ -167,9 +167,7 @@ impl GuidanceContext<'_> {
     /// correction even with retries left in [`Self::remaining_corrections`].
     /// A successful toolbox execution resets the count. Cache hits do not.
     pub fn remaining_no_progress(&self) -> u32 {
-        self.budget
-            .no_progress
-            .saturating_sub(self.state.no_progress)
+        self.state.remaining_no_progress(self.budget)
     }
 
     /// Consecutive tool errors left until the stop threshold checked between

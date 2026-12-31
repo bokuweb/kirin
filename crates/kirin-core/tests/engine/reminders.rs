@@ -773,6 +773,93 @@ async fn host_correction_of_a_reasoning_only_draft_breaks_the_read_streak() {
 }
 
 #[tokio::test]
+async fn one_more_no_progress_step_warns_across_cache_hits_until_a_fresh_read() {
+    #[derive(Default)]
+    struct FollowWarning(Mutex<Vec<bool>>);
+    #[async_trait]
+    impl Model for FollowWarning {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            let mut turns = self.0.lock().unwrap();
+            let warning = request.messages.iter().find_map(|m| match m.as_ref() {
+                MessageData::User { text }
+                    if text.contains("One more step without progress may stop this run") =>
+                {
+                    Some(text)
+                }
+                _ => None,
+            });
+            turns.push(warning.is_some());
+            Ok(match turns.len() {
+                1 => ModelResponse::try_new(ModelResponseData {
+                    calls: ["B", "A", "A", "A"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, key)| {
+                            ToolCall::try_call(&format!("read{i}"), "read", json!({"key": key}))
+                        })
+                        .collect::<Result<_>>()?,
+                    ..Default::default()
+                })?,
+                2 => call("cached", "read", json!({"key":"B"})),
+                3 if let Some(text) = warning => {
+                    assert!(text.contains("at most 2 calls"));
+                    call("alternate", "read", json!({"key":"C"}))
+                }
+                3 => call("repeat", "read", json!({"key":"A"})),
+                _ => done(),
+            })
+        }
+    }
+    for enabled in [false, true] {
+        let model = FollowWarning::default();
+        let store = MemoryStore::default();
+        let tools = Tools::default();
+        let engine = engine_with_budget(
+            &model,
+            &tools,
+            &store,
+            BudgetData {
+                same_call: 2,
+                no_progress: 2,
+                tool_calls: 6,
+                ..Default::default()
+            },
+        );
+        let engine = if enabled {
+            engine.with_loop_reminders()
+        } else {
+            engine
+        };
+        let result = engine
+            .run(
+                RunInput::try_prompt(scope(), "look up").unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.progress.cache_hits, 2);
+        let warnings = model.0.into_inner().unwrap();
+        if enabled {
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert_eq!(warnings, [false, true, true, false]);
+        } else {
+            assert_eq!(result.termination, Termination::NoProgress);
+            assert!(!warnings.contains(&true));
+        }
+        let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert!(
+            !serde_json::to_string(&cp)
+                .unwrap()
+                .contains("One more step without progress may stop this run")
+        );
+    }
+}
+
+#[tokio::test]
 async fn one_more_tool_error_warns_before_a_retry_even_across_a_cache_hit() {
     struct FollowBudget {
         failure_last: bool,

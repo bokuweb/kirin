@@ -1937,6 +1937,15 @@ with `consecutive_errors: 2`. The warning reflects the entire batch.
 A later successful execution clears it, even in the same batch. A
 cached result leaves it in place. The warning stays out of saved history.
 
+The same reminder tracks the independent `no_progress` limit. For example,
+with `no_progress: 2`, after a rejected answer or submission the next
+rejection can stop the run even if the host allows more corrections.
+A blank reply or a call blocked by a repeat or read limit also counts.
+The warning appears after a stall when one step remains, including in
+runs without tools. With a limit of one, the first stall can stop the
+run before any warning. A successful tool execution clears the warning.
+A cache hit leaves it in place.
+
 The next normal request receives one advisory message after three identical
 reads, three identical read batches or two laps of a cycle of two to four
 reads or batches. A cycle can span responses. For example, a search followed

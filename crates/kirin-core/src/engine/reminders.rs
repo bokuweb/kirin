@@ -6,7 +6,28 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 
 impl super::RunState {
-    pub(super) fn tool_budget_hint(&self, budget: &crate::Budget) -> Option<String> {
+    pub(super) fn work_budget_hint(
+        &self,
+        budget: &crate::Budget,
+        has_tools: bool,
+    ) -> Option<String> {
+        let hint = if has_tools {
+            self.tool_budget_hint(budget)
+        } else {
+            None
+        };
+        if self.no_progress == 0 || self.remaining_no_progress(budget) != 1 {
+            return hint;
+        }
+        let mut text = hint.unwrap_or_default();
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str("One more step without progress may stop this run. Avoid empty replies and blocked repeats. Check unmet requirements before answering or submitting.");
+        Some(text)
+    }
+
+    fn tool_budget_hint(&self, budget: &crate::Budget) -> Option<String> {
         let calls = budget.tool_calls.saturating_sub(self.progress.tool_calls);
         // A cache hit can break the visible failure streak without resetting
         // the engine's stop counter. Check the settled batch here.
