@@ -282,11 +282,8 @@ impl Engine<'_> {
         admission: Option<SessionAdmission>,
     ) -> Result<RunResult> {
         self.budget.validate()?;
-        if self
-            .steering
-            .is_some_and(|inbox| inbox.scope != input.scope)
-        {
-            return Err(Error::Invalid("steering scope mismatch".into()));
+        if let Some(inbox) = self.steering {
+            inbox.validate_scope(&input.scope)?;
         }
         if input
             .prompt

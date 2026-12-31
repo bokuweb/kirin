@@ -58,7 +58,7 @@ impl Runtime {
         let (data, admission) = self.prepare_task(data)?;
         let session = data.session.clone();
         let result = self
-            .start_admitted(data, cancel, Arc::new(NoEvents), Some(admission))?
+            .start_admitted(data, cancel, Arc::new(NoEvents), Some(admission), None)?
             .await
             .map_err(|_| Error::Adapter("run task failed".into()))??;
         Ok((session, result))

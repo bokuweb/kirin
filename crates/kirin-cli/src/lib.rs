@@ -267,17 +267,22 @@ impl Runtime {
         cancel: CancellationToken,
         events: Arc<dyn EventSink>,
     ) -> Result<RunResult> {
-        self.start(data, cancel, events)?
+        self.start_admitted(data, cancel, events, None, None)?
             .await
             .map_err(|_| Error::Adapter("run task failed".into()))?
     }
-    fn start(
+    /// Attach a host-authenticated inbox to this invocation only. Keep a clone
+    /// to submit clarifications and check for undelivered input after the run.
+    pub async fn invoke_with_steering(
         &self,
         data: InvocationData,
         cancel: CancellationToken,
         events: Arc<dyn EventSink>,
-    ) -> Result<tokio::task::JoinHandle<Result<RunResult>>> {
-        self.start_admitted(data, cancel, events, None)
+        steering: Arc<Steering>,
+    ) -> Result<RunResult> {
+        self.start_admitted(data, cancel, events, None, Some(steering))?
+            .await
+            .map_err(|_| Error::Adapter("run task failed".into()))?
     }
     fn start_admitted(
         &self,
@@ -285,8 +290,12 @@ impl Runtime {
         cancel: CancellationToken,
         events: Arc<dyn EventSink>,
         admission: Option<SessionAdmission>,
+        steering: Option<Arc<Steering>>,
     ) -> Result<tokio::task::JoinHandle<Result<RunResult>>> {
         let scope = self.scope(data.session)?;
+        if let Some(inbox) = &steering {
+            inbox.validate_scope(&scope)?;
+        }
         let key = scope.key()?;
         let input = RunInput::try_new(RunInputData {
             scope,
@@ -385,6 +394,10 @@ impl Runtime {
                     },
                     &observer,
                 )?;
+                let engine = match steering.as_deref() {
+                    Some(inbox) => engine.with_steering(inbox),
+                    None => engine,
+                };
                 let engine = match &inner.completion_gate {
                     Some(gate) => engine.with_completion_gate(gate),
                     None => engine,

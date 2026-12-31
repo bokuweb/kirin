@@ -68,6 +68,83 @@ async fn deadline<T>(f: impl std::future::Future<Output = T>) -> T {
 }
 
 #[tokio::test]
+async fn scoped_steering_reaches_only_the_selected_invocation() {
+    let model = Arc::new(Gated::default());
+    let store = Arc::new(MemoryStore::default());
+    let runtime = runtime(model.clone(), store.clone());
+    let scope = Scope::try_new(ScopeData {
+        principal: "alice".into(),
+        tenant: "team".into(),
+        session: "report".into(),
+    })
+    .unwrap();
+    let inbox = Arc::new(Steering::new(scope.clone()).with_batch_interruption());
+    inbox.try_submit("Totals only").unwrap();
+    assert!(matches!(
+        runtime.try_stream_with_steering(input("other"), CancellationToken::new(), inbox.clone()),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(inbox.pending().as_deref(), Some("Totals only"));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+
+    model.release.notify_one();
+    let result = deadline(runtime.invoke_with_steering(
+        input("report"),
+        CancellationToken::new(),
+        Arc::new(NoEvents),
+        inbox.clone(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert!(inbox.pending().is_none());
+    deadline(model.entered.notified()).await;
+
+    let mut stream = runtime
+        .try_stream_with_steering(input("report"), CancellationToken::new(), inbox.clone())
+        .unwrap();
+    deadline(model.entered.notified()).await;
+    inbox.try_submit("Group by region").unwrap();
+    deadline(model.entered.notified()).await;
+    model.release.notify_one();
+    let mut events = Vec::new();
+    loop {
+        match deadline(stream.recv()).await.unwrap() {
+            InvocationStreamItem::Event { event } => events.push(event.kind.clone()),
+            InvocationStreamItem::Result { result } => {
+                assert_eq!(result.termination, Termination::FinalResponse);
+                break;
+            }
+            InvocationStreamItem::Error { code } => panic!("unexpected error: {code:?}"),
+        }
+    }
+    assert!(
+        events
+            .iter()
+            .any(|kind| kind == "model_response_superseded")
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|kind| *kind == "steering_applied")
+            .count(),
+        1
+    );
+    assert_eq!(model.calls.load(Ordering::SeqCst), 3);
+    assert!(inbox.pending().is_none());
+    let saved = store.load(&scope.key().unwrap()).await.unwrap().unwrap();
+    let users: Vec<_> = saved
+        .messages
+        .iter()
+        .filter_map(|m| match m.as_ref() {
+            MessageData::User { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(users, ["hello", "Totals only", "hello", "Group by region"]);
+}
+
+#[tokio::test]
 async fn sdk_delivers_live_ordered_events_and_exactly_one_terminal_result() {
     let model = Arc::new(Gated::default());
     let runtime = runtime(model.clone(), Arc::new(MemoryStore::default()));

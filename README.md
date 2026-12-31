@@ -1024,6 +1024,33 @@ fn narrow_report(inbox: &Steering) -> Result<()> {
 }
 ```
 
+Rust hosts using `kirin_cli::Runtime` can pass the same inbox to a single
+invocation. Keep an `Arc` in the authenticated input handler. Both entry
+points validate the inbox against the runtime's principal, tenant and the
+requested session before starting work. The inbox stays out of HTTP and
+serialized invocation data.
+
+```rust
+use kirin_cli::{InvocationData, InvocationStream, Runtime};
+use kirin_core::{Result, Steering};
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+
+fn stream_report(
+    runtime: &Runtime,
+    data: InvocationData,
+    inbox: &Arc<Steering>,
+    cancel: CancellationToken,
+) -> Result<InvocationStream> {
+    runtime.try_stream_with_steering(data, cancel, Arc::clone(inbox))
+}
+```
+
+For a single result, call
+`runtime.invoke_with_steering(data, cancel, events, Arc::clone(&inbox)).await`.
+Use `Arc::new(kirin_core::NoEvents)` if the host needs no event sink.
+Dropping the stream or waiter leaves the admitted run active.
+
 * `Steering::new(scope)` accepts one pending message. Use
   `Steering::try_with_capacity(scope, count)` for a queue of 1 to 10,000
   nonblank messages. All pending text together can use up to 1,000,000

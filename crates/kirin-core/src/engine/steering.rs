@@ -18,7 +18,7 @@ struct Queue {
 /// A clarification cannot approve calls, invoke skill gestures or revoke
 /// started work. Use cancellation and toolbox policy for that.
 pub struct Steering {
-    pub(super) scope: Scope,
+    scope: Scope,
     interrupt_batches: bool,
     capacity: usize,
     queue: Mutex<Queue>,
@@ -59,6 +59,14 @@ impl Steering {
             capacity,
             ..Self::new(scope)
         })
+    }
+
+    /// Check the complete host identity and session before accepting a run.
+    pub fn validate_scope(&self, scope: &Scope) -> Result<()> {
+        if &self.scope != scope {
+            return Err(Error::Invalid("steering scope mismatch".into()));
+        }
+        Ok(())
     }
 
     // Separate stores can grant independent leases for the same scope.
