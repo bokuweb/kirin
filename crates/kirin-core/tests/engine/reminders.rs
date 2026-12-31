@@ -125,11 +125,12 @@ async fn cycle_advice_distinguishes_the_last_cache_hit_from_an_identical_refresh
     }
 
     // Both orders produce one hit and two identical toolbox observations.
-    for (refresh, split) in [
-        ("second", false),
-        ("third", false),
-        ("second", true),
-        ("third", true),
+    for (refresh, split, same_call, read_calls_per_tool) in [
+        ("second", false, 4, 3),
+        ("third", false, 4, 3),
+        ("second", true, 3, 3),
+        ("third", true, 4, 2),
+        ("third", false, 3, 2),
     ] {
         let gate = CompletionGate::new(0, move |_| Refresh(refresh));
         let model = ListeningModel::default();
@@ -148,7 +149,12 @@ async fn cycle_advice_distinguishes_the_last_cache_hit_from_an_identical_refresh
                 .unwrap(),
             );
         }
-        let result = engine(&model, &tools, &MemoryStore::default())
+        let budget = BudgetData {
+            same_call,
+            read_calls_per_tool,
+            ..Default::default()
+        };
+        let result = engine_with_budget(&model, &tools, &MemoryStore::default(), budget)
             .with_completion_gate(&gate)
             .with_loop_reminders()
             .run(
@@ -165,6 +171,88 @@ async fn cycle_advice_distinguishes_the_last_cache_hit_from_an_identical_refresh
         let hint = hints.last().unwrap().as_deref().unwrap();
         assert!(hint.contains("identical results"));
         assert_eq!(hint.contains("cache"), refresh == "second");
+        assert_eq!(
+            hint.contains("even with different arguments"),
+            read_calls_per_tool == 2
+        );
+        assert_eq!(
+            hint.contains("same arguments"),
+            same_call == 3 && read_calls_per_tool > 2
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cycle_reports_only_the_limit_on_its_final_tool() {
+    struct Lookups;
+    #[async_trait]
+    impl Toolbox for Lookups {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            ["read", "search"]
+                .map(|name| ToolSpec::try_read(name, json!({"type":"object"})))
+                .into_iter()
+                .collect()
+        }
+
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            Ok(ToolResult::text("record"))
+        }
+    }
+    // Force every observation to count against the per-tool limit.
+    struct Fresh;
+    impl CompletionCheck for Fresh {
+        fn requires_fresh_read(&self, _: &ToolCall) -> bool {
+            true
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Accept
+        }
+    }
+    for first in ["read", "search"] {
+        let model = ListeningModel::default();
+        let calls = [first, "search", "read", "search", "read"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, tool)| {
+                ToolCall::try_call(&format!("r{i}"), tool, json!({"warmup":i==0})).unwrap()
+            })
+            .collect();
+        model.script.lock().unwrap().extend([
+            ModelResponse::try_new(ModelResponseData {
+                calls,
+                ..Default::default()
+            })
+            .unwrap(),
+            call("probe", "read", json!({"other":true})),
+        ]);
+        let result = engine_with_budget(
+            &model,
+            &Lookups,
+            &MemoryStore::default(),
+            BudgetData {
+                read_calls_per_tool: 3,
+                ..Default::default()
+            },
+        )
+        .with_loop_reminders()
+        .with_completion_gate(&CompletionGate::new(0, |_| Fresh))
+        .run(
+            RunInput::try_prompt(scope(), "look up").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let hints = model.hints.into_inner().unwrap();
+        let hint = hints[1].as_deref().unwrap();
+        assert_eq!(
+            hint.contains("even with different arguments"),
+            first == "read"
+        );
+        assert_eq!(
+            result.progress.tool_calls,
+            if first == "read" { 5 } else { 6 }
+        );
+        assert_eq!(result.termination, Termination::FinalResponse);
     }
 }
 

@@ -1963,6 +1963,13 @@ account lookups can represent one observation and two cache hits. Forcing
 a fresh final lookup with `requires_fresh_read` removes the cache warning
 even when the returned balance is unchanged.
 
+If the cycle ends at a read limit, the same reminder explains whether
+the last call is blocked with those arguments or the entire tool has
+reached its limit. For example, with `same_call: 3`, the third identical
+lookup can use the cache and exhaust the repeat allowance. A fourth
+identical lookup would be blocked. A successful lookup reaching a limit
+outside a cycle adds no reminder.
+
 Reads with attached `ToolContext` notices still count toward cycles and
 failure streaks. A change to a notice counts as a change to the result,
 even if the main text stays the same. These reads remain uncached.

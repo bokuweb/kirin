@@ -1391,8 +1391,8 @@ impl Engine<'_> {
             detector.observe_epoch(epoch, 0);
         }
         let reminders = reminders.as_deref();
-        if let Some(hint) = reminders.and_then(LoopReminders::pending_hint) {
-            messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
+        if let Some(text) = reminders.and_then(LoopReminders::pending_hint) {
+            messages.push(Message::try_new(MessageData::User { text })?);
         }
         if reminders.is_some()
             && let Some(text) = s.work_budget_hint(&self.budget, !tools.is_empty())
