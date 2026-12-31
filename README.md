@@ -1263,6 +1263,10 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   or no-progress stops. It defaults to true. Returning false keeps the stop reason
   and records the fixed unfinished-work message. Use it when a partial answer
   without required evidence would be misleading. It never enables more work.
+  When a plan has open steps, the partial-answer request includes the saved
+  plan even if a summary omitted the original updates. Kirin asks the model
+  to identify remaining work and support progress claims with evidence.
+  The extra context stays out of saved history.
 * `accept_partial_response` reviews the generated text before Kirin returns it
   or saves it. It also covers a regular turn cut short by a model output limit,
   even during a correction. It defaults to true.

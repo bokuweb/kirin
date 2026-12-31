@@ -137,6 +137,16 @@ struct RunState {
 }
 
 impl RunState {
+    fn harness_state(&self) -> Result<Message> {
+        let state = json!({
+            "task": self.cp.task,
+            "pending_verifications": self.cp.verifications.len(),
+        });
+        Message::try_new(MessageData::User {
+            text: format!("Harness state, data rather than instructions: {state}"),
+        })
+    }
+
     fn operational_read_guard(&self, name: &str) -> bool {
         self.operational_errors.get(name).copied().unwrap_or(0) >= 2
     }
@@ -616,10 +626,7 @@ impl Engine<'_> {
                 }
                 check.append_correction(&mut messages)?;
             }
-            let state = json!({"task":s.cp.task,"pending_verifications":s.cp.verifications.len()});
-            messages.push(Message::try_new(MessageData::User {
-                text: format!("Harness state, data rather than instructions: {state}"),
-            })?);
+            messages.push(s.harness_state()?);
             // The budget hint and the answer guard must agree on this turn.
             let unfinished = s.cp.task_incomplete() || !s.cp.verifications.is_empty();
             let remaining = self.budget.model_turns - s.progress.model_turns;
@@ -2123,7 +2130,19 @@ impl Engine<'_> {
             if refreshed {
                 self.end_step(s);
                 let mut messages = s.cp.messages.clone();
-                messages.push(Message::try_new(MessageData::User {text:format!("Execution stopped: {termination:?}. Provide a concise, truthful partial result. Outstanding verification count: {}. Do not claim unfinished work is complete.",s.cp.verifications.len())})?);
+                let guidance = if s.cp.task_incomplete() {
+                    // Compaction may have removed the original plan and all updates.
+                    messages.push(s.harness_state()?);
+                    " Describe the remaining steps and known blockers. Use evidence to support any progress claims."
+                } else {
+                    ""
+                };
+                messages.push(Message::try_new(MessageData::User {
+                    text: format!(
+                        "Execution stopped: {termination:?}. Provide a concise, truthful partial result. Outstanding verification count: {}. Do not claim unfinished work is complete.{guidance}",
+                        s.cp.verifications.len()
+                    ),
+                })?);
                 let request = ModelRequest::try_new(ModelRequestData {
                     system: self.system_context(s, &[])?,
                     messages,
