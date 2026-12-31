@@ -2520,6 +2520,9 @@ impl Engine<'_> {
                     .extend(result.additional_contexts.iter().cloned());
             }
             self.commit(s).await?;
+            if let Some(gate) = &mut s.completion {
+                gate.invalidate_after_verification(&call);
+            }
             self.emit(
                 s,
                 if check.is_ok() {

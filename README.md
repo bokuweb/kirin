@@ -1302,6 +1302,15 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   Invalidate only affected records if the host knows the write's scope.
   The callback never authorizes a retry. For local handoffs and resumed runs,
   check the current version when initializing the gate.
+* Use `invalidate_after_verification` when a write can take time to become
+  visible. A normal read while verification is pending can still return
+  the old record. After each committed automatic read-back, the host can
+  use the resolved tool name and arguments to discard evidence for that
+  record and require a new read before answering or submitting. This hook
+  also runs on mismatches and failed reads. It receives no result and grants
+  no evidence. Checks skipped before a read do not trigger it. The default
+  leaves host state unchanged. The [example and tests](crates/kirin-core/tests/engine/completion_gate/task_progress.rs)
+  cover both assistant answers and a concluding `finish` tool.
 * `invalidate_read_definition` runs once for each non-local read that changed
   or disappeared between consecutive validated catalogs in this run. The
   replacement is `None` on removal and can be a write or a local tool.

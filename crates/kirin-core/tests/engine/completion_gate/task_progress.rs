@@ -333,43 +333,65 @@ async fn verification_status_follows_the_latest_read_and_clears_on_success() {
     assert!(verification_status(&requests[2]).is_none());
 }
 
+struct DelayedWrite {
+    reads: AtomicUsize,
+    fail_second_check: bool,
+}
+#[async_trait]
+impl Toolbox for DelayedWrite {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        Ok(vec![
+            ToolSpec::try_read("read", json!({"type":"object"}))?,
+            ToolSpec::try_read("finish", json!({"type":"object"}))?,
+        ])
+    }
+
+    async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+        if call.name == "finish" {
+            assert_eq!(call.id, "fresh");
+            return ToolResult::text("done").try_with_conclusion(true);
+        }
+        if call.arguments["id"] == "other" {
+            return Ok(ToolResult::text("unchanged"));
+        }
+        let n = self.reads.fetch_add(1, Ordering::SeqCst);
+        // First verification and first ordinary read see the old value.
+        if n == 2 && self.fail_second_check {
+            return Err(Error::Transient);
+        }
+        ToolResult::try_new(ToolResultData {
+            value: Some(json!({"value": n >= 2})),
+            ..ToolResult::text("ok").into_data()
+        })
+    }
+}
+
 #[tokio::test]
 async fn verification_retires_only_the_matching_cached_read_without_granting_evidence() {
-    struct DelayedWrite {
-        reads: AtomicUsize,
-        fail_second_check: bool,
+    struct Evidence {
+        reads: Vec<(String, bool)>,
+        checks: usize,
+        expected_checks: usize,
     }
-    #[async_trait]
-    impl Toolbox for DelayedWrite {
-        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
-            Ok(vec![ToolSpec::try_read("read", json!({"type":"object"}))?])
-        }
-
-        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
-            if call.arguments["id"] == "other" {
-                return Ok(ToolResult::text("unchanged"));
-            }
-            let n = self.reads.fetch_add(1, Ordering::SeqCst);
-            // First verification and first ordinary read see the old value.
-            if n == 2 && self.fail_second_check {
-                return Err(Error::Transient);
-            }
-            ToolResult::try_new(ToolResultData {
-                value: Some(json!({"value": n >= 2})),
-                ..ToolResult::text("ok").into_data()
-            })
-        }
-    }
-    struct Evidence(Vec<(String, bool)>);
     impl CompletionCheck for Evidence {
+        fn invalidate_after_verification(&mut self, read: &ToolCall) {
+            assert_eq!(read.name, "read");
+            assert_eq!(read.arguments, json!({"id":"changed"}));
+            assert_eq!(self.checks, self.reads.len());
+            self.checks += 1;
+        }
         fn observe(&mut self, call: &ToolCall, result: &ToolResult) {
             if call.arguments["id"] == "changed" {
-                self.0
+                self.reads
                     .push((call.id.clone(), result.data()["value"].as_bool().unwrap()));
             }
         }
         fn check(&self, _: &str, _: u8) -> CompletionDecision {
-            assert_eq!(self.0, [("before".into(), false), ("after".into(), true)]);
+            assert_eq!(self.checks, self.expected_checks);
+            assert_eq!(
+                self.reads,
+                [("before".into(), false), ("after".into(), true)]
+            );
             CompletionDecision::Accept
         }
     }
@@ -395,7 +417,11 @@ async fn verification_retires_only_the_matching_cached_read_without_granting_evi
             fail_second_check,
         };
         let model = Script::new(vec![batch("before"), batch("after"), done()]);
-        let gate = CompletionGate::new(0, |_| Evidence(Vec::new()));
+        let gate = CompletionGate::new(0, move |_| Evidence {
+            reads: Vec::new(),
+            checks: 0,
+            expected_checks: if fail_second_check { 3 } else { 2 },
+        });
         let run = engine(&model, &tools, &store)
             .with_completion_gate(&gate)
             .run(input(), CancellationToken::new())
@@ -404,6 +430,77 @@ async fn verification_retires_only_the_matching_cached_read_without_granting_evi
         assert_eq!(run.termination, Termination::FinalResponse);
         assert_eq!(run.progress.cache_hits, 1);
         assert!(run.verifications.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn verification_can_retire_earlier_evidence_before_an_answer_or_submission() {
+    #[derive(Default)]
+    struct RequireCurrentRead(bool);
+    impl CompletionCheck for RequireCurrentRead {
+        fn invalidate_after_verification(&mut self, read: &ToolCall) {
+            if read.name == "read" && read.arguments["id"] == "changed" {
+                self.0 = false;
+            }
+        }
+        fn observe(&mut self, call: &ToolCall, _: &ToolResult) {
+            if call.name == "read" && call.arguments["id"] == "changed" {
+                self.0 = true;
+            }
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            if self.0 {
+                CompletionDecision::Accept
+            } else {
+                CompletionDecision::Retry("Read the current record before answering.".into())
+            }
+        }
+        fn check_submission(&self, call: &ToolCall, corrections: u8) -> CompletionDecision {
+            if call.name == "finish" {
+                self.check("", corrections)
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+    }
+    for submission in [false, true] {
+        let store = resume_checks(vec![saved_check(
+            "saved",
+            json!({"id":"changed"}),
+            json!(true),
+        )])
+        .await;
+        let tools = DelayedWrite {
+            reads: AtomicUsize::new(0),
+            fail_second_check: false,
+        };
+        let propose = |id| {
+            if submission {
+                call(id, "finish", json!({}))
+            } else {
+                answer(id)
+            }
+        };
+        let model = Script::new(vec![
+            call("before", "read", json!({"id":"changed"})),
+            propose("stale"),
+            call("after", "read", json!({"id":"changed"})),
+            propose("fresh"),
+        ]);
+        let gate = CompletionGate::new(1, |_| RequireCurrentRead::default());
+        let run = engine(&model, &tools, &store)
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        if submission {
+            assert_eq!(run.termination, Termination::ToolConcluded);
+        } else {
+            assert_eq!(run.termination, Termination::FinalResponse);
+            assert_eq!(run.output, "fresh");
+        }
+        assert_eq!(tools.reads.load(Ordering::SeqCst), 4);
+        assert_eq!(run.progress.mutations, 0);
     }
 }
 

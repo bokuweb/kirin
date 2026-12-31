@@ -281,6 +281,12 @@ pub trait CompletionCheck: Send + Sync {
     /// guaranteed non-dispatch. This is not proof that the write succeeded.
     fn invalidate_after_mutation(&mut self, _call: &ToolCall) {}
 
+    /// Reassess earlier evidence after committing an automatic verification
+    /// attempt, including a mismatch or failed read. The resolved read can
+    /// identify affected records. It conveys neither success nor new evidence.
+    /// Skipped checks with no read attempt do not trigger this callback.
+    fn invalidate_after_verification(&mut self, _read: &ToolCall) {}
+
     /// Reassess evidence when a catalog refresh changes or removes a
     /// non-local read. The same-name replacement may be local or a write.
     /// Called once per changed read per refresh, even without a call attempt.
@@ -524,6 +530,10 @@ impl RunCheck {
 
     pub fn invalidate_after_mutation(&mut self, call: &ToolCall) {
         self.policy.invalidate_after_mutation(call);
+    }
+
+    pub fn invalidate_after_verification(&mut self, read: &ToolCall) {
+        self.policy.invalidate_after_verification(read);
     }
 
     pub fn refresh_read_scope(&mut self, tools: &dyn Toolbox) -> Result<Option<u64>> {
