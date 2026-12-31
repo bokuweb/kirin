@@ -1245,6 +1245,9 @@ async fn clarification_after_truncation_does_not_restore_writes_or_rearm_recover
     for request in &requests[1..] {
         assert_eq!(observations(&request.messages), 1);
         assert!(request.tools.iter().all(|tool| tool.policy.read_only()));
+        let messages = serde_json::to_string(&request.messages).unwrap();
+        assert!(!messages.contains("earlier draft"));
+        assert!(messages.contains("Only reads and harness controls remain available"));
     }
 }
 

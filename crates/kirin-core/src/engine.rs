@@ -247,6 +247,38 @@ enum ModelAttempt {
     Finalizer,
 }
 
+#[derive(Clone, Copy)]
+enum OutputRecovery {
+    Available,
+    Retry(&'static str),
+    ReadOnly,
+}
+
+impl OutputRecovery {
+    fn restricted(self) -> bool {
+        !matches!(self, Self::Available)
+    }
+
+    // A clarification or a delivered request retires only the draft advice.
+    // Neither can rearm recovery or restore writes.
+    fn retire_advice(&mut self) {
+        if matches!(self, Self::Retry(_)) {
+            *self = Self::ReadOnly;
+        }
+    }
+
+    fn instruction(self) -> Option<String> {
+        const LIMITS: &str = "Only reads and harness controls remain available. Report any unfinished work accurately.";
+        match self {
+            Self::Available => None,
+            Self::Retry(reason) => Some(format!(
+                "{reason} Use existing evidence and respond concisely. {LIMITS}"
+            )),
+            Self::ReadOnly => Some(LIMITS.into()),
+        }
+    }
+}
+
 async fn adapter_before<T>(
     deadline: Instant,
     child: CancellationToken,
@@ -589,7 +621,7 @@ impl Engine<'_> {
             .map(|gate| gate.start(&input, self.tools))
             .transpose()?;
         let mut reminders = self.loop_reminders.then(LoopReminders::default);
-        let mut recovery_hint = None;
+        let mut recovery = OutputRecovery::Available;
         loop {
             self.end_step(s);
             if !s.settled_conclusion()
@@ -677,7 +709,7 @@ impl Engine<'_> {
             let mut tools = self.with_controls(&catalog);
             // Validate against the exact offered snapshot before any pending
             // calls can be checkpointed, even if the provider ignores it.
-            let recovery_tools = recovery_hint.is_some().then(|| {
+            let recovery_tools = recovery.restricted().then(|| {
                 tools.retain(|tool| tool.policy.read_only() && !tool.local);
                 tools
                     .iter()
@@ -708,6 +740,7 @@ impl Engine<'_> {
                     reminders = self.loop_reminders.then(LoopReminders::default);
                     s.unchanged_task_turns = 0;
                     s.repetition_pending = false;
+                    recovery.retire_advice();
                 }
                 if cancel.is_cancelled() {
                     return self
@@ -720,7 +753,7 @@ impl Engine<'_> {
                         .await;
                 }
                 let (messages, remind_task) =
-                    self.work_messages(s, &tools, reminders.as_mut(), recovery_hint, unfinished)?;
+                    self.work_messages(s, &tools, reminders.as_mut(), recovery, unfinished)?;
                 // The step and its system/tool snapshot are durable. A late
                 // clarification changes only the messages and host guidance.
                 let system = if let Some(system) = started_system {
@@ -756,6 +789,7 @@ impl Engine<'_> {
                 .await
             {
                 Ok(reply) => {
+                    recovery.retire_advice();
                     // A discarded draft has already seen the hint. Preserve the
                     // underlying observations, and keep the hint on input overflow.
                     if let Some(detector) = &mut reminders {
@@ -822,7 +856,7 @@ impl Engine<'_> {
                 if self.output_limit_recovery
                     && self.try_recover_output(
                         s,
-                        &mut recovery_hint,
+                        &mut recovery,
                         "An earlier draft reached the output limit and was discarded.",
                     )
                 {
@@ -955,7 +989,7 @@ impl Engine<'_> {
                 if self.empty_answer_recovery && empty_answer {
                     if self.try_recover_output(
                         s,
-                        &mut recovery_hint,
+                        &mut recovery,
                         "An earlier draft had no public answer. Answer the user or use the required submission tool. Keep internal reasoning separate.",
                     ) {
                         continue;
@@ -1274,14 +1308,12 @@ impl Engine<'_> {
         s: &mut RunState,
         tools: &[ToolSpec],
         mut reminders: Option<&mut LoopReminders>,
-        recovery_hint: Option<&str>,
+        recovery: OutputRecovery,
         unfinished: bool,
     ) -> Result<(Vec<Message>, bool)> {
         let mut messages = s.cp.messages.clone();
-        if let Some(reason) = recovery_hint {
-            messages.push(Message::try_new(MessageData::User {
-                text: format!("{reason} Use existing evidence and respond concisely. Only reads and harness controls remain available. Report any unfinished work accurately."),
-            })?);
+        if let Some(text) = recovery.instruction() {
+            messages.push(Message::try_new(MessageData::User { text })?);
         }
         if s.repetition_pending {
             messages.push(Message::try_new(MessageData::User {
@@ -1324,7 +1356,7 @@ impl Engine<'_> {
         };
         if !host_pending
             && !remind_task
-            && recovery_hint.is_none()
+            && !matches!(recovery, OutputRecovery::Retry(_))
             && !s.repetition_pending
             && let Some(hint) = reminders.and_then(LoopReminders::blank_hint)
         {
@@ -1456,16 +1488,16 @@ impl Engine<'_> {
     fn try_recover_output(
         &self,
         s: &mut RunState,
-        hint: &mut Option<&'static str>,
+        recovery: &mut OutputRecovery,
         reason: &'static str,
     ) -> bool {
-        if hint.is_some()
+        if recovery.restricted()
             || self.exhaustion(s).is_some()
             || s.no_progress.saturating_add(1) >= self.budget.no_progress
         {
             return false;
         }
-        *hint = Some(reason);
+        *recovery = OutputRecovery::Retry(reason);
         s.no_progress += 1;
         self.emit(s, "model_output_retry", None);
         true

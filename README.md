@@ -1796,9 +1796,13 @@ let engine = engine.with_output_limit_recovery().with_empty_answer_recovery();
 * Discard streamed previews on `model_output_retry` or
   `model_empty_answer_rejected`. Usage still counts.
   The abandoned text, reasoning and replay are excluded from history
-  and from the next request. The recovery hint is temporary.
+  and from the next request. The next work request explains what went
+  wrong with the draft. If the model rejects the input for length, Kirin
+  repeats that advice after compaction. A model response or new user
+  steering clears the draft advice.
 * For the rest of this run, even after new steering, the model can only
-  request non-local reads and visible harness controls. A proposed batch
+  request non-local reads and visible harness controls. Each work request
+  still explains this restriction. A proposed batch
   containing any other tool is discarded before saving or dispatch.
   Kirin emits `model_output_retry_rejected` and stops with `no_progress`.
 * A read-only submission tool such as `finish` remains available under
@@ -1886,8 +1890,10 @@ The usual no-progress and tool limits apply.
 When the model returns no text, reasoning or calls, the existing retry
 gets one reminder to use available evidence and avoid repeating completed
 actions. Consecutive blanks do not repeat this reminder. Host guidance,
-corrections, task reminders and output recovery take priority. This adds
-no model calls. See [Hermes Agent's empty response handling](https://github.com/NousResearch/hermes-agent/blob/cae6b4b9f841fe3b7309a45c36e93176ca43a0ab/agent/turn_empty_response.py#L331-L370).
+corrections, task reminders and fresh output recovery advice take priority.
+For example, if a retry after truncation returns a blank response, the
+next request can address the blank while keeping the read-only restriction.
+This adds no model calls. See [Hermes Agent's empty response handling](https://github.com/NousResearch/hermes-agent/blob/cae6b4b9f841fe3b7309a45c36e93176ca43a0ab/agent/turn_empty_response.py#L331-L370).
 
 A host correction to an answer or a tool submission resets the detector. This keeps
 the specific correction visible without a competing warning about read

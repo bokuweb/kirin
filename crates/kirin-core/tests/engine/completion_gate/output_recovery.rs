@@ -173,7 +173,7 @@ async fn assert_recovery_after_write(disable_partials: bool) {
     let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
     let requests = model.requests.lock().unwrap();
     assert!(requests[1].tools.iter().any(|t| t.name == "write"));
-    for request in &requests[2..] {
+    for (index, request) in requests[2..].iter().enumerate() {
         assert!(
             request
                 .tools
@@ -181,7 +181,8 @@ async fn assert_recovery_after_write(disable_partials: bool) {
                 .all(|t| t.policy.read_only() && !t.local)
         );
         let messages = serde_json::to_string(&request.messages).unwrap();
-        assert!(messages.contains("output limit"));
+        assert_eq!(messages.contains("output limit"), index == 0);
+        assert!(messages.contains("Only reads and harness controls remain available"));
         assert!(messages.contains("write"));
         assert!(!messages.contains("abandoned draft"));
         assert!(!messages.contains("PRIVATE_"));
@@ -189,8 +190,69 @@ async fn assert_recovery_after_write(disable_partials: bool) {
     }
     let history = serde_json::to_string(&saved.messages).unwrap();
     assert!(!history.contains("output limit"));
+    assert!(!history.contains("Only reads and harness controls remain available"));
     assert!(!history.contains("abandoned draft"));
     assert!(!history.contains("PRIVATE_"));
+}
+
+#[tokio::test]
+async fn recovery_advice_survives_rejected_input_then_yields_to_the_next_failure() {
+    #[derive(Default)]
+    struct Overflow(Mutex<Vec<ModelRequest>>);
+    #[async_trait]
+    impl Model for Overflow {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            if request.system.starts_with("Summarize conversation") {
+                return Ok(done());
+            }
+            let mut requests = self.0.lock().unwrap();
+            requests.push(request);
+            Ok(match requests.len() {
+                n @ 1..=3 => call(&format!("r{n}"), "read", json!({"page": n})),
+                4 => reasoning_only(),
+                5 => return Err(Error::ContextLengthExceeded),
+                6 => ModelResponse::try_new(ModelResponseData::default())?,
+                7 => call("hidden", "write", json!({"value": 7})),
+                _ => panic!("unexpected extra request"),
+            })
+        }
+    }
+    let model = Overflow::default();
+    let tools = Tools::default();
+    let result = engine_with_budget(
+        &model,
+        &tools,
+        &MemoryStore::default(),
+        BudgetData {
+            no_progress: 4,
+            ..Default::default()
+        },
+    )
+    .with_empty_answer_recovery()
+    .with_loop_reminders()
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert_eq!(*tools.calls.lock().unwrap(), ["read", "read", "read"]);
+    let requests = model.0.into_inner().unwrap();
+    assert_eq!(requests.len(), 7);
+    for (i, request) in requests[4..].iter().enumerate() {
+        let messages = serde_json::to_string(&request.messages).unwrap();
+        assert_eq!(messages.contains("no public answer"), i < 2);
+        assert_eq!(messages.contains("The last response was empty."), i == 2);
+        assert!(messages.contains("Only reads and harness controls remain available"));
+        assert!(
+            request
+                .tools
+                .iter()
+                .all(|t| t.policy.read_only() && !t.local)
+        );
+    }
 }
 
 #[tokio::test]
