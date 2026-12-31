@@ -200,3 +200,67 @@ async fn small_receipt_cannot_settle_a_mismatched_readback() {
     assert_eq!(calls[0], "write");
     assert!(calls.len() > 1 && calls[1..].iter().all(|name| name == "read"));
 }
+
+#[tokio::test]
+async fn expanded_verification_arguments_respect_the_call_limit_on_resume() {
+    for bytes in [1_000_000, 1_000_001] {
+        let tools = Tools::default();
+        let store = MemoryStore::default();
+        let mut expanded = json!({"a\n":["\n".repeat(200_000),""],"b":{"x":true}});
+        let suffix = "a".repeat(bytes - serde_json::to_vec(&expanded).unwrap().len());
+        expanded["a\n"][1] = json!(suffix);
+        assert_eq!(serde_json::to_vec(&expanded).unwrap().len(), bytes);
+        let pending = PendingVerification::try_new(PendingVerificationData {
+            mutation_id:"saved".into(),
+            verification: Verification::try_new(VerificationData {
+                tool:"read".into(),
+                arguments: json!({"a\n":[{"$args":"/payload"},{"$result":"/receipt"}],"b":{"x":true}}),
+                expected: BTreeMap::from([("/value".into(),json!(0))]),
+            }).unwrap(),
+            arguments: json!({"payload":expanded["a\n"][0]}),
+            result: Some(json!({"receipt":expanded["a\n"][1]})),
+        }).unwrap();
+        let cp = Checkpoint::try_new(CheckpointData {
+            messages: vec![
+                Message::try_new(MessageData::Context {
+                    text: "Earlier write pending verification".into(),
+                })
+                .unwrap(),
+            ],
+            verifications: vec![pending],
+            ..Default::default()
+        })
+        .unwrap();
+        let key = scope().key().unwrap();
+        store.save(&key, 0, &cp).await.unwrap();
+        let model = Script::new(vec![done(), done(), done()]);
+        let run = engine_with_budget(
+            &model,
+            &tools,
+            &store,
+            BudgetData {
+                tool_calls: 1,
+                ..Default::default()
+            },
+        )
+        .run(
+            RunInput::try_prompt(scope(), "continue").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let saved = store.load(&key).await.unwrap().unwrap();
+        if bytes == 1_000_000 {
+            assert_eq!(*tools.calls.lock().unwrap(), ["read"]);
+            assert!(saved.verifications.is_empty());
+            assert!(saved.messages.iter().any(|m| matches!(m.as_ref(),
+                MessageData::Assistant { calls,.. } if calls.iter().any(|c| c.arguments == expanded)
+            )));
+        } else {
+            assert_eq!(run.termination, Termination::NoProgress);
+            assert_eq!(run.progress.tool_calls, 0);
+            assert_eq!(saved.verifications, cp.verifications);
+            assert!(tools.calls.lock().unwrap().is_empty());
+        }
+    }
+}

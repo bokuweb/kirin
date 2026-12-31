@@ -135,13 +135,27 @@ pub fn validate_output(tool: &ToolSpec, result: &ToolResult) -> Result<()> {
 }
 /// Resolve only explicit, single-key references. Ordinary literals are preserved.
 pub fn bind_value(value: &Value, args: &Value, result: Option<&Value>) -> Result<Value> {
-    bind_at_depth(value, args, result, 0)
+    bind_at_depth(value, args, result, 0, &mut None)
 }
+
+// One template can reference the same large payload many times. Limit the
+// copies before allocating them. ToolCall still checks the complete encoding,
+// including template literals, keys and punctuation.
+pub(crate) fn bind_with_reference_budget(
+    value: &Value,
+    args: &Value,
+    result: Option<&Value>,
+    bytes: usize,
+) -> Result<Value> {
+    bind_at_depth(value, args, result, 0, &mut Some(bytes))
+}
+
 fn bind_at_depth(
     value: &Value,
     args: &Value,
     result: Option<&Value>,
     depth: usize,
+    remaining: &mut Option<usize>,
 ) -> Result<Value> {
     if depth > MAX_JSON_DEPTH {
         return Err(Error::Invalid("verification binding depth".into()));
@@ -159,20 +173,29 @@ fn bind_at_depth(
                     if !bounded_json_depth_at(bound, depth) {
                         return Err(Error::Invalid("verification binding depth".into()));
                     }
+                    if let Some(bytes) = remaining {
+                        *bytes = remaining_json_bytes(bound, *bytes)
+                            .ok_or_else(|| Error::Invalid("verification binding size".into()))?;
+                    }
                     return Ok(bound.clone());
                 }
             }
         }
         return obj
             .iter()
-            .map(|(k, v)| Ok((k.clone(), bind_at_depth(v, args, result, depth + 1)?)))
+            .map(|(k, v)| {
+                Ok((
+                    k.clone(),
+                    bind_at_depth(v, args, result, depth + 1, remaining)?,
+                ))
+            })
             .collect::<Result<serde_json::Map<_, _>>>()
             .map(Value::Object);
     }
     if let Some(a) = value.as_array() {
         return a
             .iter()
-            .map(|v| bind_at_depth(v, args, result, depth + 1))
+            .map(|v| bind_at_depth(v, args, result, depth + 1, remaining))
             .collect::<Result<Vec<_>>>()
             .map(Value::Array);
     }
@@ -202,4 +225,27 @@ pub(crate) fn validate_spec_data(tool: &ToolSpecData) -> Result<()> {
         verification.validate()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_references_share_one_encoded_byte_budget_before_cloning() {
+        let args = json!({"id":"文\n"});
+        let receipt = json!({"part":[true, null]});
+        let template = json!({
+            "nested":[{"$args":"/id"}, {"key":{"$result":"/part"}}],
+            "again":{"$args":"/id"}
+        });
+        let bytes = 2 * serde_json::to_vec(&args["id"]).unwrap().len()
+            + serde_json::to_vec(&receipt["part"]).unwrap().len();
+        let bind = |limit| bind_with_reference_budget(&template, &args, Some(&receipt), limit);
+        assert!(bind(bytes - 1).is_err());
+        assert_eq!(
+            bind(bytes).unwrap(),
+            bind_value(&template, &args, Some(&receipt)).unwrap()
+        );
+    }
 }

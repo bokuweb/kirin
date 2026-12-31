@@ -2015,6 +2015,10 @@ value `{"id":"created"}` fits. Kirin can save that value for a read with
 `{"id":{"$result":"/id"}}` and verify the write after a restart. The same
 encoded byte limit applies separately to the structured value on each side.
 Oversized presentations still appear as `TOOL_OUTPUT_TOO_LARGE` in history.
+After substitution the complete read arguments must fit the normal
+1,000,000-byte JSON limit. An oversized expansion leaves verification
+pending without dispatching a read or consuming a tool call. Prefer
+references to individual fields over repeating a whole receipt.
 See the [verification tests](crates/kirin-core/tests/engine/verification.rs).
 
 Failed or unknown mutation outcomes retain the obligation across restarts. Mutations are

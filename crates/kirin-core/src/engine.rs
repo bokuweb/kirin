@@ -2441,22 +2441,27 @@ impl Engine<'_> {
                 .iter()
                 .find(|t| t.name == pending.verification.tool && t.policy.read_only() && !t.local)
                 .ok_or_else(|| Error::Invalid("verification policy removed".into()))?;
-            let arguments = match bind_value(
+            let arguments = match bind_with_reference_budget(
                 &pending.verification.arguments,
                 &pending.arguments,
                 pending.result.as_ref(),
+                MAX_TOOL_ARGUMENT_BYTES,
             ) {
                 Ok(a) => a,
                 Err(_) => continue,
             };
-            if validate_arguments(spec, &arguments).is_err() {
-                continue;
-            }
             let id = format!(
                 "verify-{}",
                 digest(serde_json::to_vec(&(&pending.mutation_id, s.cp.revision))?)
             );
-            let call = ToolCall::try_call(&id, &spec.name, arguments)?;
+            // An oversized expansion is an unresolved verification, just like
+            // a missing binding or schema mismatch. Leave it pending on resume.
+            let Ok(call) = ToolCall::try_call(&id, &spec.name, arguments) else {
+                continue;
+            };
+            if validate_arguments(spec, &call.arguments).is_err() {
+                continue;
+            }
             // Provider transcripts cannot contain a new assistant message inside
             // an unresolved tool batch. Intermediate read-backs use the durable
             // verification obligation and events instead. A crash may repeat this
@@ -2498,8 +2503,13 @@ impl Engine<'_> {
                         .expected
                         .iter()
                         .all(|(pointer, template)| {
-                            bind_value(template, &pending.arguments, pending.result.as_ref())
-                                .is_ok_and(|v| data.pointer(pointer) == Some(&v))
+                            bind_with_reference_budget(
+                                template,
+                                &pending.arguments,
+                                pending.result.as_ref(),
+                                self.budget.tool_result_chars,
+                            )
+                            .is_ok_and(|v| data.pointer(pointer) == Some(&v))
                         })
                 });
             // Readback is harness work, not an admitted agent batch control.

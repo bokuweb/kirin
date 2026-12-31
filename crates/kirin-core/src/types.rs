@@ -63,6 +63,7 @@ mod json_depth;
 pub(crate) use json_depth::{MAX_JSON_DEPTH, bounded_json_depth, bounded_json_depth_at};
 mod json_budget;
 use json_budget::bounded_json_encoded;
+pub(crate) use json_budget::remaining_json_bytes;
 mod tool_result;
 pub use tool_result::*;
 mod tool_context;
@@ -1712,6 +1713,8 @@ impl Validate for ScopeData {
         )
     }
 }
+pub(crate) const MAX_TOOL_ARGUMENT_BYTES: usize = 1_000_000;
+
 impl Validate for ToolCallData {
     fn check(&self) -> Result<()> {
         invalid_if(
@@ -1721,7 +1724,7 @@ impl Validate for ToolCallData {
                 || !crate::valid_tool_name(&self.name)
                 || !self.arguments.is_object()
                 || !bounded_json_depth(&self.arguments)
-                || !bounded_json_encoded(&self.arguments, 1_000_000),
+                || !bounded_json_encoded(&self.arguments, MAX_TOOL_ARGUMENT_BYTES),
             "tool call",
         )
     }
