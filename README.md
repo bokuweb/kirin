@@ -516,6 +516,13 @@ ends at or after that deadline, Kirin leaves the reserved time for a
 tool-free partial answer. A read that uses the last tool call skips the
 delay and keeps its failure message. Only retries that start count toward
 `progress.retries`.
+
+During an admitted turn, an ordinary tool catalog refresh can also be
+interrupted by cancellation. If the work deadline expires during that
+refresh, the reserved time remains available for a tool-free partial
+answer, subject to host review. A refresh needed to settle pending work
+or verify a write still waits for current tool definitions.
+
 Kirin checks cancellation and the work deadline again after saving the
 dispatch checkpoint. If either stops the run before `tool_started`, the
 pending tool gets `TOOL_NOT_STARTED` and consumes no call or mutation

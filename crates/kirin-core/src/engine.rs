@@ -576,9 +576,11 @@ impl Engine<'_> {
             if s.progress.model_turns > 0
                 && Instant::now() < s.work_deadline
                 && !cancel.is_cancelled()
+                && let Some(stop) = self
+                    .refresh_catalog(s, &mut catalog, &mut reminders, &cancel)
+                    .await?
             {
-                self.refresh_catalog(s, &mut catalog, &mut reminders)
-                    .await?;
+                return Ok(stop);
             }
             // Read back a resumed local mutation before dispatching later work.
             // Verification is independent of user cancellation.
@@ -636,22 +638,18 @@ impl Engine<'_> {
                         .await;
                 }
                 Err(Error::Transient) if Instant::now() >= s.work_deadline => {
-                    return self
-                        .finish(
-                            s,
-                            Termination::BudgetExhausted,
-                            Some("wall_time".into()),
-                            true,
-                            &cancel,
-                        )
-                        .await;
+                    return self.finish_wall_time(s, &cancel).await;
                 }
                 Err(error) => return Err(error),
             };
             // Resumed calls, checkpoint hooks and skill refresh can change tools
             // after the catalog used to settle pending work was obtained.
-            self.refresh_catalog(s, &mut catalog, &mut reminders)
-                .await?;
+            if let Some(stop) = self
+                .refresh_catalog(s, &mut catalog, &mut reminders, &cancel)
+                .await?
+            {
+                return Ok(stop);
+            }
             // One control snapshot supplies both the request and its catalog.
             // Dispatch checks visibility again before admitting each control call.
             let mut tools = self.with_controls(&catalog);
@@ -772,15 +770,7 @@ impl Engine<'_> {
                         .await;
                 }
                 Err(Error::Transient) if Instant::now() >= s.work_deadline => {
-                    return self
-                        .finish(
-                            s,
-                            Termination::BudgetExhausted,
-                            Some("wall_time".into()),
-                            true,
-                            &cancel,
-                        )
-                        .await;
+                    return self.finish_wall_time(s, &cancel).await;
                 }
                 Err(_) => {
                     return self
@@ -1168,8 +1158,36 @@ impl Engine<'_> {
         s: &mut RunState,
         catalog: &mut Vec<ToolSpec>,
         reminders: &mut Option<LoopReminders>,
-    ) -> Result<()> {
-        let current = self.current_catalog(s.work_deadline).await?;
+        cancel: &CancellationToken,
+    ) -> Result<Option<RunResult>> {
+        // A verification may still need an up-to-date read definition even
+        // after cancellation. Never substitute a stale catalog for that check.
+        let current = if !s.cp.verifications.is_empty() || !s.cp.pending.is_empty() {
+            self.current_catalog(s.work_deadline).await?
+        } else {
+            let result = if Instant::now() >= s.work_deadline {
+                Err(Error::Transient)
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => Err(Error::Cancelled),
+                    result = self.current_catalog(s.work_deadline) => result,
+                }
+            };
+            // The adapter may cancel the run in its final poll.
+            if cancel.is_cancelled() {
+                return self
+                    .finish(s, Termination::Cancelled, None, false, cancel)
+                    .await
+                    .map(Some);
+            }
+            match result {
+                Err(Error::Transient) if Instant::now() >= s.work_deadline => {
+                    return self.finish_wall_time(s, cancel).await.map(Some);
+                }
+                result => result?,
+            }
+        };
         // Compare validated definitions directly without allocating two JSON trees.
         if current
             .iter()
@@ -1186,7 +1204,7 @@ impl Engine<'_> {
             }
         }
         *catalog = current;
-        Ok(())
+        Ok(None)
     }
 
     async fn current_catalog(&self, until: Instant) -> Result<Vec<ToolSpec>> {
@@ -2411,6 +2429,21 @@ impl Engine<'_> {
             self.emit(s, "completion_partial_rejected", None);
         }
         Ok(accepted)
+    }
+
+    async fn finish_wall_time(
+        &self,
+        s: &mut RunState,
+        cancel: &CancellationToken,
+    ) -> Result<RunResult> {
+        self.finish(
+            s,
+            Termination::BudgetExhausted,
+            Some("wall_time".into()),
+            true,
+            cancel,
+        )
+        .await
     }
 
     async fn finish(

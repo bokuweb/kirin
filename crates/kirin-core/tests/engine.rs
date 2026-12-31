@@ -1194,6 +1194,123 @@ async fn timed_out_reads_signal_the_adapter_before_retry_or_verification_exit() 
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn stalled_catalog_refresh_respects_cancellation_and_reserved_finalization_time() {
+    struct Stalled {
+        tools: Tools,
+        after_read: bool,
+        admitted: AtomicUsize,
+        cancel: Option<CancellationToken>,
+    }
+    #[async_trait]
+    impl Toolbox for Stalled {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            let first = self.admitted.fetch_add(1, Ordering::SeqCst) == 0;
+            if first || (self.after_read && self.tools.calls.lock().unwrap().is_empty()) {
+                return self.tools.catalog().await;
+            }
+            if let Some(token) = &self.cancel {
+                token.cancel();
+            }
+            std::future::pending().await
+        }
+        async fn execute(&self, call: &ToolCall, token: CancellationToken) -> Result<ToolResult> {
+            self.tools.execute(call, token).await
+        }
+    }
+    for after_read in [false, true] {
+        for cancelling in [false, true] {
+            let cancel = CancellationToken::new();
+            let tools = Stalled {
+                tools: Tools::default(),
+                after_read,
+                admitted: AtomicUsize::new(0),
+                cancel: cancelling.then(|| cancel.clone()),
+            };
+            let mut replies = vec![];
+            if after_read {
+                replies.push(call("once", "read", json!({})));
+            }
+            replies.push(done());
+            let model = Script::new(replies);
+            let start = tokio::time::Instant::now();
+            let store = MemoryStore::default();
+            let result = engine_with_budget(
+                &model,
+                &tools,
+                &store,
+                BudgetData {
+                    wall_time_ms: 150,
+                    finalization_ms: 100,
+                    ..Default::default()
+                },
+            )
+            .run(RunInput::try_prompt(scope(), "go").unwrap(), cancel)
+            .await
+            .unwrap();
+            assert_eq!(result.progress.model_turns, u32::from(after_read));
+            assert_eq!(
+                tools.tools.calls.lock().unwrap().len(),
+                usize::from(after_read)
+            );
+            if cancelling {
+                assert_eq!(result.termination, Termination::Cancelled);
+                assert!(start.elapsed() < std::time::Duration::from_millis(50));
+                assert_eq!(model.responses.lock().unwrap().len(), 1);
+            } else {
+                assert_eq!(result.termination, Termination::BudgetExhausted);
+                assert_eq!(result.budget_exhausted_by.as_deref(), Some("wall_time"));
+                assert_eq!(result.output, "done");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_during_catalog_refresh_after_a_write_preserves_verification() {
+    struct CancelAfterWrite(PolicyTools, CancellationToken);
+    #[async_trait]
+    impl Toolbox for CancelAfterWrite {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            if self.0.inner.calls.lock().unwrap().len() == 1 && !self.1.is_cancelled() {
+                self.1.cancel();
+                tokio::task::yield_now().await;
+            }
+            self.0.catalog().await
+        }
+
+        async fn execute(&self, call: &ToolCall, token: CancellationToken) -> Result<ToolResult> {
+            self.0.execute(call, token).await
+        }
+    }
+
+    let cancel = CancellationToken::new();
+    let tools = CancelAfterWrite(
+        PolicyTools {
+            inner: Tools::default(),
+            local_write: false,
+        },
+        cancel.clone(),
+    );
+    let model = Script::new(vec![call("once", "write", json!({"value":7}))]);
+    let store = MemoryStore::default();
+    let result = engine(&model, &tools, &store)
+        .run(RunInput::try_prompt(scope(), "go").unwrap(), cancel)
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::Cancelled);
+    assert_eq!(*tools.0.inner.calls.lock().unwrap(), ["write", "read"]);
+    assert!(
+        store
+            .load(&scope().key().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .verifications
+            .is_empty()
+    );
+}
+
 struct RetryModel {
     attempts: AtomicUsize,
 }
