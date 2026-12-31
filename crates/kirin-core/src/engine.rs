@@ -2441,6 +2441,11 @@ impl Engine<'_> {
                 .iter()
                 .find(|t| t.name == pending.verification.tool && t.policy.read_only() && !t.local)
                 .ok_or_else(|| Error::Invalid("verification policy removed".into()))?;
+            // A read cannot recover missing fields in the saved write. Leave
+            // the obligation pending and let other checks use the budget.
+            if !pending.expected_bindings_available() {
+                continue;
+            }
             let arguments = match bind_with_reference_budget(
                 &pending.verification.arguments,
                 &pending.arguments,

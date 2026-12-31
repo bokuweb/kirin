@@ -1,6 +1,26 @@
-use super::{PendingVerificationData, Verification, tool_result::present_json};
+use super::{
+    PendingVerification, PendingVerificationData, Verification, bindings_satisfy,
+    tool_result::present_json,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 use serde_json::Value;
+
+impl PendingVerification {
+    // Check pointers without copying their targets or retaining all expanded
+    // assertions across a read. A JSON null is an available value.
+    pub(crate) fn expected_bindings_available(&self) -> bool {
+        self.verification.expected.values().all(|template| {
+            bindings_satisfy(template, &|key, pointer| {
+                let source = match key {
+                    "$args" => Some(&self.arguments),
+                    "$result" => self.result.as_ref(),
+                    _ => None,
+                };
+                source.and_then(|value| value.pointer(pointer)).is_some()
+            })
+        })
+    }
+}
 
 // Legacy checkpoints wrote null for missing receipts. Tag only explicit nulls
 // outside the receipt so every JSON object remains a valid tool value.

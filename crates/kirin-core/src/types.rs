@@ -1762,18 +1762,22 @@ fn valid_pointer(pointer: &str) -> bool {
     true
 }
 fn valid_bindings(value: &Value) -> bool {
+    bindings_satisfy(value, &|_, pointer| valid_pointer(pointer))
+}
+
+fn bindings_satisfy(value: &Value, check: &impl Fn(&str, &str) -> bool) -> bool {
     match value {
         Value::Object(fields) => {
             if fields.len() == 1 {
                 for key in ["$args", "$result"] {
                     if let Some(pointer) = fields.get(key) {
-                        return pointer.as_str().is_some_and(valid_pointer);
+                        return pointer.as_str().is_some_and(|p| check(key, p));
                     }
                 }
             }
-            fields.values().all(valid_bindings)
+            fields.values().all(|v| bindings_satisfy(v, check))
         }
-        Value::Array(values) => values.iter().all(valid_bindings),
+        Value::Array(values) => values.iter().all(|v| bindings_satisfy(v, check)),
         _ => true,
     }
 }

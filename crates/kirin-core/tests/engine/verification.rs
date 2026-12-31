@@ -297,11 +297,81 @@ async fn small_receipt_cannot_settle_a_mismatched_readback() {
     assert!(calls.len() > 1 && calls[1..].iter().all(|name| name == "read"));
 }
 
+async fn resume_with_one_call(
+    tools: &Tools,
+    verifications: Vec<PendingVerification>,
+) -> (RunResult, Checkpoint) {
+    let cp = Checkpoint::try_new(CheckpointData {
+        messages: vec![
+            Message::try_new(MessageData::Context {
+                text: "Earlier writes pending verification".into(),
+            })
+            .unwrap(),
+        ],
+        verifications,
+        ..Default::default()
+    })
+    .unwrap();
+    let store = MemoryStore::default();
+    let key = scope().key().unwrap();
+    store.save(&key, 0, &cp).await.unwrap();
+    let model = Script::new(vec![done(), done(), done()]);
+    let run = engine_with_budget(
+        &model,
+        tools,
+        &store,
+        BudgetData {
+            tool_calls: 1,
+            ..Default::default()
+        },
+    )
+    .run(
+        RunInput::try_prompt(scope(), "continue").unwrap(),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let saved = store.load(&key).await.unwrap().unwrap();
+    assert_eq!(saved.verifications, run.verifications);
+    (run, saved)
+}
+
+#[tokio::test]
+async fn missing_expected_values_leave_the_last_read_for_a_resolvable_verification() {
+    let pending = |id: &str, expected| {
+        PendingVerification::try_new(PendingVerificationData {
+            mutation_id: id.into(),
+            verification: Verification::try_new(VerificationData {
+                tool: "read".into(),
+                arguments: json!({}),
+                expected: BTreeMap::from([("/value".into(), expected)]),
+            })
+            .unwrap(),
+            arguments: json!({"value":0}),
+            result: None,
+        })
+        .unwrap()
+    };
+    let blocked = vec![
+        pending("lost", json!([{"field":{"$result":""}}])),
+        pending("missing", json!({"$args":"/absent"})),
+        pending("incomplete", json!({"$result":"/missing"}))
+            .try_with_result(json!({}))
+            .unwrap(),
+    ];
+    let mut checks = blocked.clone();
+    checks.push(pending("ready", json!({"$args":"/value"})));
+    let tools = Tools::default();
+    let (run, _) = resume_with_one_call(&tools, checks).await;
+    assert_eq!(tools.calls.into_inner().unwrap(), ["read"]);
+    assert_eq!(run.progress.tool_calls, 1);
+    assert_eq!(run.verifications, blocked);
+}
+
 #[tokio::test]
 async fn expanded_verification_arguments_respect_the_call_limit_on_resume() {
     for bytes in [1_000_000, 1_000_001] {
         let tools = Tools::default();
-        let store = MemoryStore::default();
         let mut expanded = json!({"a\n":["\n".repeat(200_000),""],"b":{"x":true}});
         let suffix = "a".repeat(bytes - serde_json::to_vec(&expanded).unwrap().len());
         expanded["a\n"][1] = json!(suffix);
@@ -316,36 +386,7 @@ async fn expanded_verification_arguments_respect_the_call_limit_on_resume() {
             arguments: json!({"payload":expanded["a\n"][0]}),
             result: Some(json!({"receipt":expanded["a\n"][1]})),
         }).unwrap();
-        let cp = Checkpoint::try_new(CheckpointData {
-            messages: vec![
-                Message::try_new(MessageData::Context {
-                    text: "Earlier write pending verification".into(),
-                })
-                .unwrap(),
-            ],
-            verifications: vec![pending],
-            ..Default::default()
-        })
-        .unwrap();
-        let key = scope().key().unwrap();
-        store.save(&key, 0, &cp).await.unwrap();
-        let model = Script::new(vec![done(), done(), done()]);
-        let run = engine_with_budget(
-            &model,
-            &tools,
-            &store,
-            BudgetData {
-                tool_calls: 1,
-                ..Default::default()
-            },
-        )
-        .run(
-            RunInput::try_prompt(scope(), "continue").unwrap(),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        let saved = store.load(&key).await.unwrap().unwrap();
+        let (run, saved) = resume_with_one_call(&tools, vec![pending.clone()]).await;
         if bytes == 1_000_000 {
             assert_eq!(*tools.calls.lock().unwrap(), ["read"]);
             assert!(saved.verifications.is_empty());
@@ -355,7 +396,7 @@ async fn expanded_verification_arguments_respect_the_call_limit_on_resume() {
         } else {
             assert_eq!(run.termination, Termination::NoProgress);
             assert_eq!(run.progress.tool_calls, 0);
-            assert_eq!(saved.verifications, cp.verifications);
+            assert_eq!(saved.verifications, [pending]);
             assert!(tools.calls.lock().unwrap().is_empty());
         }
     }

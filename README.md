@@ -2015,6 +2015,10 @@ value even after a restart. Pending verifications record this case with
 an unmarked null cannot distinguish a lost response and keep the binding
 unresolved.
 
+Kirin checks references in both the read arguments and expected values
+before spending a tool call. If a saved input or receipt lacks a referenced
+field, that verification stays pending and other checks can still run.
+
 For example, a large receipt can exceed `tool_result_chars` while its structured
 value `{"id":"created"}` fits. Kirin can save that value for a read with
 `{"id":{"$result":"/id"}}` and verify the write after a restart. The same
