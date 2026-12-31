@@ -165,6 +165,171 @@ async fn blank_recovery_after_failed_verification_does_not_suggest_an_answer_or_
     assert!(!hint.contains("to answer"));
     assert!(hint.contains("verification") && hint.contains("without repeating the change"));
     assert!(blank_hint(&requests[3]).is_none());
+    for request in &requests[1..] {
+        let status = verification_status(request).unwrap();
+        assert!(status.contains("No usable read result"));
+        assert!(!status.contains("did not match"));
+        assert!(!status.contains("temporarily unavailable"));
+    }
+}
+
+fn verification_status(request: &ModelRequest) -> Option<&str> {
+    request.messages.iter().find_map(|m| match m.as_ref() {
+        MessageData::User { text } => text.strip_prefix("Verification status: "),
+        _ => None,
+    })
+}
+
+async fn resume_checks(checks: Vec<PendingVerification>) -> MemoryStore {
+    let store = MemoryStore::default();
+    let cp = Checkpoint::try_new(CheckpointData {
+        messages: vec![
+            Message::try_new(MessageData::Context {
+                text: "Earlier changes pending verification".into(),
+            })
+            .unwrap(),
+        ],
+        verifications: checks,
+        ..Default::default()
+    })
+    .unwrap();
+    store.save(&scope().key().unwrap(), 0, &cp).await.unwrap();
+    store
+}
+
+fn saved_check(
+    id: &str,
+    args: serde_json::Value,
+    expected: serde_json::Value,
+) -> PendingVerification {
+    PendingVerification::try_new(PendingVerificationData {
+        mutation_id: id.into(),
+        verification: Verification::try_new(VerificationData {
+            tool: "read".into(),
+            arguments: args,
+            expected: BTreeMap::from([("/value".into(), expected)]),
+        })
+        .unwrap(),
+        arguments: json!({}),
+        result: None,
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn verification_status_is_opt_in_bounded_and_available_to_partial_answers() {
+    for enabled in [true, false] {
+        let store = resume_checks(vec![
+            saved_check("private-id", json!({"id":{"$result":"/secret"}}), json!(0)),
+            saved_check("missing", json!({}), json!({"$args":"/private"})),
+            saved_check("invalid", json!({"$result":""}), json!(0))
+                .try_with_result(json!(7))
+                .unwrap(),
+            saved_check("large", json!({}), json!({"$result":""}))
+                .try_with_result(json!("v".repeat(256)))
+                .unwrap(),
+            saved_check("mismatch", json!({}), json!("private-expected")),
+        ])
+        .await;
+        let model = RecordingModel {
+            script: Script::new(vec![done(), done(), answer("Unverified.")]),
+            requests: Mutex::default(),
+        };
+        let tools = Tools::default();
+        let mut agent = engine_with_budget(
+            &model,
+            &tools,
+            &store,
+            BudgetData {
+                tool_result_chars: 256,
+                ..Default::default()
+            },
+        );
+        if enabled {
+            agent = agent.with_loop_reminders();
+        }
+        let run = agent.run(input(), CancellationToken::new()).await.unwrap();
+        assert_eq!(run.termination, Termination::NoProgress);
+        assert_eq!(run.verifications.len(), 5);
+        assert_eq!(run.progress.mutations, 0);
+        let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert!(
+            !serde_json::to_string(&cp)
+                .unwrap()
+                .contains("Verification status: ")
+        );
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests.last().unwrap().tools.is_empty());
+        for request in requests.iter() {
+            let hint = verification_status(request);
+            assert_eq!(hint.is_some(), enabled);
+            if let Some(hint) = hint {
+                assert_eq!(hint.matches("Missing saved value").count(), 1);
+                assert!(hint.contains("read could not be constructed"));
+                assert!(hint.contains("expected value could not be resolved"));
+                assert!(hint.contains("did not match"));
+                assert!(hint.contains("Do not repeat"));
+                assert!(!hint.contains("private") && !hint.contains("secret"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn verification_status_follows_the_latest_read_and_clears_on_success() {
+    struct Settling(AtomicUsize);
+    #[async_trait]
+    impl Toolbox for Settling {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Ok(vec![ToolSpec::try_read("read", json!({"type":"object"}))?])
+        }
+
+        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            assert_eq!(call.name, "read");
+            let attempt = self.0.fetch_add(1, Ordering::SeqCst);
+            if attempt == 0 {
+                return Err(Error::Transient);
+            }
+            ToolResult::try_new(ToolResultData {
+                value: Some(json!({"value":attempt})),
+                ..ToolResult::text("ok").into_data()
+            })
+        }
+    }
+    let store = resume_checks(vec![saved_check("saved", json!({}), json!(2))]).await;
+    let model = RecordingModel {
+        script: Script::new(vec![done(), done(), done()]),
+        requests: Mutex::default(),
+    };
+    let tools = Settling(AtomicUsize::new(0));
+    let run = engine_with_budget(
+        &model,
+        &tools,
+        &store,
+        BudgetData {
+            no_progress: 3,
+            ..Default::default()
+        },
+    )
+    .with_loop_reminders()
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(run.termination, Termination::FinalResponse);
+    assert!(run.verifications.is_empty());
+    assert_eq!(run.progress.tool_calls, 3);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        verification_status(&requests[0])
+            .unwrap()
+            .contains("No usable read result")
+    );
+    let mismatch = verification_status(&requests[1]).unwrap();
+    assert!(mismatch.contains("did not match"));
+    assert!(!mismatch.contains("No usable read result"));
+    assert!(verification_status(&requests[2]).is_none());
 }
 
 #[tokio::test]

@@ -12,6 +12,7 @@ mod lifecycle;
 mod reminders;
 mod repetition;
 mod steering;
+mod verification;
 use lifecycle::StepUsage;
 use reminders::LoopReminders;
 use serde_json::json;
@@ -23,6 +24,7 @@ use std::{
 pub use steering::Steering;
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
+use verification::VerificationIssue;
 
 const MODEL_OUTPUT_LIMIT_MESSAGE: &str =
     "Model output limit reached. Resume from the saved checkpoint.";
@@ -91,7 +93,8 @@ impl<'a> Engine<'a> {
         self
     }
     /// Flag repeated reads, read failures, empty responses, the last two tool calls
-    /// and the last work turn with tools available.
+    /// and the last work turn with tools available. Include the observed
+    /// reasons for open verification checks in work and partial answer requests.
     /// This never blocks calls, changes permissions or extends any budget.
     #[must_use]
     pub fn with_loop_reminders(mut self) -> Self {
@@ -182,6 +185,7 @@ struct RunState {
     repetition_pending: bool,
     unchanged_task_turns: u32,
     completion: Option<RunCheck>,
+    verification_issues: BTreeMap<String, VerificationIssue>,
     active: BTreeMap<String, ActiveSkill>,
     prepared: BTreeMap<String, RenderedSkillInstructions>,
     steps: u32,
@@ -497,6 +501,7 @@ impl Engine<'_> {
             unchanged_task_turns: 0,
             repetition_pending: false,
             completion: None,
+            verification_issues: BTreeMap::new(),
             active: BTreeMap::new(),
             prepared: BTreeMap::new(),
             steps: 0,
@@ -1376,6 +1381,7 @@ impl Engine<'_> {
                 ),
             })?);
         }
+        s.append_verification_status(&mut messages)?;
         let mut host_instruction = false;
         let mut awaiting_progress = false;
         if let Some(check) = &s.completion {
@@ -2441,32 +2447,20 @@ impl Engine<'_> {
                 .iter()
                 .find(|t| t.name == pending.verification.tool && t.policy.read_only() && !t.local)
                 .ok_or_else(|| Error::Invalid("verification policy removed".into()))?;
-            // A read cannot recover missing fields in the saved write. Leave
-            // the obligation pending and let other checks use the budget.
-            if !pending.expected_bindings_available() {
-                continue;
-            }
-            let arguments = match bind_with_reference_budget(
-                &pending.verification.arguments,
-                &pending.arguments,
-                pending.result.as_ref(),
-                MAX_TOOL_ARGUMENT_BYTES,
-            ) {
-                Ok(a) => a,
-                Err(_) => continue,
-            };
             let id = format!(
                 "verify-{}",
                 digest(serde_json::to_vec(&(&pending.mutation_id, s.cp.revision))?)
             );
-            // An oversized expansion is an unresolved verification, just like
-            // a missing binding or schema mismatch. Leave it pending on resume.
-            let Ok(call) = ToolCall::try_call(&id, &spec.name, arguments) else {
-                continue;
+            let call = match verification::prepare(&pending, spec, &id) {
+                Ok(call) => call,
+                Err(issue) => {
+                    if self.loop_reminders {
+                        s.verification_issues
+                            .insert(pending.into_data().mutation_id, issue);
+                    }
+                    continue;
+                }
             };
-            if validate_arguments(spec, &call.arguments).is_err() {
-                continue;
-            }
             // Provider transcripts cannot contain a new assistant message inside
             // an unresolved tool batch. Intermediate read-backs use the durable
             // verification obligation and events instead. A crash may repeat this
@@ -2500,26 +2494,16 @@ impl Engine<'_> {
                 Ok(r) if validate_output(spec, &r).is_ok() => r,
                 _ => ToolResult::error("VERIFICATION_TRANSPORT_ERROR"),
             };
-            let matched = result
-                .verification_data(self.budget.tool_result_chars)
-                .is_some_and(|data| {
-                    pending
-                        .verification
-                        .expected
-                        .iter()
-                        .all(|(pointer, template)| {
-                            bind_with_reference_budget(
-                                template,
-                                &pending.arguments,
-                                pending.result.as_ref(),
-                                self.budget.tool_result_chars,
-                            )
-                            .is_ok_and(|v| data.pointer(pointer) == Some(&v))
-                        })
-                });
+            let check = verification::compare(&pending, &result, self.budget.tool_result_chars);
             // Readback is harness work, not an admitted agent batch control.
             let result = self.bound_result(result).try_with_conclusion(false)?;
-            if matched {
+            if let Err(issue) = check {
+                if self.loop_reminders {
+                    s.verification_issues
+                        .insert(pending.into_data().mutation_id, issue);
+                }
+            } else {
+                s.verification_issues.remove(&pending.mutation_id);
                 s.cp.verifications
                     .retain(|v| v.mutation_id != pending.mutation_id);
             }
@@ -2532,7 +2516,7 @@ impl Engine<'_> {
             self.commit(s).await?;
             self.emit(
                 s,
-                if matched {
+                if check.is_ok() {
                     "verification_completed"
                 } else {
                     "verification_failed"
@@ -2755,6 +2739,7 @@ impl Engine<'_> {
             if refreshed {
                 self.end_step(s);
                 let mut messages = s.cp.messages.clone();
+                s.append_verification_status(&mut messages)?;
                 let guidance = if s.cp.task_incomplete() {
                     // Compaction may have removed the original plan and all updates.
                     messages.push(s.harness_state()?);

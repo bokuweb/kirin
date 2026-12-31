@@ -8,16 +8,14 @@ use serde_json::Value;
 impl PendingVerification {
     // Check pointers without copying their targets or retaining all expanded
     // assertions across a read. A JSON null is an available value.
-    pub(crate) fn expected_bindings_available(&self) -> bool {
-        self.verification.expected.values().all(|template| {
-            bindings_satisfy(template, &|key, pointer| {
-                let source = match key {
-                    "$args" => Some(&self.arguments),
-                    "$result" => self.result.as_ref(),
-                    _ => None,
-                };
-                source.and_then(|value| value.pointer(pointer)).is_some()
-            })
+    pub(crate) fn bindings_available(&self, template: &Value) -> bool {
+        bindings_satisfy(template, &|key, pointer| {
+            let source = match key {
+                "$args" => Some(&self.arguments),
+                "$result" => self.result.as_ref(),
+                _ => None,
+            };
+            source.and_then(|value| value.pointer(pointer)).is_some()
         })
     }
 }

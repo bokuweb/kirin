@@ -1947,6 +1947,16 @@ For example, if a retry after truncation returns a blank response, the
 next request can address the blank while keeping the read-only restriction.
 This adds no model calls. See [Hermes Agent's empty response handling](https://github.com/NousResearch/hermes-agent/blob/cae6b4b9f841fe3b7309a45c36e93176ca43a0ab/agent/turn_empty_response.py#L331-L370).
 
+With loop reminders enabled, work requests and partial answers also get a
+short status for checks still open in this run. For example, a lost receipt
+can leave a required field unavailable. A read that returns an older value
+instead reports a mismatch. Neither observation proves the change failed,
+so the reminder cautions against repeating it. An unusable read request,
+an unavailable read result and an expected value exceeding the limits
+have separate explanations. Kirin shows each cause once per request,
+updates it on the next check and drops it on success. The status contains
+no tool payloads or call IDs and stays out of checkpoint history.
+
 A host correction to an answer or a tool submission resets the detector. This keeps
 the specific correction visible without a competing warning about read
 failures or permissions. A tool returning similar error text cannot reset
