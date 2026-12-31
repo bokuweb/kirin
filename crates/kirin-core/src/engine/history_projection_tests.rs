@@ -1,3 +1,4 @@
+use super::history_projection::summary_history_json;
 use super::*;
 use proptest::prelude::*;
 use serde_json::Value;
@@ -190,7 +191,23 @@ proptest! {
         prop_assert_eq!(model_history_size(&messages).unwrap(), expected_size(&messages));
         let expected = expected_summary(&messages);
         prop_assert_eq!(summary_history_json(&messages, usize::MAX).unwrap(), expected.as_str());
-        prop_assert_eq!(summary_history_json(&messages, limit).unwrap(), expected.chars().take(limit).collect::<String>());
+        let prefix = expected.chars().take(limit).collect::<String>();
+        prop_assert_eq!(summary_history_json(&messages, limit).unwrap(), prefix.as_str());
+        let prompt = summary_prompt(&messages, limit).unwrap();
+        prop_assert!(prompt.chars().count() <= limit);
+        if prompt != prefix {
+            let rows: Vec<Value> = serde_json::from_str(&prompt).unwrap();
+            let all: Vec<Value> = serde_json::from_str(&expected).unwrap();
+            let gap = rows.iter().position(|row| row["text"] == "[History omitted]").unwrap();
+            let tail = &rows[gap + 1..];
+            prop_assert!(gap > 0 && !tail.is_empty());
+            prop_assert!(all.starts_with(&rows[..gap]));
+            prop_assert!(all.ends_with(tail));
+            prop_assert!(rows.len() <= all.len());
+            // Each generated batch ends with assistant + tool + attached context.
+            prop_assert!(gap % 6 <= 3);
+            prop_assert!((all.len() - tail.len()) % 6 <= 3);
+        }
         prop_assert_eq!(serde_json::to_vec(&messages).unwrap(), before);
         let after: Vec<_> = messages.iter().filter_map(|message| match message.as_ref() {
             MessageData::Tool { result, .. } => Some(result.identity()),
@@ -250,6 +267,69 @@ fn summary_prefix_matches_every_character_boundary() {
     assert_eq!(summary_history_json(&[], 0).unwrap(), "");
     assert_eq!(summary_history_json(&[], 1).unwrap(), "[");
     assert_eq!(summary_history_json(&[], 2).unwrap(), "[]");
+}
+
+#[test]
+fn oversized_summary_keeps_recent_corrections_and_complete_projected_reads() {
+    let mut messages = history(vec![("old".into(), 0), ("更新😀".into(), u8::MAX)]);
+    let MessageData::Tool { result, .. } = messages[4].as_ref() else {
+        unreachable!()
+    };
+    let mut large = result.clone().into_data();
+    large.model_text = Some("old evidence ".repeat(4096));
+    messages[4] = Message::try_new(MessageData::Tool {
+        call_id: "call-0".into(),
+        result: ToolResult::try_new(large).unwrap(),
+        read_only: true,
+    })
+    .unwrap();
+    let projected = expected_summary(&messages);
+    let limit = 2048;
+    let prompt = summary_prompt(&messages, limit).unwrap();
+    assert!(prompt.chars().count() <= limit);
+    assert!(prompt.contains("user:old"));
+    assert!(prompt.contains("user:更新😀"));
+    assert!(prompt.contains("model:更新😀"));
+    assert!(!prompt.contains("call-0"));
+    assert!(!prompt.contains("opaque"));
+    assert!(!prompt.contains("reason:"));
+    let rows: Vec<Value> = serde_json::from_str(&prompt).unwrap();
+    let expected: Vec<Value> = serde_json::from_str(&projected).unwrap();
+    assert!(rows.ends_with(&expected[6..]));
+    assert_eq!(
+        summary_prompt(&messages, projected.chars().count()).unwrap(),
+        projected
+    );
+}
+
+#[test]
+fn recent_results_must_not_displace_a_visible_user_correction() {
+    let mut messages = history(vec![("first".into(), 0)]);
+    messages[1] = Message::try_new(MessageData::Context {
+        text: "x".repeat(250),
+    })
+    .unwrap();
+    messages[2] = Message::try_new(MessageData::User {
+        text: "Exclude archived entries".into(),
+    })
+    .unwrap();
+    messages.push(
+        Message::try_new(MessageData::Assistant {
+            text: "Reviewing results".into(),
+            calls: vec![],
+            reasoning: None,
+            replay: None,
+        })
+        .unwrap(),
+    );
+    let limit = 512;
+    let prefix = summary_history_json(&messages, limit).unwrap();
+    assert!(prefix.contains("Exclude archived entries"));
+    assert!(
+        summary_prompt(&messages, limit)
+            .unwrap()
+            .contains("Exclude archived entries")
+    );
 }
 
 #[test]

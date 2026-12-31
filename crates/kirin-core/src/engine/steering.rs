@@ -1,0 +1,146 @@
+//! Same-task clarifications supplied by an authenticated host.
+use super::{Engine, RunState};
+use crate::{
+    Error, Message, MessageData, Result, Scope,
+    types::{MAX_HISTORY_MESSAGES, MAX_PROMPT_BYTES, valid_prompt},
+};
+use std::sync::{Arc, Mutex};
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard, Notify};
+
+#[derive(Default)]
+struct Queue {
+    messages: Vec<Arc<str>>,
+    bytes: usize,
+}
+
+/// A bounded queue of user clarifications. Bind one instance to one running
+/// session. The host owns authentication and any durable inbox outside a run.
+/// A clarification cannot approve calls, invoke skill gestures or revoke
+/// already admitted work. Use cancellation and toolbox policy for that.
+pub struct Steering {
+    pub(super) scope: Scope,
+    capacity: usize,
+    queue: Mutex<Queue>,
+    consumer: AsyncMutex<()>,
+    ready: Notify,
+}
+
+impl Steering {
+    /// Accept at most one undelivered message.
+    pub fn new(scope: Scope) -> Self {
+        Self {
+            scope,
+            capacity: 1,
+            queue: Mutex::default(),
+            consumer: AsyncMutex::default(),
+            ready: Notify::new(),
+        }
+    }
+
+    /// Allow 1 to 10,000 queued messages totaling at most 1,000,000 UTF-8 bytes.
+    /// Each batch is saved in submission order before the next model request.
+    pub fn try_with_capacity(scope: Scope, capacity: usize) -> Result<Self> {
+        if !(1..=MAX_HISTORY_MESSAGES).contains(&capacity) {
+            return Err(Error::Invalid("steering capacity".into()));
+        }
+        Ok(Self {
+            capacity,
+            ..Self::new(scope)
+        })
+    }
+
+    // Separate stores can grant independent leases for the same scope.
+    pub(super) fn claim(&self) -> Result<MutexGuard<'_, ()>> {
+        self.consumer
+            .try_lock()
+            .map_err(|_| Error::Invalid("steering in use".into()))
+    }
+
+    /// Queue plain user text. A full queue rejects the new message. Success
+    /// means queued, not delivered. Check pending_messages() after the run.
+    pub fn try_submit(&self, text: impl AsRef<str>) -> Result<()> {
+        let text = text.as_ref();
+        if !valid_prompt(text) {
+            return Err(Error::Invalid("steering prompt".into()));
+        }
+        let mut queue = self.queue.lock().expect("steering queue");
+        if queue.messages.len() >= self.capacity {
+            return Err(Error::Invalid("steering already pending".into()));
+        }
+        if queue.bytes + text.len() > MAX_PROMPT_BYTES {
+            return Err(Error::Invalid("steering byte limit".into()));
+        }
+        queue.messages.push(Arc::from(text));
+        queue.bytes += text.len();
+        drop(queue);
+        self.ready.notify_waiters();
+        Ok(())
+    }
+
+    /// Snapshot the oldest undelivered message without removing it.
+    pub fn pending(&self) -> Option<Arc<str>> {
+        self.queue
+            .lock()
+            .expect("steering queue")
+            .messages
+            .first()
+            .cloned()
+    }
+
+    /// Snapshot every undelivered message in submission order.
+    pub fn pending_messages(&self) -> Vec<Arc<str>> {
+        self.queue.lock().expect("steering queue").messages.clone()
+    }
+}
+
+impl Engine<'_> {
+    pub(super) fn steering_pending(&self) -> bool {
+        self.steering.and_then(Steering::pending).is_some()
+    }
+
+    pub(super) async fn wait_for_steering(&self) {
+        let Some(steering) = self.steering else {
+            return std::future::pending().await;
+        };
+        // Subscribe before checking the inbox. A submission between the
+        // check and the first poll of notified() must wake this attempt.
+        loop {
+            let ready = steering.ready.notified();
+            if steering.pending().is_some() {
+                return;
+            }
+            ready.await;
+        }
+    }
+
+    pub(super) async fn apply_steering(&self, s: &mut RunState) -> Result<bool> {
+        let Some(steering) = self.steering else {
+            return Ok(false);
+        };
+        let batch = steering.pending_messages();
+        if batch.is_empty() {
+            return Ok(false);
+        }
+        debug_assert!(s.cp.pending.is_empty());
+        for text in &batch {
+            s.cp.messages.push(Message::try_new(MessageData::User {
+                text: text.to_string(),
+            })?);
+        }
+        // Only the consumer removes messages. Producers may append during
+        // save, so acknowledge exactly the prefix that was persisted.
+        self.commit(s).await?;
+        {
+            let mut queue = steering.queue.lock().expect("steering queue");
+            queue.messages.drain(..batch.len());
+            queue.bytes -= batch.iter().map(|text| text.len()).sum::<usize>();
+        }
+        if let Some(check) = &mut s.completion {
+            for text in batch {
+                check.observe_steering(&text);
+            }
+        }
+        self.emit(s, "steering_applied", None);
+        Ok(true)
+    }
+}

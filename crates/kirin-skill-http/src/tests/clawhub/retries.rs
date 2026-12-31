@@ -275,12 +275,12 @@ async fn backoff_is_cancelled_or_deadlined_without_later_requests_or_cache_write
                 }
             };
             tokio::pin!(operation);
-            // Both retries wait at least two seconds. Let the response be read
-            // and the backoff start without advancing the clock first.
+            // Wait for the client to receive the 429 before advancing time.
+            // The ZIP path also makes a metadata request before its download.
             tokio::select! {
                 biased;
                 result = &mut operation => panic!("ended before backoff: {result:?}"),
-                _ = tokio::time::sleep(Duration::from_millis(30)) => (),
+                _ = r.source.http.test_throttled.notified() => (),
             }
             assert_eq!(r.observed.lock().unwrap().len(), 1);
             if cancel_during_wait {

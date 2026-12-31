@@ -2065,16 +2065,20 @@ impl Validate for LocalResultData {
         )
     }
 }
+pub(crate) const MAX_PROMPT_BYTES: usize = 1_000_000;
+pub(crate) const MAX_HISTORY_MESSAGES: usize = 10_000;
+
+pub(crate) fn valid_prompt(text: &str) -> bool {
+    text.len() <= MAX_PROMPT_BYTES && !text.trim().is_empty()
+}
+
 impl Validate for RunInputData {
     fn check(&self) -> Result<()> {
         self.scope.validate()?;
         invalid_if(
             (self.prompt.is_some() && self.skill_command.is_some())
                 || (self.invoke_skill_gestures && self.prompt.is_none())
-                || self
-                    .prompt
-                    .as_ref()
-                    .is_some_and(|p| p.trim().is_empty() || p.len() > 1_000_000)
+                || self.prompt.as_ref().is_some_and(|p| !valid_prompt(p))
                 || self
                     .approved
                     .iter()
@@ -2176,7 +2180,7 @@ impl BudgetData {
             ]
             .iter()
             .any(|n| *n > 100_000)
-            || self.history_messages > 10_000
+            || self.history_messages > MAX_HISTORY_MESSAGES
             || self.context_tokens > 1_000_000_000
             || self.summary_chars > 1_000_000
             || self.tool_result_chars > 4_000_000

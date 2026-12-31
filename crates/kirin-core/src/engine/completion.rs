@@ -158,7 +158,9 @@ impl GuidanceContext<'_> {
         };
         match self.state.cache.get(&key) {
             None => true,
-            Some((epoch, _)) => self.cache_epoch.is_some_and(|current| current != *epoch),
+            Some(entry) => self
+                .cache_epoch
+                .is_some_and(|current| current != entry.epoch),
         }
     }
 
@@ -228,6 +230,10 @@ pub struct SubmissionContext {
 /// Keep only the facts needed for this run. Callbacks are synchronous and must
 /// be quick and nonblocking. They do not authorize or execute tools.
 pub trait CompletionCheck: Send + Sync {
+    /// A same-task clarification committed before the next model request.
+    /// Reassess evidence as needed. This never resets the correction limit.
+    fn observe_steering(&mut self, _text: &str) {}
+
     /// Discard evidence a non-local mutation may have invalidated. Called once
     /// after the outcome is committed, before any successful `observe` callback
     /// or later tool admission. Includes ambiguous failures and excludes
@@ -364,7 +370,10 @@ pub(super) struct RunCheck {
 // Keep only the current turn's correction. Compaction preserves or removes
 // an entire tool batch, so the last call ID also covers earlier errors.
 enum PendingCorrection {
-    Answer(Box<[Message; 2]>),
+    Answer {
+        draft: Option<Box<Message>>,
+        instruction: Box<Message>,
+    },
     Submission {
         call_id: String,
         errors: Vec<String>,
@@ -387,11 +396,23 @@ fn valid_instruction(text: &str) -> bool {
 }
 
 impl RunCheck {
+    pub fn observe_steering(&mut self, text: &str) {
+        // The rejected draft predates this clarification. Replaying it
+        // after the new user message would misrepresent what it answered.
+        if let Some(PendingCorrection::Answer { draft, .. }) = &mut self.pending {
+            *draft = None;
+        }
+        self.policy.observe_steering(text);
+    }
+
     pub fn correct_answer(&mut self, draft: Message, feedback: String) -> Result<()> {
         let instruction = Message::try_new(MessageData::User {
             text: format!("Host completion check: {feedback}"),
         })?;
-        self.pending = Some(PendingCorrection::Answer(Box::new([draft, instruction])));
+        self.pending = Some(PendingCorrection::Answer {
+            draft: Some(Box::new(draft)),
+            instruction: Box::new(instruction),
+        });
         Ok(())
     }
 
@@ -425,7 +446,12 @@ impl RunCheck {
 
     pub fn append_correction(&self, messages: &mut Vec<Message>) -> Result<()> {
         match &self.pending {
-            Some(PendingCorrection::Answer(pair)) => messages.extend_from_slice(pair.as_ref()),
+            Some(PendingCorrection::Answer { draft, instruction }) => {
+                if let Some(draft) = draft {
+                    messages.push((**draft).clone());
+                }
+                messages.push((**instruction).clone());
+            }
             Some(PendingCorrection::Submission { call_id, errors }) => {
                 let retained = messages.iter().rev().any(|m| {
                     matches!(m.as_ref(), MessageData::Tool { call_id: id, .. } if id == call_id)
@@ -552,7 +578,7 @@ impl RunCheck {
 
     fn correction_status(&self) -> Option<CorrectionStatus> {
         self.pending.as_ref().map(|pending| match pending {
-            PendingCorrection::Answer(_) => CorrectionStatus::Answer,
+            PendingCorrection::Answer { .. } => CorrectionStatus::Answer,
             PendingCorrection::Submission { .. } => CorrectionStatus::Submission,
             PendingCorrection::AwaitingProgress { .. } => CorrectionStatus::AwaitingProgress,
         })

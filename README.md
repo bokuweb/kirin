@@ -397,6 +397,37 @@ Those adapter-authored presentations remain intact in retained history, includin
 an explicitly empty projection or null metadata. Whole-history compaction can
 still replace older messages with a summary; FileStore retains prior revisions.
 
+When the input token limit is reached or a provider rejects an oversized
+request, Kirin first looks for repeated plain-text reads served from the
+current run's cache. For example, if two calls read the same large record,
+Kirin can replace the earlier result with a short notice and keep the latest
+copy in full. Both call IDs stay in history. This uses `prune_threshold` and
+`prune_min_reclaim` and leaves the cache available under the usual freshness
+and permission checks. Independent reads with identical text are ineligible
+for this step.
+
+Before an ordinary model request, Kirin summarizes only the part of history
+it will replace. User messages after the last assistant response stay verbatim
+and in order, along with any following catalog updates. This also applies when
+a session resumes or the model rejects an oversized request. If only unanswered
+input remains, Kirin stops overflow recovery without asking the summarizer to
+rewrite the request.
+
+If the projected history exceeds `tool_result_chars`, the summarizer can
+receive the beginning and the most recent messages with an explicit gap.
+For example, a long earlier search can be omitted so a corrected request and
+its follow-up read fit together. Tool calls, results and attached contexts stay
+together when selecting these excerpts. If the gap would hide the latest
+user message or complete groups cannot fit on both sides, the summarizer
+receives the original bounded prefix.
+
+When a summary fails or contains only whitespace, the fallback reuses prior
+context without nesting summary headers. After work begins it can also keep
+an excerpt of the latest follow-up from the discarded history as data. The
+excerpt uses at most half of `summary_chars` and preserves both ends of long
+updates when there is room. Keep critical authorization and verification
+requirements in host policy. A summary can still omit details.
+
 An explicit model context-window rejection triggers bounded history recovery.
 Chat Completions recognizes `context_length_exceeded`; Messages recognizes
 `invalid_request_error` with a `prompt is too long` message. Both HTTP 400
@@ -948,6 +979,71 @@ custom `Toolbox`. Resume with `local_result` containing the exact `call_id`, ret
 The token is scoped to that pending call and revision; duplicate submissions fail.
 Mutating local tools still require a hosted read tool for verification.
 
+## Clarifying a running request
+
+Rust hosts can attach a `Steering` inbox to one running session. Share the
+inbox with the authenticated input handler. For example, a user may narrow a
+report to totals while the model is preparing a longer answer.
+
+```rust
+use kirin_core::{Engine, EngineOptions, Result, RunInput, RunResult, Steering};
+use tokio_util::sync::CancellationToken;
+
+async fn run_report(
+    options: EngineOptions<'_>,
+    input: RunInput,
+    inbox: &Steering,
+    cancel: CancellationToken,
+) -> Result<RunResult> {
+    Engine::try_new(options)?.with_steering(inbox).run(input, cancel).await
+}
+
+// Share the inbox with an authenticated input handler through Arc<Steering>.
+fn report_inbox(input: &RunInput) -> Result<Steering> {
+    Steering::try_with_capacity(input.scope.clone(), 4)
+}
+
+fn narrow_report(inbox: &Steering) -> Result<()> {
+    inbox.try_submit("Show only the total for each region.")
+}
+```
+
+* `Steering::new(scope)` accepts one pending message. Use
+  `Steering::try_with_capacity(scope, count)` for a queue of 1 to 10,000
+  nonblank messages. All pending text together can use up to 1,000,000
+  UTF-8 bytes. A full inbox rejects the next message and keeps earlier ones.
+* Only one run can consume an inbox at a time. Scope must match the
+  principal, tenant and session, including for `run_admitted`. The host
+  authenticates each sender.
+* An update interrupts ordinary response generation (including a partial
+  answer) or its retry wait. History summarization runs independently.
+  Kirin signals the adapter's cancellation token
+  and emits `model_attempt_cancelled` for an interrupted attempt. Discard
+  streamed previews on `model_response_superseded`. The draft and its
+  proposed calls are discarded even if the update arrives as the attempt
+  returns. The model turn and usage reported so far still count. Provider
+  billing may differ.
+* After settling pending work, Kirin saves the queued messages as separate
+  user entries in one checkpoint. It removes only the saved messages,
+  calls `CompletionCheck::observe_steering` for each in submission order
+  and emits one `steering_applied` event for the batch. The text cannot
+  approve actions or activate skill gestures. Correction and tool limits
+  still apply.
+* Kirin checks once more for messages that arrived during that save before
+  spending a model turn. This limits delivery to two batches per turn.
+  Continuous input can still exhaust the turn budget.
+* Already admitted batches follow normal approval and verification rules.
+  Use cancellation and tool policy to stop work. A concluding tool can
+  finish the run before another ordinary request.
+* Check `inbox.pending_messages()` when the run ends, including on errors.
+  `inbox.pending()` returns just the oldest message. Late input, budget
+  exhaustion or a failed save can leave messages queued. The inbox lives
+  in memory. Hosts that need crash recovery should persist input separately
+  and reconcile it with the saved conversation.
+
+The [integration tests](crates/kirin-core/tests/engine/steering.rs) exercise
+delivery, rejection, cancellation, approvals and partial answers.
+
 ## Host completion gates
 
 Rust hosts can require evidence before accepting an assistant answer. For
@@ -1138,8 +1234,10 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   corrections. A hint alone cannot enforce a requirement.
   While a valid hint or a correction is pending, budget warnings report the
   remaining model turns including the current request and ask the model to
-  address host requirements before concluding. The usual warnings resume
-  when both clear. All execution limits still apply.
+  address host requirements before concluding. Even without a host gate,
+  warnings prioritize unfinished task steps and pending verification. If
+  any of these obligations remain, the last ordinary model turn carries a
+  warning even for short runs. All execution limits still apply.
 * `guidance_with_context` lets the host check limits **before** suggesting
   another read. Its default calls `guidance(context.tools)`. The context
   reports the remaining ordinary model turns (including this request) and
@@ -1170,6 +1268,7 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   even during a correction. It defaults to true.
 * For assistant answers, `Retry` emits `completion_retry` and supplies the draft
   and feedback until an answer reaches host review or the model requests tools.
+  A clarification drops the outdated draft and preserves the feedback.
   Neither enters checkpoint history. Empty responses and answers blocked by
   unfinished tasks or pending verification still consume a model turn and
   count toward `no_progress`. They cannot clear a pending correction or

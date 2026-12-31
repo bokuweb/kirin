@@ -432,7 +432,7 @@ impl SkillSource for CatalogOnly {
     }
 }
 #[tokio::test]
-async fn catalog_republication_cannot_masquerade_as_context_reduction() {
+async fn an_unanswered_prompt_and_catalog_cannot_be_summarized_away() {
     let dir = tempfile::tempdir().unwrap();
     let store = FileStore::try_new(dir.path()).unwrap();
     let scope = Scope::try_new(ScopeData {
@@ -476,6 +476,6 @@ async fn catalog_republication_cannot_masquerade_as_context_reduction() {
     .unwrap();
     assert_eq!(result.termination, Termination::FatalError);
     assert_eq!(model.requests.lock().unwrap().len(), 1);
-    assert_eq!(model.summaries.load(Ordering::SeqCst), 1);
+    assert_eq!(model.summaries.load(Ordering::SeqCst), 0);
     assert_eq!(result.progress.compactions, 0);
 }

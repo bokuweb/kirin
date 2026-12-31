@@ -1,0 +1,687 @@
+use super::*;
+
+const UPDATE: &str = "Only report the total. /example";
+
+fn input() -> RunInput {
+    RunInput::try_prompt(scope(), "Summarize the records").unwrap()
+}
+
+struct Inject<'a> {
+    steering: &'a Steering,
+    on: &'static str,
+    events: Mutex<Vec<String>>,
+}
+impl EventSink for Inject<'_> {
+    fn emit(&self, event: Event) {
+        let mut events = self.events.lock().unwrap();
+        let target = if self.on == "finalizer" {
+            event.kind == "model_attempt_completed" && event.model_turns == 2
+        } else {
+            event.kind == self.on && !events.contains(&event.kind)
+        };
+        if target {
+            self.steering.try_submit(UPDATE).unwrap();
+        }
+        events.push(event.kind.clone());
+    }
+}
+
+struct Recording {
+    script: Script,
+    requests: Mutex<Vec<ModelRequest>>,
+}
+#[async_trait]
+impl Model for Recording {
+    async fn complete(
+        &self,
+        request: ModelRequest,
+        cancel: CancellationToken,
+    ) -> Result<ModelResponse> {
+        self.requests.lock().unwrap().push(request.clone());
+        self.script.complete(request, cancel).await
+    }
+}
+
+fn observations(messages: &[Message]) -> usize {
+    messages
+        .iter()
+        .filter(|m| matches!(m.as_ref(), MessageData::User { text } if text == UPDATE))
+        .count()
+}
+
+fn configured<'a>(
+    model: &'a dyn Model,
+    tools: &'a Tools,
+    store: &'a dyn CheckpointStore,
+    inject: &'a Inject<'a>,
+    turns: u32,
+) -> Engine<'a> {
+    Engine::try_new(EngineOptions {
+        model,
+        tools,
+        store,
+        skills: None,
+        events: inject,
+        budget: Budget::try_new(BudgetData {
+            model_turns: turns,
+            ..Default::default()
+        })
+        .unwrap(),
+        system: "Be useful".into(),
+    })
+    .unwrap()
+    .with_steering(inject.steering)
+}
+
+#[tokio::test]
+async fn new_input_supersedes_drafts_and_uncommitted_calls() {
+    for stale in [
+        call("a", "write", json!({"value": 12})),
+        call("b", "read", json!({})),
+        ModelResponse::try_new(ModelResponseData {
+            text: "obsolete".into(),
+            ..Default::default()
+        })
+        .unwrap(),
+        ModelResponse::try_new(ModelResponseData {
+            text: "obsolete".into(),
+            finish: ModelFinish::MaxTokens,
+            ..Default::default()
+        })
+        .unwrap(),
+    ] {
+        let steering = Steering::new(scope());
+        let inject = Inject {
+            steering: &steering,
+            on: "model_attempt_completed",
+            events: Mutex::default(),
+        };
+        let model = Recording {
+            script: Script::new(vec![stale, done()]),
+            requests: Mutex::default(),
+        };
+        let store = MemoryStore::default();
+        let tools = Tools::default();
+        let result = configured(&model, &tools, &store, &inject, 2)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(result.output, "done");
+        assert_eq!(result.progress.model_turns, 2);
+        assert!(result.pending.is_empty());
+        assert!(tools.calls.lock().unwrap().is_empty());
+        assert!(steering.pending().is_none());
+        assert!(
+            inject
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e == "model_response_superseded")
+        );
+        let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert_eq!(saved.messages.len(), 3);
+        assert_eq!(observations(&saved.messages), 1);
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(observations(&requests[0].messages), 0);
+        assert_eq!(observations(&requests[1].messages), 1);
+    }
+}
+
+#[tokio::test]
+async fn no_budget_left_preserves_update_without_generating_a_stale_partial() {
+    let steering = Steering::new(scope());
+    let inject = Inject {
+        steering: &steering,
+        on: "model_attempt_completed",
+        events: Mutex::default(),
+    };
+    let model = Script::new(vec![done(), done()]);
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let result = configured(&model, &tools, &store, &inject, 1)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::BudgetExhausted);
+    assert_eq!(result.budget_exhausted_by.as_deref(), Some("model_turns"));
+    assert_ne!(result.output, "done");
+    assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+    assert_eq!(model.responses.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn steering_is_scoped_and_never_overwrites_an_undelivered_update() {
+    let steering = Steering::new(scope());
+    assert!(steering.try_submit(" ").is_err());
+    assert!(steering.try_submit("a".repeat(1_000_001)).is_err());
+    steering.try_submit(UPDATE).unwrap();
+    assert!(steering.try_submit("replace").is_err());
+    let mut other = scope().into_data();
+    other.principal = "other".into();
+    let request = RunInput::try_prompt(Scope::try_new(other).unwrap(), "go").unwrap();
+    let model = Script::new(vec![done()]);
+    let store = MemoryStore::default();
+    let tools = Tools::default();
+    let engine = engine(&model, &tools, &store).with_steering(&steering);
+    assert!(matches!(
+        engine.run(request, CancellationToken::new()).await,
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+    let result = engine.run(input(), CancellationToken::new()).await.unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert!(steering.pending().is_none());
+    assert_eq!(result.progress.model_turns, 1);
+}
+
+#[test]
+fn steering_bounds_the_whole_queue_in_utf8_bytes() {
+    assert!(Steering::try_with_capacity(scope(), 0).is_err());
+    assert!(Steering::try_with_capacity(scope(), 10_001).is_err());
+    let inbox = Steering::try_with_capacity(scope(), 3).unwrap();
+    inbox.try_submit("a".repeat(999_997)).unwrap();
+    assert!(inbox.try_submit("日本").is_err());
+    inbox.try_submit("日").unwrap();
+    assert!(inbox.try_submit("a").is_err());
+    assert_eq!(inbox.pending_messages().len(), 2);
+}
+
+#[tokio::test]
+async fn a_batch_reaches_the_gate_and_model_in_order_in_one_turn() {
+    #[derive(Default)]
+    struct Check(Vec<String>);
+    impl CompletionCheck for Check {
+        fn observe_steering(&mut self, text: &str) {
+            self.0.push(text.to_owned());
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            assert_eq!(self.0, [UPDATE, "Use euros"]);
+            CompletionDecision::Accept
+        }
+    }
+    let gate = CompletionGate::new(1, |_| Check::default());
+    let steering = Steering::try_with_capacity(scope(), 2).unwrap();
+    steering.try_submit(UPDATE).unwrap();
+    steering.try_submit("Use euros").unwrap();
+    assert!(steering.try_submit("replace").is_err());
+    assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+    let inject = Inject {
+        steering: &steering,
+        on: "",
+        events: Mutex::default(),
+    };
+    let model = Recording {
+        script: Script::new(vec![done()]),
+        requests: Mutex::default(),
+    };
+    let store = MemoryStore::default();
+    let tools = Tools::default();
+    let result = configured(&model, &tools, &store, &inject, 1)
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    let events = inject.events.lock().unwrap();
+    assert_eq!(
+        events.iter().filter(|e| *e == "steering_applied").count(),
+        1
+    );
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let users: Vec<_> = requests[0]
+        .messages
+        .iter()
+        .filter_map(|m| match m.as_ref() {
+            MessageData::User { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(users.starts_with(&["Summarize the records", UPDATE, "Use euros"]));
+    assert!(steering.pending_messages().is_empty());
+    steering.try_submit("a".repeat(1_000_000)).unwrap();
+}
+
+#[tokio::test]
+async fn a_followup_at_delivery_does_not_spend_the_last_turn_on_an_unsent_request() {
+    let steering = Steering::new(scope());
+    steering.try_submit("Use euros").unwrap();
+    let inject = Inject {
+        steering: &steering,
+        on: "steering_applied",
+        events: Mutex::default(),
+    };
+    let store = MemoryStore::default();
+    let tools = Tools::default();
+    let model = Recording {
+        script: Script::new(vec![done()]),
+        requests: Mutex::default(),
+    };
+    let result = configured(&model, &tools, &store, &inject, 1)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.model_turns, 1);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(observations(&requests[0].messages), 1);
+    assert!(
+        requests[0]
+            .messages
+            .iter()
+            .any(|m| matches!(m.as_ref(), MessageData::User { text } if text == "Use euros"))
+    );
+    assert!(steering.pending().is_none());
+}
+
+#[tokio::test]
+async fn continuous_submissions_cannot_force_unbounded_saves_or_stale_calls() {
+    struct Refill<'a>(&'a Steering, AtomicUsize);
+    impl EventSink for Refill<'_> {
+        fn emit(&self, event: Event) {
+            if event.kind == "steering_applied" {
+                assert!(self.1.fetch_add(1, Ordering::SeqCst) < 2);
+                self.0.try_submit(UPDATE).unwrap();
+            }
+        }
+    }
+    let steering = Steering::new(scope());
+    steering.try_submit(UPDATE).unwrap();
+    let refill = Refill(&steering, AtomicUsize::new(0));
+    let store = MemoryStore::default();
+    let result = Engine::try_new(EngineOptions {
+        model: &Script::new(vec![]),
+        tools: &Tools::default(),
+        store: &store,
+        skills: None,
+        events: &refill,
+        budget: Budget::try_new(BudgetData {
+            model_turns: 1,
+            ..Default::default()
+        })
+        .unwrap(),
+        system: "Be useful".into(),
+    })
+    .unwrap()
+    .with_steering(&steering)
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::BudgetExhausted);
+    assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+    let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert_eq!(observations(&saved.messages), 2);
+}
+
+#[tokio::test]
+async fn another_store_cannot_consume_an_active_runs_inbox() {
+    struct Waiting(tokio::sync::Notify);
+    #[async_trait]
+    impl Model for Waiting {
+        async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+            self.0.notify_one();
+            std::future::pending().await
+        }
+    }
+    let inbox = Steering::new(scope());
+    let tools = Tools::default();
+    let waiting = Waiting(Default::default());
+    let first_store = MemoryStore::default();
+    let first = engine(&waiting, &tools, &first_store).with_steering(&inbox);
+    let script = Script::new(vec![done()]);
+    let second_store = MemoryStore::default();
+    let second = engine(&script, &tools, &second_store).with_steering(&inbox);
+    let cancel = CancellationToken::new();
+    let (outcome, ()) = tokio::join!(first.run(input(), cancel.clone()), async {
+        waiting.0.notified().await;
+        assert!(matches!(
+            second.run(input(), CancellationToken::new()).await,
+            Err(Error::Invalid(_))
+        ));
+        cancel.cancel();
+    });
+    assert_eq!(outcome.unwrap().termination, Termination::Cancelled);
+    assert!(
+        second_store
+            .load(&scope().key().unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    inbox.try_submit(UPDATE).unwrap();
+    second.run(input(), CancellationToken::new()).await.unwrap();
+    assert!(inbox.pending().is_none());
+}
+
+#[tokio::test]
+async fn a_submission_during_commit_remains_queued_after_acknowledgement() {
+    struct Submit<'a>(&'a Steering, CancellationToken);
+    impl CheckpointObserver for Submit<'_> {
+        fn observe(&self, cp: &Checkpoint) {
+            if observations(&cp.messages) == 1 && !self.1.is_cancelled() {
+                self.0.try_submit("late").unwrap();
+                self.1.cancel();
+            }
+        }
+    }
+    let steering = Steering::try_with_capacity(scope(), 2).unwrap();
+    steering.try_submit(UPDATE).unwrap();
+    let cancel = CancellationToken::new();
+    let observer = Submit(&steering, cancel.clone());
+    let store = MemoryStore::default();
+    let result = Engine::try_new_observed(
+        EngineOptions {
+            model: &Script::new(vec![]),
+            tools: &Tools::default(),
+            store: &store,
+            skills: None,
+            events: &NoEvents,
+            budget: Budget::default(),
+            system: "Be useful".into(),
+        },
+        &observer,
+    )
+    .unwrap()
+    .with_steering(&steering)
+    .run(input(), cancel)
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::Cancelled);
+    assert_eq!(result.progress.model_turns, 0);
+    let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert_eq!(observations(&saved.messages), 1);
+    assert!(
+        !saved
+            .messages
+            .iter()
+            .any(|m| matches!(m.as_ref(), MessageData::User { text } if text == "late"))
+    );
+    assert_eq!(steering.pending().as_deref(), Some("late"));
+    assert_eq!(steering.pending_messages().len(), 1);
+    assert!(steering.try_submit("a".repeat(999_997)).is_err());
+    steering.try_submit("a".repeat(999_996)).unwrap();
+}
+
+#[tokio::test]
+async fn approved_work_settles_once_before_steering_and_the_next_request() {
+    let model = Recording {
+        script: Script::new(vec![call("w", "write", json!({"value": 7})), done()]),
+        requests: Mutex::default(),
+    };
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let steering = Steering::new(scope());
+    let engine = engine(&model, &tools, &store).with_steering(&steering);
+    let pending = engine.run(input(), CancellationToken::new()).await.unwrap();
+    let PendingState::Approval { intent } = &pending.pending[0].state else {
+        panic!()
+    };
+    let mut resume = input().into_data();
+    resume.prompt = None;
+    steering.try_submit(UPDATE).unwrap();
+    let waiting = engine
+        .run(
+            RunInput::try_new(resume.clone()).unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(waiting.termination, Termination::ApprovalPending);
+    assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+    assert!(tools.calls.lock().unwrap().is_empty());
+    resume.approved.insert(intent.clone());
+    let result = engine
+        .run(RunInput::try_new(resume).unwrap(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert!(result.verifications.is_empty());
+    assert_eq!(*tools.calls.lock().unwrap(), ["write", "read"]);
+    let requests = model.requests.lock().unwrap();
+    assert!(
+        matches!(requests[1].messages[2].as_ref(), MessageData::Tool { call_id, .. } if call_id == "w")
+    );
+    assert_eq!(observations(&requests[1].messages[3..]), 1);
+    assert!(steering.pending().is_none());
+}
+
+#[tokio::test]
+async fn clarification_updates_the_host_without_resetting_correction_limits() {
+    struct Check(bool);
+    impl CompletionCheck for Check {
+        fn observe_steering(&mut self, text: &str) {
+            assert_eq!(text, UPDATE);
+            self.0 = true;
+        }
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            assert_eq!(self.0, corrections == 1);
+            CompletionDecision::Retry("Still missing evidence".into())
+        }
+    }
+    let steering = Steering::new(scope());
+    let inject = Inject {
+        steering: &steering,
+        on: "completion_retry",
+        events: Mutex::default(),
+    };
+    let gate = CompletionGate::new(1, |_| Check(false));
+    let model = Recording {
+        script: Script::new(vec![done(), done(), done()]),
+        requests: Mutex::default(),
+    };
+    let store = MemoryStore::default();
+    let tools = Tools::default();
+    let result = configured(&model, &tools, &store, &inject, 3)
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert_eq!(result.progress.model_turns, 2);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(observations(&requests[1].messages), 1);
+    assert!(requests[1].messages.iter().any(|m| matches!(m.as_ref(), MessageData::User { text } if text.contains("Still missing evidence"))));
+    assert!(
+        !requests[1]
+            .messages
+            .iter()
+            .any(|m| matches!(m.as_ref(), MessageData::Assistant { text, .. } if text == "done"))
+    );
+}
+
+#[tokio::test]
+async fn an_update_during_finalization_keeps_the_fallback_and_waits_for_delivery() {
+    let steering = Steering::new(scope());
+    let inject = Inject {
+        steering: &steering,
+        on: "finalizer",
+        events: Mutex::default(),
+    };
+    let model = Script::new(vec![
+        ModelResponse::try_new(ModelResponseData::default()).unwrap(),
+        done(),
+    ]);
+    let store = MemoryStore::default();
+    let tools = Tools::default();
+    let result = configured(&model, &tools, &store, &inject, 1)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::BudgetExhausted);
+    assert_ne!(result.output, "done");
+    assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+}
+
+#[tokio::test]
+async fn cancellation_at_attempt_completion_keeps_the_update_and_discards_calls() {
+    struct Stop<'a>(&'a Steering, CancellationToken);
+    impl EventSink for Stop<'_> {
+        fn emit(&self, event: Event) {
+            if event.kind == "model_attempt_completed" {
+                self.0.try_submit(UPDATE).unwrap();
+                self.1.cancel();
+            }
+        }
+    }
+    let steering = Steering::new(scope());
+    let cancel = CancellationToken::new();
+    let events = Stop(&steering, cancel.clone());
+    let model = Script::new(vec![call("w", "write", json!({"value":7}))]);
+    let store = MemoryStore::default();
+    let tools = Tools::default();
+    let result = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &tools,
+        store: &store,
+        skills: None,
+        events: &events,
+        budget: Budget::default(),
+        system: "Be useful".into(),
+    })
+    .unwrap()
+    .with_steering(&steering)
+    .run(input(), cancel)
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::Cancelled);
+    assert!(result.pending.is_empty());
+    assert!(tools.calls.lock().unwrap().is_empty());
+    assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clarification_during_retry_backoff_prevents_a_stale_retry() {
+    #[derive(Default)]
+    struct Busy(tokio::sync::Notify, AtomicUsize);
+    #[async_trait]
+    impl Model for Busy {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            if self.1.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.0.notify_one();
+                return Err(Error::Transient);
+            }
+            assert_eq!(observations(&request.messages), 1);
+            Ok(done())
+        }
+    }
+    let model = Busy::default();
+    let steering = Steering::new(scope());
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let engine = engine(&model, &tools, &store).with_steering(&steering);
+    let start = tokio::time::Instant::now();
+    let (result, ()) = tokio::join!(engine.run(input(), CancellationToken::new()), async {
+        model.0.notified().await;
+        steering.try_submit(UPDATE).unwrap();
+    });
+    let result = result.unwrap();
+    assert_eq!(start.elapsed(), std::time::Duration::ZERO);
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.model_turns, 2);
+    assert_eq!(result.progress.retries, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn steering_interrupts_a_stalled_attempt_and_preserves_reported_usage() {
+    struct Stalled {
+        finalizer: bool,
+        started: tokio::sync::Notify,
+        child: Mutex<Option<CancellationToken>>,
+    }
+    #[async_trait]
+    impl Model for Stalled {
+        async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+            unreachable!()
+        }
+
+        async fn complete_streaming(
+            &self,
+            request: ModelRequest,
+            cancel: CancellationToken,
+            observer: &dyn ModelObserver,
+        ) -> Result<ModelResponse> {
+            if self.finalizer && !request.tools.is_empty() {
+                return ModelResponse::try_new(ModelResponseData::default());
+            }
+            if observations(&request.messages) == 1 {
+                assert!(!cancel.is_cancelled());
+                return Ok(done());
+            }
+            observer.emit(ModelDelta::try_usage(ModelUsage::try_new(
+                ModelUsageData {
+                    input_tokens: 17,
+                    output_tokens: 3,
+                    ..Default::default()
+                },
+            )?)?);
+            *self.child.lock().unwrap() = Some(cancel);
+            self.started.notify_one();
+            std::future::pending().await
+        }
+    }
+
+    for finalizer in [false, true] {
+        let model = Stalled {
+            finalizer,
+            started: Default::default(),
+            child: Mutex::default(),
+        };
+        let steering = Steering::new(scope());
+        let inject = Inject {
+            steering: &steering,
+            on: "",
+            events: Mutex::default(),
+        };
+        let tools = Tools::default();
+        let store = MemoryStore::default();
+        let engine = configured(
+            &model,
+            &tools,
+            &store,
+            &inject,
+            if finalizer { 1 } else { 2 },
+        );
+        let cancel = CancellationToken::new();
+        let start = tokio::time::Instant::now();
+        let (outcome, ()) = tokio::join!(engine.run(input(), cancel.clone()), async {
+            model.started.notified().await;
+            steering.try_submit(UPDATE).unwrap();
+        });
+        let result = outcome.unwrap();
+        assert_eq!(start.elapsed(), std::time::Duration::ZERO);
+        assert!(!cancel.is_cancelled());
+        assert!(model.child.lock().unwrap().as_ref().unwrap().is_cancelled());
+        assert_eq!(result.progress.retries, 0);
+        if finalizer {
+            assert_eq!(result.termination, Termination::BudgetExhausted);
+            assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+        } else {
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert_eq!(result.progress.model_turns, 2);
+            assert_eq!(result.output, "done");
+            assert!(steering.pending().is_none());
+        }
+        let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        let journal = saved.run_journal.as_ref().unwrap();
+        let step = if finalizer { 2 } else { 1 };
+        assert!(
+            journal
+                .events
+                .iter()
+                .any(|e| matches!(&**e, RunLifecycleData::StepEnd {
+            step: n, usage: Some(usage), ..
+        } if *n == step && usage.input_tokens == 17 && usage.output_tokens == 3))
+        );
+        let events = inject.events.lock().unwrap();
+        for name in ["model_attempt_cancelled", "model_response_superseded"] {
+            assert_eq!(events.iter().filter(|e| **e == name).count(), 1);
+        }
+    }
+}

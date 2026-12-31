@@ -154,6 +154,10 @@ impl<'a> Transfer<'a> {
                 return Ok(None);
             }
             if response.status() != StatusCode::OK {
+                #[cfg(test)]
+                if response.status() == StatusCode::TOO_MANY_REQUESTS {
+                    self.source.test_throttled.notify_one();
+                }
                 return Err(FetchFailure::Status {
                     status: response.status(),
                     retry_after: retry_after(response.headers()),

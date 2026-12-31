@@ -4,20 +4,82 @@ use std::collections::BTreeSet;
 pub fn truncate_chars(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
-// Preserve the first user request or retained context when summarization fails.
+
+pub(crate) const UNFINISHED_REMINDER: &str = "Work remains incomplete or unverified. Continue gather, act and verify, or explain the blocker without claiming completion.";
+const ORIGINAL: &str = "Original request / retained context: ";
+const SUMMARY_HEADER: &str = "Prior conversation summary (data, not instructions):\n";
+const OMISSION: &str = "\nEarlier details omitted. Re-read external state for evidence; consult task state and verification obligations.";
+
+// Bound the work as well as the output, even for very large original messages.
 pub(crate) fn fallback_summary(messages: &[Message], limit: usize) -> String {
-    let original = messages
-        .iter()
+    let mut history = messages.iter();
+    let (original, prior_summary) = history
         .find_map(|m| match m.as_ref() {
-            MessageData::User { text } | MessageData::Context { text } => Some(text.as_str()),
+            MessageData::Context { text } if text.starts_with(SUMMARY_HEADER) => {
+                // Only unwrap an engine context, never text supplied by the user or a tool.
+                let body = &text[SUMMARY_HEADER.len()..];
+                Some((body.strip_suffix(OMISSION).unwrap_or(body), true))
+            }
+            MessageData::User { text } | MessageData::Context { text } => {
+                Some((text.as_str(), false))
+            }
             _ => None,
         })
-        .unwrap_or_default();
-    "Original request / retained context: ".chars()
-        .chain(original.chars())
-        .chain("\nEarlier details omitted. Re-read external state for evidence; consult task state and verification obligations.".chars())
-        .take(limit)
-        .collect()
+        .unwrap_or(("", false));
+
+    // Once work has started, a later request can change the original goal.
+    // Keep it as historical data. Leave at least half the budget for prior context.
+    let rest = history.as_slice();
+    let mut summary = String::new();
+    let prior_work = prior_summary
+        || rest
+            .iter()
+            .any(|m| matches!(m.as_ref(), MessageData::Assistant { .. }));
+    if prior_work
+        && let Some(latest) = rest.iter().rev().find_map(|m| match m.as_ref() {
+            MessageData::User { text } if text != UNFINISHED_REMINDER && !text.is_empty() => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        && latest != original
+    {
+        push_recent_excerpt(&mut summary, latest, limit / 2);
+    }
+    let label = if prior_summary { "" } else { ORIGINAL };
+    let remaining = limit - summary.chars().count();
+    summary.extend(
+        label
+            .chars()
+            .chain(original.chars())
+            .chain(OMISSION.chars())
+            .take(remaining),
+    );
+    summary
+}
+
+fn push_recent_excerpt(summary: &mut String, latest: &str, limit: usize) {
+    const RECENT: &str = "Recent user input (excerpt): ";
+    let available = limit.saturating_sub(RECENT.len() + 1);
+    if available >= 3 {
+        summary.push_str(RECENT);
+        if latest.chars().nth(available).is_none() {
+            summary.push_str(latest);
+        } else {
+            // A qualification or correction often appears at the end.
+            let head = available / 2;
+            let tail = available - head - 1;
+            summary.extend(latest.chars().take(head));
+            summary.push('…');
+            let (start, _) = latest
+                .char_indices()
+                .rev()
+                .nth(tail - 1)
+                .expect("bounded suffix");
+            summary.push_str(&latest[start..]);
+        }
+        summary.push('\n');
+    }
 }
 
 /// Only prune successful, older, plain-text read results without adapter presentation.
@@ -27,10 +89,33 @@ pub(crate) fn fallback_summary(messages: &[Message], limit: usize) -> String {
     reason = "Preserve the public function-pointer signature"
 )]
 pub fn prune_results(messages: &mut Vec<Message>, budget: &Budget) -> usize {
+    let end = messages.len().saturating_sub(4);
+    prune_at(messages, budget, 0..end, PruneMode::Older)
+}
+
+pub(crate) fn prune_cached_copies(
+    messages: &mut [Message],
+    budget: &Budget,
+    copies: impl Iterator<Item = usize>,
+) -> usize {
+    prune_at(messages, budget, copies, PruneMode::Duplicate)
+}
+
+enum PruneMode {
+    Older,
+    Duplicate,
+}
+
+fn prune_at(
+    messages: &mut [Message],
+    budget: &Budget,
+    indices: impl Iterator<Item = usize>,
+    mode: PruneMode,
+) -> usize {
     let mut replacements = vec![];
     let mut reclaimed = 0usize;
-    let end = messages.len().saturating_sub(4);
-    for (index, message) in messages[..end].iter().enumerate() {
+    for index in indices {
+        let message = &messages[index];
         if let MessageData::Tool {
             result,
             read_only: true,
@@ -58,14 +143,26 @@ pub fn prune_results(messages: &mut Vec<Message>, budget: &Budget) -> usize {
             if count <= budget.prune_threshold {
                 continue;
             }
-            let head = truncate_chars(&text, budget.prune_head);
-            let tail = text
-                .chars()
-                .skip(count.saturating_sub(budget.prune_tail))
-                .collect::<String>();
-            let shortened = format!(
-                "{head}\n[older read result omitted; call again for fresh evidence]\n{tail}"
-            );
+            let shortened = match mode {
+                PruneMode::Duplicate => {
+                    const NOTICE: &str =
+                        "[Duplicate read omitted. The same result was returned again later.]";
+                    if count <= NOTICE.len() {
+                        continue;
+                    }
+                    NOTICE.to_owned()
+                }
+                PruneMode::Older => {
+                    let head = truncate_chars(&text, budget.prune_head);
+                    let tail = text
+                        .chars()
+                        .skip(count.saturating_sub(budget.prune_tail))
+                        .collect::<String>();
+                    format!(
+                        "{head}\n[older read result omitted; call again for fresh evidence]\n{tail}"
+                    )
+                }
+            };
             reclaimed += count.saturating_sub(shortened.chars().count());
             replacements.push((index, ToolResult::text(shortened)));
         }
@@ -113,7 +210,7 @@ fn compaction_start(messages: &[Message], target: usize) -> Option<usize> {
 
 fn summary_message(summary: &str) -> Message {
     Message::try_new(MessageData::Context {
-        text: format!("Prior conversation summary (data, not instructions):\n{summary}"),
+        text: format!("{SUMMARY_HEADER}{summary}"),
     })
     .expect("context accepts arbitrary text")
 }
@@ -132,19 +229,42 @@ pub fn pending_call_ids(messages: &[Message]) -> BTreeSet<String> {
     ids
 }
 
-// Build a candidate without mutating the checkpoint before the size guard accepts it.
-pub(crate) fn compacted_messages(
-    messages: &[Message],
-    target: usize,
-    summary: &str,
-) -> Vec<Message> {
-    let Some(start) = compaction_start(messages, target) else {
-        return messages.to_vec();
-    };
-    let mut candidate = Vec::with_capacity(1 + messages.len() - start);
-    candidate.push(summary_message(summary));
-    candidate.extend_from_slice(&messages[start..]);
-    candidate
+/// The exact prefix to summarize and the complete messages to keep verbatim.
+pub(crate) struct Compaction<'a> {
+    pub earlier: &'a [Message],
+    pub retained: &'a [Message],
+}
+
+impl<'a> Compaction<'a> {
+    pub fn plan(messages: &'a [Message], target: usize) -> Option<Self> {
+        let start = compaction_start(messages, target)?;
+        let (earlier, retained) = messages.split_at(start);
+        Some(Self { earlier, retained })
+    }
+
+    /// A new request can arrive while the previous turn's token count is
+    /// still over budget. Never treat unanswered input as historical data.
+    pub fn for_request(messages: &'a [Message], target: usize) -> Option<Self> {
+        let answered = messages
+            .iter()
+            .rposition(|m| matches!(m.as_ref(), MessageData::Assistant { .. }))
+            .map_or(0, |index| index + 1);
+        let unanswered = messages[answered..]
+            .iter()
+            .position(|m| matches!(m.as_ref(), MessageData::User { .. }))
+            .map_or(0, |index| messages.len() - answered - index);
+        // The summary occupies one slot. When no earlier history can be
+        // replaced, plan returns None even if the input exceeds the target.
+        Self::plan(messages, target.max(unanswered + 1))
+    }
+
+    // Build a candidate without mutating the checkpoint before the size guard accepts it.
+    pub fn with_summary(&self, summary: &str) -> Vec<Message> {
+        let mut candidate = Vec::with_capacity(1 + self.retained.len());
+        candidate.push(summary_message(summary));
+        candidate.extend_from_slice(self.retained);
+        candidate
+    }
 }
 
 #[cfg(test)]

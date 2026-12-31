@@ -1173,6 +1173,10 @@ async fn exhausted_turns_do_not_replace_a_pending_submission_correction_with_a_f
         .unwrap(),
         answer("unchecked partial"),
     ]);
+    let model = RecordingModel {
+        script: model,
+        requests: Mutex::default(),
+    };
     let gate = CompletionGate::new(1, |_| ReadUnique::default());
     let result = Engine::try_new(EngineOptions {
         model: &model,
@@ -1194,8 +1198,66 @@ async fn exhausted_turns_do_not_replace_a_pending_submission_correction_with_a_f
     .unwrap();
     assert_eq!(result.termination, Termination::BudgetExhausted);
     assert_eq!(result.progress.tool_calls, 2);
-    assert_eq!(model.responses.lock().unwrap().len(), 1);
+    assert_eq!(model.script.responses.lock().unwrap().len(), 1);
+    let requests = model.requests.lock().unwrap();
+    assert!(matches!(requests[1].messages.last().unwrap().as_ref(),
+        MessageData::User { text } if text.contains("1 model turn") && text.contains("host requirements")
+    ));
     assert_ne!(result.output, "unchecked partial");
+}
+
+#[tokio::test]
+async fn budget_warnings_respect_unfinished_tasks_even_without_a_host_gate() {
+    let task = |status: &str| {
+        call(
+            status,
+            "update_task_state",
+            json!({"goal":"check","steps":[{"description":"work","status":status}]}),
+        )
+    };
+    for (turns, reads) in [(20, 17), (2, 0)] {
+        let mut steps = vec![task("pending")];
+        steps.extend((0..reads).map(|i| call(&format!("read-{i}"), "read", json!({"id":i}))));
+        steps.extend([task("completed"), done()]);
+        let model = RecordingModel {
+            script: Script::new(steps),
+            requests: Mutex::default(),
+        };
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &Records(vec![]),
+            store: &MemoryStore::default(),
+            events: &NoEvents,
+            skills: None,
+            system: "Help".into(),
+            budget: Budget::try_new(BudgetData {
+                model_turns: turns,
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap()
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert!(result.task.as_ref().unwrap().complete());
+        let requests = model.requests.lock().unwrap();
+        let last_hint = |i: usize| match requests[i].messages.last().unwrap().as_ref() {
+            MessageData::User { text } => text.as_str(),
+            _ => panic!("expected a budget hint"),
+        };
+        let warning = last_hint(reads + 1);
+        assert!(warning.contains("unfinished"), "{warning}");
+        assert!(!warning.contains("finish now"));
+        if turns == 20 {
+            assert!(warning.contains("2 model turns"));
+            assert!(last_hint(19).contains("finish now"));
+            assert_eq!(result.termination, Termination::FinalResponse);
+        } else {
+            assert!(warning.contains("1 model turn"));
+            assert_eq!(result.termination, Termination::BudgetExhausted);
+        }
+    }
 }
 
 #[tokio::test]
