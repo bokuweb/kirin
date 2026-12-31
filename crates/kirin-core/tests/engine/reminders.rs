@@ -40,6 +40,10 @@ async fn run_script(
             .map(|(index, name)| {
                 let (tool, args) = match name {
                     'P' => ("poll", json!({})),
+                    'T' => (
+                        "update_task_state",
+                        json!({"goal":"check","steps":[{"description":"work","status":"completed"}]}),
+                    ),
                     'W' => ("write", json!({"value":0})),
                     _ => ("read", json!({"private": name})),
                 };
@@ -135,6 +139,43 @@ async fn alternating_batches_trigger_once_and_changed_arguments_break_cycles() {
 }
 
 #[tokio::test]
+async fn only_reads_after_the_last_poll_or_control_in_a_batch_can_form_a_cycle() {
+    for (batches, expected) in [
+        (vec!["PAA", "A"], vec![2]),
+        (vec!["PAAA", "A"], vec![1]),
+        (vec!["PAB", "AB", "AB"], vec![3]),
+        (vec!["AA", "PA", "A"], vec![]),
+        (vec!["AAAP"], vec![]),
+        (vec!["AAAPBBB", "B"], vec![1]),
+        (vec!["PAAPA"], vec![]),
+        (vec!["TAA", "A"], vec![2]),
+        (vec!["AATA"], vec![]),
+    ] {
+        let (_, hints) = run_script(&Tools::default(), &batches, true).await;
+        assert_eq!(hints, expected, "{batches:?}");
+    }
+}
+
+#[tokio::test]
+async fn reads_after_a_write_can_trigger_advice_without_replaying_the_write() {
+    for enabled in [false, true] {
+        let tools = BatchTools {
+            tools: Tools::default(),
+            approve_second: false,
+            reject_readback: false,
+        };
+        let (r, hints) = run_script(&tools, &["WAAA", "A"], enabled).await;
+        assert_eq!(r.progress.mutations, 1);
+        assert_eq!(
+            *tools.tools.calls.lock().unwrap(),
+            ["write", "read", "read"]
+        );
+        assert_eq!(r.progress.cache_hits, 3);
+        assert_eq!(hints, if enabled { vec![1] } else { vec![] });
+    }
+}
+
+#[tokio::test]
 async fn pollers_mutations_and_changing_observations_do_not_trigger_hints() {
     let tools = BatchTools {
         tools: Tools::default(),
@@ -224,6 +265,8 @@ async fn identical_results_from_different_read_scopes_do_not_form_a_cycle() {
         (vec!["A", "B", "A", "B", "A", "B"], 2, vec![6]),
         (vec!["AAA"], 2, vec![]),
         (vec!["AAAA"], 1, vec![1]),
+        (vec!["PAAA"], 2, vec![]),
+        (vec!["APAAA"], 1, vec![1]),
         (vec!["AA", "A", "A"], 1, vec![3]),
     ] {
         let tools = Routes {
@@ -555,6 +598,11 @@ async fn failure_hints_arrive_before_read_guards_and_reset_after_success() {
         (vec!["A", "S", "A", "A"], vec![3]),
         (vec!["ASA"], vec![1]),
         (vec!["A", "S", "B"], vec![]),
+        (vec!["PAA"], vec![1]),
+        (vec!["PAB", "C"], vec![2]),
+        (vec!["ABPC"], vec![]),
+        (vec!["APA"], vec![1]),
+        (vec!["PXY"], vec![1]),
         (vec!["X", "P", "Y"], vec![3]),
         (vec!["M", "P", "N"], vec![]),
         (vec!["A", "A", "X", "Y", "C"], vec![2, 4]),

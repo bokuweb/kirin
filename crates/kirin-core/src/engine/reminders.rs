@@ -195,25 +195,39 @@ impl LoopReminders {
         let MessageData::Assistant { calls, .. } = first.as_ref() else {
             return None;
         };
-        let cycle_start = std::mem::take(&mut self.cycle_start);
+        let mut cycle_start = std::mem::take(&mut self.cycle_start);
         if cycle_start >= calls.len() || calls.len() != results.len() {
             return None;
         }
         let mut hash = Sha256::new();
         for (position, (call, message)) in calls.iter().zip(results).enumerate() {
-            let index = catalog.iter().position(|spec| spec.name == call.name)?;
-            let spec = &catalog[index];
             let MessageData::Tool {
                 call_id,
                 result,
-                read_only: true,
+                read_only,
             } = message.as_ref()
             else {
                 return None;
             };
-            if call.id != *call_id || spec.local || spec.policy.poll() || !spec.policy.read_only() {
+            if call.id != *call_id {
                 return None;
             }
+            let Some(index) = catalog.iter().position(|spec| {
+                spec.name == call.name
+                    && *read_only
+                    && !spec.local
+                    && !spec.policy.poll()
+                    && spec.policy.read_only()
+            }) else {
+                // A non-read ends both streaks. Later reads in this batch
+                // can start fresh, subject to the last scope change.
+                self.failures = None;
+                self.reads = CycleWindow::default();
+                self.batches = CycleWindow::default();
+                hash = Sha256::new();
+                cycle_start = cycle_start.max(position + 1);
+                continue;
+            };
             let mut read = Sha256::new();
             serde_json::to_writer(&mut read, &(&call.name, &call.arguments)).ok()?;
             if result.is_error {
@@ -235,6 +249,9 @@ impl LoopReminders {
             let key: [u8; 32] = read.finalize().into();
             hash.update(key);
             self.reads.push(key);
+        }
+        if cycle_start == calls.len() {
+            return None;
         }
         // Dispatch counters can outlive a failure streak. Check only the
         // final failed read after validating the entire batch.

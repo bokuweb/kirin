@@ -1908,8 +1908,11 @@ They cover ordered tool names, arguments and complete results, including
 cache hits and read errors.
 Call IDs and assistant prose are ignored. A poll, mutation, control, local
 handoff, additional tool context, toolbox definition change or answer breaks
-the sequence. A changed result changes the digest. No arguments are copied
-into the reminder.
+the sequence. Tracking can restart within the same batch. For example,
+after a poll followed by two identical reads, one more identical read in
+the next batch triggers a reminder. Reads before the poll do not count
+toward that cycle. Dispatch limits still apply across the entire run.
+A changed result changes the digest. No arguments are copied into the reminder.
 Reminders never force a stop, repeat a tool, alter permissions, change hard
 limits or enter persisted history. See the [engine tests](crates/kirin-core/tests/engine/reminders.rs).
 
