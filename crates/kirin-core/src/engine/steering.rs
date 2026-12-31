@@ -40,7 +40,8 @@ impl Steering {
     }
 
     /// Skip unstarted calls in the current batch when a clarification is queued.
-    /// By default the whole batch settles first. Started calls, verification,
+    /// Also skip retrying a transient read failure. By default the whole
+    /// batch settles first. Started attempts, verification,
     /// outstanding approvals and local handoffs keep their normal lifecycle.
     #[must_use]
     pub fn with_batch_interruption(mut self) -> Self {
@@ -105,14 +106,17 @@ impl Steering {
 }
 
 impl Engine<'_> {
+    pub(super) fn batch_interruption_enabled(&self) -> bool {
+        self.steering.is_some_and(|inbox| inbox.interrupt_batches)
+    }
+
     pub(super) async fn interrupt_batch(
         &self,
         s: &mut RunState,
         remaining: &[String],
     ) -> Result<bool> {
-        if !self
-            .steering
-            .is_some_and(|inbox| inbox.interrupt_batches && inbox.pending().is_some())
+        if !self.batch_interruption_enabled()
+            || !self.steering_pending()
             || !s
                 .cp
                 .pending

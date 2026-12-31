@@ -709,6 +709,56 @@ async fn cancellation_at_attempt_completion_keeps_the_update_and_discards_calls(
 }
 
 #[tokio::test(start_paused = true)]
+async fn optional_batch_interruption_stops_waiting_to_retry_an_obsolete_read() {
+    #[derive(Default)]
+    struct Busy(tokio::sync::Notify, AtomicUsize);
+    #[async_trait]
+    impl Toolbox for Busy {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Ok(vec![ToolSpec::try_read("read", json!({"type":"object"}))?])
+        }
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            if self.1.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.0.notify_one();
+                return Err(Error::Transient);
+            }
+            Ok(ToolResult::text("ok"))
+        }
+    }
+
+    for interrupt in [false, true] {
+        let steering = Steering::new(scope());
+        let steering = if interrupt {
+            steering.with_batch_interruption()
+        } else {
+            steering
+        };
+        let tools = Busy::default();
+        let model = Recording {
+            script: Script::new(vec![call("r", "read", json!({})), done()]),
+            requests: Mutex::default(),
+        };
+        let store = MemoryStore::default();
+        let engine = engine(&model, &tools, &store).with_steering(&steering);
+        let start = tokio::time::Instant::now();
+        let (result, ()) = tokio::join!(engine.run(input(), CancellationToken::new()), async {
+            tools.0.notified().await;
+            steering.try_submit(UPDATE).unwrap();
+        });
+        let result = result.unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(start.elapsed().is_zero(), interrupt);
+        assert_eq!(result.progress.retries, u32::from(!interrupt));
+        assert_eq!(result.progress.tool_calls, 1 + u32::from(!interrupt));
+        assert_eq!(tools.1.load(Ordering::SeqCst), 1 + usize::from(!interrupt));
+        let requests = model.requests.lock().unwrap();
+        let history = &requests[1].messages;
+        assert_eq!(observations(history), 1);
+        assert!(history.iter().any(|m| matches!(m.as_ref(), MessageData::Tool { call_id, result, .. } if call_id == "r" && result.is_error == interrupt)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_clarification_during_retry_backoff_prevents_a_stale_retry() {
     #[derive(Default)]
     struct Busy(tokio::sync::Notify, AtomicUsize);

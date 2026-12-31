@@ -1958,8 +1958,16 @@ impl Engine<'_> {
                         && attempt < attempts
                         && Instant::now() < s.work_deadline =>
                 {
+                    // The attempted read still has a real failure to report.
+                    // Only a future retry can be superseded by a clarification.
+                    let pause = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => Err(Error::Cancelled),
+                        _ = self.wait_for_steering(), if self.batch_interruption_enabled() => return Err(error),
+                        result = self.retry_pause(attempt, s.work_deadline, cancel) => result,
+                    };
                     s.progress.retries += 1;
-                    self.retry_pause(attempt, s.work_deadline, cancel).await?;
+                    pause?;
                 }
                 Ok(result) => {
                     validate_output(spec, &result)?;

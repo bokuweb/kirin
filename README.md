@@ -1054,6 +1054,8 @@ fn narrow_report(inbox: &Steering) -> Result<()> {
   first read, the remaining calls get `TOOL_NOT_STARTED` results in proposal
   order. Kirin saves them together and emits `tool_batch_superseded`. Skipped
   calls use no tool budget and trigger no approval requests.
+  If an update arrives during a read retry delay, Kirin records the failed
+  attempt and skips the retry. The failure still counts toward read limits.
 * An update cannot revoke a dispatch, an existing approval request or a local
   handoff. Started writes still require verification. A concluding tool that
   has already started can finish the run before the update is delivered.
