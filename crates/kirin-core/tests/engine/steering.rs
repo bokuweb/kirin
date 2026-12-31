@@ -130,6 +130,72 @@ async fn new_input_supersedes_drafts_and_uncommitted_calls() {
 }
 
 #[tokio::test]
+async fn a_followup_reaches_the_summarizer_even_when_the_opening_request_is_oversized() {
+    let steering = Steering::new(scope());
+    let inject = Inject {
+        steering: &steering,
+        on: "tool_completed",
+        events: Mutex::default(),
+    };
+    let model = Recording {
+        script: Script::new(vec![
+            call("first", "read", json!({"page": 1})),
+            call("second", "read", json!({"page": 2})),
+            ModelResponse::try_new(ModelResponseData {
+                text: "Report only the total after reading both pages.".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            done(),
+        ]),
+        requests: Mutex::default(),
+    };
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let engine = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &tools,
+        store: &store,
+        skills: None,
+        events: &inject,
+        budget: Budget::try_new(BudgetData {
+            history_messages: 4,
+            tool_result_chars: 384,
+            ..Default::default()
+        })
+        .unwrap(),
+        system: "Be useful".into(),
+    })
+    .unwrap()
+    .with_steering(&steering);
+    let prompt = format!("Summarize records {} in this region", "文😀".repeat(2000));
+    let result = engine
+        .run(
+            RunInput::try_prompt(scope(), prompt).unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.compactions, 1);
+    assert_eq!(*tools.calls.lock().unwrap(), ["read", "read"]);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(observations(&requests[1].messages), 1);
+    assert!(requests[2].tools.is_empty());
+    let MessageData::User { text } = requests[2].messages[0].as_ref() else {
+        panic!()
+    };
+    assert!(text.chars().count() <= 384);
+    assert!(text.contains("Summarize records") && text.contains("in this region"));
+    let rows: Vec<Message> = serde_json::from_str(text).unwrap();
+    assert_eq!(observations(&rows), 1);
+    assert!(
+        matches!(requests[3].messages[0].as_ref(), MessageData::Context { text } if text.contains("Report only the total"))
+    );
+}
+
+#[tokio::test]
 async fn no_budget_left_preserves_update_without_generating_a_stale_partial() {
     let steering = Steering::new(scope());
     let inject = Inject {

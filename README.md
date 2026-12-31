@@ -426,8 +426,16 @@ For example, a long earlier search can be omitted so a corrected request and
 its follow-up read fit together. Tool calls, results and attached contexts stay
 together when selecting these excerpts. If two large results hide the latest
 user correction, Kirin can include it between two gap markers, shortening
-the trailing excerpt if necessary. When the complete correction or the opening
-excerpt cannot fit, Kirin falls back to the original bounded prefix.
+the trailing excerpt if necessary.
+
+When those groups cannot fit and a prefix would cut off the latest request,
+Kirin can send just the opening request or prior context and the latest
+correction, with gaps for omitted history. For example, if a long list of
+records fills the input and a later message asks for totals only, the
+summarizer can still see that change. Short messages stay intact. Longer
+ones keep both ends as labeled context excerpts, including any final
+qualifications. The limit includes JSON escaping. If even the excerpts
+cannot fit, Kirin uses the bounded prefix.
 
 These choices draw on [Pi's tool call boundaries](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/coding-agent/src/core/compaction/compaction.ts#L469-L481)
 and [Codex's priority for recent user messages](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/core/src/compact.rs#L785-L839).

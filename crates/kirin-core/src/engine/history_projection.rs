@@ -119,15 +119,23 @@ pub(super) fn summary_history_json(messages: &[Message], limit: usize) -> Result
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error).into())
 }
 
+const GAP: &str = r#"{"role":"context","text":"[History omitted]"}"#;
+
 // An oversized old result can otherwise hide all later corrections and evidence.
 // Emit complete excerpts with explicit gaps when they fit.
 pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<String> {
-    const GAP: &str = r#"{"role":"context","text":"[History omitted]"}"#;
     let mut prefix = summary_history_json(messages, limit.saturating_add(1))?;
     if prefix.chars().nth(limit).is_none() {
         return Ok(prefix);
     }
     prefix.pop();
+    let latest = messages.iter().rposition(
+        |m| matches!(m.as_ref(), MessageData::User { text } if text != UNFINISHED_REMINDER),
+    );
+    let fallback = || match latest {
+        Some(index) if index > 0 => Ok(request_pair(messages, index, limit)?.unwrap_or(prefix)),
+        _ => Ok(prefix),
+    };
     let mut groups = messages.chunk_by(|_, next| {
         matches!(
             next.as_ref(),
@@ -150,7 +158,7 @@ pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<Strin
         remaining -= cost;
     }
     if head.len() == 1 {
-        return Ok(prefix);
+        return fallback();
     }
     let after_head = remaining;
     let mut tail = Vec::new();
@@ -164,15 +172,9 @@ pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<Strin
     }
     // Two large batches can hide the latest correction from both excerpts.
     // Give the complete request priority over later results or reminders.
-    if let Some(index) = messages
-        .iter()
-        .rposition(
-            |m| matches!(m.as_ref(), MessageData::User { text } if text != UNFINISHED_REMINDER),
-        )
-        .filter(|index| gap.contains(index))
-    {
+    if let Some(index) = latest.filter(|index| gap.contains(index)) {
         if index == gap.start || index + 1 == messages.len() {
-            return Ok(prefix);
+            return fallback();
         }
         let extra_gap = GAP.len() + 1;
         let Some((request, cost)) = summary_group(
@@ -180,12 +182,12 @@ pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<Strin
             after_head.saturating_sub(extra_gap),
         )?
         else {
-            return Ok(prefix);
+            return fallback();
         };
         // Drop the oldest groups first until the request fits.
         while cost + extra_gap > remaining {
             let Some((_, reclaimed)) = tail.pop() else {
-                return Ok(prefix);
+                return fallback();
             };
             remaining += reclaimed;
         }
@@ -194,7 +196,7 @@ pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<Strin
         head.push_str(&request[1..request.len() - 1]);
         head.push(',');
     } else if tail.is_empty() {
-        return Ok(prefix);
+        return fallback();
     }
     head.push_str(GAP);
     for (group, _) in tail.iter().rev() {
@@ -203,6 +205,98 @@ pub(super) fn summary_prompt(messages: &[Message], limit: usize) -> Result<Strin
     }
     head.push(']');
     Ok(head)
+}
+
+// Only replace a prefix that cuts off the latest request. Prefer complete
+// messages and let either one use the space left over by a short counterpart.
+fn request_pair(messages: &[Message], index: usize, limit: usize) -> Result<Option<String>> {
+    if !matches!(
+        messages[0].as_ref(),
+        MessageData::User { .. } | MessageData::Context { .. }
+    ) || summary_group(&messages[..=index], limit)?.is_some()
+    {
+        return Ok(None);
+    }
+    let between = if index > 1 {
+        format!("{GAP},")
+    } else {
+        String::new()
+    };
+    let after = if index + 1 < messages.len() {
+        format!(",{GAP}")
+    } else {
+        String::new()
+    };
+    let available = limit.saturating_sub(1 + between.len() + after.len());
+    let opening = summary_group(&messages[..1], available / 2)?;
+    let reserve = opening.as_ref().map_or(available / 2, |(_, cost)| *cost);
+    let Some((latest, cost)) =
+        request_excerpt(&messages[index], "Recent user input", available - reserve)?
+    else {
+        return Ok(None);
+    };
+    let first = match opening {
+        Some((first, _)) => first,
+        None => {
+            let Some((first, _)) =
+                request_excerpt(&messages[0], "Opening context", available - cost)?
+            else {
+                return Ok(None);
+            };
+            first
+        }
+    };
+    Ok(Some(format!(
+        "[{},{between}{}{after}]",
+        &first[1..first.len() - 1],
+        &latest[1..latest.len() - 1]
+    )))
+}
+
+fn request_excerpt(
+    message: &Message,
+    label: &str,
+    allowance: usize,
+) -> Result<Option<(String, usize)>> {
+    if let Some(full) = summary_group(std::slice::from_ref(message), allowance)? {
+        return Ok(Some(full));
+    }
+    let (MessageData::User { text } | MessageData::Context { text }) = message.as_ref() else {
+        return Ok(None);
+    };
+    // A shortened message is historical data, never a fabricated user turn.
+    let context = |text| Message::try_new(MessageData::Context { text });
+    let marker = format!("{label} (excerpt): ");
+    let Some((_, overhead)) = summary_group(&[context(format!("{marker}…"))?], allowance)? else {
+        return Ok(None);
+    };
+    let room = allowance - overhead;
+    let (head, spent) = fit_json_text(text.chars(), room / 2);
+    let (tail, _) = fit_json_text(text.chars().rev(), room - spent);
+    if head == 0 || tail == 0 {
+        return Ok(None);
+    }
+    let excerpt = format!("{marker}{}…{}", &text[..head], &text[text.len() - tail..]);
+    summary_group(&[context(excerpt)?], allowance)
+}
+
+// Return the original UTF-8 byte length and the JSON character cost. The
+// assembled row still passes through the ordinary serialization size guard.
+fn fit_json_text(chars: impl Iterator<Item = char>, limit: usize) -> (usize, usize) {
+    let (mut bytes, mut cost) = (0, 0);
+    for c in chars {
+        let width = match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{08}' | '\u{0c}' => 2,
+            '\0'..='\u{1f}' => 6,
+            _ => 1,
+        };
+        if cost + width > limit {
+            break;
+        }
+        bytes += c.len_utf8();
+        cost += width;
+    }
+    (bytes, cost)
 }
 
 fn summary_group(group: &[Message], allowance: usize) -> Result<Option<(String, usize)>> {
@@ -216,6 +310,18 @@ fn summary_group(group: &[Message], allowance: usize) -> Result<Option<(String, 
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn excerpt_budget_matches_json_escaping() {
+        for c in ('\0'..='\u{7f}').chain(['é', '文', '😀']) {
+            let width = serde_json::to_string(&c).unwrap().chars().count() - 2;
+            assert_eq!(fit_json_text(std::iter::once(c), width - 1), (0, 0));
+            assert_eq!(
+                fit_json_text(std::iter::once(c), width),
+                (c.len_utf8(), width)
+            );
+        }
+    }
 
     #[test]
     fn utf8_prefix_handles_every_split_of_multibyte_text() {
