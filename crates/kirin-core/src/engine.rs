@@ -1371,9 +1371,9 @@ impl Engine<'_> {
             && !remind_task
             && !matches!(recovery, OutputRecovery::Retry(_))
             && !s.repetition_pending
-            && let Some(hint) = reminders.and_then(|r| r.blank_hint(awaiting_progress))
+            && let Some(text) = reminders.and_then(|r| r.blank_hint(&s.cp, awaiting_progress))
         {
-            messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
+            messages.push(Message::try_new(MessageData::User { text })?);
         }
         let remaining = self.budget.model_turns - s.progress.model_turns;
         // Retired feedback leaves room for reminders, but the budget

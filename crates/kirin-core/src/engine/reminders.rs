@@ -1,5 +1,7 @@
 //! Advisory reminders for open tasks, blank responses and repeated reads within one run.
-use crate::{Message, MessageData, ReadLimit, StepStatus, TaskState, ToolCall, ToolSpec};
+use crate::{
+    CheckpointData, Message, MessageData, ReadLimit, StepStatus, TaskState, ToolCall, ToolSpec,
+};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 
@@ -133,12 +135,31 @@ impl LoopReminders {
         self.blank_streak = self.blank_streak.saturating_add(1);
     }
 
-    pub fn blank_hint(&self, awaiting_progress: bool) -> Option<&'static str> {
-        (self.blank_streak == 1).then_some(if awaiting_progress {
-            "The last response was empty. Address the outstanding host requirements. Take the next authorized step or explain the blocker. Do not repeat completed actions."
+    pub fn blank_hint(&self, cp: &CheckpointData, awaiting_progress: bool) -> Option<String> {
+        if self.blank_streak != 1 {
+            return None;
+        }
+        let mut hint = String::from("The last response was empty.");
+        if awaiting_progress {
+            hint.push_str(" Address the outstanding host requirements.");
+        }
+        let open_task = cp.task_incomplete();
+        let unverified = !cp.verifications.is_empty();
+        if open_task {
+            hint.push_str(" Continue the unfinished task and keep its status accurate.");
+        }
+        if unverified {
+            hint.push_str(" Resolve pending verification without repeating the change.");
+        }
+        if awaiting_progress || open_task || unverified {
+            hint.push_str(" Take the next authorized step or explain the blocker.");
         } else {
-            "The last response was empty. Use the available evidence to answer or take the next authorized step. Do not repeat completed actions."
-        })
+            hint.push_str(
+                " Use the available evidence to answer or take the next authorized step.",
+            );
+        }
+        hint.push_str(" Do not repeat completed actions.");
+        Some(hint)
     }
 
     pub fn observe(

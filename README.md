@@ -1909,7 +1909,10 @@ The usual no-progress and tool limits apply.
 
 When the model returns no text, reasoning or calls, the existing retry
 gets one reminder to use available evidence and avoid repeating completed
-actions. Consecutive blanks do not repeat this reminder. Host guidance,
+actions. If a task is open or a change still needs verification, the
+reminder points to that work before suggesting an answer. For example,
+after a failed read-back it asks the model to check the outcome without
+repeating the change. Consecutive blanks do not repeat this reminder. Host guidance,
 corrections, task reminders and fresh output recovery advice take priority.
 For example, if a retry after truncation returns a blank response, the
 next request can address the blank while keeping the read-only restriction.

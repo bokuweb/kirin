@@ -93,6 +93,80 @@ fn closed_plan() -> serde_json::Value {
     closed
 }
 
+fn blank_hint(request: &ModelRequest) -> Option<&str> {
+    request.messages.iter().find_map(|m| match m.as_ref() {
+        MessageData::User { text } => text.strip_prefix("The last response was empty."),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn blank_recovery_only_suggests_answering_after_the_plan_closes() {
+    let blank = || ModelResponse::try_new(ModelResponseData::default()).unwrap();
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("start", "update_task_state", plan()),
+            blank(),
+            call("close", "update_task_state", closed_plan()),
+            blank(),
+            done(),
+        ]),
+        requests: Mutex::default(),
+    };
+    let result = engine_with_budget(
+        &model,
+        &Records(vec![]),
+        &MemoryStore::default(),
+        BudgetData {
+            // A plan edit is not independent evidence of progress.
+            no_progress: 3,
+            ..Default::default()
+        },
+    )
+    .with_loop_reminders()
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    let requests = model.requests.lock().unwrap();
+    let pending = blank_hint(&requests[2]).unwrap();
+    assert!(!pending.contains("to answer"));
+    assert!(pending.contains("unfinished") && pending.contains("task"));
+    assert!(blank_hint(&requests[4]).unwrap().contains("to answer"));
+}
+
+#[tokio::test]
+async fn blank_recovery_after_failed_verification_does_not_suggest_an_answer_or_repeat_a_write() {
+    let tools = BatchTools {
+        tools: Tools::default(),
+        approve_second: false,
+        reject_readback: true,
+    };
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("change", "write", json!({"value":7})),
+            ModelResponse::try_new(ModelResponseData::default()).unwrap(),
+            answer("Premature answer"),
+            answer("Verification remains open."),
+        ]),
+        requests: Mutex::default(),
+    };
+    let result = engine(&model, &tools, &MemoryStore::default())
+        .with_loop_reminders()
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert_eq!(result.verifications.len(), 1);
+    assert_eq!(result.progress.mutations, 1);
+    assert_eq!(result.output, "Verification remains open.");
+    let requests = model.requests.lock().unwrap();
+    let hint = blank_hint(&requests[2]).unwrap();
+    assert!(!hint.contains("to answer"));
+    assert!(hint.contains("verification") && hint.contains("without repeating the change"));
+    assert!(blank_hint(&requests[3]).is_none());
+}
+
 #[tokio::test]
 async fn input_overflow_keeps_the_task_reminder_due_after_compaction() {
     struct Overflow(AtomicUsize);
@@ -422,19 +496,13 @@ async fn waiting_for_progress_keeps_the_gate_but_only_live_instructions_defer_re
             assert_eq!(result.termination, Termination::BudgetExhausted);
             let requests = model.requests.lock().unwrap();
             assert_eq!(requests.len(), 5, "no tool-free partial while waiting");
-            let blank_hint = |i: usize| {
-                requests[i].messages.iter().find_map(|m| match m.as_ref() {
-                    MessageData::User { text } => text.strip_prefix("The last response was empty."),
-                    _ => None,
-                })
-            };
-            assert_eq!(blank_hint(2).is_some(), !retain && !guide);
-            if let Some(hint) = blank_hint(2) {
+            assert_eq!(blank_hint(&requests[2]).is_some(), !retain && !guide);
+            if let Some(hint) = blank_hint(&requests[2]) {
                 assert!(hint.contains("outstanding host requirements"));
                 assert!(hint.contains("Do not repeat completed actions"));
             }
             assert!(
-                blank_hint(4).is_none(),
+                blank_hint(&requests[4]).is_none(),
                 "task reminder or host guidance takes priority"
             );
             assert_eq!(reminder(&requests[4]).is_some(), !guide);
