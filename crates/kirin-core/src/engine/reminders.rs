@@ -126,9 +126,11 @@ impl LoopReminders {
         })
     }
 
-    pub fn observe_blank(&mut self) {
-        // The previous hint was delivered. Preserve read and error streaks.
+    pub fn consume_read_hint(&mut self) {
         self.pending = None;
+    }
+
+    pub fn observe_blank(&mut self) {
         self.blank_streak = self.blank_streak.saturating_add(1);
     }
 

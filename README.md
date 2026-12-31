@@ -1866,9 +1866,15 @@ tool resets the streak. Kirin sends one failure hint per streak, with one
 possible update if the entire tool becomes blocked later. For example, if
 two calls with the same arguments fail and two subsequent calls exhaust
 the tool's allowance, the update tells the model that changing arguments
-can no longer help. A single batch gets at most one hint. An empty model
-response consumes the usual no-progress budget and preserves both read
-cycles and failure streaks without repeating a delivered hint.
+can no longer help. A single batch gets at most one hint.
+
+Blank responses and discarded drafts preserve read cycles and failure
+streaks. This includes retries after truncation, repetitive output or
+reasoning without a public answer. For example, if the model sees a hint
+after three identical reads and its answer gets cut off, the retry gets
+the recovery instructions without a second copy of the hint. If the model
+rejects the input for length, the hint remains available after compaction.
+The usual no-progress and tool limits apply.
 
 When the model returns no text, reasoning or calls, the existing retry
 gets one reminder to use available evidence and avoid repeating completed
@@ -1876,7 +1882,7 @@ actions. Consecutive blanks do not repeat this reminder. Host guidance,
 corrections, task reminders and output recovery take priority. This adds
 no model calls. See [Hermes Agent's empty response handling](https://github.com/NousResearch/hermes-agent/blob/cae6b4b9f841fe3b7309a45c36e93176ca43a0ab/agent/turn_empty_response.py#L331-L370).
 
-A batch with a host submission correction resets the detector. This keeps
+A host correction to an answer or a tool submission resets the detector. This keeps
 the specific correction visible without a competing warning about read
 failures or permissions. A tool returning similar error text cannot reset
 the detector this way.

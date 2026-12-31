@@ -398,6 +398,157 @@ impl Toolbox for FailingReads {
 }
 
 #[tokio::test]
+async fn discarded_drafts_preserve_read_streaks_without_replaying_delivered_advice() {
+    let mut reasoning = ModelResponseData::default();
+    native_replay(&mut reasoning).unwrap();
+    let truncated = ModelResponseData {
+        text: "incomplete".into(),
+        finish: ModelFinish::MaxTokens,
+        ..Default::default()
+    };
+    let repetitive = ModelResponseData {
+        text: "Still checking the same record. 確認中。".repeat(90),
+        ..Default::default()
+    };
+    for (kind, draft) in [
+        ("truncated", truncated),
+        ("repetitive", repetitive),
+        ("reasoning", reasoning),
+    ] {
+        let draft = ModelResponse::try_new(draft).unwrap();
+        for reads in ["SSSS", "ABCD"] {
+            // Insert the discarded draft just before or just after the
+            // third observation would have earned a reminder.
+            for position in [2, 3] {
+                let model = ListeningModel::default();
+                let mut script = reads
+                    .chars()
+                    .enumerate()
+                    .map(|(i, arg)| call(&format!("r{i}"), "read", json!({"private":arg})))
+                    .collect::<VecDeque<_>>();
+                script.insert(position, draft.clone());
+                *model.script.lock().unwrap() = script;
+                let tools = FailingReads::default();
+                let store = MemoryStore::default();
+                let result = engine(&model, &tools, &store)
+                    .with_loop_reminders()
+                    .with_empty_answer_recovery()
+                    .with_output_limit_recovery()
+                    .with_repetition_guard()
+                    .run(
+                        RunInput::try_prompt(scope(), "look up").unwrap(),
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .unwrap();
+                let case = format!("{kind} after {position} reads in {reads}");
+                assert_eq!(result.termination, Termination::FinalResponse, "{case}");
+                assert_eq!(result.progress.model_turns, 6, "{case}");
+                assert_eq!(result.progress.tool_calls, 4, "{case}");
+                let (executions, advice) = if reads == "SSSS" {
+                    (1, "identical results")
+                } else {
+                    (4, "failed")
+                };
+                assert_eq!(tools.0.load(Ordering::SeqCst), executions, "{case}");
+                assert_eq!(result.progress.cache_hits, 4 - executions as u32, "{case}");
+                let hints = model.hints.into_inner().unwrap();
+                let expected = if position == 2 { 4 } else { 3 };
+                assert_eq!(hints.iter().flatten().count(), 1, "{case}");
+                assert!(
+                    hints[expected]
+                        .as_ref()
+                        .is_some_and(|hint| hint.contains(advice)),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_input_rejected_for_length_keeps_the_read_hint_after_compaction() {
+    struct Overflow(ListeningModel);
+    #[async_trait]
+    impl Model for Overflow {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            cancel: CancellationToken,
+        ) -> Result<ModelResponse> {
+            if request.system.starts_with("Summarize conversation") {
+                return Ok(done());
+            }
+            let response = self.0.complete(request, cancel).await?;
+            if self.0.hints.lock().unwrap().len() == 4 {
+                return Err(Error::ContextLengthExceeded);
+            }
+            Ok(response)
+        }
+    }
+    let model = Overflow(ListeningModel::default());
+    model
+        .0
+        .script
+        .lock()
+        .unwrap()
+        .extend(["a", "b", "c"].map(|id| call(id, "read", json!({"private":"S"}))));
+    let tools = FailingReads::default();
+    let result = engine(&model, &tools, &MemoryStore::default())
+        .with_loop_reminders()
+        .run(
+            RunInput::try_prompt(scope(), "look up").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(tools.0.load(Ordering::SeqCst), 1);
+    let hints = model.0.hints.into_inner().unwrap();
+    assert_eq!(hints.len(), 5);
+    assert!(hints[3].is_some());
+    assert_eq!(hints[3], hints[4]);
+}
+
+#[tokio::test]
+async fn host_correction_of_a_reasoning_only_draft_breaks_the_read_streak() {
+    struct RequireAnswer;
+    impl CompletionCheck for RequireAnswer {
+        fn check(&self, answer: &str, _: u8) -> CompletionDecision {
+            if answer.is_empty() {
+                CompletionDecision::Retry("Provide a public answer.".into())
+            } else {
+                CompletionDecision::Accept
+            }
+        }
+    }
+    let model = ListeningModel::default();
+    let mut reasoning = ModelResponseData::default();
+    native_replay(&mut reasoning).unwrap();
+    model.script.lock().unwrap().extend([
+        call("a", "read", json!({})),
+        call("b", "read", json!({})),
+        ModelResponse::try_new(reasoning).unwrap(),
+        call("c", "read", json!({})),
+        done(),
+    ]);
+    let gate = CompletionGate::new(1, |_| RequireAnswer);
+    let result = engine(&model, &Tools::default(), &MemoryStore::default())
+        .with_completion_gate(&gate)
+        .with_empty_answer_recovery()
+        .with_loop_reminders()
+        .run(
+            RunInput::try_prompt(scope(), "look up").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.cache_hits, 2);
+    assert_eq!(model.hints.into_inner().unwrap(), vec![None; 5]);
+}
+
+#[tokio::test]
 async fn failure_hints_arrive_before_read_guards_and_reset_after_success() {
     for (batches, expected) in [
         (vec!["A", "A", "A"], vec![2]),

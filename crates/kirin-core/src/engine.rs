@@ -755,9 +755,15 @@ impl Engine<'_> {
                 )
                 .await
             {
-                // Discarded attempts still count toward the model budget.
-                Ok(None) => continue,
-                Ok(Some(r)) => r,
+                Ok(reply) => {
+                    // A discarded draft has already seen the hint. Preserve the
+                    // underlying observations, and keep the hint on input overflow.
+                    if let Some(detector) = &mut reminders {
+                        detector.consume_read_hint();
+                    }
+                    let Some(response) = reply else { continue };
+                    response
+                }
                 Err(Error::ContextLengthExceeded) => {
                     self.end_step(s);
                     self.emit(s, "model_context_overflow", None);
@@ -881,9 +887,6 @@ impl Engine<'_> {
                     s.no_progress += 1;
                     continue;
                 }
-                if let Some(detector) = &mut reminders {
-                    *detector = LoopReminders::default();
-                }
                 if !unfinished && !self.prepare_response_review(s, &cancel)? {
                     continue;
                 }
@@ -891,6 +894,15 @@ impl Engine<'_> {
                     Some(check) if !unfinished => check.review(&response.text),
                     _ => CompletionDecision::Accept,
                 };
+                // An answer or corrective feedback breaks a read streak.
+                // Recovering a reasoning-only draft produces neither.
+                if let Some(detector) = &mut reminders
+                    && (!empty_answer
+                        || unfinished
+                        || !matches!(review, CompletionDecision::Accept))
+                {
+                    *detector = LoopReminders::default();
+                }
                 let draft = Message::try_new(MessageData::Assistant {
                     replay: response.replay,
                     reasoning: response.reasoning,
