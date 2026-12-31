@@ -1,0 +1,274 @@
+use super::*;
+
+fn cut(text: &str) -> ModelResponse {
+    partial_with_replay(text, ModelFinish::MaxTokens)
+}
+
+#[tokio::test]
+async fn recover_from_committed_evidence_without_replaying_a_write_or_the_draft() {
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("w", "write", json!({"value": 7})),
+            cut("abandoned draft"),
+            call("r", "read", json!({})),
+            call("ready", "finish", json!({})),
+        ]),
+        requests: Mutex::default(),
+    };
+    let (tools, gate) = SubmissionTools::for_run();
+    let store = MemoryStore::default();
+    let result = engine(&model, &tools, &store)
+        .with_completion_gate(&gate)
+        .with_output_limit_recovery()
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::ToolConcluded);
+    assert_eq!(result.progress.model_turns, 4);
+    assert_eq!(*tools.submissions.lock().unwrap(), ["ready"]);
+    assert_eq!(
+        *tools.records.inner.calls.lock().unwrap(),
+        ["write", "read", "read"]
+    );
+    let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    let requests = model.requests.lock().unwrap();
+    assert!(requests[1].tools.iter().any(|t| t.name == "write"));
+    for request in &requests[2..] {
+        assert!(
+            request
+                .tools
+                .iter()
+                .all(|t| t.policy.read_only() && !t.local)
+        );
+        let messages = serde_json::to_string(&request.messages).unwrap();
+        assert!(messages.contains("output limit"));
+        assert!(messages.contains("write"));
+        assert!(!messages.contains("abandoned draft"));
+        assert!(!messages.contains("PRIVATE_"));
+        assert!(!messages.contains("private"));
+    }
+    let history = serde_json::to_string(&saved.messages).unwrap();
+    assert!(!history.contains("output limit"));
+    assert!(!history.contains("abandoned draft"));
+    assert!(!history.contains("PRIVATE_"));
+}
+
+#[tokio::test]
+async fn reject_the_whole_recovery_batch_before_saving_or_executing_a_hidden_write() {
+    let batch = ModelResponse::try_new(ModelResponseData {
+        calls: vec![
+            ToolCall::try_call("r", "read", json!({})).unwrap(),
+            ToolCall::try_call("w", "write", json!({"value":7})).unwrap(),
+        ],
+        ..Default::default()
+    })
+    .unwrap();
+    let tools = BatchTools {
+        tools: Tools::default(),
+        approve_second: false,
+        reject_readback: false,
+    };
+    let model = Script::new(vec![cut("draft"), batch]);
+    let store = MemoryStore::default();
+    let result = engine(&model, &tools, &store)
+        .with_output_limit_recovery()
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::NoProgress);
+    assert!(tools.tools.calls.lock().unwrap().is_empty());
+    let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert!(saved.pending.is_empty());
+    assert!(
+        !saved.messages.iter().any(
+            |m| matches!(m.as_ref(), MessageData::Assistant { calls, .. } if !calls.is_empty())
+        )
+    );
+}
+
+#[tokio::test]
+async fn retry_only_once_and_keep_pending_corrections_for_partial_review() {
+    struct Review;
+    impl CompletionCheck for Review {
+        fn check(&self, _: &str, count: u8) -> CompletionDecision {
+            assert_eq!(count, 0);
+            CompletionDecision::Retry("Check the record first.".into())
+        }
+        fn accept_partial_response(&self, partial: PartialResponse<'_>) -> bool {
+            assert_eq!(partial.correction, Some(CorrectionStatus::Answer));
+            assert_eq!(partial.message_text, "second");
+            false
+        }
+    }
+    let model = RecordingModel {
+        script: Script::new(vec![answer("early"), cut("first"), cut("second"), done()]),
+        requests: Mutex::default(),
+    };
+    let store = MemoryStore::default();
+    let tools = Tools::default();
+    let gate = CompletionGate::new(1, |_| Review);
+    let result = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &tools,
+        store: &store,
+        skills: None,
+        events: &NoEvents,
+        budget: Budget::try_new(BudgetData {
+            no_progress: 4,
+            ..Default::default()
+        })
+        .unwrap(),
+        system: "Help".into(),
+    })
+    .unwrap()
+    .with_completion_gate(&gate)
+    .with_output_limit_recovery()
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::ModelOutputLimit);
+    assert_eq!(result.progress.model_turns, 3);
+    assert_eq!(
+        result.output,
+        "Model output limit reached. Resume from the saved checkpoint."
+    );
+    assert_saved_partial(&store, &result.output, false).await;
+    assert!(
+        serde_json::to_string(&model.requests.lock().unwrap()[2].messages)
+            .unwrap()
+            .contains("Check the record first.")
+    );
+}
+
+#[tokio::test]
+async fn preserve_only_the_available_partial_when_no_retry_fits() {
+    for (model_turns, no_progress, response, expected) in [
+        (1, 2, cut("available"), Termination::ModelOutputLimit),
+        (2, 1, cut("available"), Termination::ModelOutputLimit),
+        (1, 2, reasoning_only(), Termination::BudgetExhausted),
+        (2, 1, reasoning_only(), Termination::NoProgress),
+    ] {
+        let model = Script::new(vec![response, done()]);
+        let store = MemoryStore::default();
+        let tools = Tools::default();
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &tools,
+            store: &store,
+            skills: None,
+            events: &NoEvents,
+            budget: Budget::try_new(BudgetData {
+                model_turns,
+                no_progress,
+                ..Default::default()
+            })
+            .unwrap(),
+            system: "Help".into(),
+        })
+        .unwrap()
+        .with_output_limit_recovery()
+        .with_empty_answer_recovery()
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+        assert_eq!(result.termination, expected);
+        assert_eq!(result.progress.model_turns, 1);
+        let partial = expected == Termination::ModelOutputLimit;
+        if partial {
+            assert_eq!(result.output, "available");
+        } else {
+            assert_ne!(result.output, "done");
+            assert!(!result.output.contains("private"));
+        }
+        assert_saved_partial(&store, &result.output, partial).await;
+    }
+}
+
+fn reasoning_only() -> ModelResponse {
+    partial_with_replay("  ", ModelFinish::Complete)
+}
+
+#[tokio::test]
+async fn missing_answer_can_recover_through_the_checked_submission_tool() {
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("w", "write", json!({"value":7})),
+            call("r", "read", json!({})),
+            reasoning_only(),
+            call("ready", "finish", json!({})),
+        ]),
+        requests: Mutex::default(),
+    };
+    let (tools, gate) = SubmissionTools::for_run();
+    let store = MemoryStore::default();
+    let result = engine(&model, &tools, &store)
+        .with_completion_gate(&gate)
+        .with_empty_answer_recovery()
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::ToolConcluded);
+    assert_eq!(result.progress.model_turns, 4);
+    assert_eq!(*tools.submissions.lock().unwrap(), ["ready"]);
+    assert_eq!(
+        *tools.records.inner.calls.lock().unwrap(),
+        ["write", "read", "read"]
+    );
+    let requests = model.requests.lock().unwrap();
+    assert!(!requests[3].tools.iter().any(|t| t.name == "write"));
+    assert!(
+        serde_json::to_string(&requests[3].messages)
+            .unwrap()
+            .contains("public answer")
+    );
+}
+
+#[tokio::test]
+async fn recovery_allowance_is_shared_even_after_a_successful_read() {
+    for (first, last, expected) in [
+        (cut("draft"), reasoning_only(), Termination::NoProgress),
+        (
+            reasoning_only(),
+            cut("partial"),
+            Termination::ModelOutputLimit,
+        ),
+    ] {
+        let model = Script::new(vec![first, call("r", "read", json!({})), last, done()]);
+        let tools = Tools::default();
+        let store = MemoryStore::default();
+        let result = engine(&model, &tools, &store)
+            .with_empty_answer_recovery()
+            .with_output_limit_recovery()
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.progress.model_turns, 3);
+        assert_eq!(result.termination, expected);
+        if expected == Termination::NoProgress {
+            assert_saved_partial(&store, &result.output, false).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn rejection_of_an_empty_answer_cannot_trigger_a_recovery() {
+    struct Reject;
+    impl CompletionCheck for Reject {
+        fn check(&self, text: &str, _: u8) -> CompletionDecision {
+            assert!(text.trim().is_empty());
+            CompletionDecision::Reject
+        }
+    }
+    let model = Script::new(vec![reasoning_only(), done()]);
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let gate = CompletionGate::new(1, |_| Reject);
+    let result = engine(&model, &tools, &store)
+        .with_completion_gate(&gate)
+        .with_empty_answer_recovery()
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.progress.model_turns, 1);
+    assert_eq!(result.termination, Termination::NoProgress);
+}

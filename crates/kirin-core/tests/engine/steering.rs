@@ -51,7 +51,7 @@ fn observations(messages: &[Message]) -> usize {
 
 fn configured<'a>(
     model: &'a dyn Model,
-    tools: &'a Tools,
+    tools: &'a dyn Toolbox,
     store: &'a dyn CheckpointStore,
     inject: &'a Inject<'a>,
     turns: u32,
@@ -127,6 +127,72 @@ async fn new_input_supersedes_drafts_and_uncommitted_calls() {
         assert_eq!(observations(&requests[0].messages), 0);
         assert_eq!(observations(&requests[1].messages), 1);
     }
+}
+
+#[tokio::test]
+async fn a_followup_reaches_the_summarizer_even_when_the_opening_request_is_oversized() {
+    let steering = Steering::new(scope());
+    let inject = Inject {
+        steering: &steering,
+        on: "tool_completed",
+        events: Mutex::default(),
+    };
+    let model = Recording {
+        script: Script::new(vec![
+            call("first", "read", json!({"page": 1})),
+            call("second", "read", json!({"page": 2})),
+            ModelResponse::try_new(ModelResponseData {
+                text: "Report only the total after reading both pages.".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            done(),
+        ]),
+        requests: Mutex::default(),
+    };
+    let tools = Tools::default();
+    let store = MemoryStore::default();
+    let engine = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &tools,
+        store: &store,
+        skills: None,
+        events: &inject,
+        budget: Budget::try_new(BudgetData {
+            history_messages: 4,
+            tool_result_chars: 384,
+            ..Default::default()
+        })
+        .unwrap(),
+        system: "Be useful".into(),
+    })
+    .unwrap()
+    .with_steering(&steering);
+    let prompt = format!("Summarize records {} in this region", "文😀".repeat(2000));
+    let result = engine
+        .run(
+            RunInput::try_prompt(scope(), prompt).unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.compactions, 1);
+    assert_eq!(*tools.calls.lock().unwrap(), ["read", "read"]);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(observations(&requests[1].messages), 1);
+    assert!(requests[2].tools.is_empty());
+    let MessageData::User { text } = requests[2].messages[0].as_ref() else {
+        panic!()
+    };
+    assert!(text.chars().count() <= 384);
+    assert!(text.contains("Summarize records") && text.contains("in this region"));
+    let rows: Vec<Message> = serde_json::from_str(text).unwrap();
+    assert_eq!(observations(&rows), 1);
+    assert!(
+        matches!(requests[3].messages[0].as_ref(), MessageData::Context { text } if text.contains("Report only the total"))
+    );
 }
 
 #[tokio::test]
@@ -406,6 +472,162 @@ async fn a_submission_during_commit_remains_queued_after_acknowledgement() {
 }
 
 #[tokio::test]
+async fn steering_can_skip_the_rest_of_a_batch_after_verifying_the_started_write() {
+    for interrupt in [false, true] {
+        let steering = Steering::new(scope());
+        let steering = if interrupt {
+            steering.with_batch_interruption()
+        } else {
+            steering
+        };
+        let inject = Inject {
+            steering: &steering,
+            on: "tool_started",
+            events: Mutex::default(),
+        };
+        let mut batch = write_batch().into_data();
+        batch
+            .calls
+            .push(ToolCall::try_call("local", "local", json!({})).unwrap());
+        let model = Recording {
+            script: Script::new(vec![ModelResponse::try_new(batch).unwrap(), done()]),
+            requests: Mutex::default(),
+        };
+        let tools = BatchTools {
+            tools: Tools::default(),
+            approve_second: true,
+            reject_readback: false,
+        };
+        let store = MemoryStore::default();
+        let result = configured(&model, &tools, &store, &inject, 2)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(*tools.tools.calls.lock().unwrap(), ["write", "read"]);
+        assert!(result.verifications.is_empty());
+        assert_eq!(result.progress.tool_calls, 2);
+        assert_eq!(result.progress.mutations, 1);
+        if !interrupt {
+            assert_eq!(result.termination, Termination::ApprovalPending);
+            assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+            continue;
+        }
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert!(result.pending.is_empty());
+        assert!(steering.pending().is_none());
+        let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        validate_messages(&saved.messages, false).unwrap();
+        assert_eq!(observations(&saved.messages), 1);
+        let requests = model.requests.lock().unwrap();
+        let history = &requests[1].messages;
+        validate_messages(history, false).unwrap();
+        assert_eq!(observations(history), 1);
+        let skipped: Vec<_> = history
+            .iter()
+            .take_while(|m| !matches!(m.as_ref(), MessageData::User { text } if text == UPDATE))
+            .filter_map(|message| match message.as_ref() {
+                MessageData::Tool {
+                    call_id, result, ..
+                } if result.is_error => {
+                    assert!(result.text_content().starts_with("TOOL_NOT_STARTED"));
+                    Some(call_id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(skipped, ["second", "local"]);
+        assert_eq!(
+            inject
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "tool_batch_superseded")
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn concluding_tools_can_be_superseded_in_preflight_but_not_after_dispatch() {
+    use std::sync::Arc;
+    struct Review {
+        inbox: Arc<Steering>,
+        update: bool,
+    }
+    impl CompletionCheck for Review {
+        fn check_submission(&self, _: &ToolCall, _: u8) -> CompletionDecision {
+            assert!(self.inbox.pending().is_none());
+            if self.update {
+                self.inbox.try_submit(UPDATE).unwrap();
+            }
+            CompletionDecision::Accept
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Accept
+        }
+    }
+    struct Submit<'a> {
+        preflight: Option<&'a Steering>,
+        calls: AtomicUsize,
+    }
+    #[async_trait]
+    impl Toolbox for Submit<'_> {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Ok(vec![ToolSpec::try_read(
+                "finish",
+                json!({"type":"object"}),
+            )?])
+        }
+        async fn check_definition(&self, _: &ToolSpec) -> Result<()> {
+            if let Some(inbox) = self.preflight {
+                inbox.try_submit(UPDATE)?;
+            }
+            Ok(())
+        }
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            ToolResult::text("submitted").try_with_conclusion(true)
+        }
+    }
+    for at in ["definition", "review", "dispatch"] {
+        let steering = Arc::new(Steering::new(scope()).with_batch_interruption());
+        let inbox = steering.clone();
+        let gate = CompletionGate::new(0, move |_| Review {
+            inbox: inbox.clone(),
+            update: at == "review",
+        });
+        let inject = Inject {
+            steering: &steering,
+            on: "tool_started",
+            events: Mutex::default(),
+        };
+        let tools = Submit {
+            preflight: (at == "definition").then_some(&steering),
+            calls: AtomicUsize::new(0),
+        };
+        let model = Script::new(vec![call("f", "finish", json!({})), done()]);
+        let store = MemoryStore::default();
+        let result = configured(&model, &tools, &store, &inject, 2)
+            .with_completion_gate(&gate)
+            .run(input(), CancellationToken::new())
+            .await
+            .unwrap();
+        if at != "dispatch" {
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert_eq!(result.progress.tool_calls, 0);
+            assert_eq!(tools.calls.load(Ordering::SeqCst), 0);
+            assert!(steering.pending().is_none());
+        } else {
+            assert_eq!(result.termination, Termination::ToolConcluded);
+            assert_eq!(tools.calls.load(Ordering::SeqCst), 1);
+            assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+        }
+    }
+}
+
+#[tokio::test]
 async fn approved_work_settles_once_before_steering_and_the_next_request() {
     let model = Recording {
         script: Script::new(vec![call("w", "write", json!({"value": 7})), done()]),
@@ -413,7 +635,7 @@ async fn approved_work_settles_once_before_steering_and_the_next_request() {
     };
     let tools = Tools::default();
     let store = MemoryStore::default();
-    let steering = Steering::new(scope());
+    let steering = Steering::new(scope()).with_batch_interruption();
     let engine = engine(&model, &tools, &store).with_steering(&steering);
     let pending = engine.run(input(), CancellationToken::new()).await.unwrap();
     let PendingState::Approval { intent } = &pending.pending[0].state else {
@@ -553,6 +775,56 @@ async fn cancellation_at_attempt_completion_keeps_the_update_and_discards_calls(
 }
 
 #[tokio::test(start_paused = true)]
+async fn optional_batch_interruption_stops_waiting_to_retry_an_obsolete_read() {
+    #[derive(Default)]
+    struct Busy(tokio::sync::Notify, AtomicUsize);
+    #[async_trait]
+    impl Toolbox for Busy {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Ok(vec![ToolSpec::try_read("read", json!({"type":"object"}))?])
+        }
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            if self.1.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.0.notify_one();
+                return Err(Error::Transient);
+            }
+            Ok(ToolResult::text("ok"))
+        }
+    }
+
+    for interrupt in [false, true] {
+        let steering = Steering::new(scope());
+        let steering = if interrupt {
+            steering.with_batch_interruption()
+        } else {
+            steering
+        };
+        let tools = Busy::default();
+        let model = Recording {
+            script: Script::new(vec![call("r", "read", json!({})), done()]),
+            requests: Mutex::default(),
+        };
+        let store = MemoryStore::default();
+        let engine = engine(&model, &tools, &store).with_steering(&steering);
+        let start = tokio::time::Instant::now();
+        let (result, ()) = tokio::join!(engine.run(input(), CancellationToken::new()), async {
+            tools.0.notified().await;
+            steering.try_submit(UPDATE).unwrap();
+        });
+        let result = result.unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(start.elapsed().is_zero(), interrupt);
+        assert_eq!(result.progress.retries, u32::from(!interrupt));
+        assert_eq!(result.progress.tool_calls, 1 + u32::from(!interrupt));
+        assert_eq!(tools.1.load(Ordering::SeqCst), 1 + usize::from(!interrupt));
+        let requests = model.requests.lock().unwrap();
+        let history = &requests[1].messages;
+        assert_eq!(observations(history), 1);
+        assert!(history.iter().any(|m| matches!(m.as_ref(), MessageData::Tool { call_id, result, .. } if call_id == "r" && result.is_error == interrupt)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_clarification_during_retry_backoff_prevents_a_stale_retry() {
     #[derive(Default)]
     struct Busy(tokio::sync::Notify, AtomicUsize);
@@ -684,4 +956,281 @@ async fn steering_interrupts_a_stalled_attempt_and_preserves_reported_usage() {
             assert_eq!(events.iter().filter(|e| **e == name).count(), 1);
         }
     }
+}
+
+#[tokio::test]
+async fn clarification_after_truncation_does_not_restore_writes_or_rearm_recovery() {
+    let steering = Steering::new(scope());
+    let inject = Inject {
+        steering: &steering,
+        on: "model_output_retry",
+        events: Mutex::default(),
+    };
+    let cut = |text: &str| {
+        ModelResponse::try_new(ModelResponseData {
+            text: text.into(),
+            finish: ModelFinish::MaxTokens,
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let model = Recording {
+        script: Script::new(vec![
+            cut("stale"),
+            call("r", "read", json!({})),
+            cut("updated"),
+            done(),
+        ]),
+        requests: Mutex::default(),
+    };
+    let result = configured(
+        &model,
+        &Tools::default(),
+        &MemoryStore::default(),
+        &inject,
+        4,
+    )
+    .with_output_limit_recovery()
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::ModelOutputLimit);
+    assert_eq!(result.output, "updated");
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for request in &requests[1..] {
+        assert_eq!(observations(&request.messages), 1);
+        assert!(request.tools.iter().all(|tool| tool.policy.read_only()));
+    }
+}
+
+#[tokio::test]
+async fn steering_or_cancellation_during_host_review_prevents_publication() {
+    use std::sync::Arc;
+    struct Review {
+        inbox: Arc<Steering>,
+        cancel: Option<CancellationToken>,
+    }
+    impl Review {
+        fn intervene(&self) {
+            self.inbox.try_submit(UPDATE).unwrap();
+            if let Some(token) = &self.cancel {
+                token.cancel();
+            }
+        }
+    }
+    impl CompletionCheck for Review {
+        fn check(&self, answer: &str, _: u8) -> CompletionDecision {
+            if answer == "obsolete" {
+                self.intervene();
+            }
+            CompletionDecision::Accept
+        }
+        fn accept_partial_response(&self, partial: PartialResponse<'_>) -> bool {
+            assert_eq!(partial.output, "obsolete");
+            self.intervene();
+            true
+        }
+    }
+    for stop in [false, true] {
+        for phase in ["answer", "truncated", "finalizer"] {
+            let steering = Arc::new(Steering::new(scope()));
+            let inbox = steering.clone();
+            let cancel = CancellationToken::new();
+            let signal = stop.then(|| cancel.clone());
+            let gate = CompletionGate::new(0, move |_| Review {
+                inbox: inbox.clone(),
+                cancel: signal.clone(),
+            });
+            let inject = Inject {
+                steering: &steering,
+                on: "unused",
+                events: Mutex::default(),
+            };
+            let mut draft = ModelResponseData {
+                text: "obsolete".into(),
+                ..Default::default()
+            };
+            if phase == "truncated" {
+                draft.finish = ModelFinish::MaxTokens;
+            }
+            native_replay(&mut draft).unwrap();
+            let mut script = vec![ModelResponse::try_new(draft).unwrap(), done()];
+            let turns = if phase == "finalizer" {
+                script.insert(
+                    0,
+                    ModelResponse::try_new(ModelResponseData::default()).unwrap(),
+                );
+                1
+            } else {
+                2
+            };
+            let model = Script::new(script);
+            let store = MemoryStore::default();
+            let result = configured(&model, &Tools::default(), &store, &inject, turns)
+                .with_completion_gate(&gate)
+                .run(input(), cancel)
+                .await
+                .unwrap();
+            assert_ne!(result.output, "obsolete", "{phase}");
+            let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+            let history = serde_json::to_string(&saved.messages).unwrap();
+            assert!(!history.contains("obsolete") && !history.contains("PRIVATE_"));
+            if phase == "finalizer" || stop {
+                assert_eq!(
+                    result.termination,
+                    if phase == "finalizer" {
+                        Termination::BudgetExhausted
+                    } else {
+                        Termination::Cancelled
+                    }
+                );
+                assert_eq!(steering.pending().as_deref(), Some(UPDATE));
+            } else {
+                assert_eq!(result.output, "done");
+                assert_eq!(observations(&saved.messages), 1);
+                assert!(
+                    inject
+                        .events
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|event| event == "model_response_superseded")
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_superseded_acceptance_keeps_the_correction_without_its_stale_draft() {
+    use std::sync::Arc;
+    struct Review(Arc<Steering>, bool);
+    impl CompletionCheck for Review {
+        fn observe_steering(&mut self, _: &str) {
+            self.1 = true;
+        }
+        fn check(&self, _: &str, corrections: u8) -> CompletionDecision {
+            if corrections == 0 {
+                return CompletionDecision::Retry("Cite the source".into());
+            }
+            if !self.1 {
+                self.0.try_submit(UPDATE).unwrap();
+            }
+            CompletionDecision::Accept
+        }
+    }
+    let steering = Arc::new(Steering::new(scope()));
+    let inbox = steering.clone();
+    let gate = CompletionGate::new(1, move |_| Review(inbox.clone(), false));
+    let model = Recording {
+        script: Script::new(vec![done(), done(), done()]),
+        requests: Mutex::default(),
+    };
+    let result = engine(&model, &Tools::default(), &MemoryStore::default())
+        .with_steering(&steering)
+        .with_completion_gate(&gate)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.model_turns, 3);
+    let requests = model.requests.lock().unwrap();
+    let messages = &requests[2].messages;
+    assert_eq!(observations(messages), 1);
+    assert!(
+        messages.iter().any(
+            |m| matches!(m.as_ref(),MessageData::User{text} if text.contains("Cite the source"))
+        )
+    );
+    assert!(
+        !messages
+            .iter()
+            .any(|m| matches!(m.as_ref(), MessageData::Assistant { .. }))
+    );
+}
+
+struct SlowDefinition(tokio::sync::Notify, std::time::Duration);
+#[async_trait]
+impl Toolbox for SlowDefinition {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        Tools::default().catalog().await
+    }
+    async fn check_definition(&self, _: &ToolSpec) -> Result<()> {
+        self.0.notify_one();
+        tokio::time::sleep(self.1).await;
+        Ok(())
+    }
+    async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+        panic!("no approval")
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_definition_check_can_be_interrupted_before_requesting_approval() {
+    use tokio::time::{Duration, Instant};
+    for (interrupt, cancel_run) in [(false, false), (true, false), (true, true), (false, true)] {
+        let inbox = Steering::new(scope());
+        let inbox = if interrupt {
+            inbox.with_batch_interruption()
+        } else {
+            inbox
+        };
+        let cancel = CancellationToken::new();
+        let tools = SlowDefinition(tokio::sync::Notify::new(), Duration::from_secs(20));
+        let model = Recording {
+            script: Script::new(vec![call("w", "write", json!({"value":7})), done()]),
+            requests: Mutex::default(),
+        };
+        let store = MemoryStore::default();
+        let engine = engine(&model, &tools, &store).with_steering(&inbox);
+        let start = Instant::now();
+        let (result, ()) = tokio::join!(engine.run(input(), cancel.clone()), async {
+            tools.0.notified().await;
+            inbox.try_submit(UPDATE).unwrap();
+            if cancel_run {
+                cancel.cancel();
+            }
+        });
+        let result = result.unwrap();
+        assert_eq!(result.progress.tool_calls, 0);
+        assert!(result.verifications.is_empty());
+        assert_eq!(start.elapsed().is_zero(), interrupt || cancel_run);
+        if cancel_run {
+            assert_eq!(result.termination, Termination::Cancelled);
+            assert!(result.pending.is_empty());
+            assert_eq!(inbox.pending().as_deref(), Some(UPDATE));
+        } else if interrupt {
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert!(inbox.pending().is_none());
+            let requests = model.requests.lock().unwrap();
+            let history = &requests[1].messages;
+            assert_eq!(observations(history), 1);
+            assert!(history.iter().any(|m| matches!(m.as_ref(), MessageData::Tool { call_id, result, .. }
+                if call_id == "w" && result.is_error && result.text_content().starts_with("TOOL_NOT_STARTED"))));
+        } else {
+            assert_eq!(result.termination, Termination::ApprovalPending);
+            assert_eq!(inbox.pending().as_deref(), Some(UPDATE));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn preflight_deadline_stops_before_approval_and_settles_the_checkpoint() {
+    let model = Script::new(vec![call("w", "write", json!({"value":7})), done()]);
+    let tools = SlowDefinition(
+        tokio::sync::Notify::new(),
+        std::time::Duration::from_secs(1000),
+    );
+    let store = MemoryStore::default();
+    let result = engine(&model, &tools, &store)
+        .run(input(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::BudgetExhausted);
+    assert_eq!(result.budget_exhausted_by.as_deref(), Some("wall_time"));
+    assert_eq!(result.progress.tool_calls, 0);
+    let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert!(saved.pending.is_empty());
+    assert!(saved.verifications.is_empty());
 }

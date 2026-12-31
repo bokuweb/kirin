@@ -1,7 +1,7 @@
 //! Same-task clarifications supplied by an authenticated host.
 use super::{Engine, RunState};
 use crate::{
-    Error, Message, MessageData, Result, Scope,
+    Error, Message, MessageData, PendingState, Result, Scope, ToolResult,
     types::{MAX_HISTORY_MESSAGES, MAX_PROMPT_BYTES, valid_prompt},
 };
 use std::sync::{Arc, Mutex};
@@ -16,9 +16,10 @@ struct Queue {
 /// A bounded queue of user clarifications. Bind one instance to one running
 /// session. The host owns authentication and any durable inbox outside a run.
 /// A clarification cannot approve calls, invoke skill gestures or revoke
-/// already admitted work. Use cancellation and toolbox policy for that.
+/// started work. Use cancellation and toolbox policy for that.
 pub struct Steering {
-    pub(super) scope: Scope,
+    scope: Scope,
+    interrupt_batches: bool,
     capacity: usize,
     queue: Mutex<Queue>,
     consumer: AsyncMutex<()>,
@@ -30,11 +31,22 @@ impl Steering {
     pub fn new(scope: Scope) -> Self {
         Self {
             scope,
+            interrupt_batches: false,
             capacity: 1,
             queue: Mutex::default(),
             consumer: AsyncMutex::default(),
             ready: Notify::new(),
         }
+    }
+
+    /// Skip unstarted calls in the current batch when a clarification is queued.
+    /// Stop waiting on preflight definition checks or read retry delays.
+    /// By default the whole batch settles first. Started attempts, verification,
+    /// outstanding approvals and local handoffs keep their normal lifecycle.
+    #[must_use]
+    pub fn with_batch_interruption(mut self) -> Self {
+        self.interrupt_batches = true;
+        self
     }
 
     /// Allow 1 to 10,000 queued messages totaling at most 1,000,000 UTF-8 bytes.
@@ -47,6 +59,14 @@ impl Steering {
             capacity,
             ..Self::new(scope)
         })
+    }
+
+    /// Check the complete host identity and session before accepting a run.
+    pub fn validate_scope(&self, scope: &Scope) -> Result<()> {
+        if &self.scope != scope {
+            return Err(Error::Invalid("steering scope mismatch".into()));
+        }
+        Ok(())
     }
 
     // Separate stores can grant independent leases for the same scope.
@@ -94,8 +114,62 @@ impl Steering {
 }
 
 impl Engine<'_> {
+    pub(super) fn batch_interruption_enabled(&self) -> bool {
+        self.steering.is_some_and(|inbox| inbox.interrupt_batches)
+    }
+
+    pub(super) fn can_interrupt_batch(&self, s: &RunState) -> bool {
+        self.batch_interruption_enabled()
+            && s.cp
+                .pending
+                .values()
+                .all(|p| matches!(p.state, PendingState::Unstarted))
+    }
+
+    pub(super) async fn interrupt_batch(
+        &self,
+        s: &mut RunState,
+        remaining: &[String],
+    ) -> Result<bool> {
+        if !self.can_interrupt_batch(s) || !self.steering_pending() {
+            return Ok(false);
+        }
+        self.skip_unstarted_batch(s, remaining).await?;
+        Ok(true)
+    }
+
+    pub(super) async fn skip_unstarted_batch(
+        &self,
+        s: &mut RunState,
+        remaining: &[String],
+    ) -> Result<()> {
+        // Close the assistant's batch in proposal order before appending user
+        // text. Synthetic results consume no dispatch or correction budget.
+        for id in remaining {
+            self.settle(
+                s,
+                id,
+                ToolResult::error("TOOL_NOT_STARTED: queued user input changed the request"),
+                false,
+            );
+        }
+        self.commit(s).await?;
+        self.emit(s, "tool_batch_superseded", None);
+        Ok(())
+    }
+
     pub(super) fn steering_pending(&self) -> bool {
         self.steering.and_then(Steering::pending).is_some()
+    }
+
+    // Both an attempt's terminal event and a subsequent host review can
+    // enqueue input before the candidate is committed.
+    pub(super) fn response_superseded(&self, s: &RunState) -> bool {
+        if !self.steering_pending() {
+            return false;
+        }
+        self.emit(s, "model_response_superseded", None);
+        true
     }
 
     pub(super) async fn wait_for_steering(&self) {

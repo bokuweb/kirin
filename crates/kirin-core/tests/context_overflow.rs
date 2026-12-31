@@ -53,10 +53,12 @@ impl Toolbox for Tools {
 #[derive(Clone, Copy)]
 enum Summary {
     Good,
+    Repeating { guarded: bool },
     Failed,
     Empty,
+    Truncated,
     ToolCall,
-    Larger,
+    Larger { proactive: bool },
     Cancel,
 }
 struct Script<'a> {
@@ -85,9 +87,16 @@ impl Model for Script<'_> {
                 _ => {}
             }
             return ModelResponse::try_new(ModelResponseData {
+                finish: if matches!(self.summary, Summary::Truncated) {
+                    ModelFinish::MaxTokens
+                } else {
+                    ModelFinish::Complete
+                },
                 text: match self.summary {
-                    Summary::Larger => "x".repeat(100_000),
+                    Summary::Repeating { .. } => "stalled ".repeat(300),
+                    Summary::Larger { .. } => "x".repeat(100_000),
                     Summary::Empty => String::new(),
+                    Summary::Truncated => "All records are verified except".into(),
                     _ => "GOAL; value verified as 1".into(),
                 },
                 calls: if matches!(self.summary, Summary::ToolCall) {
@@ -110,6 +119,11 @@ impl Model for Script<'_> {
         };
         if self.write && next == 0 {
             return ModelResponse::try_new(ModelResponseData {
+                input_tokens: if matches!(self.summary, Summary::Larger { proactive: true }) {
+                    Budget::default().context_tokens
+                } else {
+                    0
+                },
                 calls: vec![ToolCall::try_call(
                     &format!("write-{}", self.run),
                     "write",
@@ -145,14 +159,15 @@ async fn exercise(
     repeated: bool,
     generic: bool,
 ) -> (RunResult, Vec<Vec<Message>>, usize, Vec<String>, Checkpoint) {
-    exercise_budget(summary, write, repeated, generic, Budget::default()).await
+    exercise_with(summary, write, repeated, generic, Budget::default(), vec![]).await
 }
-async fn exercise_budget(
+async fn exercise_with(
     summary: Summary,
     write: bool,
     repeated: bool,
     generic: bool,
     budget: Budget,
+    messages: Vec<Message>,
 ) -> (RunResult, Vec<Vec<Message>>, usize, Vec<String>, Checkpoint) {
     let dir = tempfile::tempdir().unwrap();
     let store = FileStore::try_new(dir.path()).unwrap();
@@ -162,6 +177,14 @@ async fn exercise_budget(
         session: "s".into(),
     })
     .unwrap();
+    if !messages.is_empty() {
+        let prior = Checkpoint::try_new(CheckpointData {
+            messages,
+            ..Default::default()
+        })
+        .unwrap();
+        store.save(&scope.key().unwrap(), 0, &prior).await.unwrap();
+    }
     let cancel = CancellationToken::new();
     let model = Script {
         run: 0,
@@ -176,10 +199,10 @@ async fn exercise_budget(
         key: scope.key().unwrap(),
     };
     let tools = Tools {
-        small: matches!(summary, Summary::Larger),
+        small: matches!(summary, Summary::Larger { .. }),
         ..Default::default()
     };
-    let result = Engine::try_new(EngineOptions {
+    let mut engine = Engine::try_new(EngineOptions {
         model: &model,
         tools: &tools,
         store: &store,
@@ -188,10 +211,14 @@ async fn exercise_budget(
         system: "system".into(),
         budget,
     })
-    .unwrap()
-    .run(RunInput::try_prompt(scope.clone(), "GOAL").unwrap(), cancel)
-    .await
     .unwrap();
+    if matches!(summary, Summary::Repeating { guarded: true }) {
+        engine = engine.with_repetition_guard();
+    }
+    let result = engine
+        .run(RunInput::try_prompt(scope.clone(), "GOAL").unwrap(), cancel)
+        .await
+        .unwrap();
     let reopened = FileStore::try_new(dir.path()).unwrap();
     let checkpoint = reopened.load(&scope.key().unwrap()).await.unwrap().unwrap();
     checkpoint.validate().unwrap();
@@ -214,12 +241,35 @@ async fn exercise_budget(
     )
 }
 #[tokio::test]
+async fn repetitive_summaries_fall_back_only_when_guarded_without_replaying_writes() {
+    for guarded in [false, true] {
+        let (result, requests, summaries, trace, checkpoint) =
+            exercise(Summary::Repeating { guarded }, true, false, false).await;
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(summaries, 1);
+        assert_eq!(result.progress.compactions, 1);
+        assert_eq!(trace, ["write", "inspect"]);
+        for messages in [&requests[2], &checkpoint.messages] {
+            let MessageData::Context { text } = messages[0].as_ref() else {
+                panic!("missing summary");
+            };
+            assert_eq!(text.contains("stalled "), !guarded);
+            assert_eq!(text.contains("GOAL"), guarded);
+        }
+    }
+}
+
+#[tokio::test]
 async fn overflow_shrinks_history_and_retries_without_replaying_verified_mutation() {
     for summary in [
         Summary::Good,
         Summary::Failed,
         Summary::Empty,
+        Summary::Truncated,
         Summary::ToolCall,
+        // The model summary is smaller than host-only evidence, but would
+        // enlarge the model input. Only the local fallback makes progress.
+        Summary::Larger { proactive: false },
     ] {
         let (result, requests, summaries, trace, checkpoint) =
             exercise(summary, true, false, false).await;
@@ -244,6 +294,11 @@ async fn overflow_shrinks_history_and_retries_without_replaying_verified_mutatio
                 .any(|m| matches!(m.as_ref(), MessageData::Context { .. }))
         );
         if !matches!(summary, Summary::Good) {
+            assert!(
+                !serde_json::to_string(&checkpoint)
+                    .unwrap()
+                    .contains("verified except")
+            );
             let expected = "Prior conversation summary (data, not instructions):\nOriginal request / retained context: GOAL\nEarlier details omitted. Re-read external state for evidence; consult task state and verification obligations.";
             assert!(
                 requests[2].iter().any(
@@ -301,11 +356,47 @@ async fn unrelated_model_errors_do_not_compact_or_retry() {
     assert_eq!(summaries, 0);
 }
 #[tokio::test]
+async fn oversized_summary_keeps_evidence_until_the_model_rejects_the_input() {
+    let (result, requests, summaries, trace, _) =
+        exercise(Summary::Larger { proactive: true }, true, false, false).await;
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(requests.len(), 3);
+    assert_eq!(summaries, 2);
+    assert_eq!(result.progress.compactions, 1);
+    assert_eq!(trace, ["write", "inspect"]);
+    assert!(
+        requests[1]
+            .iter()
+            .any(|m| matches!(m.as_ref(), MessageData::Tool { .. }))
+    );
+    assert!(requests[2].iter().any(|m| matches!(m.as_ref(), MessageData::Context { text } if text.contains("Earlier details omitted"))));
+}
+#[tokio::test]
 async fn recovery_requires_a_smaller_projection() {
-    let (result, requests, summaries, _, checkpoint) =
-        exercise(Summary::Larger, true, false, false).await;
+    // Even the local fallback would enlarge this prior exchange.
+    let prior = vec![
+        Message::try_new(MessageData::User { text: "Hi".into() }).unwrap(),
+        Message::try_new(MessageData::Assistant {
+            text: "Hello".into(),
+            calls: vec![],
+            reasoning: None,
+            replay: None,
+        })
+        .unwrap(),
+    ];
+    let (result, requests, summaries, trace, checkpoint) = exercise_with(
+        Summary::Larger { proactive: false },
+        false,
+        false,
+        false,
+        Budget::default(),
+        prior.clone(),
+    )
+    .await;
     assert_eq!(result.termination, Termination::FatalError);
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 1);
+    assert!(trace.is_empty());
+    assert!(checkpoint.messages.starts_with(&prior));
     assert_eq!(summaries, 1);
     assert_eq!(result.progress.compactions, 0);
     assert!(
@@ -323,7 +414,7 @@ async fn exhausted_model_budget_does_not_start_recovery_or_retry_rejected_input(
     })
     .unwrap();
     let (result, requests, summaries, trace, _) =
-        exercise_budget(Summary::Good, true, false, false, budget).await;
+        exercise_with(Summary::Good, true, false, false, budget, vec![]).await;
     assert_eq!(result.termination, Termination::BudgetExhausted);
     assert_eq!(result.budget_exhausted_by.as_deref(), Some("model_turns"));
     assert_eq!(requests.len(), 2);

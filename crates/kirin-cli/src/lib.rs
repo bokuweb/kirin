@@ -31,6 +31,7 @@ pub use sessions::SessionRegistration;
 use sessions::{Adapters, Composition};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
     sync::{Arc, Mutex},
 };
 pub use task::TaskData;
@@ -93,6 +94,10 @@ struct Inner {
     spill: Option<kirin_spill::SpillConfig>,
     completion_gate: Option<CompletionGate>,
     loop_reminders: bool,
+    repetition_guard: bool,
+    output_limit_recovery: bool,
+    empty_answer_recovery: bool,
+    task_reminder_interval: Option<NonZeroU32>,
 }
 #[derive(Default)]
 struct Active {
@@ -189,14 +194,50 @@ impl Runtime {
                 spill: None,
                 completion_gate: None,
                 loop_reminders: false,
+                repetition_guard: false,
+                output_limit_recovery: false,
+                empty_answer_recovery: false,
+                task_reminder_interval: None,
             }),
         }
     }
-    /// Enable advisory read-loop reminders before sharing the runtime.
+    /// Enable reminders for read loops and blank responses before sharing the runtime.
     pub fn try_with_loop_reminders(mut self) -> Result<Self> {
         let inner = Arc::get_mut(&mut self.inner)
             .ok_or_else(|| Error::Invalid("configure reminders before sharing runtime".into()))?;
         inner.loop_reminders = true;
+        Ok(self)
+    }
+    /// Interrupt sustained exact repetition in model text or reasoning.
+    pub fn try_with_repetition_guard(mut self) -> Result<Self> {
+        let inner = Arc::get_mut(&mut self.inner).ok_or_else(|| {
+            Error::Invalid("configure repetition guard before sharing runtime".into())
+        })?;
+        inner.repetition_guard = true;
+        Ok(self)
+    }
+    /// Retry one output-limited work response per run in read-only mode.
+    pub fn try_with_output_limit_recovery(mut self) -> Result<Self> {
+        let inner = Arc::get_mut(&mut self.inner).ok_or_else(|| {
+            Error::Invalid("configure output recovery before sharing runtime".into())
+        })?;
+        inner.output_limit_recovery = true;
+        Ok(self)
+    }
+    /// Request a public answer after a reasoning-only response. Shares the
+    /// read-only recovery allowance with output limit recovery.
+    pub fn try_with_empty_answer_recovery(mut self) -> Result<Self> {
+        let inner = Arc::get_mut(&mut self.inner).ok_or_else(|| {
+            Error::Invalid("configure output recovery before sharing runtime".into())
+        })?;
+        inner.empty_answer_recovery = true;
+        Ok(self)
+    }
+    /// Remind the model of unchanged open plans at a host-selected interval.
+    pub fn try_with_task_reminders(mut self, interval: NonZeroU32) -> Result<Self> {
+        let inner = Arc::get_mut(&mut self.inner)
+            .ok_or_else(|| Error::Invalid("configure reminders before sharing runtime".into()))?;
+        inner.task_reminder_interval = Some(interval);
         Ok(self)
     }
     /// Configure a trusted completion check before sharing the runtime.
@@ -247,17 +288,22 @@ impl Runtime {
         cancel: CancellationToken,
         events: Arc<dyn EventSink>,
     ) -> Result<RunResult> {
-        self.start(data, cancel, events)?
+        self.start_admitted(data, cancel, events, None, None)?
             .await
             .map_err(|_| Error::Adapter("run task failed".into()))?
     }
-    fn start(
+    /// Attach a host-authenticated inbox to this invocation only. Keep a clone
+    /// to submit clarifications and check for undelivered input after the run.
+    pub async fn invoke_with_steering(
         &self,
         data: InvocationData,
         cancel: CancellationToken,
         events: Arc<dyn EventSink>,
-    ) -> Result<tokio::task::JoinHandle<Result<RunResult>>> {
-        self.start_admitted(data, cancel, events, None)
+        steering: Arc<Steering>,
+    ) -> Result<RunResult> {
+        self.start_admitted(data, cancel, events, None, Some(steering))?
+            .await
+            .map_err(|_| Error::Adapter("run task failed".into()))?
     }
     fn start_admitted(
         &self,
@@ -265,8 +311,12 @@ impl Runtime {
         cancel: CancellationToken,
         events: Arc<dyn EventSink>,
         admission: Option<SessionAdmission>,
+        steering: Option<Arc<Steering>>,
     ) -> Result<tokio::task::JoinHandle<Result<RunResult>>> {
         let scope = self.scope(data.session)?;
+        if let Some(inbox) = &steering {
+            inbox.validate_scope(&scope)?;
+        }
         let key = scope.key()?;
         let input = RunInput::try_new(RunInputData {
             scope,
@@ -365,12 +415,35 @@ impl Runtime {
                     },
                     &observer,
                 )?;
+                let engine = match steering.as_deref() {
+                    Some(inbox) => engine.with_steering(inbox),
+                    None => engine,
+                };
                 let engine = match &inner.completion_gate {
                     Some(gate) => engine.with_completion_gate(gate),
                     None => engine,
                 };
+                let engine = match inner.task_reminder_interval {
+                    Some(interval) => engine.with_task_reminders(interval),
+                    None => engine,
+                };
                 let engine = if inner.loop_reminders {
                     engine.with_loop_reminders()
+                } else {
+                    engine
+                };
+                let engine = if inner.repetition_guard {
+                    engine.with_repetition_guard()
+                } else {
+                    engine
+                };
+                let engine = if inner.output_limit_recovery {
+                    engine.with_output_limit_recovery()
+                } else {
+                    engine
+                };
+                let engine = if inner.empty_answer_recovery {
+                    engine.with_empty_answer_recovery()
                 } else {
                     engine
                 };

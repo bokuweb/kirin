@@ -65,6 +65,15 @@ fn wire(reply: &Value, messages: bool) -> String {
 // Signed/empty signed/redacted Messages content also has no public answer text.
 #[tokio::test]
 async fn reasoning_only_completion_survives_reopen_without_retry_or_fabricated_answer() {
+    exercise_reasoning_completion(false).await;
+}
+
+#[tokio::test]
+async fn recovery_requests_an_answer_without_replaying_reasoning() {
+    exercise_reasoning_completion(true).await;
+}
+
+async fn exercise_reasoning_completion(recover: bool) {
     for streaming in [false, true] {
         for kind in 0..4 {
             let messages = kind != 0;
@@ -105,6 +114,44 @@ async fn reasoning_only_completion_survives_reopen_without_retry_or_fabricated_a
             })
             .unwrap();
             let key = scope.key().unwrap();
+            if recover {
+                let store = FileStore::try_new(root.path()).unwrap();
+                let result = engine(&model, &store)
+                    .with_empty_answer_recovery()
+                    .run(
+                        RunInput::try_prompt(scope, "start").unwrap(),
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(result.termination, Termination::FinalResponse);
+                assert_eq!(result.output, "resumed");
+                assert_eq!(
+                    (result.progress.model_turns, result.progress.retries),
+                    (2, 0)
+                );
+                let cp = store.load(&key).await.unwrap().unwrap();
+                let history = serde_json::to_string(&cp.messages).unwrap();
+                assert_eq!(cp.messages.len(), 2);
+                assert!(!history.contains("public answer"));
+                let seen = requests.lock().unwrap();
+                assert_eq!(seen.len(), 2);
+                let retry = &seen[1]["messages"];
+                assert!(
+                    retry
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|m| m["role"] != "assistant")
+                );
+                let request = retry.to_string();
+                assert!(request.contains("public answer"));
+                for marker in ["PRIVATE🌸", "OPAQUE", "signature"] {
+                    assert!(!request.contains(marker) && !history.contains(marker));
+                }
+                server.abort();
+                continue;
+            }
             let saved;
             let revision;
             {

@@ -30,7 +30,7 @@ pub(crate) fn fallback_summary(messages: &[Message], limit: usize) -> String {
     // Once work has started, a later request can change the original goal.
     // Keep it as historical data. Leave at least half the budget for prior context.
     let rest = history.as_slice();
-    let mut summary = String::new();
+    let mut recent = String::new();
     let prior_work = prior_summary
         || rest
             .iter()
@@ -44,23 +44,25 @@ pub(crate) fn fallback_summary(messages: &[Message], limit: usize) -> String {
         })
         && latest != original
     {
-        push_recent_excerpt(&mut summary, latest, limit / 2);
+        push_recent_excerpt(&mut recent, latest, limit / 2);
     }
     let label = if prior_summary { "" } else { ORIGINAL };
-    let remaining = limit - summary.chars().count();
-    summary.extend(
-        label
-            .chars()
-            .chain(original.chars())
-            .chain(OMISSION.chars())
-            .take(remaining),
-    );
-    summary
+    // Keep the goal at the front across successive failed summaries. Reserve
+    // space for the latest change before truncating earlier context.
+    let remaining = limit - recent.chars().count();
+    label
+        .chars()
+        .chain(original.chars())
+        .take(remaining)
+        .chain(recent.chars())
+        .chain(OMISSION.chars())
+        .take(limit)
+        .collect()
 }
 
 fn push_recent_excerpt(summary: &mut String, latest: &str, limit: usize) {
-    const RECENT: &str = "Recent user input (excerpt): ";
-    let available = limit.saturating_sub(RECENT.len() + 1);
+    const RECENT: &str = "\nRecent user input (excerpt): ";
+    let available = limit.saturating_sub(RECENT.len());
     if available >= 3 {
         summary.push_str(RECENT);
         if latest.chars().nth(available).is_none() {
@@ -78,7 +80,6 @@ fn push_recent_excerpt(summary: &mut String, latest: &str, limit: usize) {
                 .expect("bounded suffix");
             summary.push_str(&latest[start..]);
         }
-        summary.push('\n');
     }
 }
 
@@ -197,13 +198,35 @@ pub fn compact_messages(messages: &mut Vec<Message>, target: usize, summary: &st
     messages.append(&mut tail);
 }
 
+fn is_tool_output(m: &Message) -> bool {
+    matches!(
+        m.as_ref(),
+        MessageData::Tool { .. } | MessageData::ToolContext { .. }
+    )
+}
+
 fn compaction_start(messages: &[Message], target: usize) -> Option<usize> {
     if messages.len() <= target || validate_messages(messages, false).is_err() {
         return None;
     }
-    let mut start = messages.len().saturating_sub(target.saturating_sub(1));
-    while start < messages.len() && matches!(messages[start].as_ref(), MessageData::Tool { .. }) {
-        start += 1;
+    let start = messages.len().saturating_sub(target.saturating_sub(1));
+    // Results are followed by zero or more notices. A cut can land in the
+    // middle of those notices, but standalone notices are also legal.
+    if messages.get(start).is_some_and(is_tool_output) {
+        let preceding = messages[..=start]
+            .iter()
+            .rev()
+            .map(Message::as_ref)
+            .find(|m| !matches!(m, MessageData::ToolContext { .. }));
+        if matches!(preceding, Some(MessageData::Tool { .. })) {
+            return Some(
+                start
+                    + messages[start..]
+                        .iter()
+                        .take_while(|m| is_tool_output(m))
+                        .count(),
+            );
+        }
     }
     Some(start)
 }
@@ -244,12 +267,37 @@ impl<'a> Compaction<'a> {
 
     /// A new request can arrive while the previous turn's token count is
     /// still over budget. Never treat unanswered input as historical data.
-    pub fn for_request(messages: &'a [Message], target: usize) -> Option<Self> {
+    pub fn for_request(
+        messages: &'a [Message],
+        max_messages: usize,
+        require_reduction: bool,
+    ) -> Option<Self> {
+        let mut target = max_messages / 2;
         let answered = messages
             .iter()
             .rposition(|m| matches!(m.as_ref(), MessageData::Assistant { .. }))
             .map_or(0, |index| index + 1);
-        let unanswered = messages[answered..]
+        let recent = &messages[answered..];
+        if require_reduction {
+            target = target.min(messages.len() / 2).max(1);
+        } else if recent.len() + 4 <= max_messages
+            && matches!(
+                recent.first().map(Message::as_ref),
+                Some(MessageData::Tool { .. })
+            )
+            && recent.iter().all(|m| match m.as_ref() {
+                MessageData::Tool {
+                    read_only, result, ..
+                } => *read_only && !result.is_error,
+                MessageData::ToolContext { .. } => true,
+                _ => false,
+            })
+        {
+            // Keep successful reads with the summary and assistant call.
+            // Leave two more slots for the next call and its result.
+            target = target.max(recent.len() + 2);
+        }
+        let unanswered = recent
             .iter()
             .position(|m| matches!(m.as_ref(), MessageData::User { .. }))
             .map_or(0, |index| messages.len() - answered - index);

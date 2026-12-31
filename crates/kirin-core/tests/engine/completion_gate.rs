@@ -1,8 +1,12 @@
 use super::*;
 use std::collections::BTreeSet;
 
+#[path = "completion_gate/output_recovery.rs"]
+mod output_recovery;
 #[path = "completion_gate/read_scope.rs"]
 mod read_scope;
+#[path = "completion_gate/task_progress.rs"]
+mod task_progress;
 
 fn input() -> RunInput {
     RunInput::try_prompt(scope(), "Look up the requested record").unwrap()

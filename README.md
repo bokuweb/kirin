@@ -413,19 +413,42 @@ a session resumes or the model rejects an oversized request. If only unanswered
 input remains, Kirin stops overflow recovery without asking the summarizer to
 rewrite the request.
 
+History compaction keeps tool calls, their results and any attached notices
+together. When only the message count triggers compaction, Kirin normally
+targets half of `history_messages`. It can keep the latest successful read
+batch verbatim beyond that target if the summary and batch still leave room
+for another call and result. Token pressure or an oversized request can
+instead move the whole batch into the summary.
+
 If the projected history exceeds `tool_result_chars`, the summarizer can
 receive the beginning and the most recent messages with an explicit gap.
 For example, a long earlier search can be omitted so a corrected request and
 its follow-up read fit together. Tool calls, results and attached contexts stay
-together when selecting these excerpts. If the gap would hide the latest
-user message or complete groups cannot fit on both sides, the summarizer
-receives the original bounded prefix.
+together when selecting these excerpts. If two large results hide the latest
+user correction, Kirin can include it between two gap markers, shortening
+the trailing excerpt if necessary.
 
-When a summary fails or contains only whitespace, the fallback reuses prior
-context without nesting summary headers. After work begins it can also keep
+When those groups cannot fit and a prefix would cut off the latest request,
+Kirin can send just the opening request or prior context and the latest
+correction, with gaps for omitted history. For example, if a long list of
+records fills the input and a later message asks for totals only, the
+summarizer can still see that change. Short messages stay intact. Longer
+ones keep both ends as labeled context excerpts, including any final
+qualifications. The limit includes JSON escaping. If even the excerpts
+cannot fit, Kirin uses the bounded prefix.
+
+These choices draw on [Pi's tool call boundaries](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/coding-agent/src/core/compaction/compaction.ts#L469-L481)
+and [Codex's priority for recent user messages](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/core/src/compact.rs#L785-L839).
+
+If the summarizer fails, reaches its output token limit, requests tools or
+returns only whitespace, Kirin discards that response. The local fallback
+reuses prior context without nesting summary headers or making another model
+request. After work begins it can also keep
 an excerpt of the latest follow-up from the discarded history as data. The
 excerpt uses at most half of `summary_chars` and preserves both ends of long
-updates when there is room. Keep critical authorization and verification
+updates when there is room. The fallback keeps the beginning of the original
+context first so successive corrections cannot consume the entire budget.
+Keep critical authorization and verification
 requirements in host policy. A summary can still omit details.
 
 An explicit model context-window rejection triggers bounded history recovery.
@@ -435,8 +458,10 @@ responses and SSE error events are supported. Other errors retain their normal
 failure behavior. HTTP error-body inspection is capped at 64 KiB and two seconds
 (or the configured idle timeout, if shorter), and error text is never exposed.
 Recovery retries only after a smaller serialized model-facing history has been
-saved. It preserves complete tool batches and the latest skill catalog, uses a
-bounded fallback if summarization fails, and never replays completed tools.
+saved. If a generated summary would leave a rejected input as large or larger,
+Kirin checks the local fallback against the same size limit before giving up.
+Proactive compaction keeps the history in this case. Recovery preserves
+complete tool batches and the latest skill catalog and never replays completed tools.
 Host-only tool evidence does not count toward these savings. This byte-size
 check establishes progress, not exact provider token usage. Cancellation wins;
 unreducible input stops, and exhausted execution budgets prevent recovery work.
@@ -474,13 +499,17 @@ Rust hosts receive validated reasoning, text, tool-argument and usage observatio
 Engine events group each attempt by `(revision, model_turns, model_attempt)`:
 `model_attempt_started`, zero or more `model_delta` events, then
 `model_attempt_completed`, `model_attempt_failed` or `model_attempt_cancelled`.
+When a model request times out, Kirin signals its cancellation token before
+dropping the request. This also applies to summaries and tool-free partial
+answers. Adapters should stop any background work on that signal.
 Observers should enqueue events without blocking. Reasoning, text and tool
 deltas are tentative previews; discard a failed/cancelled attempt's previews
 when retrying. Executable tool calls settle only after a validated complete
 response, a successful finish reason and `[DONE]` (Chat Completions) or
 `message_stop` (Messages). By default, explicit output limits save partial text/reasoning
 after the terminal marker and return `model_output_limit` without dispatching tools.
-Normal reasoning-only completion saves the assistant once and returns an empty
+Rust hosts can opt into [one read-only recovery](#recovering-from-output-limits-and-missing-answers).
+By default, a reasoning-only completion saves the assistant once and returns an empty
 answer without another model request, subject to pending task/verification guards
 and any [host completion gate](#host-completion-gates).
 Reasoning stays separate from answer text; a completely empty response remains
@@ -1000,13 +1029,40 @@ async fn run_report(
 
 // Share the inbox with an authenticated input handler through Arc<Steering>.
 fn report_inbox(input: &RunInput) -> Result<Steering> {
-    Steering::try_with_capacity(input.scope.clone(), 4)
+    Ok(Steering::try_with_capacity(input.scope.clone(), 4)?.with_batch_interruption())
 }
 
 fn narrow_report(inbox: &Steering) -> Result<()> {
     inbox.try_submit("Show only the total for each region.")
 }
 ```
+
+Rust hosts using `kirin_cli::Runtime` can pass the same inbox to a single
+invocation. Keep an `Arc` in the authenticated input handler. Both entry
+points validate the inbox against the runtime's principal, tenant and the
+requested session before starting work. The inbox stays out of HTTP and
+serialized invocation data.
+
+```rust
+use kirin_cli::{InvocationData, InvocationStream, Runtime};
+use kirin_core::{Result, Steering};
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+
+fn stream_report(
+    runtime: &Runtime,
+    data: InvocationData,
+    inbox: &Arc<Steering>,
+    cancel: CancellationToken,
+) -> Result<InvocationStream> {
+    runtime.try_stream_with_steering(data, cancel, Arc::clone(inbox))
+}
+```
+
+For a single result, call
+`runtime.invoke_with_steering(data, cancel, events, Arc::clone(&inbox)).await`.
+Use `Arc::new(kirin_core::NoEvents)` if the host needs no event sink.
+Dropping the stream or waiter leaves the admitted run active.
 
 * `Steering::new(scope)` accepts one pending message. Use
   `Steering::try_with_capacity(scope, count)` for a queue of 1 to 10,000
@@ -1021,7 +1077,10 @@ fn narrow_report(inbox: &Steering) -> Result<()> {
   and emits `model_attempt_cancelled` for an interrupted attempt. Discard
   streamed previews on `model_response_superseded`. The draft and its
   proposed calls are discarded even if the update arrives as the attempt
-  returns. The model turn and usage reported so far still count. Provider
+  returns. Kirin checks again after host review before publishing an
+  accepted answer. A superseded acceptance preserves pending correction
+  instructions. If the run has ended, the update stays in the inbox and a
+  stale finalizer draft is discarded. The model turn and usage still count. Provider
   billing may differ.
 * After settling pending work, Kirin saves the queued messages as separate
   user entries in one checkpoint. It removes only the saved messages,
@@ -1032,9 +1091,22 @@ fn narrow_report(inbox: &Steering) -> Result<()> {
 * Kirin checks once more for messages that arrived during that save before
   spending a model turn. This limits delivery to two batches per turn.
   Continuous input can still exhaust the turn budget.
-* Already admitted batches follow normal approval and verification rules.
-  Use cancellation and tool policy to stop work. A concluding tool can
-  finish the run before another ordinary request.
+* By default Kirin finishes a batch of tool calls before applying an update.
+  With `with_batch_interruption()` as above, Kirin checks the inbox between
+  calls and again during preflight. If the user narrows a report during the
+  first read, the remaining calls get `TOOL_NOT_STARTED` results in proposal
+  order. Kirin saves them together and emits `tool_batch_superseded`. Skipped
+  calls use no tool budget and trigger no approval requests.
+  A queued update also interrupts a slow tool definition check while the
+  remaining batch is still unstarted. Cancellation takes priority. If the
+  work deadline expires during preflight, Kirin settles unstarted calls
+  and reports `budget_exhausted` before requesting approval.
+  If an update arrives during a read retry delay, Kirin records the failed
+  attempt and skips the retry. The failure still counts toward read limits.
+* An update cannot revoke a dispatch, an existing approval request or a local
+  handoff. Started writes still require verification. A concluding tool that
+  has already started can finish the run before the update is delivered.
+  Use cancellation and tool policy to stop work.
 * Check `inbox.pending_messages()` when the run ends, including on errors.
   `inbox.pending()` returns just the oldest message. Late input, budget
   exhaustion or a failed save can leave messages queued. The inbox lives
@@ -1263,6 +1335,10 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   or no-progress stops. It defaults to true. Returning false keeps the stop reason
   and records the fixed unfinished-work message. Use it when a partial answer
   without required evidence would be misleading. It never enables more work.
+  When a plan has open steps, the partial-answer request includes the saved
+  plan even if a summary omitted the original updates. Kirin asks the model
+  to identify remaining work and support progress claims with evidence.
+  The extra context stays out of saved history.
 * `accept_partial_response` reviews the generated text before Kirin returns it
   or saves it. It also covers a regular turn cut short by a model output limit,
   even during a correction. It defaults to true.
@@ -1539,6 +1615,102 @@ Keep evidence isolated per run, and enforce the same guard in any custom
 correct a submission. The example tests a write and a premature submission
 in one batch and verifies that the write executes once.
 
+### Optional task reminders
+
+For a long investigation, the host can ask Kirin to flag an unchanged
+plan after a chosen number of ordinary model responses. For example,
+use `engine.with_task_reminders(std::num::NonZeroU32::new(4).unwrap())`
+or `runtime.try_with_task_reminders(std::num::NonZeroU32::new(4).unwrap())?`
+to check in after four responses. This is off by default.
+
+The next eligible request points to the in-progress step or the first
+pending step in the attached plan. Kirin defers the reminder while the
+task control is hidden or host guidance or a correction takes priority.
+The hint stays out of saved history and tool-free partial answers.
+
+The interval restarts on each run, a changed plan, new user steering or
+a delivered reminder. Replacing the plan with an identical copy does
+not restart it. Retries and summaries do not advance it. The reminder
+never changes task status, grants permissions or extends a budget.
+This draws on [DeepSeek Harness task reminders](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/todo/tool-todo/README.md).
+
+### Recovering from output limits and missing answers
+
+For tasks such as reporting results after a verified update, enable
+`engine.with_output_limit_recovery()` or
+`runtime.try_with_output_limit_recovery()?` before sharing the runtime.
+Clients cannot enable this through invocation JSON.
+
+On the first explicit `MaxTokens` during ordinary work, Kirin can discard
+the entire draft and ask for a shorter response using committed history.
+If another turn cannot fit,
+or a second response hits the limit, the usual partial-answer review and
+`model_output_limit` behavior apply. Summaries and tool-free finalizers
+never trigger this recovery. The output token cap stays the same.
+
+For models that sometimes stop after reasoning alone, enable
+`engine.with_empty_answer_recovery()` or
+`runtime.try_with_empty_answer_recovery()?`. When a reasoning-only draft
+would otherwise end the run successfully, Kirin asks for a public answer or
+the required submission tool. Host corrections, rejections, unfinished tasks
+and pending verification take precedence. A successful `finish` call can
+still conclude a turn without any answer text. A completely blank response
+with no reasoning follows the normal no-progress path.
+
+Both options are off by default and share **one recovery per run**.
+The recovery costs a model turn and a no-progress step. If no recovery
+is available for a missing answer, Kirin emits `model_empty_answer_rejected`
+and stops with `no_progress` or `budget_exhausted` without a finalizer.
+For example, a Rust host can enable both for one engine:
+
+```rust
+let engine = engine.with_output_limit_recovery().with_empty_answer_recovery();
+```
+
+* Discard streamed previews on `model_output_retry` or
+  `model_empty_answer_rejected`. Usage still counts.
+  The abandoned text, reasoning and replay are excluded from history
+  and from the next request. The recovery hint is temporary.
+* For the rest of this run, even after new steering, the model can only
+  request non-local reads and visible harness controls. A proposed batch
+  containing any other tool is discarded before saving or dispatch.
+  Kirin emits `model_output_retry_rejected` and stops with `no_progress`.
+* A read-only submission tool such as `finish` remains available under
+  its existing checks. Recovery preserves outstanding host corrections
+  and does not increase any budget. A new invocation starts normally.
+
+Inspired by [Hermes Agent's handling of truncated responses](https://github.com/NousResearch/hermes-agent/blob/cae6b4b9f841fe3b7309a45c36e93176ca43a0ab/agent/turn_truncation.py#L492-L521)
+and [empty responses](https://github.com/NousResearch/hermes-agent/blob/cae6b4b9f841fe3b7309a45c36e93176ca43a0ab/agent/turn_empty_response.py#L331-L370).
+
+### Optional protection against repetitive model output
+
+For models that sometimes repeat a phrase until the output limit, use
+`engine.with_repetition_guard()` or `runtime.try_with_repetition_guard()?`
+before sharing the runtime. This is off by default. Leave it off for tasks
+that intentionally produce long exact repetitions.
+
+Kirin checks generated text and reasoning separately. A 2,048-character
+window must consist of exact repetitions of a pattern at most 256 Unicode
+scalar values long, allowing an incomplete last copy. This requires at
+least eight copies. Stream checks advance by 512 characters and use bounded
+memory. A settled response is checked at the end of each channel, including
+on output limit. Tool arguments, user input and tool results are excluded.
+
+* An interrupted stream receives cancellation. The reported usage still
+  counts. Discard previews on `model_repetition_detected`, which can also
+  follow a completed attempt when Kirin rejects the settled output.
+* Kirin discards the draft and its proposed calls before admission. The
+  turn counts against the model and no-progress limits. If work can continue,
+  Kirin asks for a different approach without saving the hint to history.
+  Pending host corrections, approvals and verification rules still apply.
+* A repetitive tool-free finalizer falls back to the built-in stop message.
+  History summaries are checked when they return. A repetitive summary
+  triggers the built-in fallback without another model call or tool replay.
+
+This draws on the [Hermes Agent stream guard](https://github.com/NousResearch/hermes-agent/blob/b0f071ddd9998a78116cf9cadaceb3826ee70388/agent/repetition_guard.py).
+See the [engine tests](crates/kirin-core/tests/engine/repetition.rs) for
+interrupted streams, rejected proposals and verified writes.
+
 ### Optional read-loop reminders
 
 Call `engine.with_loop_reminders()` or `runtime.try_with_loop_reminders()?`
@@ -1563,6 +1735,12 @@ a blocker when necessary. A success or a different tool resets the failure
 streak. Only one hint is sent per streak. An empty model response consumes
 the usual no-progress budget and preserves both read cycles and failure
 streaks without repeating a delivered hint.
+
+When the model returns no text, reasoning or calls, the existing retry
+gets one reminder to use available evidence and avoid repeating completed
+actions. Consecutive blanks do not repeat this reminder. Host guidance,
+corrections, task reminders and output recovery take priority. This adds
+no model calls. See [Hermes Agent's empty response handling](https://github.com/NousResearch/hermes-agent/blob/cae6b4b9f841fe3b7309a45c36e93176ca43a0ab/agent/turn_empty_response.py#L331-L370).
 
 A batch with a host submission correction resets the detector. This keeps
 the specific correction visible without a competing warning about read

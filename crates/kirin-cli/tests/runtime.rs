@@ -363,6 +363,85 @@ async fn completion_policy_is_host_only_and_corrections_are_per_invocation() {
 }
 
 #[tokio::test]
+async fn only_the_host_can_enable_task_reminders_before_sharing_the_runtime() {
+    struct FollowPlan;
+    #[async_trait]
+    impl Model for FollowPlan {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            let updates = request
+                .messages
+                .iter()
+                .filter(|m| {
+                    matches!(m.as_ref(),
+                MessageData::Assistant { calls, .. } if !calls.is_empty())
+                })
+                .count();
+            let advised = request.messages.iter().any(|m| {
+                matches!(m.as_ref(),
+                MessageData::User { text } if text.starts_with("Task reminder:"))
+            });
+            assert_eq!(advised, updates == 2);
+            if updates == 3 {
+                return ModelResponse::try_new(ModelResponseData {
+                    text: "Done".into(),
+                    ..Default::default()
+                });
+            }
+            let status = if advised { "completed" } else { "pending" };
+            ModelResponse::try_new(ModelResponseData {
+                calls: vec![ToolCall::try_call(
+                    &format!("p{updates}"),
+                    "update_task_state",
+                    json!({"goal":"Report","steps":[{"description":"Check","status":status}]}),
+                )?],
+                ..Default::default()
+            })
+        }
+    }
+    let interval = std::num::NonZeroU32::MIN;
+    let runtime = Runtime::try_new(
+        HostData {
+            principal: "alice".into(),
+            tenant: "team".into(),
+            system: "Help".into(),
+            budget: Budget::default(),
+        },
+        Arc::new(FollowPlan),
+        Arc::new(McpTools::default()),
+        Arc::new(MemoryStore::default()),
+        None,
+    )
+    .unwrap()
+    .try_with_task_reminders(interval)
+    .unwrap();
+    assert!(runtime.clone().try_with_task_reminders(interval).is_err());
+    assert!(
+        serde_json::from_value::<InvocationData>(json!({
+            "session":"s","prompt":"hello","task_reminder_interval":1
+        }))
+        .is_err()
+    );
+    let result = runtime
+        .invoke(
+            InvocationData {
+                session: "report".into(),
+                prompt: Some("Prepare a report".into()),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::FinalResponse);
+    assert_eq!(result.progress.model_turns, 4);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_repeated_denial_can_steer_the_model_without_dispatching_or_granting_access() {
     struct Denied;
     #[async_trait]
@@ -443,4 +522,119 @@ async fn a_repeated_denial_can_steer_the_model_without_dispatching_or_granting_a
         assert_eq!(result.progress.tool_calls, 0);
     }
     runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn repetition_detection_is_a_host_option_for_generated_output() {
+    let repeated = "same answer ".repeat(200);
+    let invocation = || InvocationData {
+        session: "s".into(),
+        prompt: Some(repeated.clone()),
+        ..Default::default()
+    };
+    assert!(
+        serde_json::from_value::<InvocationData>(json!({
+            "session":"s","prompt":"hello","repetition_guard":true
+        }))
+        .is_err()
+    );
+
+    let default = runtime();
+    let echo = default
+        .invoke(invocation(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(echo.termination, Termination::FinalResponse);
+    assert_eq!(echo.output, repeated);
+    default.shutdown().await.unwrap();
+
+    let guarded = runtime().try_with_repetition_guard().unwrap();
+    assert!(guarded.clone().try_with_repetition_guard().is_err());
+    let stopped = guarded
+        .invoke(invocation(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(stopped.termination, Termination::NoProgress);
+    assert_eq!(stopped.progress.model_turns, 2);
+    assert!(!stopped.output.contains("same answer"));
+    guarded.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn output_recovery_is_host_only_and_resets_per_invocation() {
+    struct Incomplete {
+        reasoning_only: bool,
+    }
+    #[async_trait]
+    impl Model for Incomplete {
+        async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+            if self.reasoning_only {
+                return ModelResponse::try_new(ModelResponseData {
+                    reasoning: Some(ModelReasoning::try_new(ModelReasoningData {
+                        text: "private".into(),
+                    })?),
+                    ..Default::default()
+                });
+            }
+            ModelResponse::try_new(ModelResponseData {
+                text: "partial".into(),
+                finish: ModelFinish::MaxTokens,
+                ..Default::default()
+            })
+        }
+    }
+    for (option, reasoning_only) in [
+        ("output_limit_recovery", false),
+        ("empty_answer_recovery", true),
+    ] {
+        assert!(
+            serde_json::from_value::<InvocationData>(json!({
+                "session": "s", "prompt": "hello", (option): true
+            }))
+            .is_err()
+        );
+        let host = Runtime::try_new(
+            HostData {
+                principal: "alice".into(),
+                tenant: "team".into(),
+                system: "Help".into(),
+                budget: Budget::default(),
+            },
+            Arc::new(Incomplete { reasoning_only }),
+            Arc::new(McpTools::default()),
+            Arc::new(MemoryStore::default()),
+            None,
+        )
+        .unwrap();
+        let host = if reasoning_only {
+            host.try_with_empty_answer_recovery()
+        } else {
+            host.try_with_output_limit_recovery()
+        }
+        .unwrap();
+        assert!(host.clone().try_with_empty_answer_recovery().is_err());
+        assert!(host.clone().try_with_output_limit_recovery().is_err());
+        for _ in 0..2 {
+            let result = host
+                .invoke(
+                    InvocationData {
+                        session: "s".into(),
+                        prompt: Some("hello".into()),
+                        ..Default::default()
+                    },
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.progress.model_turns, 2);
+            if reasoning_only {
+                assert_eq!(result.termination, Termination::NoProgress);
+                assert!(!result.output.contains("private"));
+            } else {
+                assert_eq!(result.output, "partial");
+                assert_eq!(result.termination, Termination::ModelOutputLimit);
+            }
+        }
+        host.shutdown().await.unwrap();
+    }
 }

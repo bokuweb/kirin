@@ -114,7 +114,17 @@ impl Runtime {
         data: InvocationData,
         cancel: CancellationToken,
     ) -> Result<InvocationStream> {
-        self.try_stream_admitted(data, cancel, false, None)
+        self.try_stream_admitted(data, cancel, false, None, None)
+    }
+    /// Stream a run with a host-owned inbox bound to this session. Dropping
+    /// the stream leaves both the run and its inbox active until completion.
+    pub fn try_stream_with_steering(
+        &self,
+        data: InvocationData,
+        cancel: CancellationToken,
+        steering: Arc<Steering>,
+    ) -> Result<InvocationStream> {
+        self.try_stream_admitted(data, cancel, false, None, Some(steering))
     }
     fn try_stream_admitted(
         &self,
@@ -122,6 +132,7 @@ impl Runtime {
         cancel: CancellationToken,
         committed_only: bool,
         admission: Option<kirin_core::SessionAdmission>,
+        steering: Option<Arc<Steering>>,
     ) -> Result<InvocationStream> {
         let (tx, rx) = mpsc::channel(MAX_EVENTS);
         let state = Arc::new(StateData::default());
@@ -134,6 +145,7 @@ impl Runtime {
                 committed_only,
             }),
             admission,
+            steering,
         )?;
         Ok(InvocationStream {
             rx,

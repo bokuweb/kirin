@@ -10,12 +10,14 @@ mod history_projection;
 use history_projection::{model_history_size, summary_prompt};
 mod lifecycle;
 mod reminders;
+mod repetition;
 mod steering;
 use lifecycle::StepUsage;
 use reminders::LoopReminders;
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
     time::Duration,
 };
 pub use steering::Steering;
@@ -44,6 +46,10 @@ pub struct Engine<'a> {
     completion_gate: Option<&'a CompletionGate>,
     steering: Option<&'a Steering>,
     loop_reminders: bool,
+    repetition_guard: bool,
+    output_limit_recovery: bool,
+    empty_answer_recovery: bool,
+    task_reminder_interval: Option<NonZeroU32>,
 }
 impl<'a> std::ops::Deref for Engine<'a> {
     type Target = EngineOptions<'a>;
@@ -75,11 +81,41 @@ impl<'a> Engine<'a> {
         self.steering = Some(steering);
         self
     }
-    /// Suggest a change of strategy after repeated reads or read failures.
+    /// Suggest a change of strategy after repeated reads, read failures or an empty response.
     /// This never blocks calls, changes permissions or extends any budget.
     #[must_use]
     pub fn with_loop_reminders(mut self) -> Self {
         self.loop_reminders = true;
+        self
+    }
+    /// Interrupt sustained exact repetition in generated text or reasoning.
+    /// Discard the entire proposal and charge the ordinary no-progress budget.
+    #[must_use]
+    pub fn with_repetition_guard(mut self) -> Self {
+        self.repetition_guard = true;
+        self
+    }
+    /// Discard one truncated work response per run if another turn fits.
+    /// Only non-local reads and visible harness controls remain available
+    /// for the rest of that run, including after a clarification.
+    #[must_use]
+    pub fn with_output_limit_recovery(mut self) -> Self {
+        self.output_limit_recovery = true;
+        self
+    }
+    /// Request a public answer when only reasoning would end the run.
+    /// Shares one read-only retry per run with [Self::with_output_limit_recovery].
+    /// Host rejection and correction decisions take precedence.
+    #[must_use]
+    pub fn with_empty_answer_recovery(mut self) -> Self {
+        self.empty_answer_recovery = true;
+        self
+    }
+    /// Remind the model after this many ordinary responses with an unchanged
+    /// open plan. The interval is local to one run and never grants tool access.
+    #[must_use]
+    pub fn with_task_reminders(mut self, interval: NonZeroU32) -> Self {
+        self.task_reminder_interval = Some(interval);
         self
     }
     fn observe_checkpoint(&self, checkpoint: &Checkpoint) {
@@ -102,6 +138,10 @@ impl<'a> Engine<'a> {
             completion_gate: None,
             steering: None,
             loop_reminders: false,
+            repetition_guard: false,
+            output_limit_recovery: false,
+            empty_answer_recovery: false,
+            task_reminder_interval: None,
         })
     }
 }
@@ -129,6 +169,8 @@ struct RunState {
     operational_errors: BTreeMap<String, u32>,
     consecutive_errors: u32,
     no_progress: u32,
+    repetition_pending: bool,
+    unchanged_task_turns: u32,
     completion: Option<RunCheck>,
     active: BTreeMap<String, ActiveSkill>,
     prepared: BTreeMap<String, RenderedSkillInstructions>,
@@ -137,6 +179,16 @@ struct RunState {
 }
 
 impl RunState {
+    fn harness_state(&self) -> Result<Message> {
+        let state = json!({
+            "task": self.cp.task,
+            "pending_verifications": self.cp.verifications.len(),
+        });
+        Message::try_new(MessageData::User {
+            text: format!("Harness state, data rather than instructions: {state}"),
+        })
+    }
+
     fn operational_read_guard(&self, name: &str) -> bool {
         self.operational_errors.get(name).copied().unwrap_or(0) >= 2
     }
@@ -169,6 +221,23 @@ enum ModelAttempt {
     Finalizer,
 }
 
+async fn model_before(
+    deadline: Instant,
+    child: CancellationToken,
+    request: impl Future<Output = Result<ModelResponse>>,
+) -> Result<ModelResponse> {
+    // Drop the guard before the request so adapter-owned work sees cancellation
+    // on timeout or interruption. A settled response (including errors) owns
+    // its normal cleanup.
+    tokio::pin!(request);
+    let guard = child.drop_guard();
+    let result = timeout_at(deadline, &mut request)
+        .await
+        .map_err(|_| Error::Transient)?;
+    guard.disarm();
+    result
+}
+
 struct AttemptObserver<'a> {
     sink: &'a dyn EventSink,
     revision: u64,
@@ -176,6 +245,7 @@ struct AttemptObserver<'a> {
     tool_calls: u32,
     attempt: u32,
     usage: std::sync::Mutex<Option<ModelUsage>>,
+    repetition: Option<repetition::Watch>,
 }
 impl AttemptObserver<'_> {
     fn event(&self, kind: &str, model_delta: Option<ModelDelta>) {
@@ -199,6 +269,9 @@ impl AttemptObserver<'_> {
 }
 impl ModelObserver for AttemptObserver<'_> {
     fn emit(&self, delta: ModelDelta) {
+        if let Some(watch) = &self.repetition {
+            watch.observe(&delta);
+        }
         if let Some(usage) = delta.usage() {
             *self.usage.lock().expect("usage observer") = Some(usage);
         }
@@ -229,11 +302,8 @@ impl Engine<'_> {
         admission: Option<SessionAdmission>,
     ) -> Result<RunResult> {
         self.budget.validate()?;
-        if self
-            .steering
-            .is_some_and(|inbox| inbox.scope != input.scope)
-        {
-            return Err(Error::Invalid("steering scope mismatch".into()));
+        if let Some(inbox) = self.steering {
+            inbox.validate_scope(&input.scope)?;
         }
         if input
             .prompt
@@ -352,6 +422,8 @@ impl Engine<'_> {
             operational_errors: BTreeMap::new(),
             consecutive_errors: 0,
             no_progress: 0,
+            unchanged_task_turns: 0,
+            repetition_pending: false,
             completion: None,
             active: BTreeMap::new(),
             prepared: BTreeMap::new(),
@@ -487,6 +559,7 @@ impl Engine<'_> {
             .map(|gate| gate.start(&input, self.tools))
             .transpose()?;
         let mut reminders = self.loop_reminders.then(LoopReminders::default);
+        let mut recovery_hint = None;
         loop {
             self.end_step(s);
             if s.progress.model_turns > 0
@@ -570,7 +643,16 @@ impl Engine<'_> {
                 .await?;
             // One control snapshot supplies both the request and its catalog.
             // Dispatch checks visibility again before admitting each control call.
-            let tools = self.with_controls(&catalog);
+            let mut tools = self.with_controls(&catalog);
+            // Validate against the exact offered snapshot before any pending
+            // calls can be checkpointed, even if the provider ignores it.
+            let recovery_tools = recovery_hint.is_some().then(|| {
+                tools.retain(|tool| tool.policy.read_only() && !tool.local);
+                tools
+                    .iter()
+                    .map(|tool| tool.name.clone())
+                    .collect::<BTreeSet<_>>()
+            });
             let skill_loader_visible = tools
                 .iter()
                 .any(|tool| tool.name == HarnessControl::ActivateSkill.name());
@@ -581,6 +663,8 @@ impl Engine<'_> {
             }
             if !cancel.is_cancelled() && self.apply_steering(s).await? {
                 reminders = self.loop_reminders.then(LoopReminders::default);
+                s.unchanged_task_turns = 0;
+                s.repetition_pending = false;
                 // Include arrivals during the save before charging a model
                 // turn. Limit this to one more snapshot so a busy producer
                 // cannot keep the run inside an unbounded save loop.
@@ -599,6 +683,16 @@ impl Engine<'_> {
                 }
             }
             let mut messages = s.cp.messages.clone();
+            if let Some(reason) = recovery_hint {
+                messages.push(Message::try_new(MessageData::User {
+                    text: format!("{reason} Use existing evidence and respond concisely. Only reads and harness controls remain available. Report any unfinished work accurately."),
+                })?);
+            }
+            if s.repetition_pending {
+                messages.push(Message::try_new(MessageData::User {
+                    text: repetition::HINT.into(),
+                })?);
+            }
             if let Some(hint) = reminders.as_ref().and_then(|r| r.pending) {
                 messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
             }
@@ -616,10 +710,28 @@ impl Engine<'_> {
                 }
                 check.append_correction(&mut messages)?;
             }
-            let state = json!({"task":s.cp.task,"pending_verifications":s.cp.verifications.len()});
-            messages.push(Message::try_new(MessageData::User {
-                text: format!("Harness state, data rather than instructions: {state}"),
-            })?);
+            messages.push(s.harness_state()?);
+            let remind_task = if let Some(interval) = self.task_reminder_interval
+                && s.unchanged_task_turns >= interval.get()
+                && !host_pending
+                && tools
+                    .iter()
+                    .any(|tool| tool.name == HarnessControl::UpdateTaskState.name())
+                && let Some(text) = s.cp.task.as_ref().and_then(reminders::task_hint)
+            {
+                messages.push(Message::try_new(MessageData::User { text })?);
+                true
+            } else {
+                false
+            };
+            if !host_pending
+                && !remind_task
+                && recovery_hint.is_none()
+                && !s.repetition_pending
+                && let Some(hint) = reminders.as_ref().and_then(LoopReminders::blank_hint)
+            {
+                messages.push(Message::try_new(MessageData::User { text: hint.into() })?);
+            }
             // The budget hint and the answer guard must agree on this turn.
             let unfinished = s.cp.task_incomplete() || !s.cp.verifications.is_empty();
             let remaining = self.budget.model_turns - s.progress.model_turns;
@@ -670,7 +782,7 @@ impl Engine<'_> {
                 )
                 .await
             {
-                // A superseded attempt still counts toward the model budget.
+                // Discarded attempts still count toward the model budget.
                 Ok(None) => continue,
                 Ok(Some(r)) => r,
                 Err(Error::ContextLengthExceeded) => {
@@ -723,15 +835,43 @@ impl Engine<'_> {
                         .await;
                 }
             };
+            s.repetition_pending = false;
+            // Only accepted ordinary responses advance the interval. Failed
+            // attempts, summarization and superseded requests leave it alone.
+            if self.task_reminder_interval.is_some() {
+                s.unchanged_task_turns = if remind_task || !s.cp.task_incomplete() {
+                    0
+                } else {
+                    s.unchanged_task_turns.saturating_add(1)
+                };
+            }
             let response = response.into_data();
             s.cp.last_input_tokens = response.input_tokens;
             if response.finish == ModelFinish::MaxTokens {
-                let response = if self.accept_partial_response(
+                if self.output_limit_recovery
+                    && self.try_recover_output(
+                        s,
+                        &mut recovery_hint,
+                        "An earlier draft reached the output limit and was discarded.",
+                    )
+                {
+                    continue;
+                }
+                let accepted = self.accept_partial_response(
                     s,
                     Termination::ModelOutputLimit,
                     &response,
                     &response.text,
-                )? {
+                )?;
+                if cancel.is_cancelled() {
+                    return self
+                        .finish(s, Termination::Cancelled, None, false, &cancel)
+                        .await;
+                }
+                if accepted && self.response_superseded(s) {
+                    continue;
+                }
+                let response = if accepted {
                     response
                 } else {
                     ModelResponseData {
@@ -760,10 +900,10 @@ impl Engine<'_> {
                             )
                         })
                     });
-                if response.text.trim().is_empty() && !has_reasoning {
-                    // The hint was delivered, but no new action broke the streak.
+                let empty_answer = response.text.trim().is_empty();
+                if empty_answer && !has_reasoning {
                     if let Some(detector) = &mut reminders {
-                        detector.pending = None;
+                        detector.observe_blank();
                     }
                     s.no_progress += 1;
                     continue;
@@ -771,8 +911,6 @@ impl Engine<'_> {
                 if let Some(detector) = &mut reminders {
                     *detector = LoopReminders::default();
                 }
-            }
-            if response.calls.is_empty() {
                 let review = match &mut s.completion {
                     Some(check) if !unfinished => {
                         check.refresh_read_scope(self.tools)?;
@@ -826,6 +964,26 @@ impl Engine<'_> {
                         .finish(s, Termination::NoProgress, None, false, &cancel)
                         .await;
                 }
+                if self.response_superseded(s) {
+                    continue;
+                }
+                if self.empty_answer_recovery && empty_answer {
+                    if self.try_recover_output(
+                        s,
+                        &mut recovery_hint,
+                        "An earlier draft had no public answer. Answer the user or use the required submission tool. Keep internal reasoning separate.",
+                    ) {
+                        continue;
+                    }
+                    let by = self.exhaustion(s);
+                    let stop = if by.is_some() {
+                        Termination::BudgetExhausted
+                    } else {
+                        Termination::NoProgress
+                    };
+                    self.emit(s, "model_empty_answer_rejected", None);
+                    return self.finish(s, stop, by, false, &cancel).await;
+                }
                 s.cp.messages.push(draft);
                 return self
                     .finish(s, Termination::FinalResponse, None, false, &cancel)
@@ -855,6 +1013,17 @@ impl Engine<'_> {
             }) {
                 return self
                     .finish(s, Termination::FatalError, None, false, &cancel)
+                    .await;
+            }
+            if let Some(allowed) = recovery_tools
+                && response
+                    .calls
+                    .iter()
+                    .any(|call| !allowed.contains(&call.name))
+            {
+                self.emit(s, "model_output_retry_rejected", None);
+                return self
+                    .finish(s, Termination::NoProgress, None, false, &cancel)
                     .await;
             }
             // A tool request retires the draft without host review.
@@ -1172,6 +1341,23 @@ impl Engine<'_> {
         );
         s.cp.flush_tool_contexts();
     }
+    fn try_recover_output(
+        &self,
+        s: &mut RunState,
+        hint: &mut Option<&'static str>,
+        reason: &'static str,
+    ) -> bool {
+        if hint.is_some()
+            || self.exhaustion(s).is_some()
+            || s.no_progress.saturating_add(1) >= self.budget.no_progress
+        {
+            return false;
+        }
+        *hint = Some(reason);
+        s.no_progress += 1;
+        self.emit(s, "model_output_retry", None);
+        true
+    }
     fn exhaustion(&self, s: &RunState) -> Option<String> {
         self.dispatch_exhaustion(s).or_else(|| {
             (s.progress.model_turns >= self.budget.model_turns).then(|| "model_turns".into())
@@ -1186,7 +1372,7 @@ impl Engine<'_> {
             None
         }
     }
-    // None means a new user clarification superseded this attempt.
+    // None means steering or the repetition guard discarded the entire proposal.
     async fn model_attempt(
         &self,
         request: ModelRequest,
@@ -1205,23 +1391,24 @@ impl Engine<'_> {
             tool_calls: s.progress.tool_calls,
             attempt,
             usage: std::sync::Mutex::new(None),
+            repetition: self.repetition_guard.then(repetition::Watch::default),
         };
         observer.lifecycle("model_attempt_started");
         let child = cancel.child_token();
+        let mut interrupted = false;
         let result = {
             let request = self
                 .model
                 .complete_streaming(request, child.clone(), &observer);
-            tokio::pin!(request);
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Err(Error::Cancelled),
-                _ = self.wait_for_steering() => {
-                    // Signal adapter-owned work before dropping its future.
-                    child.cancel();
+                _ = self.wait_for_steering() => Ok(None),
+                _ = repetition::Watch::wait(observer.repetition.as_ref()) => {
+                    interrupted = true;
                     Ok(None)
                 }
-                r = timeout_at(deadline, &mut request) => r.unwrap_or(Err(Error::Transient)).map(Some),
+                r = model_before(deadline, child, request) => r.map(Some),
             }
         };
         // An observer may cancel synchronously during the model's final poll.
@@ -1251,9 +1438,21 @@ impl Engine<'_> {
         if matches!(
             result,
             Ok(_) | Err(Error::Transient | Error::ContextLengthExceeded)
-        ) && self.steering_pending()
+        ) && self.response_superseded(s)
         {
-            self.emit(s, "model_response_superseded", None);
+            return Ok(None);
+        }
+        // A synchronous final poll may settle before we can interrupt it.
+        // In that case use only the authoritative response, never previews.
+        if interrupted
+            || (self.repetition_guard
+                && matches!(&result, Ok(Some(r)) if repetition::looping_response(r)))
+        {
+            if matches!(phase, ModelAttempt::Work(_)) {
+                s.no_progress += 1;
+                s.repetition_pending = true;
+            }
+            self.emit(s, "model_repetition_detected", None);
             return Ok(None);
         }
         result
@@ -1332,7 +1531,7 @@ impl Engine<'_> {
                         .any(|spec| spec.name == *name && spec.policy.read_only() && !spec.local)
             }))
         .then(BTreeSet::new);
-        for id in order {
+        for (index, id) in order.iter().cloned().enumerate() {
             let pending = s.cp.pending.get(&id).cloned().ok_or(Error::Integrity)?;
             let pending = pending.into_data();
             let call = pending.call;
@@ -1348,6 +1547,10 @@ impl Engine<'_> {
                 Self::repair(&mut s.cp)?;
                 self.commit(s).await?;
                 return Ok(Some(Termination::BudgetExhausted));
+            }
+            let remaining = &order[index..];
+            if self.interrupt_batch(s, remaining).await? {
+                break;
             }
             let all = self.with_controls(catalog);
             let Some(spec) = all.iter().find(|t| t.name == call.name) else {
@@ -1385,6 +1588,11 @@ impl Engine<'_> {
                 }
                 Err(error) => return Err(error),
             }
+            if HarnessControl::from_name(&call.name).is_some()
+                && self.interrupt_batch(s, remaining).await?
+            {
+                break;
+            }
             let controlled = match self.control(s, &call, catalog, cancel).await {
                 Ok(result) => result,
                 Err(Error::Cancelled) => {
@@ -1405,10 +1613,29 @@ impl Engine<'_> {
                 self.commit(s).await?;
                 continue;
             }
-            match timeout_at(s.work_deadline, self.tools.check_definition(spec))
-                .await
-                .unwrap_or(Err(Error::Transient))
-            {
+            // Only the preflight check can be abandoned. execute_checked may
+            // perform another check after dispatch has already been committed.
+            let checked = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(Error::Cancelled),
+                _ = self.wait_for_steering(), if self.can_interrupt_batch(s) => {
+                    self.skip_unstarted_batch(s, remaining).await?;
+                    break;
+                }
+                r = timeout_at(s.work_deadline, self.tools.check_definition(spec)) =>
+                    r.unwrap_or(Err(Error::Transient)),
+            };
+            // A remote check can also cancel the run during its final poll.
+            if cancel.is_cancelled() || Instant::now() >= s.work_deadline {
+                Self::repair(&mut s.cp)?;
+                self.commit(s).await?;
+                return Ok(Some(if cancel.is_cancelled() {
+                    Termination::Cancelled
+                } else {
+                    Termination::BudgetExhausted
+                }));
+            }
+            match checked {
                 Ok(()) => {}
                 Err(Error::ToolDefinitionChanged) => {
                     self.settle(s, &id, ToolResult::error("TOOL_DEFINITION_CHANGED: request a new call using the current definition"), false);
@@ -1419,6 +1646,11 @@ impl Engine<'_> {
                     continue;
                 }
                 Err(error) => return Err(error),
+            }
+            // Definition checks can await a remote catalog. Recheck before
+            // presenting a potentially stale submission to the host.
+            if self.interrupt_batch(s, remaining).await? {
+                break;
             }
             // A submission may end the turn without an assistant answer. Check
             // it once, after policy admission and before any cache hit or body.
@@ -1470,6 +1702,9 @@ impl Engine<'_> {
                 Some(epoch) => epoch,
                 None => self.tools.cache_epoch()?,
             };
+            if self.interrupt_batch(s, remaining).await? {
+                break;
+            }
             let fp = fingerprint(&call.name, &call.arguments);
             let (same_call, read_limit) = s.call_limits(spec, &fp, &self.budget);
             if same_call || read_limit.is_some() {
@@ -1723,7 +1958,10 @@ impl Engine<'_> {
                 .map_err(Error::from)
                 .and_then(|task| {
                     task.validate()?;
-                    s.cp.task = Some(task);
+                    if s.cp.task.as_ref() != Some(&task) {
+                        s.cp.task = Some(task);
+                        s.unchanged_task_turns = 0;
+                    }
                     Ok(ToolResult::text("Task state saved"))
                 }),
             "activate_skill" => {
@@ -1842,8 +2080,16 @@ impl Engine<'_> {
                         && attempt < attempts
                         && Instant::now() < s.work_deadline =>
                 {
+                    // The attempted read still has a real failure to report.
+                    // Only a future retry can be superseded by a clarification.
+                    let pause = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => Err(Error::Cancelled),
+                        _ = self.wait_for_steering(), if self.batch_interruption_enabled() => return Err(error),
+                        result = self.retry_pause(attempt, s.work_deadline, cancel) => result,
+                    };
                     s.progress.retries += 1;
-                    self.retry_pause(attempt, s.work_deadline, cancel).await?;
+                    pause?;
                 }
                 Ok(result) => {
                     validate_output(spec, &result)?;
@@ -2001,14 +2247,11 @@ impl Engine<'_> {
         {
             return Ok(false);
         }
-        let target = if require_reduction {
-            (s.cp.messages.len() / 2)
-                .min(self.budget.history_messages / 2)
-                .max(1)
-        } else {
-            self.budget.history_messages / 2
-        };
-        let Some(plan) = Compaction::for_request(&s.cp.messages, target) else {
+        let Some(plan) = Compaction::for_request(
+            &s.cp.messages,
+            self.budget.history_messages,
+            require_reduction,
+        ) else {
             return Ok(false);
         };
         self.emit(s, "compacting", None);
@@ -2020,36 +2263,57 @@ impl Engine<'_> {
             max_output_tokens: 2048,
         })?;
         let until = (Instant::now() + Duration::from_secs(20)).min(s.work_deadline);
+        let child = cancel.child_token();
+        let response = self.model.complete(request, child.clone());
         let summary = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(false),
-            response = timeout_at(until, self.model.complete(request, cancel.child_token())) => match response {
-                Ok(Ok(r)) if r.calls.is_empty() && !r.text.trim().is_empty() =>
-                    truncate_chars(&r.text, self.budget.summary_chars),
-                _ => fallback_summary(plan.earlier, self.budget.summary_chars),
+            response = model_before(until, child, response) => match response {
+                Ok(r) if r.finish == ModelFinish::Complete
+                    && r.calls.is_empty()
+                    && !r.text.trim().is_empty()
+                    && !(self.repetition_guard && repetition::looping_response(&r)) =>
+                    Some(truncate_chars(&r.text, self.budget.summary_chars)),
+                _ => None,
             }
         };
         if cancel.is_cancelled() {
             return Ok(false);
         }
-        let mut candidate = plan.with_summary(&summary);
-        // The next turn would publish this catalog again. Removing it alone is
-        // not input reduction and can otherwise cause repeated overflow recovery.
-        if require_reduction
-            && !candidate
-                .iter()
-                .any(|m| matches!(m.as_ref(), MessageData::SkillCatalog { .. }))
-            && let Some(catalog) =
-                s.cp.messages
+        let project = |text: &str| -> Result<Option<Vec<Message>>> {
+            let mut candidate = plan.with_summary(text);
+            // The next turn would publish this catalog again. Removing it alone is
+            // not input reduction and can otherwise cause repeated overflow recovery.
+            if require_reduction
+                && !candidate
                     .iter()
-                    .rev()
-                    .find(|m| matches!(m.as_ref(), MessageData::SkillCatalog { .. }))
-        {
-            candidate.push(catalog.clone());
-        }
-        if require_reduction && model_history_size(&candidate)? >= before {
+                    .any(|m| matches!(m.as_ref(), MessageData::SkillCatalog { .. }))
+                && let Some(catalog) =
+                    s.cp.messages
+                        .iter()
+                        .rev()
+                        .find(|m| matches!(m.as_ref(), MessageData::SkillCatalog { .. }))
+            {
+                candidate.push(catalog.clone());
+            }
+            if require_reduction && model_history_size(&candidate)? >= before {
+                return Ok(None);
+            }
+            Ok(Some(candidate))
+        };
+        let local = || project(&fallback_summary(plan.earlier, self.budget.summary_chars));
+        let candidate = match summary {
+            Some(text) => match project(&text)? {
+                // Only discard a valid summary for a lossy fallback after an
+                // explicit rejection. Proactive compaction can keep the history.
+                None if force => local()?,
+                result => result,
+            },
+            None => local()?,
+        };
+        let Some(candidate) = candidate else {
             return Ok(false);
-        }
+        };
         s.cp.messages = candidate;
         s.cp.last_input_tokens = 0;
         s.cache.clear();
@@ -2123,7 +2387,19 @@ impl Engine<'_> {
             if refreshed {
                 self.end_step(s);
                 let mut messages = s.cp.messages.clone();
-                messages.push(Message::try_new(MessageData::User {text:format!("Execution stopped: {termination:?}. Provide a concise, truthful partial result. Outstanding verification count: {}. Do not claim unfinished work is complete.",s.cp.verifications.len())})?);
+                let guidance = if s.cp.task_incomplete() {
+                    // Compaction may have removed the original plan and all updates.
+                    messages.push(s.harness_state()?);
+                    " Describe the remaining steps and known blockers. Use evidence to support any progress claims."
+                } else {
+                    ""
+                };
+                messages.push(Message::try_new(MessageData::User {
+                    text: format!(
+                        "Execution stopped: {termination:?}. Provide a concise, truthful partial result. Outstanding verification count: {}. Do not claim unfinished work is complete.{guidance}",
+                        s.cp.verifications.len()
+                    ),
+                })?);
                 let request = ModelRequest::try_new(ModelRequestData {
                     system: self.system_context(s, &[])?,
                     messages,
@@ -2138,7 +2414,10 @@ impl Engine<'_> {
                     && !r.text.is_empty()
                 {
                     let candidate = truncate_chars(&r.text, 16_000);
-                    if self.accept_partial_response(s, termination, &r, &candidate)? {
+                    if self.accept_partial_response(s, termination, &r, &candidate)?
+                        && !cancel.is_cancelled()
+                        && !self.response_superseded(s)
+                    {
                         output = candidate;
                         let r = r.into_data();
                         final_reasoning = r.reasoning;

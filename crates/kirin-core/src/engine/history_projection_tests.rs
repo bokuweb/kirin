@@ -171,6 +171,28 @@ fn empty_and_escaped_histories_keep_both_exact_projections() {
     }
 }
 
+fn exact_or_excerpt(row: &Value, original: &Value, label: &str) -> bool {
+    if row == original {
+        return true;
+    }
+    let source = original["text"].as_str().unwrap();
+    row["role"] == "context"
+        && row["text"]
+            .as_str()
+            .and_then(|text| text.strip_prefix(&format!("{label} (excerpt): ")))
+            .is_some_and(|body| {
+                body.match_indices('…').any(|(i, marker)| {
+                    let head = &body[..i];
+                    let tail = &body[i + marker.len()..];
+                    !head.is_empty()
+                        && !tail.is_empty()
+                        && head.len() + tail.len() < source.len()
+                        && source.starts_with(head)
+                        && source.ends_with(tail)
+                })
+            })
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
     #[test]
@@ -199,9 +221,22 @@ proptest! {
             let rows: Vec<Value> = serde_json::from_str(&prompt).unwrap();
             let all: Vec<Value> = serde_json::from_str(&expected).unwrap();
             let gap = rows.iter().position(|row| row["text"] == "[History omitted]").unwrap();
-            let tail = &rows[gap + 1..];
-            prop_assert!(gap > 0 && !tail.is_empty());
-            prop_assert!(all.starts_with(&rows[..gap]));
+            prop_assert!(gap > 0 && gap + 1 < rows.len());
+            let mut tail = &rows[gap + 1..];
+            let pair = gap == 1 && rows.len() == 4 && rows[3]["text"] == "[History omitted]";
+            if pair {
+                prop_assert!(all.len() >= 12);
+                prop_assert!(exact_or_excerpt(&rows[0], &all[0], "Opening context"));
+                prop_assert!(exact_or_excerpt(&rows[2], &all[all.len() - 6], "Recent user input"));
+                tail = &[];
+            } else if tail.get(1).is_some_and(|row| row["text"] == "[History omitted]") {
+                // The latest user message starts the last generated batch.
+                prop_assert_eq!(&tail[0], &all[all.len() - 6]);
+                prop_assert!(gap < all.len() - 6);
+                tail = &tail[2..];
+                prop_assert!(tail.len() < 5);
+            }
+            prop_assert!(pair || all.starts_with(&rows[..gap]));
             prop_assert!(all.ends_with(tail));
             prop_assert!(rows.len() <= all.len());
             // Each generated batch ends with assistant + tool + attached context.
@@ -300,6 +335,95 @@ fn oversized_summary_keeps_recent_corrections_and_complete_projected_reads() {
         summary_prompt(&messages, projected.chars().count()).unwrap(),
         projected
     );
+}
+
+#[test]
+fn keep_the_latest_request_between_oversized_batches() {
+    let mut messages = history(vec![("old".into(), 0), ("締切を変更😀".into(), 0)]);
+    for i in [4, 10] {
+        messages[i] = Message::try_new(MessageData::Tool {
+            call_id: format!("call-{}", i / 6),
+            result: ToolResult::text("large ".repeat(1024)),
+            read_only: true,
+        })
+        .unwrap();
+    }
+    let correction = "user:締切を変更😀";
+    for with_tail in [false, true] {
+        if with_tail {
+            messages.push(
+                Message::try_new(MessageData::User {
+                    text: UNFINISHED_REMINDER.into(),
+                })
+                .unwrap(),
+            );
+        }
+        let limit = 768;
+        let prompt = summary_prompt(&messages, limit).unwrap();
+        assert!(prompt.chars().count() <= limit);
+        assert!(prompt.contains("user:old"));
+        assert_eq!(prompt.matches(correction).count(), 1);
+        assert_eq!(prompt.matches("[History omitted]").count(), 2);
+        assert_eq!(prompt.contains(UNFINISHED_REMINDER), with_tail);
+        assert!(!prompt.contains("call-"));
+        let rows: Vec<Message> = serde_json::from_str(&prompt).unwrap();
+        crate::validate_messages(&rows, false).unwrap();
+    }
+    // Only the older part of the tail needs to give way to the correction.
+    let expected = summary_prompt(&messages, 768).unwrap();
+    let spare = 768 - expected.chars().count();
+    messages.insert(
+        12,
+        Message::try_new(MessageData::Context {
+            text: "x".repeat(spare),
+        })
+        .unwrap(),
+    );
+    assert_eq!(summary_prompt(&messages, 768).unwrap(), expected);
+}
+
+#[test]
+fn oversized_requests_keep_the_goal_and_latest_qualification_as_data() {
+    let huge = "項目😀\u{0000}\n\"\\".repeat(2000);
+    for long_goal in [false, true] {
+        for long_update in [false, true] {
+            let goal = format!("集計開始{}対象地域", if long_goal { &huge } else { "" });
+            let update = format!(
+                "期間を変更{}未確認分は除外",
+                if long_update { &huge } else { "" }
+            );
+            let mut messages = history(vec![("old".into(), 0), ("new".into(), 0)]);
+            for (i, text) in [(0, &goal), (6, &update)] {
+                messages[i] = Message::try_new(MessageData::User { text: text.clone() }).unwrap();
+            }
+            messages.push(
+                Message::try_new(MessageData::User {
+                    text: UNFINISHED_REMINDER.into(),
+                })
+                .unwrap(),
+            );
+            for limit in [384, 511, 512, 513] {
+                let prompt = summary_prompt(&messages, limit).unwrap();
+                assert!(prompt.chars().count() <= limit);
+                assert!(
+                    prompt.contains("集計開始") && prompt.contains("期間を変更"),
+                    "{long_goal} {long_update} {limit}"
+                );
+                assert!(prompt.contains("対象地域") && prompt.contains("未確認分は除外"));
+                let rows: Vec<Message> = serde_json::from_str(&prompt).unwrap();
+                crate::validate_messages(&rows, false).unwrap();
+                for (text, long) in [(&goal, long_goal), (&update, long_update)] {
+                    assert_eq!(
+                        rows.iter().any(
+                            |m| matches!(m.as_ref(), MessageData::User { text: t } if t == text)
+                        ),
+                        !long
+                    );
+                }
+                assert!(!prompt.contains("opaque") && !prompt.contains("reason:"));
+            }
+        }
+    }
 }
 
 #[test]

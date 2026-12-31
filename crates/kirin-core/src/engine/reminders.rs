@@ -1,7 +1,29 @@
-//! Advisory detection of repeated, fully settled read batches within one run.
-use crate::{Message, MessageData, ToolSpec};
+//! Advisory reminders for open tasks, blank responses and repeated reads within one run.
+use crate::{Message, MessageData, StepStatus, TaskState, ToolSpec};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
+
+pub(super) fn task_hint(task: &TaskState) -> Option<String> {
+    let open = task
+        .steps
+        .iter()
+        .filter(|s| s.status != StepStatus::Completed)
+        .count();
+    let next = task
+        .steps
+        .iter()
+        .position(|s| s.status == StepStatus::InProgress)
+        .or_else(|| {
+            task.steps
+                .iter()
+                .position(|s| s.status == StepStatus::Pending)
+        })?
+        + 1;
+    let total = task.steps.len();
+    Some(format!(
+        "Task reminder: {open} of {total} steps open. Review step {next} against current evidence. If progress changed, use update_task_state with the entire plan, preserving unfinished steps. Do not repeat completed actions."
+    ))
+}
 
 // Two laps of up to four reads or batches. A single repeated item gets
 // an extra step of grace before the default same-call limit.
@@ -45,6 +67,7 @@ impl CycleWindow {
 
 #[derive(Default)]
 pub(super) struct LoopReminders {
+    blank_streak: u8,
     batches: CycleWindow,
     reads: CycleWindow,
     // Catalog changes reset the detector, so the index identifies a tool.
@@ -62,12 +85,25 @@ enum Failures {
 }
 
 impl LoopReminders {
+    pub fn observe_blank(&mut self) {
+        // The previous hint was delivered. Preserve read and error streaks.
+        self.pending = None;
+        self.blank_streak = self.blank_streak.saturating_add(1);
+    }
+
+    pub fn blank_hint(&self) -> Option<&'static str> {
+        (self.blank_streak == 1).then_some(
+            "The last response was empty. Use the available evidence to answer or take the next authorized step. Do not repeat completed actions.",
+        )
+    }
+
     pub fn observe(
         &mut self,
         batch: &[Message],
         catalog: &[ToolSpec],
         operational_read_guard: impl Fn(&str) -> bool,
     ) {
+        self.blank_streak = 0;
         let Some((key, count)) = self.observe_reads(batch, catalog) else {
             *self = Self::default();
             return;

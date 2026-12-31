@@ -206,7 +206,7 @@ impl Runtime {
             None => std::env::current_dir()?.to_string_lossy().into_owned(),
         };
         let defer_session = admission.is_some();
-        let mut stream = self.try_stream_admitted(data, cancel, true, admission)?;
+        let mut stream = self.try_stream_admitted(data, cancel, true, admission, None)?;
         let mut settled = false;
         let delivery = async {
             let mut session_record = Some(json!({"type":"session","sessionId":session,"cwd":cwd}));

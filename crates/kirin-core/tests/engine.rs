@@ -947,6 +947,64 @@ async fn cancellation_during_mutation_waits_for_readback_and_cannot_run_concurre
             .is_empty()
     );
 }
+#[tokio::test(start_paused = true)]
+async fn model_deadlines_signal_each_adapter_before_dropping_its_request() {
+    #[derive(Default)]
+    struct Slow {
+        first: Mutex<Option<CancellationToken>>,
+        dropped: Mutex<Vec<(&'static str, bool)>>,
+    }
+    struct Pending<'a>(&'a Slow, &'static str, CancellationToken);
+    impl Drop for Pending<'_> {
+        fn drop(&mut self) {
+            self.0
+                .dropped
+                .lock()
+                .unwrap()
+                .push((self.1, self.2.is_cancelled()));
+        }
+    }
+    #[async_trait]
+    impl Model for Slow {
+        async fn complete(
+            &self,
+            r: ModelRequest,
+            child: CancellationToken,
+        ) -> Result<ModelResponse> {
+            if self.first.lock().unwrap().is_none() {
+                *self.first.lock().unwrap() = Some(child);
+                let mut reply = call("read", "read", json!({})).into_data();
+                reply.input_tokens = Budget::default().context_tokens;
+                return ModelResponse::try_new(reply);
+            }
+            let phase = if r.system.starts_with("Summarize conversation") {
+                "summary"
+            } else if r.tools.is_empty() {
+                "finalizer"
+            } else {
+                "work"
+            };
+            let _pending = Pending(self, phase, child);
+            std::future::pending().await
+        }
+    }
+    let model = Slow::default();
+    let parent = CancellationToken::new();
+    let tools = Tools::default();
+    let result = engine(&model, &tools, &MemoryStore::default())
+        .run(RunInput::try_prompt(scope(), "go").unwrap(), parent.clone())
+        .await
+        .unwrap();
+    assert_eq!(result.termination, Termination::BudgetExhausted);
+    assert!(!parent.is_cancelled());
+    assert!(!model.first.into_inner().unwrap().unwrap().is_cancelled());
+    assert_eq!(tools.calls.into_inner().unwrap(), ["read"]);
+    assert_eq!(
+        model.dropped.into_inner().unwrap(),
+        [("summary", true), ("work", true), ("finalizer", true)]
+    );
+}
+
 struct RetryModel {
     attempts: AtomicUsize,
 }
@@ -1787,3 +1845,6 @@ mod reminders;
 
 #[path = "engine/steering.rs"]
 mod steering;
+
+#[path = "engine/repetition.rs"]
+mod repetition;

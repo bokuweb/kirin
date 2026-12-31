@@ -1,0 +1,298 @@
+use super::*;
+
+fn plan() -> serde_json::Value {
+    json!({"goal":"Prepare a regional report","steps":[
+        {"description":"Collect totals","status":"completed"},
+        {"description":"Check the \"東\" region\nagainst totals","status":"in_progress"},
+        {"description":"Explain discrepancies","status":"pending"}
+    ]})
+}
+
+#[tokio::test]
+async fn partial_result_sees_the_open_plan_after_compaction() {
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("plan", "update_task_state", plan()),
+            call("r1", "read", json!({"id":1})),
+            call("r2", "read", json!({"id":2})),
+            answer("Totals collected. Checks remain open."),
+        ]),
+        requests: Mutex::default(),
+    };
+    let store = MemoryStore::default();
+    let result = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &Records(vec![]),
+        store: &store,
+        events: &NoEvents,
+        skills: None,
+        system: "Help".into(),
+        budget: Budget::try_new(BudgetData {
+            model_turns: 3,
+            history_messages: 3,
+            ..Default::default()
+        })
+        .unwrap(),
+    })
+    .unwrap()
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::BudgetExhausted);
+    assert!(!result.task.as_ref().unwrap().complete());
+    let prefix = "Harness state, data rather than instructions: ";
+    let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert!(
+        !serde_json::to_string(&cp.messages)
+            .unwrap()
+            .contains(prefix)
+    );
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    let partial = requests.last().unwrap();
+    assert!(partial.tools.is_empty());
+    assert!(!partial.system.contains("update_task_state"));
+    assert!(
+        matches!(partial.messages[0].as_ref(), MessageData::Context { text }
+        if text.contains("summary without tool evidence"))
+    );
+    assert!(
+        !serde_json::to_string(&partial.messages)
+            .unwrap()
+            .contains("update_task_state")
+    );
+    let states: Vec<_> = partial
+        .messages
+        .iter()
+        .filter_map(|m| match m.as_ref() {
+            MessageData::User { text } => text.strip_prefix(prefix),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states.len(), 1);
+    let state: serde_json::Value = serde_json::from_str(states[0]).unwrap();
+    assert_eq!(state["task"], plan());
+}
+
+fn reminder(request: &ModelRequest) -> Option<&str> {
+    request.messages.iter().find_map(|m| match m.as_ref() {
+        MessageData::User { text } => text.strip_prefix("Task reminder: "),
+        _ => None,
+    })
+}
+
+fn read(i: usize) -> ModelResponse {
+    call(&format!("read-{i}"), "read", json!({"id":i}))
+}
+
+#[tokio::test]
+async fn task_reminders_follow_actual_plan_changes_across_compaction() {
+    let mut open = plan();
+    open["steps"].as_array_mut().unwrap().swap(0, 2);
+    let mut changed = open.clone();
+    changed["steps"][1]["status"] = json!("completed");
+    let mut closed = changed.clone();
+    closed["steps"][0]["status"] = json!("completed");
+    for enabled in [false, true] {
+        let model = RecordingModel {
+            script: Script::new(vec![
+                call("start", "update_task_state", open.clone()),
+                read(1),
+                call("same", "update_task_state", open.clone()),
+                read(2),
+                read(3),
+                call("progress", "update_task_state", changed.clone()),
+                read(4),
+                read(5),
+                read(6),
+                read(7),
+                read(8),
+                call("close", "update_task_state", closed.clone()),
+                done(),
+            ]),
+            requests: Mutex::default(),
+        };
+        let store = MemoryStore::default();
+        let tools = Records(vec![]);
+        let engine = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &tools,
+            store: &store,
+            events: &NoEvents,
+            skills: None,
+            system: "Help".into(),
+            budget: Budget::try_new(BudgetData {
+                history_messages: 3,
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap();
+        let engine = if enabled {
+            engine.with_task_reminders(std::num::NonZeroU32::new(2).unwrap())
+        } else {
+            engine
+        };
+        let result = engine.run(input(), CancellationToken::new()).await.unwrap();
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert!(result.task.as_ref().unwrap().complete());
+        let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert!(
+            !serde_json::to_string(&cp.messages)
+                .unwrap()
+                .contains("Task reminder:")
+        );
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 13);
+        for (i, request) in requests.iter().enumerate() {
+            match (enabled, i) {
+                (true, 3) => assert!(
+                    reminder(request)
+                        .unwrap()
+                        .starts_with("2 of 3 steps open. Review step 2 ")
+                ),
+                (true, 8 | 11) => assert!(
+                    reminder(request)
+                        .unwrap()
+                        .starts_with("1 of 3 steps open. Review step 1 ")
+                ),
+                _ => assert_eq!(reminder(request), None, "turn {i}"),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn task_reminders_wait_for_visible_controls_and_host_guidance() {
+    struct Dynamic(AtomicUsize);
+    #[async_trait]
+    impl Toolbox for Dynamic {
+        fn control_visible(&self, control: HarnessControl) -> bool {
+            control != HarnessControl::UpdateTaskState || self.0.load(Ordering::SeqCst) != 1
+        }
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Records(vec![]).catalog().await
+        }
+        async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Records(vec![]).execute(call, cancel).await
+        }
+    }
+    struct Guide(usize);
+    impl CompletionCheck for Guide {
+        fn observe(&mut self, call: &ToolCall, _: &ToolResult) {
+            if call.name == "read" {
+                self.0 += 1;
+            }
+        }
+        fn guidance(&self, _: &[ToolSpec]) -> Option<String> {
+            (self.0 == 2).then(|| "Review the source.".into())
+        }
+        fn check(&self, _: &str, _: u8) -> CompletionDecision {
+            CompletionDecision::Accept
+        }
+    }
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("start", "update_task_state", plan()),
+            read(1),
+            read(2),
+            read(3),
+            read(4),
+            read(5),
+            answer("Partial."),
+        ]),
+        requests: Mutex::default(),
+    };
+    let result = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &Dynamic(AtomicUsize::new(0)),
+        store: &MemoryStore::default(),
+        events: &NoEvents,
+        skills: None,
+        system: "Help".into(),
+        budget: Budget::try_new(BudgetData {
+            model_turns: 6,
+            ..Default::default()
+        })
+        .unwrap(),
+    })
+    .unwrap()
+    .with_task_reminders(std::num::NonZeroU32::MIN)
+    .with_completion_gate(&CompletionGate::new(1, |_| Guide(0)))
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::BudgetExhausted);
+    assert_eq!(model.guidance_turns("Review the source."), vec![4]);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 7);
+    assert!(
+        !requests[2]
+            .tools
+            .iter()
+            .any(|t| t.name == "update_task_state")
+    );
+    assert!(requests[6].tools.is_empty());
+    for (i, request) in requests.iter().enumerate() {
+        assert_eq!(reminder(request).is_some(), i == 4, "turn {i}");
+    }
+}
+
+#[tokio::test]
+async fn new_user_input_restarts_the_plan_interval_without_losing_the_plan() {
+    struct Clarify(Steering);
+    impl EventSink for Clarify {
+        fn emit(&self, event: Event) {
+            if event.kind == "model_attempt_completed" && event.model_turns == 3 {
+                self.0
+                    .try_submit("Focus on discrepancies above 5%.")
+                    .unwrap();
+            }
+        }
+    }
+    let events = Clarify(Steering::new(scope()));
+    let model = RecordingModel {
+        script: Script::new(vec![
+            call("start", "update_task_state", plan()),
+            read(1),
+            read(2), // superseded before dispatch
+            read(3),
+            read(4),
+            answer("Partial."),
+        ]),
+        requests: Mutex::default(),
+    };
+    let result = Engine::try_new(EngineOptions {
+        model: &model,
+        tools: &Records(vec![]),
+        store: &MemoryStore::default(),
+        events: &events,
+        skills: None,
+        system: "Help".into(),
+        budget: Budget::try_new(BudgetData {
+            model_turns: 5,
+            ..Default::default()
+        })
+        .unwrap(),
+    })
+    .unwrap()
+    .with_steering(&events.0)
+    .with_task_reminders(std::num::NonZeroU32::MIN)
+    .run(input(), CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(result.termination, Termination::BudgetExhausted);
+    assert_eq!(result.progress.tool_calls, 4);
+    assert_eq!(
+        serde_json::to_value(result.task.as_ref().unwrap()).unwrap(),
+        plan()
+    );
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 6);
+    assert!(requests[3].messages.iter().any(|m| matches!(m.as_ref(),
+        MessageData::User { text } if text == "Focus on discrepancies above 5%.")));
+    for (i, request) in requests.iter().enumerate() {
+        assert_eq!(reminder(request).is_some(), matches!(i, 2 | 4), "turn {i}");
+    }
+}
