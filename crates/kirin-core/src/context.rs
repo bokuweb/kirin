@@ -289,12 +289,14 @@ impl<'a> Compaction<'a> {
                 MessageData::Tool {
                     read_only, result, ..
                 } => *read_only && !result.is_error,
-                MessageData::ToolContext { .. } => true,
+                MessageData::ToolContext { .. }
+                | MessageData::User { .. }
+                | MessageData::SkillCatalog { .. } => true,
                 _ => false,
             })
         {
-            // Keep successful reads with the summary and assistant call.
-            // Leave two more slots for the next call and its result.
+            // Count notices, follow-ups and catalog updates against the same
+            // budget. Reserve the summary, assistant call and next call/result.
             target = target.max(recent.len() + 2);
         }
         let unanswered = recent

@@ -225,15 +225,34 @@ fn only_complete_successful_read_batches_get_extra_space() {
     let mut history = vec![old; 5];
     append_batch(&mut history, 0, "evidence", 2);
     history.push(notice("last"));
-    let retained = |history: &[Message], cap| {
-        observe(
-            Compaction::for_request(history, cap, false)
-                .unwrap()
-                .retained,
-        )
-    };
-    assert_eq!(retained(&history, 7), observe(&history[5..]));
-    assert!(retained(&history, 6).is_empty());
+    fn retained(history: &[Message], cap: usize, reduce: bool) -> &[Message] {
+        Compaction::for_request(history, cap, reduce)
+            .unwrap()
+            .retained
+    }
+    assert_eq!(retained(&history, 7, false), &history[5..]);
+    assert!(retained(&history, 6, false).is_empty());
+
+    let mut followup = history.clone();
+    followup.push(
+        Message::try_new(MessageData::User {
+            text: "Totals only".into(),
+        })
+        .unwrap(),
+    );
+    assert_eq!(retained(&followup, 8, false), &followup[5..]);
+    assert_eq!(retained(&followup, 7, false), &followup[9..]);
+    assert_eq!(retained(&followup, 8, true), &followup[9..]);
+
+    followup.push(
+        Message::try_new(MessageData::SkillCatalog {
+            catalog: SkillCatalog::try_from_skills(&[], true).unwrap(),
+        })
+        .unwrap(),
+    );
+    assert_eq!(retained(&followup, 9, false), &followup[5..]);
+    assert_eq!(retained(&followup, 8, false), &followup[9..]);
+
     for (read_only, result) in [
         (false, ToolResult::text("saved")),
         (true, ToolResult::error("denied")),
@@ -244,7 +263,9 @@ fn only_complete_successful_read_batches_get_extra_space() {
             result,
         })
         .unwrap();
-        assert!(retained(&history, 7).is_empty());
+        assert!(retained(&history, 7, false).is_empty());
+        followup[6] = history[6].clone();
+        assert_eq!(retained(&followup, 9, false), &followup[9..]);
     }
 }
 

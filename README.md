@@ -416,9 +416,12 @@ rewrite the request.
 History compaction keeps tool calls, their results and any attached notices
 together. When only the message count triggers compaction, Kirin normally
 targets half of `history_messages`. It can keep the latest successful read
-batch verbatim beyond that target if the summary and batch still leave room
-for another call and result. Token pressure or an oversized request can
-instead move the whole batch into the summary.
+batch beyond that target if the summary, batch, unanswered follow-ups and
+catalog updates still leave room for another call and result. For example,
+when a session resumes with a request for just the total, the model can use
+the saved figures and any attached caveats. Older read-result pruning still
+applies. Token pressure or an oversized request can move the whole batch
+into the summary.
 
 If the projected history exceeds `tool_result_chars`, the summarizer can
 receive the beginning and the most recent messages with an explicit gap.
