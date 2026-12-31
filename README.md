@@ -1169,8 +1169,10 @@ if evidence must survive a resume. Keep callbacks short and nonblocking.
   corrections. A hint alone cannot enforce a requirement.
   While a valid hint or a correction is pending, budget warnings report the
   remaining model turns including the current request and ask the model to
-  address host requirements before concluding. The usual warnings resume
-  when both clear. All execution limits still apply.
+  address host requirements before concluding. Even without a host gate,
+  warnings prioritize unfinished task steps and pending verification. If
+  any of these obligations remain, the last ordinary model turn carries a
+  warning even for short runs. All execution limits still apply.
 * `guidance_with_context` lets the host check limits **before** suggesting
   another read. Its default calls `guidance(context.tools)`. The context
   reports the remaining ordinary model turns (including this request) and

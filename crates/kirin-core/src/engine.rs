@@ -578,13 +578,27 @@ impl Engine<'_> {
             messages.push(Message::try_new(MessageData::User {
                 text: format!("Harness state, data rather than instructions: {state}"),
             })?);
-            if s.progress.model_turns * 10 >= self.budget.model_turns * 7 {
-                let text = if host_pending {
-                    let remaining = self.budget.model_turns - s.progress.model_turns;
+            // The budget hint and the answer guard must agree on this turn.
+            let unfinished = s.cp.task_incomplete() || !s.cp.verifications.is_empty();
+            let remaining = self.budget.model_turns - s.progress.model_turns;
+            let pending = unfinished || host_pending;
+            if s.progress.model_turns * 10 >= self.budget.model_turns * 7
+                || (remaining == 1 && pending)
+            {
+                let text = if pending {
                     let turns = if remaining == 1 { "turn" } else { "turns" };
-                    format!(
-                        "Budget warning: at most {remaining} model {turns} including this one. Address outstanding host requirements before concluding. Respect permissions."
-                    )
+                    let mut warning = format!(
+                        "Budget warning: at most {remaining} model {turns} including this one."
+                    );
+                    if unfinished {
+                        warning.push_str(" Address unfinished work before answering. Keep task status accurate and verify changes without repeating them.");
+                    }
+                    if host_pending {
+                        warning
+                            .push_str(" Address outstanding host requirements before concluding.");
+                    }
+                    warning.push_str(" Respect permissions.");
+                    warning
                 } else if s.progress.model_turns * 10 >= self.budget.model_turns * 9 {
                     "Budget warning: verify pending work and finish now.".into()
                 } else {
@@ -715,7 +729,6 @@ impl Engine<'_> {
                 }
             }
             if response.calls.is_empty() {
-                let unfinished = s.cp.task_incomplete() || !s.cp.verifications.is_empty();
                 let review = match &mut s.completion {
                     Some(check) if !unfinished => {
                         check.refresh_read_scope(self.tools)?;
