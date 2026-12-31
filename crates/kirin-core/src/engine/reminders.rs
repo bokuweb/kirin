@@ -1,5 +1,5 @@
 //! Advisory reminders for open tasks, blank responses and repeated reads within one run.
-use crate::{Message, MessageData, StepStatus, TaskState, ToolSpec};
+use crate::{Message, MessageData, ReadLimit, StepStatus, TaskState, ToolCall, ToolSpec};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 
@@ -101,10 +101,10 @@ impl LoopReminders {
         &mut self,
         batch: &[Message],
         catalog: &[ToolSpec],
-        operational_read_guard: impl Fn(&str) -> bool,
+        read_limit: impl FnOnce(&ToolSpec, &ToolCall) -> Option<ReadLimit>,
     ) {
         self.blank_streak = 0;
-        let Some((key, count)) = self.observe_reads(batch, catalog) else {
+        let Some((key, count, limit)) = self.observe_reads(batch, catalog, read_limit) else {
             *self = Self::default();
             return;
         };
@@ -119,21 +119,22 @@ impl LoopReminders {
             Some(p) if p == count && repeated && self.batches.period.is_none() => false,
             Some(_) => self.reads.take_hint(),
         };
-        // Two adapter failures can block the entire tool even when arguments
-        // differ. Use the dispatch guard, never a model-visible error string.
-        if let Some((index, state @ Failures::DifferentArgs)) = &mut self.failures
-            && operational_read_guard(&catalog[*index].name)
-        {
-            *state = Failures::Pending;
-        }
         self.pending = match &mut self.failures {
-            Some((_, state @ Failures::Pending)) => {
-                *state = Failures::Notified;
-                Some(
-                    "Repeated reads failed. Review the errors and permissions. Use an authorized alternative or explain the blocker. Do not repeat denied requests.",
-                )
-            }
             Some((_, Failures::Notified)) => None,
+            Some((_, state)) if limit.is_some() || matches!(state, Failures::Pending) => {
+                *state = Failures::Notified;
+                Some(match limit {
+                    Some(ReadLimit::AdapterErrors | ReadLimit::PerTool) => {
+                        "Repeated reads are blocked on the last tool even with different arguments. Use existing evidence, try an authorized alternative or explain the blocker. Do not repeat denied requests."
+                    }
+                    Some(ReadLimit::SameCall | ReadLimit::RepeatedError) => {
+                        "Repeated reads failed or reached a limit. The last tool cannot be retried with the same arguments. Use existing evidence, try an authorized alternative or explain the blocker. Do not repeat denied requests."
+                    }
+                    None => {
+                        "Repeated reads failed. Review the errors and permissions. Use an authorized alternative or explain the blocker. Do not repeat denied requests."
+                    }
+                })
+            }
             _ if cycle => Some(
                 "Repeated reads returned identical results. Use existing evidence, change approach, or explain the blocker. Respect permissions and verify outstanding work.",
             ),
@@ -147,7 +148,8 @@ impl LoopReminders {
         &mut self,
         batch: &[Message],
         catalog: &[ToolSpec],
-    ) -> Option<([u8; 32], usize)> {
+        read_limit: impl FnOnce(&ToolSpec, &ToolCall) -> Option<ReadLimit>,
+    ) -> Option<([u8; 32], usize, Option<ReadLimit>)> {
         let (first, results) = batch.split_first()?;
         let MessageData::Assistant { calls, .. } = first.as_ref() else {
             return None;
@@ -189,7 +191,13 @@ impl LoopReminders {
             hash.update(key);
             self.reads.push(key);
         }
-        Some((hash.finalize().into(), calls.len()))
+        // Dispatch counters can outlive a failure streak. Check only the
+        // final failed read after validating the entire batch.
+        let limit = match self.failures {
+            None | Some((_, Failures::Notified)) => None,
+            Some((index, _)) => read_limit(&catalog[index], calls.last()?),
+        };
+        Some((hash.finalize().into(), calls.len(), limit))
     }
 }
 

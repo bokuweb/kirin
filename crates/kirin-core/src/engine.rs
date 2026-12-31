@@ -1033,8 +1033,9 @@ impl Engine<'_> {
                 {
                     *detector = LoopReminders::default();
                 } else {
-                    detector.observe(&s.cp.messages[batch_start..], &catalog, |name| {
-                        s.operational_read_guard(name)
+                    detector.observe(&s.cp.messages[batch_start..], &catalog, |spec, call| {
+                        let fp = fingerprint(&call.name, &call.arguments);
+                        s.call_limits(spec, &fp, &self.budget).1
                     });
                 }
             }

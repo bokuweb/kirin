@@ -3,7 +3,7 @@ use super::*;
 #[derive(Default)]
 struct ListeningModel {
     script: Mutex<VecDeque<ModelResponse>>,
-    hints: Mutex<Vec<bool>>,
+    hints: Mutex<Vec<Option<String>>>,
     blank_hints: Mutex<Vec<bool>>,
 }
 
@@ -17,7 +17,7 @@ impl Model for ListeningModel {
         if let Some(text) = hint {
             assert!(!text.contains("private"));
         }
-        self.hints.lock().unwrap().push(hint.is_some());
+        self.hints.lock().unwrap().push(hint.cloned());
         let blank = request.messages.iter().any(|m| {
             matches!(m.as_ref(),
             MessageData::User { text } if text.starts_with("The last response was empty."))
@@ -82,7 +82,7 @@ async fn run_script(
         .unwrap()
         .into_iter()
         .enumerate()
-        .filter_map(|(i, shown)| shown.then_some(i))
+        .filter_map(|(i, hint)| hint.map(|_| i))
         .collect();
     (result, hints)
 }
@@ -261,27 +261,33 @@ async fn every_partition_of_three_laps_produces_one_hint_without_redispatch() {
     }
 }
 
-#[tokio::test]
-async fn failure_hints_arrive_before_read_guards_and_reset_after_success() {
-    #[derive(Default)]
-    struct FailingReads(AtomicUsize);
-    #[async_trait]
-    impl Toolbox for FailingReads {
-        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
-            Tools::default().catalog().await
-        }
-        async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            match call.arguments["private"].as_str() {
-                Some("S") => Ok(ToolResult::text("ok")),
-                Some("X" | "Y") => Err(Error::Adapter("offline".into())),
-                Some("M" | "N") => Ok(ToolResult::error("TOOL_TRANSPORT_ERROR")),
-                _ => Ok(ToolResult::error(format!("private: {}", call.id))),
-            }
+#[derive(Default)]
+struct FailingReads(AtomicUsize);
+#[async_trait]
+impl Toolbox for FailingReads {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        Tools::default().catalog().await
+    }
+    async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        match call.arguments["private"].as_str() {
+            Some("S") => Ok(ToolResult::text("ok")),
+            Some("X" | "Y") => Err(Error::Adapter("offline".into())),
+            Some("M" | "N") => Ok(ToolResult::error("TOOL_TRANSPORT_ERROR")),
+            _ => Ok(ToolResult::error(format!("private: {}", call.id))),
         }
     }
+}
+
+#[tokio::test]
+async fn failure_hints_arrive_before_read_guards_and_reset_after_success() {
     for (batches, expected) in [
         (vec!["A", "A", "A"], vec![2]),
+        (vec!["A", "S", "A", "A"], vec![3]),
+        (vec!["ASA"], vec![1]),
+        (vec!["A", "S", "B"], vec![]),
+        (vec!["X", "P", "Y"], vec![3]),
+        (vec!["M", "P", "N"], vec![]),
         (vec!["X", "Y", "C"], vec![2]),
         (vec!["XY", "C"], vec![1]),
         (vec!["M", "N"], vec![]),
@@ -304,10 +310,52 @@ async fn failure_hints_arrive_before_read_guards_and_reset_after_success() {
             let calls: usize = batches.iter().map(|b| b.len()).sum();
             // READ_GUARD blocks a third identical failure or any read on
             // the same tool after two adapter failures.
-            let guarded = matches!(batches.concat().as_str(), "AAA" | "PPP" | "XYC");
+            let guarded = matches!(batches.concat().as_str(), "AAA" | "PPP" | "XYC" | "ASAA");
             let dispatched = calls - usize::from(guarded);
             assert_eq!(tools.0.load(Ordering::SeqCst), dispatched, "{batches:?}");
             assert_eq!(result.progress.tool_calls as usize, dispatched);
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_read_advice_distinguishes_argument_and_tool_limits() {
+    for (args, same_call, read_calls_per_tool, expected) in [
+        ("A", 1, 2, Some("same arguments")),
+        ("A", 2, 1, Some("even with different arguments")),
+        ("A", 1, 1, Some("even with different arguments")),
+        ("S", 1, 1, None),
+    ] {
+        let model = ListeningModel::default();
+        model
+            .script
+            .lock()
+            .unwrap()
+            .push_back(call("a", "read", json!({"private": args})));
+        let budget = BudgetData {
+            same_call,
+            read_calls_per_tool,
+            ..Default::default()
+        };
+        let result = engine_with_budget(
+            &model,
+            &FailingReads::default(),
+            &MemoryStore::default(),
+            budget,
+        )
+        .with_loop_reminders()
+        .run(
+            RunInput::try_prompt(scope(), "look up").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.progress.tool_calls, 1);
+        let hints = model.hints.into_inner().unwrap();
+        assert_eq!(hints.len(), 2);
+        assert_eq!(hints[1].is_some(), expected.is_some());
+        if let Some(scope) = expected {
+            assert!(hints[1].as_ref().unwrap().contains(scope));
         }
     }
 }

@@ -1769,18 +1769,21 @@ as four separate calls. When each lap is one identical batch, the original
 three-batch threshold applies. Changing course before the response ends
 clears the pending read hint. Continuing the same cycle does not repeat it.
 
-Failures get an earlier advisory. Two consecutive errors from the same read
-with the same arguments reach the existing exact-call guard, even when the
-error text changes. With different arguments, three consecutive errors on
-one tool trigger the hint. If two adapter failures already block that tool,
-the hint arrives after the second failure. Kirin checks the dispatch guard
-directly, so a tool returning the same error text cannot trigger this earlier
-warning. The ordinary streak counts settled errors, including policy refusals.
-The reminder suggests respecting permissions and reporting
-a blocker when necessary. A success or a different tool resets the failure
-streak. Only one hint is sent per streak. An empty model response consumes
-the usual no-progress budget and preserves both read cycles and failure
-streaks without repeating a delivered hint.
+When a read batch ends in an error, Kirin checks whether the dispatch guard
+would block the last read. The hint distinguishes a limit on those arguments
+from a limit on the entire tool. For example, if `read(A)` fails, `read(B)`
+succeeds and `read(A)` fails again, the model learns that repeating `read(A)`
+is blocked before it spends another turn trying. Two adapter failures can
+block the entire tool. Returning similar error text cannot impersonate an
+adapter failure. A low configured limit can trigger advice on the first
+failure. Successful reads reaching a limit alone do not trigger this advice.
+
+The ordinary failure streak also counts settled errors such as policy
+refusals. It triggers advice after two consecutive failures with the same
+arguments or three consecutive failures on one tool. A success or a different
+tool resets the streak. Only one hint is sent per streak. An empty model
+response consumes the usual no-progress budget and preserves both read
+cycles and failure streaks without repeating a delivered hint.
 
 When the model returns no text, reasoning or calls, the existing retry
 gets one reminder to use available evidence and avoid repeating completed
