@@ -1584,7 +1584,8 @@ on output limit. Tool arguments, user input and tool results are excluded.
   Kirin asks for a different approach without saving the hint to history.
   Pending host corrections, approvals and verification rules still apply.
 * A repetitive tool-free finalizer falls back to the built-in stop message.
-  History summarization runs independently.
+  History summaries are checked when they return. A repetitive summary
+  triggers the built-in fallback without another model call or tool replay.
 
 This draws on the [Hermes Agent stream guard](https://github.com/NousResearch/hermes-agent/blob/b0f071ddd9998a78116cf9cadaceb3826ee70388/agent/repetition_guard.py).
 See the [engine tests](crates/kirin-core/tests/engine/repetition.rs) for

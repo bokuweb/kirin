@@ -2112,7 +2112,9 @@ impl Engine<'_> {
             biased;
             _ = cancel.cancelled() => return Ok(false),
             response = timeout_at(until, self.model.complete(request, cancel.child_token())) => match response {
-                Ok(Ok(r)) if r.calls.is_empty() && !r.text.trim().is_empty() =>
+                Ok(Ok(r)) if r.calls.is_empty()
+                    && !r.text.trim().is_empty()
+                    && !(self.repetition_guard && repetition::looping_response(&r)) =>
                     truncate_chars(&r.text, self.budget.summary_chars),
                 _ => fallback_summary(plan.earlier, self.budget.summary_chars),
             }

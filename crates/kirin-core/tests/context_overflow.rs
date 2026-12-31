@@ -53,6 +53,7 @@ impl Toolbox for Tools {
 #[derive(Clone, Copy)]
 enum Summary {
     Good,
+    Repeating { guarded: bool },
     Failed,
     Empty,
     ToolCall,
@@ -86,6 +87,7 @@ impl Model for Script<'_> {
             }
             return ModelResponse::try_new(ModelResponseData {
                 text: match self.summary {
+                    Summary::Repeating { .. } => "stalled ".repeat(300),
                     Summary::Larger => "x".repeat(100_000),
                     Summary::Empty => String::new(),
                     _ => "GOAL; value verified as 1".into(),
@@ -179,7 +181,7 @@ async fn exercise_budget(
         small: matches!(summary, Summary::Larger),
         ..Default::default()
     };
-    let result = Engine::try_new(EngineOptions {
+    let mut engine = Engine::try_new(EngineOptions {
         model: &model,
         tools: &tools,
         store: &store,
@@ -188,10 +190,14 @@ async fn exercise_budget(
         system: "system".into(),
         budget,
     })
-    .unwrap()
-    .run(RunInput::try_prompt(scope.clone(), "GOAL").unwrap(), cancel)
-    .await
     .unwrap();
+    if matches!(summary, Summary::Repeating { guarded: true }) {
+        engine = engine.with_repetition_guard();
+    }
+    let result = engine
+        .run(RunInput::try_prompt(scope.clone(), "GOAL").unwrap(), cancel)
+        .await
+        .unwrap();
     let reopened = FileStore::try_new(dir.path()).unwrap();
     let checkpoint = reopened.load(&scope.key().unwrap()).await.unwrap().unwrap();
     checkpoint.validate().unwrap();
@@ -213,6 +219,25 @@ async fn exercise_budget(
         checkpoint,
     )
 }
+#[tokio::test]
+async fn repetitive_summaries_fall_back_only_when_guarded_without_replaying_writes() {
+    for guarded in [false, true] {
+        let (result, requests, summaries, trace, checkpoint) =
+            exercise(Summary::Repeating { guarded }, true, false, false).await;
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(summaries, 1);
+        assert_eq!(result.progress.compactions, 1);
+        assert_eq!(trace, ["write", "inspect"]);
+        for messages in [&requests[2], &checkpoint.messages] {
+            let MessageData::Context { text } = messages[0].as_ref() else {
+                panic!("missing summary");
+            };
+            assert_eq!(text.contains("stalled "), !guarded);
+            assert_eq!(text.contains("GOAL"), guarded);
+        }
+    }
+}
+
 #[tokio::test]
 async fn overflow_shrinks_history_and_retries_without_replaying_verified_mutation() {
     for summary in [
