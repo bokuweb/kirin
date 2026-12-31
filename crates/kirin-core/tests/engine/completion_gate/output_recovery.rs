@@ -5,6 +5,50 @@ fn cut(text: &str) -> ModelResponse {
 }
 
 #[tokio::test]
+async fn blank_output_limit_reports_the_stop_without_rewriting_native_history() {
+    let fallback = "Model output limit reached. Resume from the saved checkpoint.";
+    for (text, expected) in [
+        ("", fallback),
+        (" \t\n　", fallback),
+        (" 途中\n", " 途中\n"),
+    ] {
+        for retry in [false, true] {
+            let partial = cut(text);
+            let mut script = vec![partial.clone(), done()];
+            if retry {
+                script.insert(0, cut("Discard this draft"));
+            }
+            let model = Script::new(script);
+            let store = MemoryStore::default();
+            let tools = Tools::default();
+            let mut run = engine(&model, &tools, &store);
+            if retry {
+                run = run.with_output_limit_recovery();
+            }
+            let result = run.run(input(), CancellationToken::new()).await.unwrap();
+            assert_eq!(result.termination, Termination::ModelOutputLimit);
+            assert_eq!(result.output, expected);
+            assert_eq!(result.progress.tool_calls, 0);
+            assert_eq!(model.responses.lock().unwrap().len(), 1);
+            let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+            assert_eq!(saved.messages.len(), 2);
+            let MessageData::Assistant {
+                text: body,
+                reasoning,
+                replay,
+                ..
+            } = saved.messages[1].as_ref()
+            else {
+                panic!("missing original response")
+            };
+            assert_eq!(body, text);
+            assert_eq!(reasoning, &partial.reasoning);
+            assert_eq!(replay, &partial.replay);
+        }
+    }
+}
+
+#[tokio::test]
 async fn recover_from_committed_evidence_without_replaying_a_write_or_the_draft() {
     let model = RecordingModel {
         script: Script::new(vec![

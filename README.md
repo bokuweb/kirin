@@ -779,10 +779,11 @@ Only `final_response` exits zero; cancelled, suspended and other unfinished task
 exit nonzero even when they have a final record. Check `status.phase: "turn_end"`
 and its `reason` to distinguish those outcomes. Messages `max_tokens` and
 Chat Completions `length` produce `model_output_limit`: the final record contains
-the retained partial text, while reasoning remains in the checkpoint (including
-native Messages signatures). Every tool call is discarded, and a later invocation
-can continue from that saved history. No automatic retry or finalizer request runs
-for this outcome.
+the retained partial text. If that text is empty or only whitespace, the
+final record reports the output limit instead. The checkpoint preserves the
+accepted text and reasoning, including native Messages signatures. Every tool
+call is discarded, and a later invocation can continue from that saved history.
+By default, no retry or finalizer request runs for this outcome.
 
 Nonterminal strings and keys are capped at 8 KiB of UTF-8, container depth at 64,
 and each complete line including its newline at 32 KiB. Truncation adds

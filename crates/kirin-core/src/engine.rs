@@ -2500,7 +2500,7 @@ impl Engine<'_> {
         }
         // A settled reasoning-only response has no public answer text. Preserve
         // that result instead of fabricating an unfinished-work message.
-        if output.is_empty()
+        if output.trim().is_empty()
             && !matches!(
                 termination,
                 Termination::FinalResponse | Termination::ToolConcluded
