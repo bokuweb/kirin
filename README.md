@@ -2042,6 +2042,12 @@ encoded JSON copied by references. Repeated references in a single assertion
 share that budget. Kirin also skips the read if a substitution would exceed
 this budget or the JSON nesting limit.
 
+When several checks are pending, Kirin moves each attempted check to the
+back of the queue in the checkpoint saved before dispatch. With one read
+per run, a mismatch or an interrupted read still gives the next eligible
+check a turn on resume. Only a match clears the check. Retrying verification
+never repeats the write.
+
 For example, a large receipt can exceed `tool_result_chars` while its structured
 value `{"id":"created"}` fits. Kirin can save that value for a read with
 `{"id":{"$result":"/id"}}` and verify the write after a restart. The same

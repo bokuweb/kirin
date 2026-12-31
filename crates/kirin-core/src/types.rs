@@ -504,6 +504,7 @@ pub struct CheckpointData {
     /// A committed tool requested turn completion; pending work still drains.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tool_conclusion_pending: bool,
+    /// Outstanding checks in next-attempt order.
     pub verifications: Vec<PendingVerification>,
     pub task: Option<TaskState>,
     pub active_skills: BTreeMap<String, String>,
@@ -948,6 +949,7 @@ pub enum Termination {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunResultData {
+    /// Outstanding checks in next-attempt order.
     #[serde(default)]
     pub verifications: Vec<PendingVerification>,
     pub output: String,

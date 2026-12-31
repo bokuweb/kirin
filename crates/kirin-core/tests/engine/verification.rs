@@ -297,11 +297,8 @@ async fn small_receipt_cannot_settle_a_mismatched_readback() {
     assert!(calls.len() > 1 && calls[1..].iter().all(|name| name == "read"));
 }
 
-async fn resume_with_one_call(
-    tools: &Tools,
-    verifications: Vec<PendingVerification>,
-) -> (RunResult, Checkpoint) {
-    let cp = Checkpoint::try_new(CheckpointData {
+fn saved_checks(verifications: Vec<PendingVerification>) -> Checkpoint {
+    Checkpoint::try_new(CheckpointData {
         messages: vec![
             Message::try_new(MessageData::Context {
                 text: "Earlier writes pending verification".into(),
@@ -311,15 +308,15 @@ async fn resume_with_one_call(
         verifications,
         ..Default::default()
     })
-    .unwrap();
-    let store = MemoryStore::default();
-    let key = scope().key().unwrap();
-    store.save(&key, 0, &cp).await.unwrap();
+    .unwrap()
+}
+
+async fn resume_checks(tools: &Tools, store: &MemoryStore) -> RunResult {
     let model = Script::new(vec![done(), done(), done()]);
-    let run = engine_with_budget(
+    engine_with_budget(
         &model,
         tools,
-        &store,
+        store,
         BudgetData {
             tool_calls: 1,
             ..budget()
@@ -330,10 +327,72 @@ async fn resume_with_one_call(
         CancellationToken::new(),
     )
     .await
-    .unwrap();
+    .unwrap()
+}
+
+async fn resume_with_one_call(
+    tools: &Tools,
+    verifications: Vec<PendingVerification>,
+) -> (RunResult, Checkpoint) {
+    let store = MemoryStore::default();
+    let key = scope().key().unwrap();
+    store
+        .save(&key, 0, &saved_checks(verifications))
+        .await
+        .unwrap();
+    let run = resume_checks(tools, &store).await;
     let saved = store.load(&key).await.unwrap().unwrap();
     assert_eq!(saved.verifications, run.verifications);
     (run, saved)
+}
+
+#[tokio::test]
+async fn a_mismatch_cannot_starve_later_checks_even_after_an_interrupted_read() {
+    let check = |id: &str, expected: usize, result| {
+        PendingVerification::try_new(PendingVerificationData {
+            mutation_id: id.into(),
+            verification: verify_local_write(),
+            arguments: json!({"value":expected}),
+            result,
+        })
+        .unwrap()
+    };
+    let slow = check("slow", 1, Some(json!({"id":"a"})));
+    let missing = check("missing", 0, None);
+    let ready = check("ready", 0, Some(json!({"id":"b"})));
+    let tools = Tools::default();
+    let key = scope().key().unwrap();
+    let initial = saved_checks(vec![slow.clone(), missing.clone(), ready]);
+    let history = MemoryStore::default();
+    history.save(&key, 0, &initial).await.unwrap();
+    let first = resume_checks(&tools, &history).await;
+    assert_eq!(first.progress.tool_calls, 1);
+    assert_eq!(first.verifications.len(), 3);
+
+    // Restart both after the mismatch and from the commit before dispatch.
+    let interrupted = MemoryStore::default();
+    for revision in 1..first.revision {
+        let cp = history.load_revision(&key, revision).await.unwrap();
+        if cp
+            .pending
+            .values()
+            .any(|p| p.call.name == "read" && matches!(p.state, PendingState::Started))
+        {
+            interrupted.save(&key, 0, &cp).await.unwrap();
+            break;
+        }
+    }
+    for store in [&history, &interrupted] {
+        let next = resume_checks(&tools, store).await;
+        assert_eq!(next.progress.tool_calls, 1);
+        assert_eq!(next.progress.mutations, 0);
+        assert_eq!(next.verifications, [missing.clone(), slow.clone()]);
+        assert_eq!(
+            store.load(&key).await.unwrap().unwrap().verifications,
+            next.verifications
+        );
+    }
+    assert_eq!(*tools.calls.lock().unwrap(), ["read", "read", "read"]);
 }
 
 #[tokio::test]

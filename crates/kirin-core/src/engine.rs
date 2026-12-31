@@ -2434,14 +2434,19 @@ impl Engine<'_> {
         unreachable!()
     }
     async fn verify(&self, s: &mut RunState, catalog: &[ToolSpec]) -> Result<()> {
-        for pending in s.cp.verifications.clone() {
+        // Visit each original check once. Skipped checks stay at the front,
+        // followed by unvisited checks and then reads attempted this pass.
+        let mut skipped = 0;
+        for _ in 0..s.cp.verifications.len() {
+            if Instant::now() >= s.deadline || s.progress.tool_calls >= self.budget.tool_calls {
+                break;
+            }
+            let pending = &s.cp.verifications[skipped];
             // A local mutation has not supplied its result yet. Its obligation
             // must survive until it settles, even if the external state matches.
             if s.cp.pending.contains_key(&pending.mutation_id) {
+                skipped += 1;
                 continue;
-            }
-            if Instant::now() >= s.deadline || s.progress.tool_calls >= self.budget.tool_calls {
-                break;
             }
             let spec = catalog
                 .iter()
@@ -2452,13 +2457,14 @@ impl Engine<'_> {
                 digest(serde_json::to_vec(&(&pending.mutation_id, s.cp.revision))?)
             );
             let call =
-                match verification::prepare(&pending, spec, &id, self.budget.tool_result_chars) {
+                match verification::prepare(pending, spec, &id, self.budget.tool_result_chars) {
                     Ok(call) => call,
                     Err(issue) => {
                         if self.loop_reminders {
                             s.verification_issues
-                                .insert(pending.into_data().mutation_id, issue);
+                                .insert(pending.mutation_id.clone(), issue);
                         }
+                        skipped += 1;
                         continue;
                     }
                 };
@@ -2482,6 +2488,9 @@ impl Engine<'_> {
                     })?,
                 );
             }
+            // Save the next turn's order with the read reservation. Even an
+            // interrupted read must yield to other checks on a tight budget.
+            s.cp.verifications[skipped..].rotate_left(1);
             self.commit(s).await?;
             self.emit(s, "verification_started", Some(&spec.name));
             s.progress.tool_calls += 1;
@@ -2500,18 +2509,18 @@ impl Engine<'_> {
                 Ok(r) if validate_output(spec, &r).is_ok() => r,
                 _ => ToolResult::error("VERIFICATION_TRANSPORT_ERROR"),
             };
-            let check = verification::compare(&pending, &result, self.budget.tool_result_chars);
+            let pending = s.cp.verifications.last().ok_or(Error::Integrity)?;
+            let check = verification::compare(pending, &result, self.budget.tool_result_chars);
             // Readback is harness work, not an admitted agent batch control.
             let result = self.bound_result(result).try_with_conclusion(false)?;
             if let Err(issue) = check {
                 if self.loop_reminders {
                     s.verification_issues
-                        .insert(pending.into_data().mutation_id, issue);
+                        .insert(pending.mutation_id.clone(), issue);
                 }
             } else {
                 s.verification_issues.remove(&pending.mutation_id);
-                s.cp.verifications
-                    .retain(|v| v.mutation_id != pending.mutation_id);
+                s.cp.verifications.pop();
             }
             if record_messages {
                 self.settle(s, &id, result, true);
