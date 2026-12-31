@@ -1304,6 +1304,12 @@ impl Engine<'_> {
         data.pending.insert(id.into(), pending);
         Ok(())
     }
+    // Only for a reserved write known never to have reached the adapter's
+    // external operation. An ambiguous outcome must keep its verification.
+    fn release_undispatched_write(s: &mut RunState, id: &str) {
+        s.cp.verifications.retain(|v| v.mutation_id != id);
+        s.progress.mutations -= 1;
+    }
     async fn commit(&self, s: &mut RunState) -> Result<()> {
         s.cp.revision = self
             .store
@@ -1814,6 +1820,26 @@ impl Engine<'_> {
             *s.same.entry(fp.clone()).or_default() += 1;
             Self::pending_state(&mut s.cp, &id, PendingState::Started)?;
             self.commit(s).await?; // No dispatch is allowed if this fails.
+            if Instant::now() >= s.work_deadline {
+                // The durable reservation took the last of the work budget.
+                // Only this live dispatcher knows the call never started.
+                if !spec.policy.read_only() {
+                    Self::release_undispatched_write(s, &id);
+                }
+                self.settle(
+                    s,
+                    &id,
+                    ToolResult::error("TOOL_NOT_STARTED: work deadline reached"),
+                    false,
+                );
+                Self::repair(&mut s.cp)?;
+                self.commit(s).await?;
+                return Ok(Some(if cancel.is_cancelled() {
+                    Termination::Cancelled
+                } else {
+                    Termination::BudgetExhausted
+                }));
+            }
             self.emit(s, "tool_started", Some(&call.name));
             let result = self.execute(s, spec, &call, cancel).await;
             let operational_failure = result
@@ -1823,6 +1849,9 @@ impl Engine<'_> {
             // Classify dispatch before presentation or output limits obscure it.
             let may_have_mutated =
                 !spec.policy.read_only() && (result.is_ok() || operational_failure);
+            if !spec.policy.read_only() && !may_have_mutated {
+                Self::release_undispatched_write(s, &id);
+            }
             let (result, presentation) = match result {
                 Ok(result) => (Ok(result), None),
                 Err(error) => {
@@ -1840,37 +1869,17 @@ impl Engine<'_> {
                     }
                     r
                 }
-                Err(Error::ToolDefinitionChanged) => {
-                    // The adapter guarantees no external request was dispatched.
-                    // A definition change must not leave a phantom mutation to verify.
-                    s.cp.verifications
-                        .retain(|verification| verification.mutation_id != id);
-                    if !spec.policy.read_only() {
-                        s.progress.mutations -= 1;
-                    }
-                    ToolResult::error(
-                        "TOOL_DEFINITION_CHANGED: request a new call using the current definition",
-                    )
-                }
+                Err(Error::ToolDefinitionChanged) => ToolResult::error(
+                    "TOOL_DEFINITION_CHANGED: request a new call using the current definition",
+                ),
                 Err(Error::ToolDenied(reason)) => {
-                    s.cp.verifications
-                        .retain(|verification| verification.mutation_id != id);
-                    if !spec.policy.read_only() {
-                        s.progress.mutations -= 1;
-                    }
                     let error = ToolResult::error(format!("TOOL_DENIED: {reason}"));
                     denial = Some(reason);
                     error
                 }
-                Err(Error::ToolCancelledBeforeDispatch) => {
-                    s.cp.verifications
-                        .retain(|verification| verification.mutation_id != id);
-                    if !spec.policy.read_only() {
-                        s.progress.mutations -= 1;
-                    }
+                Err(Error::ToolCancelledBeforeDispatch | Error::Cancelled) => {
                     ToolResult::error("CANCELLED")
                 }
-                Err(Error::Cancelled) => ToolResult::error("CANCELLED"),
                 Err(_) if spec.policy.read_only() => {
                     failure = Some(ReadFailure::AdapterError);
                     ToolResult::error("TOOL_TRANSPORT_ERROR")

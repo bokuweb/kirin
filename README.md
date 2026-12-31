@@ -509,6 +509,11 @@ ends at or after that deadline, Kirin leaves the reserved time for a
 tool-free partial answer. A read that uses the last tool call skips the
 delay and keeps its failure message. Only retries that start count toward
 `progress.retries`.
+Kirin checks the work deadline again after saving the dispatch checkpoint.
+If saving used the remaining time, the pending tool gets `TOOL_NOT_STARTED`
+and consumes no call or mutation budget. A write already in flight may
+still finish and be verified within the overall deadline.
+
 Observers should enqueue events without blocking. Reasoning, text and tool
 deltas are tentative previews; discard a failed/cancelled attempt's previews
 when retrying. Executable tool calls settle only after a validated complete

@@ -150,13 +150,21 @@ fn engine<'a>(
     tools: &'a dyn Toolbox,
     store: &'a dyn CheckpointStore,
 ) -> Engine<'a> {
+    engine_with_budget(model, tools, store, BudgetData::default())
+}
+fn engine_with_budget<'a>(
+    model: &'a dyn Model,
+    tools: &'a dyn Toolbox,
+    store: &'a dyn CheckpointStore,
+    budget: BudgetData,
+) -> Engine<'a> {
     Engine::try_new(EngineOptions {
         model,
         tools,
         store,
         skills: None,
         events: &NoEvents,
-        budget: Budget::default(),
+        budget: Budget::try_new(budget).unwrap(),
         system: "Be useful".into(),
     })
     .unwrap()
@@ -881,6 +889,87 @@ async fn mutation_invalidates_cached_reads_and_local_mutations_are_counted() {
     assert_eq!(r.progress.mutations, 1);
     assert_eq!(r.progress.tool_calls, 1);
 }
+#[tokio::test(start_paused = true)]
+async fn work_deadline_during_dispatch_save_skips_the_batch_without_a_phantom_write() {
+    struct SlowDispatch(MemoryStore);
+    #[async_trait]
+    impl CheckpointStore for SlowDispatch {
+        async fn acquire(&self, key: &str) -> Result<Box<dyn SessionLease>> {
+            self.0.acquire(key).await
+        }
+        async fn load(&self, key: &str) -> Result<Option<Checkpoint>> {
+            self.0.load(key).await
+        }
+        async fn load_revision(&self, key: &str, revision: u64) -> Result<Checkpoint> {
+            self.0.load_revision(key, revision).await
+        }
+        async fn save(&self, key: &str, expected: u64, cp: &Checkpoint) -> Result<u64> {
+            let revision = self.0.save(key, expected, cp).await?;
+            if cp
+                .pending
+                .values()
+                .any(|p| matches!(p.state, PendingState::Started))
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            }
+            Ok(revision)
+        }
+    }
+    for first in ["write", "read"] {
+        let args = if first == "write" {
+            json!({"value":7})
+        } else {
+            json!({})
+        };
+        let mut batch = call("z", first, args).into_data();
+        batch
+            .calls
+            .push(ToolCall::try_call("a", "read", json!({})).unwrap());
+        let model = Script::new(vec![ModelResponse::try_new(batch).unwrap(), done()]);
+        let tools = PolicyTools {
+            inner: Tools::default(),
+            local_write: false,
+        };
+        let store = SlowDispatch(MemoryStore::default());
+        let result = engine_with_budget(
+            &model,
+            &tools,
+            &store,
+            BudgetData {
+                wall_time_ms: 150,
+                finalization_ms: 100,
+                ..Default::default()
+            },
+        )
+        .run(
+            RunInput::try_prompt(scope(), "go").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(tools.inner.calls.into_inner().unwrap().is_empty());
+        assert_eq!(result.budget_exhausted_by.as_deref(), Some("wall_time"));
+        assert_eq!(result.progress.mutations, 0);
+        assert_eq!(result.progress.tool_calls, 0);
+        assert_eq!(result.output, "done");
+        let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert!(cp.pending.is_empty() && cp.verifications.is_empty());
+        let skipped: Vec<_> = cp
+            .messages
+            .iter()
+            .filter_map(|m| match m.as_ref() {
+                MessageData::Tool {
+                    call_id, result, ..
+                } if result.text_content().starts_with("TOOL_NOT_STARTED") => {
+                    Some(call_id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(skipped, ["z", "a"]);
+    }
+}
+#[derive(Default)]
 struct SlowMutation {
     started: tokio::sync::Notify,
     release: tokio::sync::Notify,
@@ -908,14 +997,42 @@ impl Toolbox for SlowMutation {
         })
     }
 }
+#[tokio::test(start_paused = true)]
+async fn work_deadline_during_a_dispatched_write_still_allows_readback() {
+    let model = Script::new(vec![call("1", "write", json!({"value":7})), done()]);
+    let tools = SlowMutation::default();
+    let store = MemoryStore::default();
+    let e = engine_with_budget(
+        &model,
+        &tools,
+        &store,
+        BudgetData {
+            wall_time_ms: 150,
+            finalization_ms: 100,
+            ..Default::default()
+        },
+    );
+    let running = e.run(
+        RunInput::try_prompt(scope(), "go").unwrap(),
+        CancellationToken::new(),
+    );
+    let finish_write = async {
+        tools.started.notified().await;
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        tools.release.notify_one();
+    };
+    let (result, _) = tokio::join!(running, finish_write);
+    let result = result.unwrap();
+    assert_eq!(result.budget_exhausted_by.as_deref(), Some("wall_time"));
+    assert_eq!(result.progress.mutations, 1);
+    assert_eq!(*tools.calls.lock().unwrap(), ["write", "read"]);
+    let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+    assert!(cp.pending.is_empty() && cp.verifications.is_empty());
+}
 #[tokio::test]
 async fn cancellation_during_mutation_waits_for_readback_and_cannot_run_concurrently() {
     let model = Script::new(vec![call("1", "write", json!({"value":7})), done()]);
-    let tools = SlowMutation {
-        started: Default::default(),
-        release: Default::default(),
-        calls: Default::default(),
-    };
+    let tools = SlowMutation::default();
     let store = MemoryStore::default();
     let cancel = CancellationToken::new();
     let e = engine(&model, &tools, &store);
@@ -1050,21 +1167,16 @@ async fn timed_out_reads_signal_the_adapter_before_retry_or_verification_exit() 
         let tools = SlowReads::default();
         let store = MemoryStore::default();
         let parent = CancellationToken::new();
-        let result = Engine::try_new(EngineOptions {
-            model: &model,
-            tools: &tools,
-            store: &store,
-            skills: None,
-            events: &NoEvents,
-            system: "Help".into(),
-            budget: Budget::try_new(BudgetData {
+        let result = engine_with_budget(
+            &model,
+            &tools,
+            &store,
+            BudgetData {
                 tool_calls: 2,
                 tool_timeout_ms: 10,
                 ..Default::default()
-            })
-            .unwrap(),
-        })
-        .unwrap()
+            },
+        )
         .run(RunInput::try_prompt(scope(), "go").unwrap(), parent.clone())
         .await
         .unwrap();
@@ -1107,21 +1219,16 @@ async fn model_retry_deadline_leaves_the_reserved_time_for_the_finalizer() {
         let model = RetryModel {
             attempts: AtomicUsize::new(0),
         };
-        let result = Engine::try_new(EngineOptions {
-            model: &model,
-            tools: &Tools::default(),
-            store: &MemoryStore::default(),
-            skills: None,
-            events: &NoEvents,
-            system: "Help".into(),
-            budget: Budget::try_new(BudgetData {
+        let result = engine_with_budget(
+            &model,
+            &Tools::default(),
+            &MemoryStore::default(),
+            BudgetData {
                 wall_time_ms: work_ms + 100,
                 finalization_ms: 100,
                 ..Default::default()
-            })
-            .unwrap(),
-        })
-        .unwrap()
+            },
+        )
         .run(
             RunInput::try_prompt(scope(), "go").unwrap(),
             CancellationToken::new(),
