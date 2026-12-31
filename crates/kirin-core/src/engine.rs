@@ -194,12 +194,8 @@ impl RunState {
         }
     }
 
-    // A submission can close the remote session. Only skip further lookups
-    // once every call and verification in the batch has settled.
-    fn settled_conclusion(&self) -> bool {
-        self.cp.tool_conclusion_pending
-            && self.cp.pending.is_empty()
-            && self.cp.verifications.is_empty()
+    fn concluding(&self) -> bool {
+        self.cp.tool_conclusion_pending && self.cp.pending.is_empty()
     }
 
     fn harness_state(&self) -> Result<Message> {
@@ -625,7 +621,11 @@ impl Engine<'_> {
         let mut recovery = OutputRecovery::Available;
         loop {
             self.end_step(s);
-            if !s.settled_conclusion()
+            // A concluding call can close the connection. Refresh for a
+            // required readback only if it can still run in this invocation.
+            let can_verify =
+                !s.cp.verifications.is_empty() && s.progress.tool_calls < self.budget.tool_calls;
+            if (!s.concluding() || can_verify)
                 && s.progress.model_turns > 0
                 && Instant::now() < s.work_deadline
                 && !cancel.is_cancelled()
@@ -663,7 +663,7 @@ impl Engine<'_> {
                     .finish(s, Termination::Cancelled, None, false, &cancel)
                     .await;
             }
-            if s.cp.pending.is_empty() && s.cp.tool_conclusion_pending {
+            if s.concluding() {
                 let stop = if s.cp.verifications.is_empty() {
                     Termination::ToolConcluded
                 } else {
@@ -1065,12 +1065,13 @@ impl Engine<'_> {
             let stop = self
                 .dispatch_pending(s, &catalog, &input, &cancel, reminders.as_mut())
                 .await?;
-            if stop.is_none() && s.settled_conclusion() {
+            if s.cp.tool_conclusion_pending {
                 // No further answer needs correction progress or reminders.
-                // Let the loop close the step and give cancellation priority.
-                continue;
-            }
-            if matches!(stop, None | Some(Termination::BudgetExhausted))
+                // Preserve stops from later calls in the same batch.
+                if stop.is_none() {
+                    continue;
+                }
+            } else if matches!(stop, None | Some(Termination::BudgetExhausted))
                 && let Some(check) = &mut s.completion
             {
                 check.finish_tool_batch(self.tools)?;
@@ -2667,8 +2668,10 @@ impl Engine<'_> {
         let mut final_reasoning = None;
         let mut final_replay = None;
         let mut final_message_text = None;
-        // A tool-free partial answer cannot satisfy a pending correction.
+        // A later call can hit a limit after a successful submission.
+        // Report the stop without generating a second answer.
         if finalize
+            && !s.cp.tool_conclusion_pending
             && !self.steering_pending()
             && s.cp.pending.is_empty()
             && Instant::now() < s.deadline

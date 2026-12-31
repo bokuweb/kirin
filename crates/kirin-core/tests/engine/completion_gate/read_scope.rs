@@ -546,6 +546,59 @@ async fn corrected_submission_needs_the_route_until_acceptance_only() {
 }
 
 #[tokio::test]
+async fn exhausted_batch_after_submission_needs_neither_a_live_route_nor_another_answer() {
+    for tracked in [false, true] {
+        let mut steps = Vec::new();
+        if tracked {
+            steps.push(call("early", "submit", json!({})));
+        }
+        steps.push(
+            ModelResponse::try_new(ModelResponseData {
+                calls: vec![
+                    ToolCall::try_call("fresh", "read", json!({"id":"one"})).unwrap(),
+                    ToolCall::try_call("ready", "submit", json!({})).unwrap(),
+                    ToolCall::try_call("later", "read", json!({"id":"two"})).unwrap(),
+                ],
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        steps.push(answer("unexpected partial after submission"));
+        let routes = Routes::new(steps, UnavailableAfter("submit"));
+        let store = MemoryStore::default();
+        let gate = gate();
+        let engine = engine_with_budget(
+            &routes,
+            &routes,
+            &store,
+            BudgetData {
+                tool_calls: 2,
+                ..Default::default()
+            },
+        );
+        let engine = if tracked {
+            engine.with_completion_gate(&gate)
+        } else {
+            engine
+        };
+        let result = engine.run(input(), CancellationToken::new()).await.unwrap();
+        // The later call was not performed. Preserve the budget stop and
+        // the successful submission without asking for a second answer.
+        assert_eq!(result.termination, Termination::BudgetExhausted);
+        assert_eq!(result.budget_exhausted_by.as_deref(), Some("tool_calls"));
+        assert_eq!(result.progress.tool_calls, 2);
+        assert_eq!(routes.script.responses.lock().unwrap().len(), 1);
+        let saved = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        assert!(!saved.tool_conclusion_pending && saved.pending.is_empty());
+        assert!(saved.messages.iter().any(|m| matches!(m.as_ref(),
+            MessageData::Tool { call_id, result, .. } if call_id == "ready" && result.concludes_turn)));
+        assert!(saved.messages.iter().any(|m| matches!(m.as_ref(),
+            MessageData::Tool { call_id, result, .. } if call_id == "later"
+                && result.text_content().starts_with("TOOL_NOT_STARTED"))));
+    }
+}
+
+#[tokio::test]
 async fn a_read_that_straddles_a_route_change_cannot_authorize_a_same_batch_submission() {
     let batch = ModelResponse::try_new(ModelResponseData {
         calls: vec![

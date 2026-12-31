@@ -1616,6 +1616,13 @@ For example, a corrected submission can close the connection even with
 `with_cache_epoch_tracking()` enabled. If the route is unavailable before
 submission review, Kirin still stops before dispatch.
 
+If a submission succeeds but a later call in the same batch exceeds
+the budget, the run still reports `BudgetExhausted`. The checkpoint
+retains the submission and marks unstarted calls with `TOOL_NOT_STARTED`.
+Kirin skips the correction progress check and does not ask the model
+for a second answer. Required mutation verification still applies.
+See the [interrupted batch test](crates/kirin-core/tests/engine/completion_gate/read_scope.rs).
+
 Use `CompletionCheck::check_submission` to review a read-only submission
 **before dispatch** with the same evidence and correction limit as an ordinary
 answer. The [ReadUnique example](crates/kirin-core/tests/engine/completion_gate.rs)
@@ -3404,6 +3411,10 @@ This ends the agent turn and does not mark an unfinished task complete. A new
 prompt starts a new turn, and a completed request never ends a later turn again.
 Verification readbacks do not forward turn control. Terminal reads bypass the
 result cache. Both CLI modes treat `ToolConcluded` as a successful exit.
+If a concluding mutation spends the last tool call, Kirin returns
+`NoProgress` with the verification still pending. Resume without a new
+prompt to verify the change without replaying it. When a readback can run,
+Kirin still requires a current tool definition.
 Hosts that require evidence before accepting a submission can
 [guard the submission tool before dispatch](#when-a-tool-ends-the-turn).
 

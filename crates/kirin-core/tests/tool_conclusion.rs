@@ -372,6 +372,13 @@ impl Toolbox for MutationTools {
     }
 }
 fn mutation_engine<'a>(tools: &'a MutationTools, store: &'a dyn CheckpointStore) -> Engine<'a> {
+    mutation_engine_with_budget(tools, store, Budget::default())
+}
+fn mutation_engine_with_budget<'a>(
+    tools: &'a dyn Toolbox,
+    store: &'a dyn CheckpointStore,
+    budget: Budget,
+) -> Engine<'a> {
     Engine::try_new(EngineOptions {
         model: &MutationModel,
         tools,
@@ -379,7 +386,7 @@ fn mutation_engine<'a>(tools: &'a MutationTools, store: &'a dyn CheckpointStore)
         skills: None,
         events: &NoEvents,
         system: "help".into(),
-        budget: Budget::default(),
+        budget,
     })
     .unwrap()
 }
@@ -418,6 +425,66 @@ async fn conclusion_waits_for_verification_and_survives_reopen() {
     assert!(next.verifications.is_empty());
     assert!(next.output.is_empty());
 }
+#[tokio::test]
+async fn concluding_write_on_last_call_defers_readback_until_reconnect() {
+    struct DisconnectAfterWrite(MutationTools);
+    #[async_trait]
+    impl Toolbox for DisconnectAfterWrite {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            if self.0.matched.load(Ordering::SeqCst) {
+                return Err(Error::Adapter("session closed".into()));
+            }
+            self.0.catalog().await
+        }
+        async fn execute(&self, call: &ToolCall, cancel: CancellationToken) -> Result<ToolResult> {
+            assert_eq!(call.name, "write");
+            assert!(!self.0.matched.swap(true, Ordering::SeqCst));
+            self.0.execute(call, cancel).await
+        }
+    }
+    for tool_calls in [1, 2] {
+        let tools = DisconnectAfterWrite(MutationTools {
+            matched: std::sync::atomic::AtomicBool::new(false),
+            conclude: true,
+        });
+        let root = tempfile::tempdir().unwrap();
+        let store = FileStore::try_new(root.path()).unwrap();
+        let budget = Budget::try_new(BudgetData {
+            tool_calls,
+            ..Default::default()
+        })
+        .unwrap();
+        let result = mutation_engine_with_budget(&tools, &store, budget)
+            .run(
+                RunInput::try_prompt(scope(), "change").unwrap(),
+                CancellationToken::new(),
+            )
+            .await;
+        if tool_calls == 2 {
+            // A readback could still run. Do not fall back to the old catalog.
+            assert!(matches!(result, Err(Error::Adapter(reason)) if reason == "session closed"));
+        } else {
+            let result = result.unwrap();
+            assert_eq!(result.termination, Termination::NoProgress);
+            assert_eq!(result.progress.tool_calls, 1);
+            assert_eq!(result.progress.mutations, 1);
+            assert_eq!(result.verifications.len(), 1);
+        }
+        let next = mutation_engine(&tools.0, &store)
+            .run(
+                RunInput::try_new(resume()).unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(next.termination, Termination::ToolConcluded);
+        assert_eq!(next.progress.model_turns, 0);
+        assert_eq!(next.progress.tool_calls, 1);
+        assert_eq!(next.progress.mutations, 0);
+        assert!(next.verifications.is_empty());
+    }
+}
+
 #[tokio::test]
 async fn verification_readback_does_not_forward_turn_control() {
     let root = tempfile::tempdir().unwrap();
