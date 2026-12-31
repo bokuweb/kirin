@@ -101,11 +101,66 @@ impl Model for PresentedModel {
                 ..Default::default()
             });
         }
-        assert!(request.messages.iter().any(|m| matches!(m.as_ref(),MessageData::Tool {result,..} if result.text_content() == if self.read {"retry succeeded"} else {"final:error"})));
+        let expected = if self.read && !request.tools.is_empty() {
+            "retry succeeded"
+        } else {
+            "final:error"
+        };
+        assert!(request.messages.iter().any(|m| matches!(m.as_ref(),MessageData::Tool {result,..} if result.text_content() == expected)));
         ModelResponse::try_new(ModelResponseData {
             text: "done".into(),
             ..Default::default()
         })
+    }
+}
+#[tokio::test(start_paused = true)]
+async fn read_retry_deadline_and_call_limit_preserve_the_last_failure() {
+    for (work_ms, tool_calls, reason) in [(50, 2, "wall_time"), (1000, 1, "tool_calls")] {
+        let tools = PresentedTools {
+            mode: 4,
+            calls: AtomicUsize::new(0),
+        };
+        let model = PresentedModel {
+            turn: AtomicUsize::new(0),
+            read: true,
+        };
+        let scope = Scope::try_new(ScopeData {
+            principal: "user".into(),
+            tenant: "tenant".into(),
+            session: "retry".into(),
+        })
+        .unwrap();
+        let start = tokio::time::Instant::now();
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &tools,
+            store: &MemoryStore::default(),
+            skills: None,
+            events: &NoEvents,
+            system: "work".into(),
+            budget: Budget::try_new(BudgetData {
+                tool_calls,
+                wall_time_ms: work_ms + 100,
+                finalization_ms: 100,
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap()
+        .run(
+            RunInput::try_prompt(scope, "work").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(tools.calls.into_inner(), 1);
+        assert_eq!(result.progress.tool_calls, 1);
+        assert_eq!(result.progress.retries, 0);
+        assert_eq!(result.budget_exhausted_by.as_deref(), Some(reason));
+        assert_eq!(result.output, "done");
+        if tool_calls == 1 {
+            assert!(start.elapsed().is_zero());
+        }
     }
 }
 async fn engine_case(store: &dyn CheckpointStore, mode: u8) {

@@ -502,6 +502,11 @@ Engine events group each attempt by `(revision, model_turns, model_attempt)`:
 When a model request times out, Kirin signals its cancellation token before
 dropping the request. This also applies to summaries and tool-free partial
 answers. Adapters should stop any background work on that signal.
+Model and read retries share the run's work deadline. If the retry delay
+ends at or after that deadline, Kirin leaves the reserved time for a
+tool-free partial answer. A read that uses the last tool call skips the
+delay and keeps its failure message. Only retries that start count toward
+`progress.retries`.
 Observers should enqueue events without blocking. Reasoning, text and tool
 deltas are tentative previews; discard a failed/cancelled attempt's previews
 when retrying. Executable tool calls settle only after a validated complete

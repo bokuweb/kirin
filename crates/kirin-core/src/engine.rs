@@ -1472,14 +1472,17 @@ impl Engine<'_> {
                 Err(Error::Transient)
                     if attempt < self.budget.model_retries && Instant::now() < s.work_deadline =>
                 {
-                    tokio::select! {
+                    let ready = tokio::select! {
                         biased;
                         _ = cancel.cancelled() => return Err(Error::Cancelled),
                         _ = self.wait_for_steering() => {
                             self.emit(s, "model_response_superseded", None);
                             return Ok(None);
                         }
-                        r = self.retry_pause(attempt, s.work_deadline, cancel) => r?,
+                        ready = Self::retry_ready(attempt, s.work_deadline) => ready,
+                    };
+                    if !ready {
+                        return Err(Error::Transient);
                     }
                     s.progress.retries += 1;
                 }
@@ -1488,16 +1491,13 @@ impl Engine<'_> {
         }
         unreachable!()
     }
-    async fn retry_pause(
-        &self,
-        attempt: u32,
-        deadline: Instant,
-        cancel: &CancellationToken,
-    ) -> Result<()> {
+    async fn retry_ready(attempt: u32, deadline: Instant) -> bool {
         let next = (Instant::now()
             + Duration::from_millis(100u64.saturating_mul(1 << attempt.min(6))))
         .min(deadline);
-        tokio::select! {_=cancel.cancelled()=>Err(Error::Cancelled),_=tokio::time::sleep_until(next)=>Ok(())}
+        tokio::time::sleep_until(next).await;
+        // The timer may be capped by the deadline or polled late under load.
+        Instant::now() < deadline
     }
     async fn dispatch_pending(
         &self,
@@ -2078,18 +2078,20 @@ impl Engine<'_> {
                 Err(error)
                     if matches!(error.tool_cause(), Error::Transient)
                         && attempt < attempts
-                        && Instant::now() < s.work_deadline =>
+                        && self.dispatch_exhaustion(s).is_none() =>
                 {
                     // The attempted read still has a real failure to report.
                     // Only a future retry can be superseded by a clarification.
-                    let pause = tokio::select! {
+                    let ready = tokio::select! {
                         biased;
-                        _ = cancel.cancelled() => Err(Error::Cancelled),
+                        _ = cancel.cancelled() => return Err(Error::Cancelled),
                         _ = self.wait_for_steering(), if self.batch_interruption_enabled() => return Err(error),
-                        result = self.retry_pause(attempt, s.work_deadline, cancel) => result,
+                        ready = Self::retry_ready(attempt, s.work_deadline) => ready,
                     };
+                    if !ready {
+                        return Err(error);
+                    }
                     s.progress.retries += 1;
-                    pause?;
                 }
                 Ok(result) => {
                     validate_output(spec, &result)?;

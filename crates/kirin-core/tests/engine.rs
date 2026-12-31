@@ -1010,11 +1010,57 @@ struct RetryModel {
 }
 #[async_trait]
 impl Model for RetryModel {
-    async fn complete(&self, _: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+    async fn complete(&self, request: ModelRequest, _: CancellationToken) -> Result<ModelResponse> {
+        if request.tools.is_empty() {
+            return ModelResponse::try_new(ModelResponseData {
+                text: "partial answer".into(),
+                ..Default::default()
+            });
+        }
         if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
             Err(Error::Transient)
         } else {
             Ok(done())
+        }
+    }
+}
+#[tokio::test(start_paused = true)]
+async fn model_retry_deadline_leaves_the_reserved_time_for_the_finalizer() {
+    for work_ms in [50, 100, 150] {
+        let model = RetryModel {
+            attempts: AtomicUsize::new(0),
+        };
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &Tools::default(),
+            store: &MemoryStore::default(),
+            skills: None,
+            events: &NoEvents,
+            system: "Help".into(),
+            budget: Budget::try_new(BudgetData {
+                wall_time_ms: work_ms + 100,
+                finalization_ms: 100,
+                ..Default::default()
+            })
+            .unwrap(),
+        })
+        .unwrap()
+        .run(
+            RunInput::try_prompt(scope(), "go").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let retried = work_ms > 100;
+        assert_eq!(model.attempts.into_inner(), 1 + usize::from(retried));
+        assert_eq!(result.progress.retries, u32::from(retried));
+        if retried {
+            assert_eq!(result.termination, Termination::FinalResponse);
+            assert_eq!(result.output, "done");
+        } else {
+            assert_eq!(result.termination, Termination::BudgetExhausted);
+            assert_eq!(result.budget_exhausted_by.as_deref(), Some("wall_time"));
+            assert_eq!(result.output, "partial answer");
         }
     }
 }
