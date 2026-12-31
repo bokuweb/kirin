@@ -95,6 +95,15 @@ impl<'a> Engine<'a> {
     }
 }
 
+struct CachedRead {
+    epoch: u64,
+    result: ToolResult,
+    // History is append-only until the cache is cleared. Record only actual
+    // cache hits, even if independent reads happen to return identical text.
+    latest: usize,
+    copies: Vec<usize>,
+}
+
 struct RunState {
     cp: CheckpointData,
     scope: Scope,
@@ -102,7 +111,7 @@ struct RunState {
     progress: ProgressData,
     deadline: Instant,
     work_deadline: Instant,
-    cache: BTreeMap<String, (u64, ToolResult)>,
+    cache: BTreeMap<String, CachedRead>,
     same: BTreeMap<String, u32>,
     reads: BTreeMap<String, u32>,
     exact_errors: BTreeMap<String, u32>,
@@ -1429,8 +1438,8 @@ impl Engine<'_> {
             }
             if spec.policy.read_only() {
                 if !spec.policy.poll()
-                    && let Some((epoch, result)) = s.cache.get(&fp)
-                    && *epoch == cache_epoch
+                    && let Some(entry) = s.cache.get_mut(&fp)
+                    && entry.epoch == cache_epoch
                 {
                     if s.completion
                         .as_ref()
@@ -1439,7 +1448,9 @@ impl Engine<'_> {
                         // A failed or non-cacheable refresh must not expose the old entry again.
                         s.cache.remove(&fp);
                     } else {
-                        let result = result.clone();
+                        entry.copies.push(entry.latest);
+                        entry.latest = s.cp.messages.len();
+                        let result = entry.result.clone();
                         s.progress.cache_hits += 1;
                         s.progress.tool_calls += 1;
                         *s.same.entry(fp).or_default() += 1;
@@ -1541,7 +1552,15 @@ impl Engine<'_> {
                     && result.additional_contexts.is_empty()
                     && !result.concludes_turn
                 {
-                    s.cache.insert(fp, (cache_epoch, result.clone()));
+                    s.cache.insert(
+                        fp,
+                        CachedRead {
+                            epoch: cache_epoch,
+                            result: result.clone(),
+                            latest: s.cp.messages.len(),
+                            copies: Vec::new(),
+                        },
+                    );
                 }
             }
             if !spec.policy.read_only()
@@ -1846,6 +1865,22 @@ impl Engine<'_> {
         } else {
             0
         };
+        if require_reduction {
+            let copies = s
+                .cache
+                .values()
+                .flat_map(|entry| entry.copies.iter().copied());
+            if prune_cached_copies(&mut s.cp.messages, &self.budget, copies) > 0 {
+                for entry in s.cache.values_mut() {
+                    entry.copies.clear();
+                }
+                if model_history_size(&s.cp.messages)? < before {
+                    s.cp.last_input_tokens = 0;
+                    self.commit(s).await?;
+                    return Ok(true);
+                }
+            }
+        }
         if prune_results(&mut s.cp.messages, &self.budget) > 0 {
             s.cache.clear();
             self.commit(s).await?;

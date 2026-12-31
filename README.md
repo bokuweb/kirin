@@ -397,6 +397,15 @@ Those adapter-authored presentations remain intact in retained history, includin
 an explicitly empty projection or null metadata. Whole-history compaction can
 still replace older messages with a summary; FileStore retains prior revisions.
 
+When the input token limit is reached or a provider rejects an oversized
+request, Kirin first looks for repeated plain-text reads served from the
+current run's cache. For example, if two calls read the same large record,
+Kirin can replace the earlier result with a short notice and keep the latest
+copy in full. Both call IDs stay in history. This uses `prune_threshold` and
+`prune_min_reclaim` and leaves the cache available under the usual freshness
+and permission checks. Independent reads with identical text are ineligible
+for this step.
+
 Before an ordinary model request, Kirin summarizes only the part of history
 it will replace. User messages after the last assistant response stay verbatim
 and in order, along with any following catalog updates. This also applies when

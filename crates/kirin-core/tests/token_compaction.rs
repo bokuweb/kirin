@@ -419,3 +419,136 @@ async fn unanswered_corrections_survive_compaction_and_overflow_verbatim() {
         }
     }
 }
+
+#[tokio::test]
+async fn cache_copies_are_reduced_before_summarizing_or_replaying_reads() -> Result<()> {
+    struct LargeReads(AtomicUsize);
+    fn evidence() -> String {
+        "証拠😀".repeat(7000)
+    }
+    #[async_trait]
+    impl Toolbox for LargeReads {
+        async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+            Tools::default().catalog().await
+        }
+        async fn execute(&self, _: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolResult::text(evidence()))
+        }
+    }
+
+    struct Review {
+        overflow: bool,
+        turns: AtomicUsize,
+    }
+    #[async_trait]
+    impl Model for Review {
+        async fn complete(
+            &self,
+            request: ModelRequest,
+            _: CancellationToken,
+        ) -> Result<ModelResponse> {
+            assert!(
+                !request.system.starts_with("Summarize"),
+                "unnecessary summary"
+            );
+            let turn = self.turns.fetch_add(1, Ordering::SeqCst);
+            if turn == 0 {
+                return ModelResponse::try_new(ModelResponseData {
+                    input_tokens: if self.overflow { 0 } else { LIMIT },
+                    calls: vec![
+                        ToolCall::try_call("first", "read", json!({}))?,
+                        ToolCall::try_call("independent", "read", json!({"other":true}))?,
+                        ToolCall::try_call("second", "read", json!({}))?,
+                    ],
+                    ..Default::default()
+                });
+            }
+            let reads = request
+                .messages
+                .iter()
+                .filter_map(|message| match message.as_ref() {
+                    MessageData::Tool {
+                        call_id,
+                        result,
+                        read_only: true,
+                    } => Some((call_id.as_str(), result.text_content())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(reads[0].0, "first");
+            assert_eq!(reads[1].0, "independent");
+            assert_eq!(reads[2].0, "second");
+            assert!(reads[2].1 == evidence());
+            assert!(reads[1].1 == evidence());
+            if self.overflow && turn == 1 {
+                assert!(reads[0].1 == evidence());
+                return Err(Error::ContextLengthExceeded);
+            }
+            assert!(reads[0].1.contains("Duplicate read omitted"));
+            if reads.len() == 3 {
+                return ModelResponse::try_new(ModelResponseData {
+                    calls: vec![ToolCall::try_call("third", "read", json!({}))?],
+                    ..Default::default()
+                });
+            }
+            assert_eq!(reads[3].0, "third");
+            assert!(reads[3].1 == evidence());
+            ModelResponse::try_new(ModelResponseData {
+                text: "done".into(),
+                ..Default::default()
+            })
+        }
+    }
+
+    for overflow in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileStore::try_new(dir.path())?;
+        let scope = Scope::try_new(ScopeData {
+            principal: "p".into(),
+            tenant: "t".into(),
+            session: "s".into(),
+        })?;
+        let tools = LargeReads(AtomicUsize::new(0));
+        let model = Review {
+            overflow,
+            turns: AtomicUsize::new(0),
+        };
+        let result = Engine::try_new(EngineOptions {
+            model: &model,
+            tools: &tools,
+            store: &store,
+            skills: None,
+            events: &NoEvents,
+            budget: Budget::try_new(BudgetData {
+                context_tokens: LIMIT,
+                ..Default::default()
+            })?,
+            system: "Help".into(),
+        })?
+        .run(
+            RunInput::try_prompt(scope.clone(), "Compare delivery dates")?,
+            CancellationToken::new(),
+        )
+        .await?;
+        assert_eq!(result.termination, Termination::FinalResponse);
+        assert_eq!(tools.0.load(Ordering::SeqCst), 2);
+        assert_eq!(result.progress.cache_hits, 2);
+        assert_eq!(result.progress.compactions, 0);
+        let saved = FileStore::try_new(dir.path())?
+            .load(&scope.key()?)
+            .await?
+            .unwrap();
+        validate_messages(&saved.messages, false)?;
+        assert!(
+            matches!(saved.messages[2].as_ref(), MessageData::Tool {result, ..} if result.text_content().contains("Duplicate read omitted"))
+        );
+        assert!(
+            matches!(saved.messages[4].as_ref(), MessageData::Tool {result, ..} if result.text_content() == evidence())
+        );
+        assert!(
+            matches!(saved.messages[0].as_ref(), MessageData::User {text} if text == "Compare delivery dates")
+        );
+    }
+    Ok(())
+}

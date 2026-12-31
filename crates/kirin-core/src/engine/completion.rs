@@ -158,7 +158,9 @@ impl GuidanceContext<'_> {
         };
         match self.state.cache.get(&key) {
             None => true,
-            Some((epoch, _)) => self.cache_epoch.is_some_and(|current| current != *epoch),
+            Some(entry) => self
+                .cache_epoch
+                .is_some_and(|current| current != entry.epoch),
         }
     }
 

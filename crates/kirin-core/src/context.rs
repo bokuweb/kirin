@@ -89,10 +89,33 @@ fn push_recent_excerpt(summary: &mut String, latest: &str, limit: usize) {
     reason = "Preserve the public function-pointer signature"
 )]
 pub fn prune_results(messages: &mut Vec<Message>, budget: &Budget) -> usize {
+    let end = messages.len().saturating_sub(4);
+    prune_at(messages, budget, 0..end, PruneMode::Older)
+}
+
+pub(crate) fn prune_cached_copies(
+    messages: &mut [Message],
+    budget: &Budget,
+    copies: impl Iterator<Item = usize>,
+) -> usize {
+    prune_at(messages, budget, copies, PruneMode::Duplicate)
+}
+
+enum PruneMode {
+    Older,
+    Duplicate,
+}
+
+fn prune_at(
+    messages: &mut [Message],
+    budget: &Budget,
+    indices: impl Iterator<Item = usize>,
+    mode: PruneMode,
+) -> usize {
     let mut replacements = vec![];
     let mut reclaimed = 0usize;
-    let end = messages.len().saturating_sub(4);
-    for (index, message) in messages[..end].iter().enumerate() {
+    for index in indices {
+        let message = &messages[index];
         if let MessageData::Tool {
             result,
             read_only: true,
@@ -120,14 +143,26 @@ pub fn prune_results(messages: &mut Vec<Message>, budget: &Budget) -> usize {
             if count <= budget.prune_threshold {
                 continue;
             }
-            let head = truncate_chars(&text, budget.prune_head);
-            let tail = text
-                .chars()
-                .skip(count.saturating_sub(budget.prune_tail))
-                .collect::<String>();
-            let shortened = format!(
-                "{head}\n[older read result omitted; call again for fresh evidence]\n{tail}"
-            );
+            let shortened = match mode {
+                PruneMode::Duplicate => {
+                    const NOTICE: &str =
+                        "[Duplicate read omitted. The same result was returned again later.]";
+                    if count <= NOTICE.len() {
+                        continue;
+                    }
+                    NOTICE.to_owned()
+                }
+                PruneMode::Older => {
+                    let head = truncate_chars(&text, budget.prune_head);
+                    let tail = text
+                        .chars()
+                        .skip(count.saturating_sub(budget.prune_tail))
+                        .collect::<String>();
+                    format!(
+                        "{head}\n[older read result omitted; call again for fresh evidence]\n{tail}"
+                    )
+                }
+            };
             reclaimed += count.saturating_sub(shortened.chars().count());
             replacements.push((index, ToolResult::text(shortened)));
         }

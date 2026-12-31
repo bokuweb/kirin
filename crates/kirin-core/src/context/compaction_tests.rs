@@ -238,3 +238,36 @@ fn large_discarded_context_is_not_needed_by_the_candidate() {
     assert_eq!(text.len(), 32 * 1024 * 1024);
     assert_eq!(messages.len(), 3);
 }
+
+#[test]
+fn cached_copy_savings_exclude_protected_results_and_commit_together() {
+    let budget = Budget::default();
+    let plain = ToolResult::text("字".repeat(10_000)).into_data();
+    let mut projected = plain.clone();
+    projected.model_text = Some(String::new());
+    let mut annotated = plain.clone();
+    annotated.content[0]["annotations"] = json!({"audience": ["user"]});
+    let mut metadata = plain.clone();
+    metadata.meta = Some(json!(null));
+    let mut messages = [plain.clone(), projected, annotated, metadata, plain]
+        .into_iter()
+        .enumerate()
+        .map(|(index, data)| {
+            Message::try_new(MessageData::Tool {
+                call_id: index.to_string(),
+                result: ToolResult::try_new(data).unwrap(),
+                read_only: true,
+            })
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let original = identities(&messages);
+    // Only one eligible 10k-character result, below the aggregate threshold.
+    assert_eq!(prune_cached_copies(&mut messages, &budget, 0..4), 0);
+    assert_eq!(identities(&messages), original);
+    assert!(prune_cached_copies(&mut messages, &budget, 0..5) >= budget.prune_min_reclaim);
+    let updated = identities(&messages);
+    assert_ne!(updated[0], original[0]);
+    assert_eq!(updated[1..4], original[1..4]);
+    assert_ne!(updated[4], original[4]);
+}
