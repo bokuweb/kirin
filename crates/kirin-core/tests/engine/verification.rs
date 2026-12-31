@@ -1,0 +1,202 @@
+use super::*;
+
+struct Receipts {
+    local: bool,
+    receipt: Option<ToolResult>,
+    pointer: &'static str,
+    calls: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl Toolbox for Receipts {
+    async fn catalog(&self) -> Result<Vec<ToolSpec>> {
+        let mut write = ToolSpec::try_read("write", json!({"type":"object"}))?.into_data();
+        write.local = self.local;
+        write.policy = ToolPolicy::Mutation {
+            approval: false,
+            verification: Verification::try_new(VerificationData {
+                tool: "read".into(),
+                arguments: json!({"id":{"$result":self.pointer}}),
+                expected: BTreeMap::from([("/value".into(), json!({"$args":"/value"}))]),
+            })?,
+        };
+        Ok(vec![
+            ToolSpec::try_new(write)?,
+            ToolSpec::try_read("read", json!({"type":"object"}))?,
+        ])
+    }
+
+    async fn execute(&self, call: &ToolCall, _: CancellationToken) -> Result<ToolResult> {
+        self.calls.lock().unwrap().push(call.name.clone());
+        if call.name == "write" {
+            return self.receipt.clone().ok_or(Error::Transient);
+        }
+        assert_eq!(call.arguments, json!({"id":"created"}));
+        ToolResult::try_new(ToolResultData {
+            structured_content: Some(json!({"value":7})),
+            ..ToolResult::text("verbose status".repeat(100)).into_data()
+        })
+    }
+}
+
+fn budget() -> BudgetData {
+    BudgetData {
+        tool_result_chars: 256,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn large_presentations_keep_small_verification_values_across_reopen() {
+    for local in [false, true] {
+        let receipt = ToolResult::try_new(ToolResultData {
+            value: Some(json!({"id":"created"})),
+            ..ToolResult::text("verbose receipt".repeat(100)).into_data()
+        })
+        .unwrap();
+        let tools = Receipts {
+            local,
+            receipt: Some(receipt.clone()),
+            pointer: "/id",
+            calls: Mutex::default(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let initial = RunInput::try_prompt(scope(), "change").unwrap();
+        let mut resume = initial.to_data();
+        resume.prompt = None;
+        let model = Script::new(vec![call("change", "write", json!({"value":7})), done()]);
+        let store = FileStore::try_new(dir.path()).unwrap();
+        let first = engine_with_budget(
+            &model,
+            &tools,
+            &store,
+            BudgetData {
+                tool_calls: 1,
+                ..budget()
+            },
+        )
+        .run(initial, CancellationToken::new())
+        .await
+        .unwrap();
+        if local {
+            let PendingState::Local { token } = &first.pending[0].state else {
+                panic!()
+            };
+            resume.local_result = Some(
+                LocalResult::try_new(LocalResultData {
+                    call_id: "change".into(),
+                    token: token.clone(),
+                    result: receipt,
+                })
+                .unwrap(),
+            );
+        } else {
+            assert_eq!(first.termination, Termination::BudgetExhausted);
+            assert_eq!(first.verifications[0].result, Some(json!({"id":"created"})));
+        }
+        drop(store);
+        let store = FileStore::try_new(dir.path()).unwrap();
+        let model = Script::new(vec![done(), done(), done()]);
+        let next = engine_with_budget(&model, &tools, &store, budget())
+            .run(RunInput::try_new(resume).unwrap(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(next.verifications.is_empty());
+        assert_eq!(next.termination, Termination::FinalResponse);
+        let calls = tools.calls.into_inner().unwrap();
+        assert_eq!(
+            calls,
+            if local {
+                vec!["read"]
+            } else {
+                vec!["write", "read"]
+            }
+        );
+        let cp = store.load(&scope().key().unwrap()).await.unwrap().unwrap();
+        let results: Vec<_> = cp
+            .messages
+            .iter()
+            .filter_map(|msg| match msg.as_ref() {
+                MessageData::Tool { result, .. } => Some(result),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results.len(), 2);
+        assert!(
+            results
+                .iter()
+                .all(|r| r.is_error && r.text_content().starts_with("TOOL_OUTPUT_TOO_LARGE"))
+        );
+        assert!(!serde_json::to_string(&cp).unwrap().contains("verbose"));
+    }
+}
+
+#[tokio::test]
+async fn errors_and_unbounded_data_never_supply_verification_arguments() {
+    let oversized = ToolResult::try_new(ToolResultData {
+        structured_content: Some(json!({"text":"created","extra":"\n".repeat(128)})),
+        ..ToolResult::text("ok").into_data()
+    })
+    .unwrap();
+    for receipt in [
+        None,
+        Some(ToolResult::error("created")),
+        Some(ToolResult::text("large".repeat(100))),
+        Some(oversized),
+    ] {
+        let tools = Receipts {
+            local: false,
+            receipt,
+            pointer: "/text",
+            calls: Mutex::default(),
+        };
+        let model = Script::new(vec![
+            call("change", "write", json!({"value":7})),
+            done(),
+            done(),
+            done(),
+        ]);
+        let store = MemoryStore::default();
+        let run = engine_with_budget(&model, &tools, &store, budget())
+            .run(
+                RunInput::try_prompt(scope(), "change").unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(run.termination, Termination::NoProgress);
+        assert_eq!(run.verifications.len(), 1);
+        assert_eq!(run.verifications[0].result, None);
+        assert_eq!(tools.calls.into_inner().unwrap(), ["write"]);
+    }
+}
+
+#[tokio::test]
+async fn small_receipt_cannot_settle_a_mismatched_readback() {
+    let tools = Receipts {
+        local: false,
+        receipt: Some(ToolResult::text("created")),
+        pointer: "/text",
+        calls: Mutex::default(),
+    };
+    let model = Script::new(vec![
+        call("change", "write", json!({"value":8})),
+        done(),
+        done(),
+        done(),
+    ]);
+    let store = MemoryStore::default();
+    let run = engine_with_budget(&model, &tools, &store, budget())
+        .run(
+            RunInput::try_prompt(scope(), "change").unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.termination, Termination::NoProgress);
+    assert_eq!(run.verifications.len(), 1);
+    assert_eq!(run.verifications[0].result, Some(json!({"text":"created"})));
+    let calls = tools.calls.into_inner().unwrap();
+    assert_eq!(calls[0], "write");
+    assert!(calls.len() > 1 && calls[1..].iter().all(|name| name == "read"));
+}

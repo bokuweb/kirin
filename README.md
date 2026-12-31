@@ -2004,9 +2004,20 @@ how its externally observed state is checked; `approval` defaults to `true`.
 The sample assumes `get_note` returns `structuredContent` with a `body` field. The
 host must choose meaningful verification assertions for its domain. Verification
 arguments and expected values support JSON Pointer templates `{"$args":"/path"}`
-and `{"$result":"/path"}`; ordinary literals are unchanged. Assertions are matched
-against structured content, or `{"text":"..."}` for a text-only result. Failed
-or unknown mutation outcomes retain the obligation across restarts. Mutations are
+and `{"$result":"/path"}`. Ordinary literals are unchanged. The engine resolves
+`$result` from a successful mutation and checks assertions against a successful
+read. Both use the native value, MCP structured content or `{"text":"..."}`
+for a text-only result. Errors and missing responses leave `$result` unresolved.
+Checks based on `$args` alone can still verify a write after a lost response.
+
+For example, a large receipt can exceed `tool_result_chars` while its structured
+value `{"id":"created"}` fits. Kirin can save that value for a read with
+`{"id":{"$result":"/id"}}` and verify the write after a restart. The same
+encoded byte limit applies separately to the structured value on each side.
+Oversized presentations still appear as `TOOL_OUTPUT_TOO_LARGE` in history.
+See the [verification tests](crates/kirin-core/tests/engine/verification.rs).
+
+Failed or unknown mutation outcomes retain the obligation across restarts. Mutations are
 never automatically retried. Read-only transient failures can retry within budget.
 Each mutation is verified before dispatching the next call in its batch, including
 before another call pauses for approval or local execution. A failed read-back

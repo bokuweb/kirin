@@ -520,7 +520,6 @@ impl Engine<'_> {
                 .find(|t| t.name == p.call.name)
                 .ok_or_else(|| Error::Invalid("local tool removed".into()))?;
             validate_output(spec, &local.result)?;
-            let result = self.bound_result(local.result.clone());
             // Local mutations commit their verification before handoff.
             // The live catalog describes future calls, not the completed one.
             let verification =
@@ -528,9 +527,14 @@ impl Engine<'_> {
                     .iter_mut()
                     .find(|v| v.mutation_id == local.call_id);
             let read_only = verification.is_none();
-            if let Some(v) = verification {
-                *v = v.try_with_result(result.data())?;
+            if let Some(v) = verification
+                && let Some(data) = local
+                    .result
+                    .verification_data(self.budget.tool_result_chars)
+            {
+                *v = v.try_with_result(data)?;
             }
+            let result = self.bound_result(local.result.clone());
             self.settle(&mut s, &local.call_id, result, read_only);
         }
         if input.prompt.is_some() && !s.cp.pending.is_empty() {
@@ -2139,6 +2143,15 @@ impl Engine<'_> {
             if !spec.policy.read_only() && !may_have_mutated {
                 Self::release_undispatched_write(s, &id);
             }
+            // Bind only a checked receipt. A transport error or a replacement
+            // presentation must never supply arguments to a verification read.
+            if !spec.policy.read_only()
+                && let Ok(receipt) = &result
+                && let Some(v) = s.cp.verifications.iter_mut().find(|v| v.mutation_id == id)
+                && let Some(data) = receipt.verification_data(self.budget.tool_result_chars)
+            {
+                *v = v.try_with_result(data)?;
+            }
             let (result, presentation) = match result {
                 Ok(result) => (Ok(result), None),
                 Err(error) => {
@@ -2201,11 +2214,6 @@ impl Engine<'_> {
                         },
                     );
                 }
-            }
-            if !spec.policy.read_only()
-                && let Some(v) = s.cp.verifications.iter_mut().find(|v| v.mutation_id == id)
-            {
-                *v = v.try_with_result(result.data())?;
             }
             let result_index = s.cp.messages.len();
             settle(s, result, spec.policy.read_only());
@@ -2479,21 +2487,23 @@ impl Engine<'_> {
             let read = self.tools.execute_checked(spec, &call, token.clone());
             let result = adapter_before(until, token, read).await;
             let result = match result {
-                Ok(r) if validate_output(spec, &r).is_ok() => self.bound_result(r),
+                Ok(r) if validate_output(spec, &r).is_ok() => r,
                 _ => ToolResult::error("VERIFICATION_TRANSPORT_ERROR"),
             };
+            let matched = result
+                .verification_data(self.budget.tool_result_chars)
+                .is_some_and(|data| {
+                    pending
+                        .verification
+                        .expected
+                        .iter()
+                        .all(|(pointer, template)| {
+                            bind_value(template, &pending.arguments, pending.result.as_ref())
+                                .is_ok_and(|v| data.pointer(pointer) == Some(&v))
+                        })
+                });
             // Readback is harness work, not an admitted agent batch control.
-            let result = result.try_with_conclusion(false)?;
-            let data = result.data();
-            let matched = !result.is_error
-                && pending
-                    .verification
-                    .expected
-                    .iter()
-                    .all(|(pointer, template)| {
-                        bind_value(template, &pending.arguments, pending.result.as_ref())
-                            .is_ok_and(|v| data.pointer(pointer) == Some(&v))
-                    });
+            let result = self.bound_result(result).try_with_conclusion(false)?;
             if matched {
                 s.cp.verifications
                     .retain(|v| v.mutation_id != pending.mutation_id);
